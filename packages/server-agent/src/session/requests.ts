@@ -360,7 +360,9 @@ class LineLimiter {
   /** True when the line with `ts` is sent; false when it is counted instead. */
   take(ts: string, now: number): boolean {
     const second = tsNanos(ts) / NANOS_PER_SECOND;
-    if (second !== this.second) {
+    // Only a later second starts a new count: a line out of order (another container's, or
+    // stderr's behind stdout's) counts in the current one, so nothing passes 200 a second.
+    if (this.second === undefined || second > this.second) {
       this.second = second;
       this.inSecond = 0;
     }

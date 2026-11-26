@@ -608,6 +608,29 @@ describe("the rate limit", () => {
     expectNoLeak(h);
   });
 
+  it("holds lines out of order across streams to 200 a second too", async () => {
+    const h = await harness();
+    h.message({ v: 1, type: "logs", id: "f1", service: "app", follow: true });
+    await until(() => h.streams.length === 1);
+
+    // Docker stamps stdout and stderr apart: stderr's lines come in a second behind.
+    h.streams[0]?.feed.write(
+      Buffer.concat(
+        Array.from({ length: 1000 }, (_, i) =>
+          i % 2 === 0 ? frame(stamp(11, i), `out ${i}`) : frame(stamp(10, i), `err ${i}`, 2),
+        ),
+      ),
+    );
+    await until(() => lines(h.of("f1")).length === 200);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    h.message({ v: 1, type: "cancel", id: "f1" });
+    await until(() => finished(h, "f1"));
+
+    expect(lines(h.of("f1"))).toHaveLength(200);
+    expect(droppedCount(h.of("f1"))).toBe(800);
+    expectNoLeak(h);
+  });
+
   it("sends a follow's flood at 200 lines a second, the count at most once a second", async () => {
     const h = await harness();
     h.message({ v: 1, type: "logs", id: "f1", service: "app", follow: true });
