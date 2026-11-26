@@ -1,0 +1,342 @@
+/**
+ * The contract's request table for one connection: `logs` (a tail, or a follow until `cancel`,
+ * 30 minutes, or its containers stop), `status` and `cancel`, with the limits and the checks in
+ * the contract's order.
+ */
+import {
+  ContainerGoneError,
+  type ContainerSummary,
+  type DockerApi,
+  DockerUnavailableError,
+  type LogLine,
+} from "../docker/api";
+import {
+  type AgentMessage,
+  type DashboardMessage,
+  type ErrorCode,
+  LIMITS,
+  PROTOCOL_VERSION,
+} from "../protocol";
+import type { Clock } from "./io";
+import type { Outbox } from "./send";
+
+type LogsRequest = Extract<DashboardMessage, { type: "logs" }>;
+type StatusRequest = Extract<DashboardMessage, { type: "status" }>;
+type ServiceStatus = Extract<AgentMessage, { type: "status" }>["services"][number];
+
+/** The lines a `logs` request gets without `tail`. */
+export const DEFAULT_TAIL = 200;
+
+const FOLLOW_MS = LIMITS.followMinutes * 60 * 1000;
+const NANOS_PER_SECOND = 1_000_000_000n;
+const v = PROTOCOL_VERSION;
+
+/** The `error` messages a request can get, besides the protocol's own checks. */
+export const REFUSALS = {
+  noSuchService:
+    "That service isn't one this agent offers; ask for one of the services its hello lists.",
+  tooManyFollows: `This connection already has ${LIMITS.follows} follows running; cancel one before starting another.`,
+  running: "A request with that id is still running; give each request its own id.",
+  unavailable: new DockerUnavailableError().message,
+} as const;
+
+/** Why a request stopped before its end. `closed`: the connection went, so nothing is sent. */
+type StopReason = "cancelled" | "limit" | "closed";
+
+interface Running {
+  kind: "logs" | "status";
+  follow: boolean;
+  controller: AbortController;
+  reason?: StopReason;
+}
+
+export interface RequestDeps {
+  docker: DockerApi;
+  project: string;
+  services: readonly string[];
+  clock: Clock;
+  outbox: Outbox;
+  /** Reads the env files again where they changed, before a request reads Docker. */
+  refresh(): Promise<void>;
+}
+
+/** The requests running on one connection, by `id`. */
+export class Requests {
+  private readonly running = new Map<string, Running>();
+
+  constructor(private readonly deps: RequestDeps) {}
+
+  logs(request: LogsRequest): void {
+    const { id } = request;
+    const follows = [...this.running.values()].filter((running) => running.follow).length;
+    if (!this.deps.services.includes(request.service)) {
+      this.refuse(id, "no_such_service", REFUSALS.noSuchService);
+    } else if (request.follow && follows >= LIMITS.follows) {
+      this.refuse(id, "too_many_follows", REFUSALS.tooManyFollows);
+    } else if (this.running.has(id)) {
+      this.refuse(id, "bad_request", REFUSALS.running);
+    } else {
+      const running: Running = {
+        kind: "logs",
+        follow: request.follow === true,
+        controller: new AbortController(),
+      };
+      this.running.set(id, running);
+      void this.streamLogs(request, running);
+    }
+  }
+
+  status(request: StatusRequest): void {
+    const { id } = request;
+    if (this.running.has(id)) {
+      this.refuse(id, "bad_request", REFUSALS.running);
+    } else {
+      this.running.set(id, { kind: "status", follow: false, controller: new AbortController() });
+      void this.reportStatus(id);
+    }
+  }
+
+  /** Stops the `logs` request `id`; any other `id` is ignored. */
+  cancel(id: string): void {
+    const running = this.running.get(id);
+    if (running?.kind === "logs") this.stop(running, "cancelled");
+  }
+
+  /** The connection closed: every request stops, and sends nothing more. */
+  closeAll(): void {
+    for (const running of this.running.values()) this.stop(running, "closed");
+  }
+
+  private stop(running: Running, reason: StopReason): void {
+    if (running.reason !== undefined) return;
+    running.reason = reason;
+    running.controller.abort();
+  }
+
+  private refuse(id: string, code: ErrorCode, message: string): void {
+    this.deps.outbox.sendNow({ v, type: "error", id, code, message });
+  }
+
+  /**
+   * A tail: each container's last `tail` lines, merged by `ts`, the last `tail` of them. With
+   * `follow`, then each container's new lines from just before the tail was read, skipping the
+   * lines the tail already read, until a stop or until every container's stream ends (`gone`).
+   */
+  private async streamLogs(request: LogsRequest, running: Running): Promise<void> {
+    const { id, service } = request;
+    const { docker, clock, outbox } = this.deps;
+    const { signal } = running.controller;
+    const tail = request.tail ?? DEFAULT_TAIL;
+    const since = sinceSeconds(request.since, clock.now());
+    const limiter = new LineLimiter();
+    const stopTimer = request.follow
+      ? clock.after(FOLLOW_MS, () => this.stop(running, "limit"))
+      : () => {};
+    const emit = (line: LogLine): void => {
+      if (signal.aborted) return;
+      if (limiter.take(line.ts, clock.now())) {
+        outbox.push({
+          v,
+          type: "log",
+          id,
+          service,
+          ts: line.ts,
+          stream: line.stream,
+          line: line.text,
+        });
+      }
+      const count = limiter.due(clock.now());
+      if (count > 0) outbox.push({ v, type: "dropped", id, count });
+    };
+
+    let failed = false;
+    try {
+      await this.deps.refresh().catch(() => {});
+      const readAt = clock.now();
+      const containers = (await docker.containers(this.deps.project)).filter(
+        (container) => container.service === service,
+      );
+      const tails = await Promise.all(
+        containers.map((container) =>
+          collect(
+            docker.logs(container.name, { tail, ...(since !== undefined && { since }) }, signal),
+          ),
+        ),
+      );
+      for (const line of mergeTail(tails, tail)) emit(line);
+      if (request.follow && !signal.aborted) {
+        const from = Math.max(since ?? 0, Math.floor(readAt / 1000) - 1);
+        await Promise.all(
+          containers.map((container, i) =>
+            this.follow(container, tails[i]?.at(-1), from, signal, emit),
+          ),
+        );
+      }
+    } catch {
+      if (!signal.aborted) {
+        failed = true;
+        running.controller.abort();
+      }
+    }
+    stopTimer();
+    this.running.delete(id);
+    if (running.reason === "closed") return;
+    const count = limiter.rest();
+    if (count > 0) outbox.push({ v, type: "dropped", id, count });
+    if (failed) {
+      outbox.push({ v, type: "error", id, code: "unavailable", message: REFUSALS.unavailable });
+    } else {
+      outbox.push({
+        v,
+        type: "end",
+        id,
+        reason: running.reason ?? (request.follow ? "gone" : "done"),
+      });
+    }
+  }
+
+  /** One container's new lines, after `last` (the tail's newest line from it). */
+  private async follow(
+    container: ContainerSummary,
+    last: LogLine | undefined,
+    from: number,
+    signal: AbortSignal,
+    emit: (line: LogLine) => void,
+  ): Promise<void> {
+    const after = last === undefined ? undefined : tsNanos(last.ts);
+    for await (const line of this.deps.docker.logs(
+      container.name,
+      { since: from, follow: true },
+      signal,
+    )) {
+      if (after === undefined || tsNanos(line.ts) > after) emit(line);
+    }
+  }
+
+  private async reportStatus(id: string): Promise<void> {
+    let reply: AgentMessage;
+    try {
+      await this.deps.refresh().catch(() => {});
+      reply = { v, type: "status", id, services: await this.services() };
+    } catch {
+      reply = { v, type: "error", id, code: "unavailable", message: REFUSALS.unavailable };
+    }
+    this.running.delete(id);
+    this.deps.outbox.push(reply);
+  }
+
+  /** One entry per offered service, from its newest container, or `missing` without one. */
+  private async services(): Promise<ServiceStatus[]> {
+    const { docker, project, services } = this.deps;
+    const containers = await docker.containers(project);
+    return Promise.all(
+      services.map(async (name): Promise<ServiceStatus> => {
+        const newest = containers
+          .filter((container) => container.service === name)
+          .sort((a, b) => b.created - a.created)[0];
+        if (newest === undefined) return missing(name);
+        try {
+          const [inspected, stats] = await Promise.all([
+            docker.inspect(newest.name),
+            docker.stats(newest.name),
+          ]);
+          return {
+            name,
+            state: newest.state,
+            ...(inspected.health !== undefined && { health: inspected.health }),
+            restarts: inspected.restarts,
+            ...(inspected.startedAt !== undefined && { startedAt: inspected.startedAt }),
+            memoryMb: stats.memoryMb,
+            ...(inspected.memoryLimitMb !== undefined && {
+              memoryLimitMb: inspected.memoryLimitMb,
+            }),
+            image: newest.image,
+          };
+        } catch (error) {
+          // Removed between the listing and the inspect: it has no container now.
+          if (error instanceof ContainerGoneError) return missing(name);
+          throw error;
+        }
+      }),
+    );
+  }
+}
+
+function missing(name: string): ServiceStatus {
+  return { name, state: "missing", restarts: 0, memoryMb: 0, image: "" };
+}
+
+/** `since` as Docker takes it, Unix seconds: from RFC 3339, or `<n>s|m|h|d` before `now`. */
+function sinceSeconds(since: string | undefined, now: number): number | undefined {
+  if (since === undefined) return undefined;
+  const duration = since.match(/^(\d+)([smhd])$/);
+  if (duration === null) return Math.floor(Date.parse(since) / 1000);
+  const unit = { s: 1, m: 60, h: 3600, d: 86400 }[duration[2] as "s" | "m" | "h" | "d"];
+  return Math.floor(now / 1000) - Number(duration[1]) * unit;
+}
+
+const TIMESTAMP = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/;
+
+/** Docker's RFC 3339 time in nanoseconds since the epoch, to order and count lines by it. */
+function tsNanos(ts: string): bigint {
+  const match = ts.match(TIMESTAMP);
+  if (match === null) return 0n;
+  const seconds = Date.parse(`${match[1]}${match[3]}`);
+  return BigInt(seconds) * 1_000_000n + BigInt((match[2] ?? "").slice(0, 9).padEnd(9, "0"));
+}
+
+/** Every container's lines merged by `ts` (a stable sort), the last `tail` of them. */
+function mergeTail(lists: LogLine[][], tail: number): LogLine[] {
+  const lines = lists.flat().map((line) => ({ line, at: tsNanos(line.ts) }));
+  lines.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  return lines.slice(-tail).map(({ line }) => line);
+}
+
+async function collect(lines: AsyncIterable<LogLine>): Promise<LogLine[]> {
+  const out: LogLine[] = [];
+  for await (const line of lines) out.push(line);
+  return out;
+}
+
+/**
+ * One request's rate limit: {@link LIMITS.linesPerSecond} lines for each second of the lines' own
+ * time (`ts`), so a tail keeps its newest lines and only a burst is cut; the rest are counted.
+ * The count goes out at most once a second of the agent's clock, and the rest at the end.
+ */
+class LineLimiter {
+  private second: bigint | undefined;
+  private inSecond = 0;
+  private dropped = 0;
+  /** When the count last went out, or when the first line was left out. */
+  private countedFrom: number | undefined;
+
+  /** True when the line with `ts` is sent; false when it is counted instead. */
+  take(ts: string, now: number): boolean {
+    const second = tsNanos(ts) / NANOS_PER_SECOND;
+    if (second !== this.second) {
+      this.second = second;
+      this.inSecond = 0;
+    }
+    this.inSecond += 1;
+    if (this.inSecond <= LIMITS.linesPerSecond) return true;
+    this.dropped += 1;
+    this.countedFrom ??= now;
+    return false;
+  }
+
+  /** The count to send now, once a second has passed since the last one; else 0. */
+  due(now: number): number {
+    if (this.dropped === 0 || this.countedFrom === undefined || now - this.countedFrom < 1000) {
+      return 0;
+    }
+    this.countedFrom = now;
+    return this.rest();
+  }
+
+  /** The count not sent yet, for the end. */
+  rest(): number {
+    const count = this.dropped;
+    this.dropped = 0;
+    return count;
+  }
+}
