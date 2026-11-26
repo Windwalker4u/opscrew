@@ -22,6 +22,8 @@ const ADDRESS_VARIABLE = /^(?:.+_)?(?:ALLOWED_HOSTS|CSRF_TRUSTED_ORIGINS)$|^APP_
  */
 export class EnvRedaction {
   private readonly redactor = new Redactor();
+  /** Every value masked, as the redactor matches it: as it is and URL-encoded. */
+  private readonly values = new Set<string>();
   /** Each file read, with the modification time and size it had. */
   private readonly versions = new Map<string, string>();
 
@@ -29,11 +31,33 @@ export class EnvRedaction {
     private readonly files: AgentFiles,
     token: string,
   ) {
-    this.redactor.addLiteral(token, "OPSCREW_AGENT_TOKEN");
+    this.add(token, "OPSCREW_AGENT_TOKEN");
   }
 
   /** `text` with every registered value and the core's patterns masked. */
   readonly redact = (text: string): string => this.redactor.redact(text);
+
+  /**
+   * A capped line's `text` (its rest left out) without the end where the cap could have cut a
+   * value: up to the last point no value spans, counting one the text's end cuts short, so the
+   * redactor leaves no part of one unmasked. A value inside a longer one goes with it.
+   */
+  readonly withoutSplitValue = (text: string): string => {
+    let end = text.length;
+    for (let moved = true; moved; ) {
+      moved = false;
+      for (const value of this.values) {
+        for (let start = Math.max(0, end - value.length + 1); start < end; start += 1) {
+          if (text.startsWith(value.slice(0, text.length - start), start)) {
+            end = start;
+            moved = true;
+            break;
+          }
+        }
+      }
+    }
+    return text.slice(0, end);
+  };
 
   /**
    * Reads each env file that is new or changed since the last call. Throws, after reading the
@@ -73,9 +97,17 @@ export class EnvRedaction {
       if (ADDRESS_VARIABLE.test(name)) continue;
       // A value printed over several lines reaches the dashboard one line at a time.
       for (const part of new Set([value, ...value.split("\n")])) {
-        this.redactor.addLiteral(part, name);
+        this.add(part, name);
       }
     }
+  }
+
+  private add(value: string, name: string): void {
+    this.redactor.addLiteral(value, name);
+    // The redactor leaves shorter values alone.
+    if (value.length < 8) return;
+    this.values.add(value);
+    this.values.add(encodeURIComponent(value));
   }
 }
 

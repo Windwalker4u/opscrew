@@ -346,11 +346,23 @@ describe("a line Docker split into parts", () => {
       muxFrame(1, `${TS3} next\n`),
     ]);
 
-    expect(lines.map((line) => [line.ts, line.text.length])).toEqual([
-      [TS1, 2 * 64 * 1024],
-      [TS3, 4],
+    expect(lines.map((line) => [line.ts, line.text.length, line.capped])).toEqual([
+      [TS1, 2 * 64 * 1024, true],
+      [TS3, 4, undefined],
     ]);
     expect(lines[0]?.text).not.toContain("end");
+  });
+
+  it("caps a line at a character's start, and a line still held when Docker ends", async () => {
+    // 1 + 2 × 8,191 bytes, then parts of 8,192 two-byte characters: the cap falls inside one.
+    const lines = await linesOf([
+      muxFrame(1, `${TS1} x${"é".repeat(8191)}`),
+      ...Array.from({ length: 8 }, () => muxFrame(1, `${TS2} ${"é".repeat(8192)}`)),
+    ]);
+
+    expect(lines).toEqual([
+      { stream: "stdout", ts: TS1, text: `x${"é".repeat(65_535)}`, capped: true },
+    ]);
   });
 
   it("gives a part still held when Docker ends the stream", async () => {

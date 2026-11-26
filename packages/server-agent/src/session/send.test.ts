@@ -170,7 +170,7 @@ describe("Outbox", () => {
     expect(closed).toBe(true);
   });
 
-  it("answers unavailable for a reply that fails the schema, and nothing for one it can't answer", async () => {
+  it("answers unavailable in place of a status or an end that fails the schema, and nothing else", async () => {
     const connection = new FakeConnection();
     const outbox = new Outbox(connection, redact);
     const service = { name: "app", state: "running", restarts: 0, memoryMb: 1, image: "x" };
@@ -180,7 +180,11 @@ describe("Outbox", () => {
       id: "s1",
       services: [{ ...service, startedAt: "yesterday" }],
     });
+    // In the middle of a stream, a log or a dropped count is left out: its end still comes.
     outbox.push({ ...log(secret, "t1"), ts: "yesterday" });
+    outbox.push({ v: 1, type: "dropped", id: "t1", count: 0 });
+    outbox.push({ v: 1, type: "end", id: "t1", reason: "done" });
+    outbox.push({ v: 1, type: "end", id: "t2", reason: "nope" as "done" });
     // No id to answer, an id too long for any answer, and an error itself.
     outbox.sendNow({ v: 1, type: "deploy", deploy: "1", step: "start", state: "done", at: "now" });
     outbox.sendNow({ v: 1, type: "pong", id: "i".repeat(LIMITS.messageBytes) });
@@ -194,7 +198,11 @@ describe("Outbox", () => {
       code: "unavailable",
       message: UNSENDABLE,
     });
-    expect(connection.messages()).toEqual([unavailable("s1"), unavailable("t1")]);
+    expect(connection.messages()).toEqual([
+      unavailable("s1"),
+      { v: 1, type: "end", id: "t1", reason: "done" },
+      unavailable("t2"),
+    ]);
     expectNoLeak(connection.sent);
   });
 

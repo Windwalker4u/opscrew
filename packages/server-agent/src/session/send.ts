@@ -18,7 +18,8 @@ const BATCH = 50;
 /**
  * The fields FR-4011 names, redacted: a log's line, an error's message, and the status fields a
  * container controls. A line is first held to twice the message limit, so a huge line costs no
- * more than that; no secret can start inside what is sent and end past that point.
+ * more than that. Docker's lines come capped there already, without an end the cap could have
+ * split a value in (`LineJoiner`, `EnvRedaction.withoutSplitValue`).
  */
 function redacted(message: AgentMessage, redact: (text: string) => string): AgentMessage {
   switch (message.type) {
@@ -100,8 +101,8 @@ export class Outbox {
   ) {}
 
   /**
-   * Sends `message` at once. A reply with an `id` that fails the schema or can't fit goes as
-   * `error {id, code: "unavailable"}` instead, so the request never waits for an answer.
+   * Sends `message` at once. A status reply or an `end` that fails the schema or can't fit goes as
+   * `error {id, code: "unavailable"}` instead ({@link Outbox.unsendable}).
    */
   sendNow(message: AgentMessage): void {
     if (this.closed) return;
@@ -135,9 +136,13 @@ export class Outbox {
     this.wake();
   }
 
-  /** The `unavailable` error for `message`, which can't be sent; none without an `id` to answer. */
+  /**
+   * The `unavailable` error in place of `message`, which can't be sent: only for a status reply or
+   * a stream's `end`, so the request never waits for its answer. A log line or a `dropped` count
+   * in the middle of a stream is left out, and the stream goes on to its end.
+   */
   private unsendable(message: AgentMessage): string | undefined {
-    if (message.type === "error" || !("id" in message)) return undefined;
+    if (message.type !== "status" && message.type !== "end") return undefined;
     return encodeMessage(
       {
         v: PROTOCOL_VERSION,

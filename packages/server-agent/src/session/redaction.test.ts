@@ -105,6 +105,26 @@ describe("EnvRedaction", () => {
     expectNoLeak(redaction.redact(`${changed} ${appSecret}`), [changed, appSecret]);
   });
 
+  it("cuts a capped line short of every value its end could have split", async () => {
+    const { root, env } = await envDir();
+    const url = `postgres://shop:${dbPassword}@db:5432/shop`;
+    await writeFile(join(env, "app.env"), `SESSION_SIGNING=${appSecret}\nDATABASE_URL=${url}\n`);
+    const redaction = new EnvRedaction(filesUnder(root), token);
+    await redaction.refresh();
+
+    // The cap cut the fourth copy: the whole copies before it stay.
+    expect(redaction.withoutSplitValue(`${appSecret.repeat(3)}${appSecret.slice(0, 10)}`)).toBe(
+      appSecret.repeat(3),
+    );
+    // A value cut after a shorter one inside it goes whole, the shorter one too.
+    expect(redaction.withoutSplitValue(`db ${url.slice(0, url.indexOf("@") + 3)}`)).toBe("db ");
+    // The token, and an end that holds no part of a value, as it is.
+    expect(redaction.withoutSplitValue(`auth ${token.slice(0, 12)}`)).toBe("auth ");
+    expect(redaction.withoutSplitValue(`signing ${appSecret} done`)).toBe(
+      `signing ${appSecret} done`,
+    );
+  });
+
   it("names a file it can't read, and still reads the others", async () => {
     const { root, env } = await envDir();
     await mkdir(join(env, "broken.env"));
