@@ -286,9 +286,9 @@ export interface WorkflowRun {
   headCommit?: HeadCommit;
 }
 
-/** A file's entry in the contents API: just its git blob SHA. */
 /** A secret as GitHub describes it: its name, never its value. */
 const SecretMetaSchema = z.looseObject({ name: z.string() });
+/** A file's entry in the contents API: just its git blob SHA. */
 const ContentSchema = z.looseObject({ sha: z.string().regex(/^[0-9a-f]{40,64}$/) });
 const RepoSchema = z.looseObject({
   default_branch: z.string(),
