@@ -324,7 +324,7 @@ dependencies or the lockfile.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && OPSCREW_TEST_TMP=D:/opscrew-test-tmp npx vitest run --root packages/agents src/provision src/status src/destroy && pnpm lint`
   - **Effort:** high
 
-- [ ] T4010 [P] [US1] The bundle
+- [x] T4010 [P] [US1] The bundle
   - **Owns:**
     - `packages/server-agent/scripts/gen-bundle.ts`;
     - `packages/server-agent/src/generated/bundle.ts` (generated);
