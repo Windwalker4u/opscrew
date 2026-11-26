@@ -170,8 +170,9 @@ project's label.
   plain message, since the names are the agent's.
 - **`OPSCREW_AGENT_URL` not `wss://`:** provision refuses to install the agent, says what the
   variable must hold, and changes nothing else.
-- **The environment has the token but the repository has no URL variable** (or the other way
-  round): no agent, and provision says which one is missing.
+- **The environment has the token but the repository has no URL variable:** no agent, and
+  provision says the URL is missing. A URL without a token gets no line: the URL variable serves
+  every app in the repository, and most of them may not use the dashboard.
 
 ## Requirements *(mandatory)*
 

@@ -257,3 +257,10 @@ For ADR 0036's acceptance (T4016) and the dashboard's side:
   start-up check applies. Docker's 16 KiB split parts are joined (up to 128 KiB) before masking.
   Only close codes valid on the wire are echoed, and a socket the dashboard doesn't close goes
   after 5 s.
+- **After a rotation or a move (the lead, 2026-11-26):** they replace env files with `mv`, which a
+  single-file bind mount doesn't follow, so the agent is recreated after each such write where the
+  server's `compose.yaml` runs it. A recreated agent masks the current values only. During a
+  rotation's dual window (Valkey, MongoDB, Garage: steps 3 to 6) the old value still works, and an
+  old log line holding it would go out unmasked to a tail in that window. Accepted: the value is
+  revoked at step 6, every deploy's restart behaves the same, and closing it would need a wider
+  mount (the whole app folder) or in-place writes that give up the rotation's atomic replace.
