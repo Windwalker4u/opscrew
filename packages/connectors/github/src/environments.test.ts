@@ -561,4 +561,68 @@ describe("environment secrets", () => {
       expect(error.hint).toContain("Environments: Read and write");
     }
   });
+
+  it("tells whether a secret exists, with 404 as absent, and never asks for a value", async () => {
+    for (const [reply, exists] of [
+      [{ body: { name: "OPSCREW_AGENT_TOKEN", created_at: "2026-11-01T00:00:00Z" } }, true],
+      [NOT_FOUND, false],
+    ] as const) {
+      const { fetch, calls } = fakeFetch({ [`GET ${SECRETS}/OPSCREW_AGENT_TOKEN`]: reply });
+      await expect(
+        client(fetch).environmentSecretExists("acme", "shop", "staging", "OPSCREW_AGENT_TOKEN"),
+      ).resolves.toBe(exists);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.method).toBe("GET");
+      expect(calls[0]?.body).toBeUndefined();
+    }
+  });
+
+  it("encodes the environment's name in the secret's path", async () => {
+    const { fetch, calls } = fakeFetch({
+      "GET /repos/acme/shop/environments/shop%20admin%2Fprod/secrets/OPSCREW_AGENT_TOKEN": {
+        body: { name: "OPSCREW_AGENT_TOKEN" },
+      },
+    });
+    await expect(
+      client(fetch).environmentSecretExists(
+        "acme",
+        "shop",
+        "shop admin/prod",
+        "OPSCREW_AGENT_TOKEN",
+      ),
+    ).resolves.toBe(true);
+    expect(calls[0]?.path).toBe(
+      "/repos/acme/shop/environments/shop%20admin%2Fprod/secrets/OPSCREW_AGENT_TOKEN",
+    );
+  });
+
+  it("throws on any other answer, and on an invalid name before calling GitHub", async () => {
+    const forbidden = fakeFetch({
+      [`GET ${SECRETS}/OPSCREW_AGENT_TOKEN`]: {
+        status: 403,
+        body: { message: "Resource not accessible by personal access token" },
+      },
+    });
+    const error = await failure(
+      client(forbidden.fetch).environmentSecretExists(
+        "acme",
+        "shop",
+        "staging",
+        "OPSCREW_AGENT_TOKEN",
+      ),
+    );
+    expect(error.code).toBe("CREDENTIALS_INVALID");
+    expect(error.hint).toContain("Environments: Read");
+
+    const odd = fakeFetch({ [`GET ${SECRETS}/OPSCREW_AGENT_TOKEN`]: { body: { nope: 1 } } });
+    await failure(
+      client(odd.fetch).environmentSecretExists("acme", "shop", "staging", "OPSCREW_AGENT_TOKEN"),
+    );
+
+    const none = fakeFetch({});
+    await expect(
+      client(none.fetch).environmentSecretExists("acme", "shop", "staging", "bad-name"),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    expect(none.calls).toHaveLength(0);
+  });
 });
