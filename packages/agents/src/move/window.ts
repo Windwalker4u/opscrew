@@ -39,7 +39,14 @@ import {
 import { downtimeMinutes, MAINTENANCE_WINDOW_TITLE, sizeText } from "../retarget/texts";
 import { requireGitRepo, serverWords, writePlanIfChanged } from "../shared";
 import { codeOf, hintOf } from "../shared/errors";
-import { type SwitchedEnv, storeAppEnv, switchedEnv, writeAppEnv, writeMask } from "./app-env";
+import {
+  reloadAgent,
+  type SwitchedEnv,
+  storeAppEnv,
+  switchedEnv,
+  writeAppEnv,
+  writeMask,
+} from "./app-env";
 import { withDeploysPaused } from "./deploys";
 import { type MoveShell, runningServices } from "./shells";
 
@@ -194,6 +201,7 @@ export async function moveWindow(run: MoveRun): Promise<DeployPlan> {
         await writeAppEnv(app, plan, env, "after", deps.redactor);
         await audited(deps, "switch the app's settings", app.name, `${move.service} on ${to.name}`);
         await writeMask(app, plan, deps.redactor);
+        await reloadAgent(deps, app, plan);
         done.secretSet = true;
         await storeAppEnv(deps, github, plan, env, "after");
       }
@@ -238,6 +246,7 @@ async function rollForward(
     try {
       if (env.after !== env.before) await storeAppEnv(deps, github, plan, env, "after");
       await writeMask(app, plan, deps.redactor);
+      await reloadAgent(deps, app, plan);
       await startOnNewCopy(run, ops, { appStarted: false });
     } catch (error) {
       throw await forwardFailure(run, setup, approval, error);
@@ -558,6 +567,7 @@ async function rollBack(run: MoveRun, cause: unknown, done: WindowDone): Promise
         },
       );
     }
+    await reloadAgent(deps, app, plan);
   }
   try {
     await startService(app.remote, "app", done.ops);

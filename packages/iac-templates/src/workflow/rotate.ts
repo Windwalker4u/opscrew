@@ -3,6 +3,7 @@ import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import { POSTGRES_OWNER_SECRET } from "../catalog";
 import type { RotationCommand, RotationMode, RotationStep } from "../catalog/types";
 import { shellQuote } from "../runtime/services";
+import { agentReload } from "./agent";
 import { maskFileScript } from "./index";
 import { opscrew, RELEASE_DB_ENV, said } from "./shared";
 import { SNAPSHOT_GENERATIONS, SNAPSHOTS_DIR } from "./snapshots";
@@ -204,6 +205,20 @@ function maskRewrite(plan: DeployPlan, server: string): string[] {
 }
 
 /**
+ * After the env files were replaced: OpsCrew's agent created again where the server's
+ * `compose.yaml` runs it ({@link agentReload}), so it masks the values they now hold. A failure
+ * only warns: the rotation goes on, and the next deploy starts the agent again.
+ */
+function reloadAgent(): string[] {
+  return agentReload(
+    [
+      `echo ${shellQuote(`OpsCrew's agent for the dashboard did not start again with the changed env files (the reason is in ${ROTATE_LOG} in the app's folder), so the dashboard can't show this app's logs and status until the next deploy starts it.`)} >&2`,
+    ],
+    ROTATE_LOG,
+  );
+}
+
+/**
  * The switch's write of `$APP_IMAGE` to `.env` in a rotation, decided on the server: with the
  * deploy user's ids the server's `.env` has (OpsCrew's agent's Compose service requires them),
  * else the image alone, as the deploy writes it without the agent.
@@ -269,17 +284,18 @@ function indent(pad: string, lines: readonly string[]): string[] {
  * 1. deploys held ({@link RESTORE_HELD}, saying `rotation <hash>`), which the deploy refuses to run
  *    with;
  * 2. the current env files kept as `.previous` in {@link ROTATE_DIR};
- * 3. per step, `begin` in the service's container; a `restart` step's env file written and its
- *    service created again instead;
+ * 3. per step, `begin` in the service's container; a `restart` step's env file written, OpsCrew's
+ *    agent created again where it runs ({@link reloadAgent}), and its service created again instead;
  * 4. the env files written (owner-only), Grafana Alloy's masking file rewritten from them where it
- *    runs ({@link maskRewrite}); the services of steps with `recreate` created again;
+ *    runs ({@link maskRewrite}), OpsCrew's agent created again where it runs; the services of steps
+ *    with `recreate` created again;
  * 5. on the app's server, the app's switch with the image that runs ({@link appSwitch}), and its
  *    workers and cron;
  * 6. per step, `finish`; the hold released (only this rotation's), the `.previous` files removed.
  * Each `begin` and `finish` command is a unit of its own, and the state ({@link STATE}) records the
  * last unit done, so running it again goes on after it, under this rotation's hold only. A failure
  * stops it there with the step and how to go on or, before step 6 began, undo it; deploys stay
- * held. `--undo`, before step 6 began, puts the `.previous` env files back (the masking file too),
+ * held. `--undo`, before step 6 began, puts the `.previous` env files back (the masking file and the agent too),
  * creates the recreated services again, runs each `begin` command that ran again with the values
  * swapped, switches the app back if its switch began, then runs each begun step's `finish` swapped,
  * or its own `undo`, and releases the hold; it goes on after its own last unit too. The commands'
@@ -302,6 +318,7 @@ export function renderRotateScript(
   const previous = (file: string) => `${ROTATE_DIR}/${file}.previous`;
   const services = recreated(steps);
   const mask = maskRewrite(plan, server);
+  const reload = reloadAgent();
 
   const units: Unit[] = [
     {
@@ -339,7 +356,7 @@ export function renderRotateScript(
       const unit = push({
         step: 3,
         what: `restarting ${step.service} with its new value`,
-        lines: [...write(step.envFile), recreate([step.service])],
+        lines: [...write(step.envFile), ...reload, recreate([step.service])],
       });
       restarted.set(i, unit);
       firstOf(step.service, unit);
@@ -364,6 +381,7 @@ export function renderRotateScript(
     lines: [
       ...files.flatMap(write),
       ...mask,
+      ...reload,
       ...(services.length === 0 ? [] : [recreate(services)]),
     ],
   });
@@ -463,6 +481,7 @@ export function renderRotateScript(
           `mv -f ${file}.new ${file}`,
         ]),
         ...mask,
+        ...reload,
         ...[...recorded.keys()]
           .filter((service) => !undone(service) && !services.includes(service))
           .flatMap(before),

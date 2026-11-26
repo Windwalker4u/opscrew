@@ -108,6 +108,9 @@ export function rollbackProgress(outcomeFile: string): string {
   return `if [ "$(cat ${outcomeFile} 2> /dev/null || true)" = finished ]; then printf '%s\\tswitch\\tfailed\\t%s\\n' '${RUN_ID}' "${NOW}" >> ${PROGRESS_FILE}; fi`;
 }
 
+/** The agent and its proxy created again, in the app's folder. */
+const AGENT_RECREATE = `docker compose up -d --no-deps --force-recreate ${AGENT_PROXY_SERVICE} ${AGENT_SERVICE}`;
+
 /**
  * After the switch: the agent and its proxy recreated, so the agent reads the new `agent.env` and
  * offers the new version. A failure only warns, naming the app's folder `folder` (a shell word):
@@ -115,8 +118,27 @@ export function rollbackProgress(outcomeFile: string): string {
  */
 export function agentRestart(folder: string): string[] {
   return [
-    `if ! docker compose up -d --no-deps --force-recreate ${AGENT_PROXY_SERVICE} ${AGENT_SERVICE}; then`,
+    `if ! ${AGENT_RECREATE}; then`,
     `  printf ${printfFormat(`::warning::The new version serves, but OpsCrew's agent for the dashboard did not start again (the reason is above), so the dashboard can't show this app's logs and status. Deploy again; if it fails again, run docker compose logs ${AGENT_SERVICE} in %s on the server.`)} ${folder}`,
+    "fi",
+  ];
+}
+
+/**
+ * After a rotation or a move replaced one of the app's env files with a new file (POSIX sh, in the
+ * app's folder): the agent and its proxy recreated as after a deploy's switch ({@link agentRestart}),
+ * when the folder's `compose.yaml` (the server's, as the last deploy copied it there) runs the
+ * agent; nothing otherwise. The agent's mounts of single files keep showing the file they were
+ * created with, so it would go on masking only the old values (FR-4011). Compose's output goes to
+ * `log` when given; a failure runs `failed` and goes on, since Compose stops the old agent before
+ * it creates the new one.
+ */
+export function agentReload(failed: readonly string[], log?: string): string[] {
+  return [
+    `if grep -qx '  ${AGENT_SERVICE}:' compose.yaml 2> /dev/null; then`,
+    `  if ! ${AGENT_RECREATE}${log === undefined ? "" : ` >> ${log} 2>&1`}; then`,
+    ...failed.map((line) => `    ${line}`),
+    "  fi",
     "fi",
   ];
 }

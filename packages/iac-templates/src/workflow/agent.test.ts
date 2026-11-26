@@ -16,6 +16,7 @@ import { COMPOSE_PROLOGUE, fakeBin, runSh, shWorks, write } from "./__fixtures__
 import {
   AGENT_TOKEN_SECRET,
   AGENT_URL_VARIABLE,
+  agentReload,
   agentRemoval,
   agentRestart,
   agentUploadLines,
@@ -487,6 +488,41 @@ describe.skipIf(!shWorks())("the agent's lines on the server", { timeout: 180_00
     );
     expect(pulls).toEqual(["docker compose pull app"]);
     expect(steps().at(-1)).toBe("switch done");
+  });
+
+  it("recreates the agent after an env file is replaced, only where the server's compose.yaml runs it", () => {
+    const dir = app("").replace(/\/$/, "");
+    const reload = (env: Record<string, string> = {}) =>
+      runSh([`cd ${dir}`, ...agentReload(["echo 'the agent failed' >&2", "exit 3"])], [], {
+        WORK: work,
+        ...env,
+      });
+    const recreates = () =>
+      read(`${work}/docker.log`)
+        .split("\n")
+        .filter((line) => line.includes("--force-recreate opscrew-agent-proxy opscrew-agent"));
+    // No compose.yaml, and one without the agent: nothing.
+    expect(reload().status).toBe(0);
+    write(app("compose.yaml"), renderCompose(plain).content);
+    expect(reload().status).toBe(0);
+    expect(recreates()).toEqual([]);
+    // With the agent: recreated as after a deploy; a failure runs the given lines.
+    uploaded(plain);
+    expect(reload().status).toBe(0);
+    expect(recreates()).toEqual([
+      "docker compose up -d --no-deps --force-recreate opscrew-agent-proxy opscrew-agent",
+    ]);
+    const failed = reload({ AGENT_UP_FAIL: "1" });
+    expect(failed.status).toBe(3);
+    expect(failed.output).toContain("the agent failed");
+    // Compose's output goes to the log when one is given.
+    const logged = runSh([`cd ${dir}`, ...agentReload(["exit 3"], "reload.log")], [], {
+      WORK: work,
+      AGENT_UP_FAIL: "1",
+    });
+    expect(logged.status).toBe(3);
+    expect(logged.output).not.toContain("agent failed");
+    expect(read(app("reload.log"))).toContain("agent failed");
   });
 
   it("has the rollback say the switch failed only after a start that finished", () => {

@@ -8,8 +8,10 @@ import { sha256Hex } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { withServices } from "../catalog/__fixtures__/plans";
+import { renderCompose } from "../runtime";
 import { splitPlan, withMonitoring, withProcesses, withSqlite } from "./__fixtures__/plans";
 import { fakeBin, runSh, shWorks, write } from "./__fixtures__/sh";
+import { agentReload } from "./agent";
 import {
   ROTATE_APPROVAL_FILE,
   ROTATE_LOG,
@@ -466,6 +468,22 @@ describe("renderRotateScript", () => {
     expect(script).not.toContain("id -u");
     expect(script).not.toMatch(/printf 'APP_IMAGE=%s\\n' "\$APP_IMAGE" > \.env/);
   });
+
+  it("creates OpsCrew's agent again after each write of env files, its undo's too", () => {
+    const all = renderRotateScript(withMonitoring(PLAN), STEPS).map((line) => line.trim());
+    const [reload] = agentReload([], ROTATE_LOG);
+    const writes = all.flatMap((line, i) =>
+      /^mv -f \S+\.env\.new \S+\.env$/.test(line) ? [i] : [],
+    );
+    // search's restart in step 3, the env files in step 4, and the undo's old ones.
+    expect(writes.length).toBe(1 + 2 * rotateEnvFiles(STEPS).length);
+    const written =
+      /^(printf '%s' "\$rot_env_\d+" \| base64 -d > |mv -f \S+\.env\.new |cp \.rotate\/|bash -c )/;
+    for (const i of writes) {
+      const next = all.slice(i + 1).find((line) => !written.test(line));
+      expect(next, all[i]).toBe(reload);
+    }
+  });
 });
 
 describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
@@ -520,6 +538,8 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
     );
     expect(callAt("c-cache sh -c drop")).toBeGreaterThan(callAt("kamal-proxy deploy shop"));
     expect(calls.some((call) => call.includes("pull"))).toBe(false);
+    // No compose.yaml with OpsCrew's agent here: it is never created again.
+    expect(calls.some((call) => call.includes("opscrew-agent"))).toBe(false);
     // The image is the one .env names, written back unchanged.
     expect(read(at(".env"))).toBe(`APP_IMAGE=${IMAGE}\n`);
     // The approval is used, and the commands' output stays on the server only.
@@ -533,6 +553,43 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
     expect(again.status).toBe(1);
     expect(again.stderr).toContain("A rotation needs its one-time approval");
     expect(ran("db change")).toBe(1);
+  });
+
+  it("creates OpsCrew's agent again after the env files change where the server's compose.yaml runs it", () => {
+    const agentUps = () =>
+      lines(`${work}/docker.log`).filter((call) =>
+        call.includes("--force-recreate opscrew-agent-proxy opscrew-agent"),
+      );
+    write(
+      at("compose.yaml"),
+      renderCompose(PLAN, { serverAgent: "on", opscrewVersion: "0.1.0" }).content,
+    );
+    approve();
+    expect(run([HASH], { HEALTH_FAIL: "1" }).status).toBe(1);
+    // After search's new env file (step 3) and after the others (step 4), each time before the
+    // services start with them.
+    const calls = lines(`${work}/docker.log`);
+    const indexes = (text: string) => calls.flatMap((call, i) => (call.includes(text) ? [i] : []));
+    const agent = indexes("opscrew-agent");
+    const waits = indexes("--no-deps --wait ");
+    expect(agentUps()).toHaveLength(2);
+    expect(waits).toHaveLength(2);
+    expect([agent[0], waits[0], agent[1], waits[1]]).toEqual(
+      [...agent, ...waits].sort((a, b) => a - b),
+    );
+    approve("undo");
+    const undone = run(["--undo", HASH]);
+    expect(undone.status, undone.output).toBe(0);
+    expectUndone();
+    expect(agentUps()).toHaveLength(3);
+    // A failure only warns, on stderr, and the rotation goes on.
+    approve();
+    const failed = run([HASH], { UP_FAIL: "opscrew-agent-proxy" });
+    expect(failed.status, failed.output).toBe(0);
+    expectRotated();
+    expect(failed.stderr).toContain(
+      "OpsCrew's agent for the dashboard did not start again with the changed env files",
+    );
   });
 
   it("keeps the deploy user's ids the server's .env has (OpsCrew's agent), through an undo and a rotation", () => {
