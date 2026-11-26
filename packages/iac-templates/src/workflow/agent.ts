@@ -144,10 +144,11 @@ export function agentReload(failed: readonly string[], log?: string): string[] {
 }
 
 /**
- * With the agent removed: its containers in the Compose project `project` and its files go, so no
- * `agent.env` outlives the agent (FR-4018). The containers go by their Compose labels, not with
- * `docker compose rm`, which older Compose releases refuse for a service the Compose file no
- * longer has. A no-op once done.
+ * With the agent removed: its containers in the Compose project `project` and its files go (its
+ * env file, the deploy's progress and the `agent/` folder the deploy copied), so no `agent.env`
+ * outlives the agent (FR-4018). The containers go by their Compose labels, not with `docker
+ * compose rm`, which older Compose releases refuse for a service the Compose file no longer has. A
+ * no-op once done.
  */
 export function agentRemoval(project: string): string[] {
   return [
@@ -156,5 +157,6 @@ export function agentRemoval(project: string): string[] {
     '  if [ -n "$ids" ]; then docker rm -f $ids > /dev/null; fi',
     "done",
     `rm -f ${AGENT_ENV_FILE} ${PROGRESS_FILE}`,
+    "rm -rf agent",
   ];
 }

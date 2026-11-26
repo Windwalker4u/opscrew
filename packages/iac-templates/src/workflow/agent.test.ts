@@ -561,10 +561,13 @@ describe.skipIf(!shWorks())("the agent's lines on the server", { timeout: 180_00
     expect(steps()).toEqual(["upload failed"]);
   });
 
-  it("removes the agent's containers and files, a no-op the second time", () => {
+  it("removes the agent's containers, its files and its folder, a no-op the second time", () => {
     const dir = app("").replace(/\/$/, "");
     write(app("agent.env"), `OPSCREW_AGENT_TOKEN=${TOKEN}\n`);
     write(app(".deploy-progress"), `${RUN_ID}\tswitch\tdone\t2026-11-26T10:00:00Z\n`);
+    write(app("agent/agent.mjs"), "// OpsCrew's agent\n");
+    write(app("agent/Caddyfile"), "http:// {}\n");
+    write(app("app.env"), "PORT=3000\n");
     write(
       `${work}/containers-shop`,
       "c1 shop-opscrew-agent-1\nc2 shop-app-1\nc3 shop-opscrew-agent-proxy-1\n",
@@ -576,6 +579,8 @@ describe.skipIf(!shWorks())("the agent's lines on the server", { timeout: 180_00
       expect(result.status, result.output).toBe(0);
       expect(existsSync(app("agent.env"))).toBe(false);
       expect(existsSync(app(".deploy-progress"))).toBe(false);
+      expect(existsSync(app("agent"))).toBe(false);
+      expect(read(app("app.env"))).toBe("PORT=3000\n");
       expect(read(`${work}/containers-shop`)).toBe("c2 shop-app-1\n");
       expect(read(`${work}/containers-docs`)).toBe("c4 docs-opscrew-agent-1\n");
     }

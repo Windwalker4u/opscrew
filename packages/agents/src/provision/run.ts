@@ -145,7 +145,12 @@ import { appWords, otherAppsOnServer, requireNoOtherApps, unreachableHint } from
 import { takeSnapshot } from "../snapshot/take";
 import { deployShell } from "../status/certificates";
 import { checkAdditions } from "./additions";
-import { agentPullRequestParagraph, reportServerAgent, serverAgentOf } from "./agent";
+import {
+  agentPullRequestParagraph,
+  removeAgentFiles,
+  reportServerAgent,
+  serverAgentOf,
+} from "./agent";
 import {
   cancelApprovalNotes,
   cancelFailedNote,
@@ -1798,6 +1803,8 @@ async function provisionFlow(
       ...check.removed,
       // Out of home with the repository's last app there: the outside check's workflow goes.
       ...(await removeUnusedOutsideCheck(deps, plan)),
+      // Without OpsCrew's agent, its committed script and proxy settings go.
+      ...(await removeAgentFiles(deps, plan, agent)),
     ],
     push: options.push !== false,
     secretsStored,

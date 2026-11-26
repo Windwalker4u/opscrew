@@ -1,3 +1,4 @@
+import { rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { GitHubClient } from "@opscrew/connector-github";
 import { isUserFacingError, readTextIfExists } from "@opscrew/core";
@@ -16,6 +17,7 @@ import {
 import { type DeployPlan, isHostingTarget, isServerlessTarget } from "@opscrew/plan-schema";
 import { parse } from "yaml";
 import type { PhaseDeps } from "../context";
+import { trackedFiles } from "../shared/github";
 
 /** The memory OpsCrew's agent and its proxy take on the app's server, in MB (FR-4020). */
 export const AGENT_TOTAL_MEMORY_MB = AGENT_MEMORY_MB + AGENT_PROXY_MEMORY_MB;
@@ -224,6 +226,26 @@ export async function previewServerAgent(
 }
 
 /**
+ * Without the agent (`removed`, or off): its committed files (`<runtimeDir>/agent/`, the script
+ * and its proxy's settings) taken out of the working copy, so the deploy-setup pull request shows
+ * their deletion beside the Compose file's (as provision's other files that go, the pull request
+ * is their approval). Returns the removed paths, relative, for the commit; none with the agent on.
+ */
+export async function removeAgentFiles(
+  deps: Pick<PhaseDeps, "paths" | "runner">,
+  plan: DeployPlan,
+  agent: Pick<ServerAgentState, "serverAgent">,
+): Promise<string[]> {
+  if (agent.serverAgent === "on") return [];
+  const folder = `${runtimeDir(plan)}/agent`;
+  const paths = await trackedFiles(deps, [folder]);
+  for (const path of paths) await rm(join(deps.paths.root, path), { force: true });
+  // The folder too once it is empty; a file of the user's there keeps it.
+  if (paths.length > 0) await rmdir(join(deps.paths.root, folder)).catch(() => undefined);
+  return paths;
+}
+
+/**
  * Says why the agent stays off when the environment has its token (a Portainer target, a bad URL),
  * and when GitHub could not be read.
  */
@@ -246,7 +268,7 @@ export function agentPullRequestParagraph(agent: ServerAgentState): string | und
     return `**OpsCrew's agent for the dashboard:** this environment has the dashboard's token and the repository its \`${AGENT_URL_VARIABLE}\`, so this pull request adds the agent (\`${AGENT_SERVICE}\`) and its read-only Docker proxy (\`${AGENT_PROXY_SERVICE}\`) to the app's Compose project. ${what}`;
   }
   if (agent.serverAgent === "removed" && agent.committed) {
-    return `**OpsCrew's agent for the dashboard goes:** this environment no longer has both the dashboard's token and a valid \`${AGENT_URL_VARIABLE}\`, so this pull request removes the agent (\`${AGENT_SERVICE}\`) and its proxy (\`${AGENT_PROXY_SERVICE}\`). The next deploy removes their containers and deletes the agent's token file (\`agent.env\`) on the server, which frees their memory. ${what}`;
+    return `**OpsCrew's agent for the dashboard goes:** this environment no longer has both the dashboard's token and a valid \`${AGENT_URL_VARIABLE}\`, so this pull request removes the agent (\`${AGENT_SERVICE}\`) and its proxy (\`${AGENT_PROXY_SERVICE}\`) with their files. The next deploy removes their containers on the server and deletes the agent's files there, its token file (\`agent.env\`) with them, which frees their memory. ${what}`;
   }
   return undefined;
 }

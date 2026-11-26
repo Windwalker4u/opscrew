@@ -3,6 +3,7 @@
  * token by its name only, in the deploy job's GitHub environment or the repository, and the
  * repository's `OPSCREW_AGENT_URL`; what provision renders, says and writes in its pull request.
  */
+import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
@@ -266,7 +267,12 @@ describe("agentPullRequestParagraph", () => {
     expect(added).toContain("https://docs.opscrew.dev/server-agent/");
     const removed = agentPullRequestParagraph({ serverAgent: "removed", committed: true });
     expect(removed).toContain("this pull request removes the agent");
-    expect(removed).toContain("deletes the agent's token file (`agent.env`)");
+    expect(removed).toContain(
+      "removes the agent (`opscrew-agent`) and its proxy (`opscrew-agent-proxy`) with their files",
+    );
+    expect(removed).toContain(
+      "deletes the agent's files there, its token file (`agent.env`) with them",
+    );
     expect(removed).toContain("https://docs.opscrew.dev/server-agent/");
 
     expect(agentPullRequestParagraph({ serverAgent: "on", committed: true })).toBeUndefined();
@@ -392,6 +398,15 @@ describe.skipIf(!findExecutable("git"))("provision and OpsCrew's agent", () => {
 
     const compose = await s.file(`${runtimeDir(s.plan)}/compose.yaml`);
     expect(compose).not.toContain("opscrew-agent");
+    // The agent's files leave the repository: the pull request shows their deletion.
+    const folder = `${runtimeDir(s.plan)}/agent`;
+    expect(existsSync(join(s.root, folder))).toBe(false);
+    const head = s.github.pulls.at(-1)?.head ?? "";
+    expect(await s.git(s.root, "ls-tree", "-r", "--name-only", "main", "--", folder)).not.toBe("");
+    expect(await s.git(s.root, "ls-tree", "-r", "--name-only", head, "--", folder)).toBe("");
+    expect(await s.git(s.root, "diff", "--name-status", "main", head, "--", folder)).toBe(
+      `D\t${folder}/Caddyfile\nD\t${folder}/agent.mjs`,
+    );
     const workflow = await s.file(s.plan.cicd.workflowPath);
     expect(workflow).toContain("for service in opscrew-agent-proxy opscrew-agent; do");
     expect(workflow).not.toContain("OPSCREW_AGENT_TOKEN");
