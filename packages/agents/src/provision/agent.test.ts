@@ -8,10 +8,12 @@ import { dirname, join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { runtimeDir } from "@opscrew/iac-templates";
+import { deploySecretName, runtimeDir } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema, readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { hostingTestPlan } from "../hosting/__fixtures__/account";
+import { localPlan } from "../localhost/__fixtures__/computer";
 import { hasDeployment } from "../shared/server-address";
 import {
   createProject,
@@ -184,6 +186,19 @@ describe("serverAgentOf", () => {
       "This environment has the dashboard's token for OpsCrew's agent (OPSCREW_AGENT_TOKEN), but the agent runs only on the app's server, a server OpsCrew created or one you own, so OpsCrew installs none in your existing Portainer. The dashboard keeps reading the app's logs through GitHub Actions.",
     );
     expect(s.calls.some((call) => call.startsWith("getRepoVariable"))).toBe(false);
+  });
+
+  it("says where it can't run on a hosting account and on this computer, when the token is there", async () => {
+    for (const [plan, where] of [
+      [hostingTestPlan(), "on a hosting account"],
+      [localPlan(), "on this computer"],
+    ] as const) {
+      const s = await reading(plan);
+      storeToken(s.github, deploySecretName(plan, "OPSCREW_AGENT_TOKEN"), s.token);
+      const agent = await s.read();
+      expect(agent).toMatchObject({ serverAgent: undefined, token: true });
+      expect(agent.reason).toContain(`so OpsCrew installs none ${where}.`);
+    }
   });
 
   it("is removed instead of off once the committed workflow has the agent's lines", async () => {
