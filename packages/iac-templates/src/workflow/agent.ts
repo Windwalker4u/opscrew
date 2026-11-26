@@ -70,15 +70,19 @@ export function agentUploadLines(dir: string, on: (command: string) => string): 
 /**
  * The start script's progress lines (POSIX sh, in the app's folder, after `cd`): `progress <step>
  * <state>` appends this run's line to `.deploy-progress` with the server's UTC time and remembers
- * the step; `progress_exit` writes the current step `failed` unless a `done` was written; the
- * script's EXIT trap runs it first. The upload step wrote `upload running`.
+ * the step, after the line of the step before `done` when it was still `running` (FR-4010: each
+ * step `running`, then `done` or `failed`); `progress_exit` writes the current step `failed`
+ * unless a `done` was written; the script's EXIT trap runs it first. The upload step wrote
+ * `upload running`.
  */
 export function progressFunctions(logout: string): string[] {
   return [
+    `progress_line() { printf '%s\\t%s\\t%s\\t%s\\n' '${RUN_ID}' "$1" "$2" "${NOW}" >> ${PROGRESS_FILE}; }`,
     "progress() {",
+    '  if [ "$1" != "$progress_step" ] && [ "$progress_state" = running ]; then progress_line "$progress_step" done; fi',
     '  progress_step="$1"',
     '  progress_state="$2"',
-    `  printf '%s\\t%s\\t%s\\t%s\\n' '${RUN_ID}' "$1" "$2" "${NOW}" >> ${PROGRESS_FILE}`,
+    '  progress_line "$1" "$2"',
     "}",
     `${PROGRESS_EXIT}() { if [ "$progress_state" != done ]; then progress "$progress_step" failed; fi; }`,
     "progress_step=upload",

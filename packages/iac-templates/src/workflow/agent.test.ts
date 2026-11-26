@@ -402,14 +402,17 @@ describe.skipIf(!shWorks())("the agent's lines on the server", { timeout: 180_00
     });
   }
 
-  it("writes each step, then done, and restarts the agent after the switch", () => {
+  it("writes each step running, then done, and restarts the agent after the switch", () => {
     const result = start(release);
     expect(result.status, result.output).toBe(0);
     for (const line of progress()) expect(line).toMatch(LINE);
     expect(steps()).toEqual([
       "upload running",
+      "upload done",
       "release running",
+      "release done",
       "start running",
+      "start done",
       "switch running",
       "switch done",
     ]);
@@ -426,16 +429,23 @@ describe.skipIf(!shWorks())("the agent's lines on the server", { timeout: 180_00
   it("writes the same lines in a rollback, without the release command", () => {
     const result = start(release, {}, "rollback");
     expect(result.status, result.output).toBe(0);
-    expect(steps()).toEqual(["upload running", "start running", "switch running", "switch done"]);
+    expect(steps()).toEqual([
+      "upload running",
+      "upload done",
+      "start running",
+      "start done",
+      "switch running",
+      "switch done",
+    ]);
   });
 
-  it("writes the failed step at the exit", () => {
+  it("writes the failed step at the exit, the steps before it done", () => {
     const failedRelease = start(release, { RELEASE_FAIL: "1" });
     expect(failedRelease.status).toBe(1);
-    expect(steps()).toEqual(["upload running", "release running", "release failed"]);
+    expect(steps()).toEqual(["upload running", "upload done", "release running", "release failed"]);
     const unhealthy = start(plain, { UNHEALTHY: "1" });
     expect(unhealthy.status).toBe(1);
-    expect(steps()).toEqual(["upload running", "start running", "start failed"]);
+    expect(steps()).toEqual(["upload running", "upload done", "start running", "start failed"]);
     for (const line of progress()) expect(line).toMatch(LINE);
   });
 
@@ -481,7 +491,7 @@ describe.skipIf(!shWorks())("the agent's lines on the server", { timeout: 180_00
       { WORK: work },
     );
     expect(ok.status).toBe(0);
-    expect(steps()).toEqual(["switch done"]);
+    expect(steps()).toEqual(["upload done", "switch done"]);
     write(app(".deploy-progress"), "");
     const failed = runSh([`cd ${dir}`, ...asRun(progressFunctions("true")), "false"], [], {
       WORK: work,

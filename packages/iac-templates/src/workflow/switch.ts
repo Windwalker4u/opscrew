@@ -1522,7 +1522,8 @@ function databaseStep(plan: DeployPlan, others: boolean, agent: boolean): string
  * With `o.serverAgent` `on` (OpsCrew's agent, ADR 0036), it writes the deploy's progress
  * ({@link progressFunctions}): `release running` before the release command (in mode `rollback`,
  * before the database step), `start running` before the switch, `switch running` once kamal-proxy
- * sends the requests to the new copy, then `switch done` at the end, the current step `done` when
+ * sends the requests to the new copy (each step before `done` as the next begins), then `switch
+ * done` at the end, the current step `done` when
  * a move's marker holds the app, or the current step `failed` on any other exit; `.env` keeps the
  * deploy user's ids; and after the switch the agent and its proxy are recreated
  * ({@link agentRestart}). With `removed`, the agent's containers and files go first
