@@ -246,3 +246,6 @@ For ADR 0036's acceptance (T4016) and the dashboard's side:
 - **A vanished container** (404 on inspect or stats after the listing named it) is reported as
   `missing`, sent as `{state: "missing", restarts: 0, memoryMb: 0, image: ""}`.
 - **The bundle** stays unminified and under 512 KiB with the agent's schemas on `zod/mini`.
+- **Order across streams:** Docker stamps stdout and stderr separately, so a stderr line written
+  after some stdout lines can carry an earlier `ts`. The agent orders a tail by `ts`, as the
+  contract says; the dashboard should expect order within a stream, not across them (T4011).
