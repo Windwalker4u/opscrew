@@ -371,7 +371,7 @@ dependencies or the lockfile.
   - **Verify:** `OPSCREW_DOCKER_TESTS=1 OPSCREW_TEST_TMP=D:/opscrew-test-tmp npx vitest run --root packages/iac-templates src/runtime/agent.docker.test.ts && pnpm lint`
   - **Effort:** high
 
-- [ ] T4012 [P] [US3] [US4] The guide
+- [x] T4012 [P] [US3] [US4] The guide
   - **Owns:**
     - `docs/guide/server-agent.md` (new);
     - a link and one sentence in each of `docs/guide/{logs-and-status,shared-server,index}.md`.
