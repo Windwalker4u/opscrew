@@ -127,7 +127,7 @@ As ADR 0036's tables, as zod schemas:
 - `AgentMessageSchema`: a discriminated union on `type` of `hello`, `log`, `dropped`, `end`,
   `status`, `deploy`, `error` and `pong`;
 - `DashboardMessageSchema`: `logs`, `cancel`, `status` and `ping`;
-- each object `z.looseObject`, so unknown fields are accepted and dropped;
+- each object `z.object`, so unknown fields are accepted and dropped from the result;
 - `PROTOCOL_VERSION = 1`;
 - `LIMITS = { messageBytes: 65536, followMinutes: 30, follows: 4, linesPerSecond: 200, tail: 5000 }`;
 - `ERROR_CODES`.

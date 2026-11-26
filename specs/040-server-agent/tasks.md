@@ -55,7 +55,7 @@ dependencies or the lockfile.
 
 ## Phase 2: Wave 1 (parallel)
 
-- [ ] T4001 [P] [US1] [US2] The protocol schema and its JSON Schema file
+- [x] T4001 [P] [US1] [US2] The protocol schema and its JSON Schema file
   - **Owns:**
     - `packages/server-agent/src/{protocol,index}.ts`, colocated tests;
     - `packages/server-agent/scripts/gen-schema.ts`;
