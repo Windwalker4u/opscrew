@@ -205,7 +205,7 @@ dependencies or the lockfile.
 
 ## Phase 3: Wave 2
 
-- [ ] T4008 [US1] [US2] [US3] The agent's session and its entry
+- [x] T4008 [US1] [US2] [US3] The agent's session and its entry
   - **Owns:** `packages/server-agent/src/{session/**,main.ts}`, colocated tests.
   - **Reads:** plan 5., the contract (all of it), data-model 7 and 8, research R3 and R8;
     `@opscrew/core`'s `Redactor` and `registerEnvSecrets`.
