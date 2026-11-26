@@ -280,7 +280,7 @@ dependencies or the lockfile.
 
 ## Phase 4: Wave 3
 
-- [ ] T4009 [US4] [US5] Provision, status and destroy
+- [x] T4009 [US4] [US5] Provision, status and destroy
   - **Owns:**
     - `packages/agents/src/provision/agent.ts` (new) and its tests;
     - the agent's hooks in `packages/agents/src/provision/{render,server-fit,run}.ts`;
