@@ -32,8 +32,8 @@ export interface AgentDeps {
 
 /**
  * Runs the agent and answers its exit code: 1 when a variable is missing or malformed or the env
- * files can't be read, else 0 once `signal` aborts. After the dashboard refused the token it stays
- * idle until then: the next deploy restarts it.
+ * files can't be read, at start or at a later check, else 0 once `signal` aborts. After the
+ * dashboard refused the token it stays idle until then: the next deploy restarts it.
  */
 export async function runAgent(deps: AgentDeps): Promise<number> {
   const read = readAgentEnv(deps.env);
@@ -55,8 +55,18 @@ export async function runAgent(deps: AgentDeps): Promise<number> {
     project: config.project,
     services: config.services,
   });
+  // An env file it can't read any more stops the agent with 1, so Compose starts it again and the
+  // start-up check applies: it never sends what it couldn't mask.
+  let code = 0;
+  const unmasked = new AbortController();
+  const signal = AbortSignal.any([deps.signal, unmasked.signal]);
   const stopRefresh = deps.clock.every(REDACTION_REFRESH_MS, () => {
-    redaction.refresh().catch(() => {});
+    redaction.refresh().catch((error: unknown) => {
+      if (unmasked.signal.aborted) return;
+      log((error as Error).message);
+      code = 1;
+      unmasked.abort();
+    });
   });
   const ended = await runConnection({
     url: config.url,
@@ -67,7 +77,7 @@ export async function runAgent(deps: AgentDeps): Promise<number> {
     random: deps.random,
     randomBytes: deps.randomBytes,
     log,
-    signal: deps.signal,
+    signal,
     connected: (connection) =>
       startSession(
         {
@@ -81,9 +91,9 @@ export async function runAgent(deps: AgentDeps): Promise<number> {
         connection,
       ),
   });
-  if (ended === "refused") await aborted(deps.signal);
+  if (ended === "refused") await aborted(signal);
   stopRefresh();
-  return 0;
+  return code;
 }
 
 function aborted(signal: AbortSignal): Promise<void> {

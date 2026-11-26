@@ -70,6 +70,8 @@ interface Harness {
   dashboards: { side: Duplex; received: () => Buffer }[];
   /** The agent's text messages on connection `n`, parsed. */
   messages(n?: number): { type: string; id?: string }[];
+  /** Changes app.env, and from now on it can't be read. */
+  breakEnv(): Promise<void>;
 }
 
 async function harness(
@@ -98,6 +100,8 @@ async function harness(
     chunks: [muxFrame(1, `2026-11-26T09:00:00.000000001Z signing ${appSecret} token ${token}\n`)],
   });
   const stop = new AbortController();
+  const files = filesUnder(root);
+  let envBroken = false;
   const h: Harness = {
     logs: [],
     opened: 0,
@@ -110,12 +114,22 @@ async function harness(
         .filter((f) => f.opcode === OPCODE.text)
         .map((f) => JSON.parse(f.payload.toString("utf8")));
     },
+    breakEnv: async () => {
+      envBroken = true;
+      await writeFile(join(root, "env", "app.env"), `SESSION_SIGNING=${appSecret}\nMORE=1\n`);
+    },
     deps: undefined as unknown as AgentDeps,
   };
   h.deps = {
     env,
     agentVersion: "1.0.0",
-    files: filesUnder(root),
+    files: {
+      ...files,
+      readFile: (path) =>
+        envBroken && path.startsWith("/run/opscrew/env/")
+          ? Promise.reject(new Error(`EACCES: permission denied, open '${path}'`))
+          : files.readFile(path),
+    },
     engine: (socketPath) => {
       h.sockets.push(socketPath);
       return engine;
@@ -235,6 +249,23 @@ describe("runAgent", () => {
     expect(h.messages()[0]).toMatchObject({ type: "hello", agent: "1.0.0", app: "shop" });
     const frames = agentFrames(dashboard?.received() ?? Buffer.alloc(0));
     const close = frames.at(-1);
+    expect(close?.opcode).toBe(OPCODE.close);
+    expect(close?.payload.readUInt16BE(0)).toBe(1001);
+    expect(h.opened).toBe(1);
+    expectNoLeak(h);
+  });
+
+  it("exits 1, closing with 1001, once an env file can't be read any more", async () => {
+    const h = await harness(["accept"]);
+    const ran = runAgent(h.deps);
+    await until(() => h.messages().length === 1);
+
+    await h.breakEnv();
+    (h.deps.clock as FakeClock).advance(10_000);
+
+    expect(await ran).toBe(1);
+    expect(h.logs.join("\n")).toContain("can't read app.env among its env files");
+    const close = agentFrames(h.dashboards[0]?.received() ?? Buffer.alloc(0)).at(-1);
     expect(close?.opcode).toBe(OPCODE.close);
     expect(close?.payload.readUInt16BE(0)).toBe(1001);
     expect(h.opened).toBe(1);

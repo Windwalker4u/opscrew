@@ -49,6 +49,8 @@ interface Harness {
   of(id: string): AgentMessage[];
   /** Waits until no file read is in flight (the session's first look at the progress file). */
   idle(): Promise<void>;
+  /** Changes app.env, and from now on it can't be read. */
+  breakEnv(): Promise<void>;
 }
 
 async function harness(options: { progress?: string } = {}): Promise<Harness> {
@@ -62,10 +64,14 @@ async function harness(options: { progress?: string } = {}): Promise<Harness> {
   const recorded = filesUnder(root);
   readers.push(recorded);
   const reads = new Set<Promise<string>>();
+  let envBroken = false;
   const files: RecordingFiles = {
     ...recorded,
     readFile(path) {
-      const read = recorded.readFile(path);
+      const read =
+        envBroken && path.startsWith("/run/opscrew/env/")
+          ? Promise.reject(new Error(`EACCES: permission denied, open '${path}'`))
+          : recorded.readFile(path);
       reads.add(read);
       read.then(
         () => reads.delete(read),
@@ -154,6 +160,10 @@ async function harness(options: { progress?: string } = {}): Promise<Harness> {
       while (reads.size > 0) await Promise.allSettled([...reads]);
       // Then the queue's turn, for what the read sent.
       await new Promise((resolve) => setImmediate(resolve));
+    },
+    breakEnv: async () => {
+      envBroken = true;
+      await writeFile(join(root, "env", "app.env"), `SESSION_SIGNING=${appSecret}\nMORE=1\n`);
     },
   };
 }
@@ -754,6 +764,31 @@ describe("redaction", () => {
       "Authorization: Bearer [REDACTED:OPSCREW_AGENT_TOKEN]",
     ]);
     expect(h.of("s1")).toMatchObject([{ type: "error", code: "unavailable" }]);
+    expectNoLeak(h);
+  });
+
+  it("answers unavailable without reading Docker once an env file can't be read", async () => {
+    const h = await harness();
+    h.engine.route("/containers/shop-app-1/logs", {
+      chunks: [frame(stamp(1), `app ${appSecret}`)],
+    });
+    await h.breakEnv();
+
+    const ids = ["t1", "f1", "s1"];
+    h.message({ v: 1, type: "logs", id: "t1", service: "app" });
+    h.message({ v: 1, type: "logs", id: "f1", service: "app", follow: true });
+    h.message({ v: 1, type: "status", id: "s1" });
+    await until(() => ids.every((id) => h.of(id).length > 0));
+
+    for (const id of ids) {
+      expect(h.of(id)).toEqual([
+        { v: 1, type: "error", id, code: "unavailable", message: REFUSALS.unmasked },
+      ]);
+    }
+    expect(h.messages().some((m) => m.type === "log")).toBe(false);
+    expect(h.engine.calls).toEqual([]);
+    expect(h.streams).toEqual([]);
+    expect(REFUSALS.unmasked).not.toMatch(/\/run|app\.env/);
     expectNoLeak(h);
   });
 
