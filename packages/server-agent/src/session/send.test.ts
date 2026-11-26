@@ -1,9 +1,9 @@
 import { Redactor } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it, vi } from "vitest";
-import { type AgentMessage, AgentMessageSchema, LIMITS } from "../protocol";
+import { type AgentMessage, AgentMessageSchema, type ErrorCode, LIMITS } from "../protocol";
 import { FakeConnection } from "./fakes";
-import { CUT_MARK, encodeMessage, Outbox } from "./send";
+import { CUT_MARK, encodeMessage, Outbox, UNSENDABLE } from "./send";
 
 const secret = fakeSecret("generic-password", "send");
 const redactor = new Redactor();
@@ -168,6 +168,34 @@ describe("Outbox", () => {
     outbox.close();
     await turns();
     expect(closed).toBe(true);
+  });
+
+  it("answers unavailable for a reply that fails the schema, and nothing for one it can't answer", async () => {
+    const connection = new FakeConnection();
+    const outbox = new Outbox(connection, redact);
+    const service = { name: "app", state: "running", restarts: 0, memoryMb: 1, image: "x" };
+    outbox.push({
+      v: 1,
+      type: "status",
+      id: "s1",
+      services: [{ ...service, startedAt: "yesterday" }],
+    });
+    outbox.push({ ...log(secret, "t1"), ts: "yesterday" });
+    // No id to answer, an id too long for any answer, and an error itself.
+    outbox.sendNow({ v: 1, type: "deploy", deploy: "1", step: "start", state: "done", at: "now" });
+    outbox.sendNow({ v: 1, type: "pong", id: "i".repeat(LIMITS.messageBytes) });
+    outbox.sendNow({ v: 1, type: "error", id: "e1", code: "nope" as ErrorCode, message: secret });
+    await turns();
+
+    const unavailable = (id: string) => ({
+      v: 1,
+      type: "error",
+      id,
+      code: "unavailable",
+      message: UNSENDABLE,
+    });
+    expect(connection.messages()).toEqual([unavailable("s1"), unavailable("t1")]);
+    expectNoLeak(connection.sent);
   });
 
   it("sends nothing once closed, and drops what was queued", async () => {

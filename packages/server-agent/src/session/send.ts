@@ -2,11 +2,15 @@
  * Everything the agent sends goes through here: the fields a container or Docker controls are
  * redacted, the message is checked against `AgentMessageSchema`, and it fits 64 KiB.
  */
-import { type AgentMessage, AgentMessageSchema, LIMITS } from "../protocol";
+import { type AgentMessage, AgentMessageSchema, LIMITS, PROTOCOL_VERSION } from "../protocol";
 import type { Connection } from "../ws/client";
 
 /** How a cut line ends. */
 export const CUT_MARK = "…";
+
+/** The `unavailable` error's message for a reply that fails the protocol's schema. */
+export const UNSENDABLE =
+  "OpsCrew's agent couldn't send its answer to that request, since the answer didn't fit the protocol. Try again in a moment.";
 
 /** Queued messages sent per turn of the event loop, so a ping read in between goes first. */
 const BATCH = 50;
@@ -95,9 +99,13 @@ export class Outbox {
     private readonly redact: (text: string) => string,
   ) {}
 
+  /**
+   * Sends `message` at once. A reply with an `id` that fails the schema or can't fit goes as
+   * `error {id, code: "unavailable"}` instead, so the request never waits for an answer.
+   */
   sendNow(message: AgentMessage): void {
     if (this.closed) return;
-    const text = encodeMessage(message, this.redact);
+    const text = encodeMessage(message, this.redact) ?? this.unsendable(message);
     if (text !== undefined && !this.connection.send(text)) this.full = true;
   }
 
@@ -125,6 +133,21 @@ export class Outbox {
     this.closed = true;
     this.queue = [];
     this.wake();
+  }
+
+  /** The `unavailable` error for `message`, which can't be sent; none without an `id` to answer. */
+  private unsendable(message: AgentMessage): string | undefined {
+    if (message.type === "error" || !("id" in message)) return undefined;
+    return encodeMessage(
+      {
+        v: PROTOCOL_VERSION,
+        type: "error",
+        id: message.id,
+        code: "unavailable",
+        message: UNSENDABLE,
+      },
+      this.redact,
+    );
   }
 
   private hasRoom(): boolean {
