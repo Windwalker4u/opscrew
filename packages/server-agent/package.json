@@ -1,0 +1,22 @@
+{
+  "name": "@opscrew/server-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "OpsCrew's read-only agent on the server: live logs and status for the dashboard.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@opscrew/core": "workspace:*",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

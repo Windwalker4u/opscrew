@@ -4,7 +4,7 @@
 [research.md](research.md) R1–R9, [data-model.md](data-model.md),
 [contracts/agent-protocol.md](contracts/agent-protocol.md), [ADR 0036](../../docs/adr/0036-server-agent.md).
 
-**Numbering**: T4000–T4099. Ships in 0.2.13 with 032.
+**Numbering**: T4000–T4099. Ships in 0.2.13.
 
 **Format**: `- [ ] T#### [P] [USn] description` + `Owns / Reads / Depends / Accept / Verify /
 Effort`. Implementers never edit `tasks.md`, specs, root configuration, a `package.json`'s
@@ -37,7 +37,7 @@ dependencies or the lockfile.
 
 ## Phase 1: Foundation (lead)
 
-- [ ] T4000 (lead) The package, its dependencies and the stub
+- [x] T4000 (lead) The package, its dependencies and the stub
   - **Owns:**
     - `packages/server-agent/{package.json,tsconfig.json,vitest.config.ts}`;
     - `packages/server-agent/src/index.ts` (exports only the stub, which T4001 extends);
