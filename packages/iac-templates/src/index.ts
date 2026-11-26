@@ -9,11 +9,14 @@ export {
   hostSysctl,
   initStepsFor,
   kafkaTool,
+  POSTGRES_LOGINS,
   POSTGRES_OWNER_SECRET,
   pinnedVersion,
   releaseVariables,
   SERVICE_SPECS,
   type ServiceUrlKind,
+  serviceImageKey,
+  serviceImageRef,
   serviceRotation,
   serviceSecrets,
   serviceSpec,
@@ -22,6 +25,7 @@ export {
   splitDatabaseSettings,
   sqlDatabases,
 } from "./catalog";
+export * from "./catalog/postgres-extensions";
 export * from "./catalog/postgres-logins";
 export type {
   DatabaseSettings,

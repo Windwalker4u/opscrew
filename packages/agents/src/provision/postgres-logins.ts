@@ -1,10 +1,25 @@
 /**
- * Provision and PostgreSQL's two logins (047, ADR 0037, research R11): the notice for a deployed
+ * Provision and PostgreSQL's two logins (047, ADR 0037, research R11): the notice for an existing
  * database without them, the refusals, and the switch of an existing database, which provision
- * shows in a plan approved by its hash and goes on with only after a snapshot of the database.
+ * shows in a plan approved by its hash and goes on with only after a snapshot of the database (or
+ * once it finds the database never ran, so has no data to copy). An existing database is one whose
+ * superuser's password this environment's generated values keep: whether `opscrew verify` saw a
+ * deploy does not count, as the localhost target and a deploy by CI never run it.
  */
-import { canonicalJson, errorText, OpsCrewError, sha256Hex } from "@opscrew/core";
-import { POSTGRES_OWNER_SECRET, type SnapshotPart, snapshotParts } from "@opscrew/iac-templates";
+import {
+  canonicalJson,
+  errorText,
+  OpsCrewError,
+  readTextIfExists,
+  sha256Hex,
+  writeFileAtomic,
+} from "@opscrew/core";
+import {
+  POSTGRES_LOGINS,
+  POSTGRES_OWNER_SECRET,
+  type SnapshotPart,
+  snapshotParts,
+} from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type DeployPlan,
@@ -36,14 +51,32 @@ function ownerKept(kept: KeptLogins, service: PlanService): boolean {
   return kept.services?.[service.name]?.[POSTGRES_OWNER_SECRET] !== undefined;
 }
 
+/**
+ * Forgets the two logins' passwords of the databases `services` from this environment's generated
+ * values. A `--plan-only` run that shows their switch renders the rest of the plan with new ones,
+ * and keeping them would make the run that approves the switch take the database for switched
+ * ({@link ownerKept}), with no snapshot first. That run makes them again, after the snapshot.
+ */
+export async function forgetSwitchPasswords(
+  deps: Pick<PhaseDeps, "paths">,
+  services: readonly string[],
+): Promise<void> {
+  const file = generatedValuesFile(deps);
+  const text = await readTextIfExists(file);
+  if (text === undefined) return;
+  const values = JSON.parse(text) as { services?: Record<string, Record<string, unknown>> };
+  for (const name of services) {
+    const secrets = values.services?.[name];
+    if (secrets === undefined) continue;
+    for (const secret of POSTGRES_LOGINS.secrets) delete secrets[secret.name];
+    if (Object.keys(secrets).length === 0) delete values.services?.[name];
+  }
+  await writeFileAtomic(file, `${JSON.stringify(values)}\n`);
+}
+
 /** The enabled PostgreSQLs of `plan`. */
 function postgresOf(plan: DeployPlan): PlanService[] {
   return plan.services.filter((service) => service.enabled && service.kind === "postgres");
-}
-
-/** True when the environment has been deployed (`deployment.firstDeployAt`). */
-function deployed(plan: DeployPlan): boolean {
-  return plan.deployment.firstDeployAt !== undefined;
 }
 
 /**
@@ -72,11 +105,12 @@ export function requireLogins(plan: DeployPlan, kept: KeptLogins, command: strin
 }
 
 /**
- * Provision's notice for each deployed PostgreSQL without its own logins (data-model.md): how to
- * switch it, or below 15 that separate logins come with an upgrade. None before the first deploy.
+ * Provision's notice for each existing PostgreSQL without its own logins (data-model.md), one whose
+ * superuser's password this environment keeps (`kept`, {@link keptLogins}): how to switch it, or
+ * below 15 that separate logins come with an upgrade. None for a new database.
  */
-export function loginsNotices(plan: DeployPlan, command: string): string[] {
-  if (!deployed(plan)) return [];
+export function loginsNotices(plan: DeployPlan, kept: KeptLogins, command: string): string[] {
+  if (kept.dbPassword === undefined) return [];
   return postgresOf(plan)
     .filter((service) => !postgresLogins(service))
     .map((service) =>
@@ -95,17 +129,16 @@ export interface LoginsSwitch {
 }
 
 /**
- * The switch provision shows for a deployed environment (research R11): the PostgreSQLs that have
- * `logins: separate` while this environment keeps (`kept`, {@link keptLogins}) their superuser's
- * password but not their owner's, each with data-model.md's five lines, and the hash that binds
- * them; none when nothing switches.
+ * The switch provision shows (research R11): the PostgreSQLs that have `logins: separate` while this
+ * environment keeps (`kept`, {@link keptLogins}) their superuser's password but not their owner's,
+ * each with data-model.md's five lines, and the hash that binds them; none when nothing switches.
  */
 export function loginsSwitch(
   plan: DeployPlan,
   kept: KeptLogins,
   environment: string,
 ): LoginsSwitch | undefined {
-  if (!deployed(plan) || kept.dbPassword === undefined) return undefined;
+  if (kept.dbPassword === undefined) return undefined;
   const services = postgresOf(plan)
     .filter((service) => postgresLogins(service) && !ownerKept(kept, service))
     .map((service) => service.name);
@@ -123,16 +156,25 @@ export function loginsSwitch(
   return { services, lines, hash };
 }
 
-/** Takes a snapshot of the environment's data with the parts `skip` names left out. */
-export type LoginsSnapshot = (skip: readonly string[]) => Promise<unknown>;
+/** The snapshot a switch takes first. */
+export interface LoginsSnapshot {
+  /**
+   * The services among `names` that never ran where the environment keeps its data (no container
+   * and no volume of theirs), so have no data to copy.
+   */
+  neverRan(names: readonly string[]): Promise<readonly string[]>;
+  /** Takes a snapshot of the environment's data with the parts `skip` names left out. */
+  take(skip: readonly string[]): Promise<unknown>;
+}
 
 /**
  * Provision's step for PostgreSQL's two logins, before anything else changes: the refusals
  * ({@link requireLogins}), the notices ({@link loginsNotices}), then a switch's plan
  * ({@link loginsSwitch}). With `planOnly` that plan is shown with its hash and nothing more;
  * otherwise it is approved by its hash (`iac-apply`; `--approve <hash>` in a script), then the
- * switching databases' snapshot is taken (`snapshot`, their parts alone). Returns the switch's
- * hash, which no other plan of the run is.
+ * switching databases' snapshot is taken (`snapshot`, their parts alone), each that never ran left
+ * out with a line that it has no data yet. Returns the switch, whose hash no other plan of the run
+ * is.
  * @throws OpsCrewError `INVALID_INPUT` for a refusal, `APPROVAL_REFUSED` when the switch is not
  * approved, `COMMAND_FAILED` when the snapshot fails, each with nothing changed.
  */
@@ -140,11 +182,11 @@ export async function postgresLoginsStep(
   deps: Pick<PhaseDeps, "paths" | "reporter" | "approvals">,
   plan: DeployPlan,
   o: { command: string; planOnly?: boolean | undefined; snapshot: LoginsSnapshot },
-): Promise<string | undefined> {
+): Promise<LoginsSwitch | undefined> {
   if (!plan.services.some((service) => service.kind === "postgres")) return undefined;
   const kept = await keptLogins(deps);
   requireLogins(plan, kept, o.command);
-  for (const notice of loginsNotices(plan, o.command)) deps.reporter.info(notice);
+  for (const notice of loginsNotices(plan, kept, o.command)) deps.reporter.info(notice);
   const change = loginsSwitch(plan, kept, deps.paths.environment);
   if (change === undefined) return undefined;
   const title = `Switch ${change.services.join(" and ")} to separate logins for the app and its migrations`;
@@ -153,7 +195,7 @@ export async function postgresLoginsStep(
     deps.reporter.info(
       `${title}:\n${details}\nIn a script, approve it with --approve ${change.hash}.`,
     );
-    return change.hash;
+    return change;
   }
   await requestApproval(deps, {
     kind: "iac-apply",
@@ -167,13 +209,19 @@ export async function postgresLoginsStep(
     },
   });
   await deps.approvals.assertApprovedPlan(change.hash);
-  const switching = new Set(change.services);
-  const skip = dataParts(plan)
-    .map((part) => part.name)
-    .filter((name) => !switching.has(name));
-  deps.reporter.step(`Taking a snapshot of ${change.services.join(" and ")} before the switch`);
   try {
-    await o.snapshot(skip);
+    const empty = new Set(await o.snapshot.neverRan(change.services));
+    for (const name of empty) {
+      deps.reporter.info(`${name} has no data yet, so there's nothing to snapshot.`);
+    }
+    const copied = new Set(change.services.filter((name) => !empty.has(name)));
+    if (copied.size > 0) {
+      const skip = dataParts(plan)
+        .map((part) => part.name)
+        .filter((name) => !copied.has(name));
+      deps.reporter.step(`Taking a snapshot of ${[...copied].join(" and ")} before the switch`);
+      await o.snapshot.take(skip);
+    }
   } catch (error) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
@@ -184,7 +232,7 @@ export async function postgresLoginsStep(
       },
     );
   }
-  return change.hash;
+  return change;
 }
 
 /** Every part a snapshot of `plan`'s data has, on each of its servers. */

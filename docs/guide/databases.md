@@ -65,7 +65,8 @@ web installer that asks for it once, read it on your computer: see
 [An installer that asks for the database's password](builders.md#an-installer-that-asks-for-the-databases-password).
 
 [Laravel](https://laravel.com/) reads these names too, so a Laravel app on MySQL, MariaDB or PostgreSQL gets them the
-same way. Its `REDIS_HOST`, `REDIS_PORT` and `REDIS_PASSWORD` come from the Valkey, Redis or
+same way. When its `.env.example` leaves the `DB_HOST` line commented out, as a new Laravel app's
+does, the app gets the database's address as `DB_URL` instead, the name Laravel reads it from. Its `REDIS_HOST`, `REDIS_PORT` and `REDIS_PASSWORD` come from the Valkey, Redis or
 Dragonfly it uses. A value of its `.env.example` that chose a service, such as
 `DB_CONNECTION=pgsql` or `QUEUE_CONNECTION=redis`, is given with that value, so the app uses the
 service OpsCrew runs. The PHP driver of each service is in the image (see
@@ -178,7 +179,8 @@ sure nothing in your app changes the schema outside its migrations (see above).
    ```
 
 2. Run `npx opscrew provision`. It shows the switch as a plan you approve by its hash:
-   - a snapshot of the database is taken first, and provision stops if it fails;
+   - a snapshot of the database is taken first, and provision stops if it fails (a database that
+     never ran has no data yet, so provision says so and goes on);
    - the database restarts once, for a few seconds, with two new passwords;
    - the next deploy makes `app_owner` and `app_runtime` and gives `app_owner` the database, its
      schemas and the app's tables, in one transaction;
@@ -197,6 +199,49 @@ that would give the app the superuser again.
 `npx opscrew rotate db` changes the passwords of all three logins. On a server, none of them
 restarts the database (in your Portainer, see the credential rotation page). See
 [Rotating your app's credentials](credential-rotation.md#services).
+
+## PostgreSQL extensions
+
+Apps that need embeddings (`pgvector`), geospatial data (PostGIS), or built-in PostgreSQL `contrib`
+extensions declare them under `options.extensions` on the PostgreSQL service in `opscrew/plan.yaml`.
+OpsCrew installs each extension as the superuser `app` before your release command (migrations)
+runs, so neither `app_owner` nor `app_runtime` ever needs superuser rights.
+
+```yaml
+services:
+  - name: db
+    kind: postgres
+    version: "17"
+    options:
+      logins: separate
+      extensions:
+        - vector
+        - pg_trgm
+```
+
+### Supported extensions and images
+
+| Extensions | Image OpsCrew runs | Architectures |
+|---|---|---|
+| `pgcrypto`, `uuid-ossp`, `pg_trgm`, `citext`, `hstore`, `unaccent`, `fuzzystrmatch`, `btree_gin`, `btree_gist`, `ltree`, `intarray`, `cube`, `earthdistance`, `tablefunc`, `isn`, `lo`, `bloom` | `postgres:17-alpine` (no image change) | `amd64`, `arm64` |
+| `vector` (plus any of the `contrib` extensions above) | `pgvector/pgvector:0.8.7-pg17-trixie` (pinned by digest) | `amd64`, `arm64` |
+| `postgis`, `postgis_raster`, `postgis_sfcgal` (plus any of the `contrib` extensions above) | `postgis/postgis:17-3.7-alpine` (pinned by digest) | `amd64` only |
+
+- **PostGIS needs an `amd64` server:** the official `postgis/postgis` image publishes only `linux/amd64` manifests, so design and `npx opscrew provision` refuse placing a PostGIS database on an `arm64` host (your own server, a Portainer host, this computer, or an ARM cloud server type).
+- **`vector` and PostGIS cannot be combined in one database:** no single official image ships both, so OpsCrew refuses combining them in the same PostgreSQL service before anything changes. Any unsupported extension name is refused the same way, listing the supported names above.
+- **Snapshots, restores, restore drills, and moves** run with the database's extension image and preserve `vector` indexes, PostGIS geometry data, and `spatial_ref_sys` under [Two logins](#two-logins) (keeping `app_owner` non-superuser).
+
+### New databases only (in 0.2.12)
+
+Extensions are set up when the database is created, before [Two logins](#two-logins) hands schema
+ownership to `app_owner`. OpsCrew records the database's extension set in its local generated values
+when `npx opscrew provision` creates it:
+
+- If a database already has data, `npx opscrew provision` refuses adding or removing extensions in
+  `opscrew/plan.yaml` before anything changes. Keep `extensions` as it was when the database was
+  created (or create a new database with the extensions you need).
+- If a database has never started yet (has no data), you can still adjust `options.extensions`
+  before the first deploy.
 
 ## Settings for small servers
 

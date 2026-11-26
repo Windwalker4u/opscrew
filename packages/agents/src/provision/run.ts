@@ -142,6 +142,7 @@ import { runPhase } from "../shared/phase-status";
 import { extraCloudProviders } from "../shared/servers";
 import { connectorFirst, type HostChangeResult, tunnelChange } from "../shared/tunnel-connections";
 import { appWords, otherAppsOnServer, requireNoOtherApps, unreachableHint } from "../shares/guard";
+import { neverRan } from "../snapshot/never-ran";
 import { takeSnapshot } from "../snapshot/take";
 import { deployShell } from "../status/certificates";
 import { checkAdditions } from "./additions";
@@ -205,7 +206,8 @@ import {
 } from "./plan-apply";
 import { plannedImports } from "./plan-json";
 import { provisionPortainer } from "./portainer-flow";
-import { postgresLoginsStep } from "./postgres-logins";
+import { postgresExtensionsStep } from "./postgres-extensions";
+import { forgetSwitchPasswords, postgresLoginsStep } from "./postgres-logins";
 import { type RecoveryCopy, requireDeployCheckout } from "./publish";
 import {
   committedTfvars,
@@ -2095,39 +2097,48 @@ async function requireRoomForOtherApps(
 }
 
 /**
- * PostgreSQL's own logins before anything else of `opscrew provision` (047): the refusals, the
- * notices and an existing database's switch, approved by its hash with its snapshot taken
- * (`postgresLoginsStep`). Returns `options` with the switch's hash out of `--approve`'s, as it
- * names no other plan of the run.
+ * PostgreSQL's extensions (045) and own logins (047) before anything else of `opscrew provision`
+ * or `opscrew dns`: the refusals, the notices and an existing database's switch, approved by its
+ * hash with its snapshot taken (`postgresLoginsStep`). Returns `options` with the switch's hash
+ * out of `--approve`'s, as it names no other plan of the run, and the databases that switch.
  */
 async function loginsFirst(
   deps: PhaseDeps,
+  phase: ProvisionPhase,
   options: ProvisionOptions,
   extras: PhaseFlowExtras,
-): Promise<ProvisionOptions> {
+): Promise<{ options: ProvisionOptions; switching?: readonly string[] }> {
   const plan = extras.plan ?? (await readArtifact("plan", deps.paths.files.plan));
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   const services = options.services ?? {};
   const { remote, localhost, portainer } = services;
-  const hash = await postgresLoginsStep(deps, plan, {
-    command: `opscrew provision${flags}`,
+  const snapshotServices = {
+    ...(remote === undefined ? {} : { remote }),
+    ...(localhost === undefined ? {} : { localhost }),
+    ...(portainer === undefined ? {} : { portainer }),
+  };
+  const snapshot = services.snapshot ?? {
+    neverRan: (names: readonly string[]) => neverRan(deps, names, snapshotServices),
+    take: (skip: readonly string[]) => takeSnapshot(deps, { skip, services: snapshotServices }),
+  };
+  const command = `opscrew ${phase}${flags}`;
+  await postgresExtensionsStep(deps, plan, { command, snapshot });
+  const change = await postgresLoginsStep(deps, plan, {
+    command,
     planOnly: options.planOnly,
-    snapshot:
-      services.snapshot ??
-      ((skip) =>
-        takeSnapshot(deps, {
-          skip,
-          services: {
-            ...(remote === undefined ? {} : { remote }),
-            ...(localhost === undefined ? {} : { localhost }),
-            ...(portainer === undefined ? {} : { portainer }),
-          },
-        })),
+    snapshot,
   });
-  if (hash === undefined || options.approveHashes === undefined) return options;
+  if (change === undefined) return { options };
+  const { approveHashes } = options;
   return {
-    ...options,
-    approveHashes: options.approveHashes.filter((approved) => approved.toLowerCase() !== hash),
+    options:
+      approveHashes === undefined
+        ? options
+        : {
+            ...options,
+            approveHashes: approveHashes.filter((hash) => hash.toLowerCase() !== change.hash),
+          },
+    switching: change.services,
   };
 }
 
@@ -2139,16 +2150,23 @@ export async function runPhaseFlow(
   extras: PhaseFlowExtras = {},
 ): Promise<ProvisionResult> {
   return runPhase(deps, phase, async () => {
-    const flowOptions = phase === "provision" ? await loginsFirst(deps, options, extras) : options;
-    const result = await provisionFlow(deps, flowOptions, phase, extras);
-    if (!(options.planOnly && (options.approveHashes ?? []).length === 0)) {
-      await deps.state.markPhase(
-        phase,
-        "ok",
-        result.prUrl ? `deployment files in ${result.prUrl}` : `applied: ${result.applied}`,
-      );
+    const logins = await loginsFirst(deps, phase, options, extras);
+    try {
+      const result = await provisionFlow(deps, logins.options, phase, extras);
+      if (!(options.planOnly && (options.approveHashes ?? []).length === 0)) {
+        await deps.state.markPhase(
+          phase,
+          "ok",
+          result.prUrl ? `deployment files in ${result.prUrl}` : `applied: ${result.applied}`,
+        );
+      }
+      return result;
+    } finally {
+      // A plan-only run that showed a switch keeps none of the new logins' passwords it rendered.
+      if (options.planOnly === true && logins.switching !== undefined) {
+        await forgetSwitchPasswords(deps, logins.switching);
+      }
     }
-    return result;
   });
 }
 
