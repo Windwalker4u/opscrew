@@ -69,10 +69,11 @@ async function* chunksOf(chunks: Uint8Array[]): AsyncGenerator<Uint8Array> {
 
 /**
  * Docker's multiplexed log frame: an 8-byte header (the stream in byte 0, the payload's length
- * big-endian in bytes 4–7) and the payload. `stream` 1 is stdout and 2 stderr.
+ * big-endian in bytes 4–7) and the payload, text as UTF-8 or bytes as they are. `stream` 1 is
+ * stdout and 2 stderr.
  */
-export function muxFrame(stream: 1 | 2 | 3, payload: string): Uint8Array {
-  const body = Buffer.from(payload, "utf8");
+export function muxFrame(stream: 1 | 2 | 3, payload: string | Uint8Array): Uint8Array {
+  const body = typeof payload === "string" ? Buffer.from(payload, "utf8") : Buffer.from(payload);
   const header = Buffer.alloc(8);
   header[0] = stream;
   header.writeUInt32BE(body.length, 4);

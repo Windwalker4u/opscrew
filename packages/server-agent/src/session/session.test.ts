@@ -792,6 +792,28 @@ describe("redaction", () => {
     expectNoLeak(h);
   });
 
+  it("masks a secret Docker split between two parts of a line", async () => {
+    const h = await harness();
+    const at = Math.floor(appSecret.length / 2);
+    const [head, rest] = [appSecret.slice(0, at), appSecret.slice(at)];
+    h.engine.route("/containers/shop-app-1/logs", {
+      chunks: [
+        muxFrame(1, `${stamp(1)} signing ${head}`),
+        muxFrame(1, `${stamp(1, 1)} ${rest} done\n`),
+      ],
+    });
+
+    h.message({ v: 1, type: "logs", id: "t1", service: "app" });
+    await until(() => finished(h, "t1"));
+
+    expect(lines(h.of("t1"))).toEqual(["signing [REDACTED:SESSION_SIGNING] done"]);
+    for (const text of h.connection.sent) {
+      expect(text).not.toContain(head);
+      expect(text).not.toContain(rest);
+    }
+    expectNoLeak(h);
+  });
+
   it("masks app.env's new value once the file changed", async () => {
     const h = await harness();
     const rotated = fakeSecret("generic-password", "rotated");

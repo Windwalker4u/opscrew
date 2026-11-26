@@ -1,3 +1,5 @@
+import { LIMITS } from "../protocol";
+
 /** One log line, as Docker wrote it with `timestamps=1`. */
 export interface LogLine {
   stream: "stdout" | "stderr";
@@ -47,16 +49,87 @@ export class FrameDecoder {
   }
 }
 
-/** `<RFC 3339 time> <text>`, the way Docker writes a line with `timestamps=1`. */
-const TIMESTAMPED = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})) ?(.*)$/s;
+/** The RFC 3339 time Docker writes in front of each line with `timestamps=1`, then a space. */
+const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 
-/** A stdout or stderr frame's lines, each split into its timestamp and its text. */
-export function frameLines(frame: Frame): LogLine[] {
-  const stream = frame.stream === STDOUT ? "stdout" : "stderr";
-  const pieces = frame.payload.toString("utf8").split("\n");
-  if (pieces.at(-1) === "") pieces.pop();
-  return pieces.flatMap((piece) => {
-    const match = piece.match(TIMESTAMPED);
-    return match ? [{ stream, ts: match[1] ?? "", text: match[2] ?? "" }] : [];
-  });
+/** How much of one line is held while Docker sends it in parts: twice the message limit. */
+const HELD_BYTES = 2 * LIMITS.messageBytes;
+
+const NEWLINE = 0x0a;
+const SPACE = 0x20;
+
+/** A line not ended yet: its first part's timestamp, and its text's bytes so far. */
+interface Held {
+  ts: string;
+  bytes: Buffer;
+}
+
+/**
+ * A container's lines from its stdout and stderr frames. Docker splits a line longer than 16 KiB
+ * into parts, each in a frame of its own with its own timestamp, and only the last part ends with
+ * a newline. A part is held, per stream, and the next parts' text (without their timestamps) is
+ * joined to it, so the line is redacted and cut whole, with its first part's timestamp. A line is
+ * held up to {@link HELD_BYTES}; the rest of it is left out, since no more of it is sent.
+ */
+export class LineJoiner {
+  private readonly held = new Map<"stdout" | "stderr", Held>();
+
+  /** The lines `frame` ends, each split into its timestamp and its text. */
+  push(frame: Frame): LogLine[] {
+    const stream = frame.stream === STDOUT ? "stdout" : "stderr";
+    const lines: LogLine[] = [];
+    let start = 0;
+    for (;;) {
+      const end = frame.payload.indexOf(NEWLINE, start);
+      const piece = parsePiece(frame.payload.subarray(start, end === -1 ? undefined : end));
+      if (end === -1) {
+        if (piece !== undefined) this.hold(stream, piece);
+        return lines;
+      }
+      start = end + 1;
+      if (piece === undefined) continue;
+      const held = this.held.get(stream);
+      this.held.delete(stream);
+      lines.push(
+        held === undefined
+          ? { stream, ts: piece.ts, text: piece.bytes.toString("utf8") }
+          : { stream, ts: held.ts, text: joined(held.bytes, piece.bytes).toString("utf8") },
+      );
+    }
+  }
+
+  /** Docker ended the stream: the lines still held, as they are. */
+  end(): LogLine[] {
+    const lines = [...this.held].map(([stream, held]) => ({
+      stream,
+      ts: held.ts,
+      text: held.bytes.toString("utf8"),
+    }));
+    this.held.clear();
+    return lines;
+  }
+
+  private hold(stream: "stdout" | "stderr", piece: Held): void {
+    const held = this.held.get(stream);
+    this.held.set(
+      stream,
+      held === undefined
+        ? { ts: piece.ts, bytes: joined(Buffer.alloc(0), piece.bytes) }
+        : { ts: held.ts, bytes: joined(held.bytes, piece.bytes) },
+    );
+  }
+}
+
+/** `<timestamp> <text>` split in two; `undefined` for a piece without Docker's timestamp. */
+function parsePiece(piece: Buffer): Held | undefined {
+  const space = piece.indexOf(SPACE);
+  const ts = (space === -1 ? piece : piece.subarray(0, space)).toString("latin1");
+  if (!TIMESTAMP.test(ts)) return undefined;
+  return { ts, bytes: space === -1 ? Buffer.alloc(0) : piece.subarray(space + 1) };
+}
+
+/** `bytes` then `more`, up to {@link HELD_BYTES}, copied out of the frame. */
+function joined(bytes: Buffer, more: Buffer): Buffer {
+  const room = Math.max(0, HELD_BYTES - bytes.length);
+  return Buffer.concat([bytes, more.subarray(0, room)]);
 }

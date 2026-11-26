@@ -1,5 +1,5 @@
 import * as z from "zod/mini";
-import { FrameDecoder, frameLines, type LogLine, STDERR, STDOUT } from "./logs";
+import { FrameDecoder, LineJoiner, type LogLine, STDERR, STDOUT } from "./logs";
 
 export type { LogLine } from "./logs";
 
@@ -179,14 +179,16 @@ export function dockerApi(options: DockerApiOptions): DockerApi {
         throw new Error(`HTTP ${response.status}`);
       }
       const decoder = new FrameDecoder();
+      const lines = new LineJoiner();
       for await (const chunk of response.body) {
         for (const frame of decoder.push(chunk)) {
           if (frame.stream !== STDOUT && frame.stream !== STDERR) {
             throw new Error("Docker sent an error in the log stream");
           }
-          yield* frameLines(frame);
+          yield* lines.push(frame);
         }
       }
+      yield* lines.end();
     } catch (error) {
       if (signal.aborted) return;
       throw new DockerUnavailableError({ cause: error });
