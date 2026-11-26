@@ -172,7 +172,7 @@ dependencies or the lockfile.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && npx vitest run --root packages/iac-templates src/runtime src/addons && pnpm lint`
   - **Effort:** high
 
-- [ ] T4006 [P] [US4] The GitHub client reads whether an environment secret exists
+- [x] T4006 [P] [US4] The GitHub client reads whether an environment secret exists
   - **Owns:**
     - `packages/connectors/github/src/github.ts` (`environmentSecretExists` only) and its tests;
     - the connector's exported types, if the method must be listed there.
