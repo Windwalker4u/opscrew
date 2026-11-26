@@ -25,9 +25,10 @@ const EXIT_GRACE_MS = 2000;
 /**
  * The upgrade over `https.request`, checking the dashboard's certificate. `response` gives the
  * status of any answer but 101; `upgrade` gives the socket, with the bytes Node read past the
- * answer's headers put back.
+ * answer's headers put back. The stop's signal ends a connect at once (once the socket is
+ * upgraded, Node no longer ties it to the request, so the client's close frame still goes).
  */
-const open: OpenUpgrade = (url, headers) =>
+const open: OpenUpgrade = (url, headers, signal) =>
   new Promise((resolve, reject) => {
     const req = request({
       hostname: url.hostname.replace(/^\[(.*)\]$/, "$1"),
@@ -35,6 +36,7 @@ const open: OpenUpgrade = (url, headers) =>
       path: `${url.pathname}${url.search}`,
       method: "GET",
       headers,
+      ...(signal !== undefined && { signal }),
     });
     req.setTimeout(UPGRADE_TIMEOUT_MS, () => {
       req.destroy(Object.assign(new Error("The upgrade timed out"), { code: "ETIMEDOUT" }));

@@ -29,8 +29,15 @@ export interface Upgrade extends UpgradeAnswer {
   socket?: Duplex;
 }
 
-/** Sends the upgrade request: `https.request` in the agent, in-memory streams in tests. */
-export type OpenUpgrade = (url: URL, headers: Record<string, string>) => Promise<Upgrade>;
+/**
+ * Sends the upgrade request: `https.request` in the agent, in-memory streams in tests. Aborting
+ * `signal` (the agent stopping) ends it at once, with an error.
+ */
+export type OpenUpgrade = (
+  url: URL,
+  headers: Record<string, string>,
+  signal: AbortSignal | undefined,
+) => Promise<Upgrade>;
 
 /** An open connection, as the session sees it. Both calls do nothing once it is closed. */
 export interface Connection {
@@ -128,7 +135,7 @@ async function connectOnce(deps: ClientDeps, target: URL, where: string): Promis
   const key = newKey(deps.randomBytes);
   let answer: Upgrade;
   try {
-    answer = await deps.open(target, upgradeHeaders(deps.token, key));
+    answer = await deps.open(target, upgradeHeaders(deps.token, key), deps.signal);
   } catch (error) {
     return {
       kind: "ended",

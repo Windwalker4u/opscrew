@@ -101,10 +101,14 @@ class Dashboard {
   }
 }
 
-/** `reads: false`: a dashboard that reads nothing until the test calls its `read`. */
+/**
+ * `reads: false`: a dashboard that reads nothing until the test calls its `read`. `hang`: no
+ * answer, until the upgrade's signal aborts it, as `https.request` does.
+ */
 type Step =
   | { status: number; accept?: "wrong" }
   | { error: Error }
+  | { hang: true }
   | { serve: (dashboard: Dashboard) => Promise<void>; reads?: boolean };
 
 interface Harness {
@@ -166,7 +170,7 @@ function harness(steps: Step[], random: () => number = () => 0.5): Harness {
       };
     },
     signal: h.stop.signal,
-    open: async (target, headers): Promise<Upgrade> => {
+    open: async (target, headers, signal): Promise<Upgrade> => {
       h.opened.push({ url: target, headers });
       const step = steps.shift();
       if (step === undefined) {
@@ -174,6 +178,16 @@ function harness(steps: Step[], random: () => number = () => 0.5): Harness {
         throw new Error("no more steps");
       }
       if ("error" in step) throw step.error;
+      if ("hang" in step) {
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener(
+            "abort",
+            () =>
+              reject(Object.assign(new Error("The operation was aborted"), { code: "ABORT_ERR" })),
+            { once: true },
+          );
+        });
+      }
       if ("status" in step) {
         const key = headers["Sec-WebSocket-Key"] ?? "";
         const accept = step.accept === "wrong" ? acceptFor(`${key}x`) : acceptFor(key);
@@ -263,6 +277,22 @@ describe("runConnection: the upgrade", () => {
       expectNoLeak(h);
     });
   }
+});
+
+describe("runConnection: a stop", () => {
+  it("reaches the upgrade, so a stop while it connects ends the client at once", async () => {
+    const h = harness([{ hang: true }]);
+    const ran = runConnection(h.deps);
+    await settle();
+    expect(h.opened).toHaveLength(1);
+
+    h.stop.abort();
+
+    expect(await ran).toBe("stopped");
+    expect(h.opened).toHaveLength(1);
+    expect(h.sleeps).toEqual([]);
+    expect(h.connections).toHaveLength(0);
+  });
 });
 
 describe("runConnection: the backoff", () => {
