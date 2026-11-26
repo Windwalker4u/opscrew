@@ -53,7 +53,8 @@ export interface DockerApi {
   stats(name: string): Promise<ContainerStats>;
   /**
    * The container's lines, oldest first. It ends when Docker closes the stream (a tail is done, or
-   * a followed container stopped) or when `signal` aborts.
+   * a followed container stopped), when `signal` aborts, or at once, with no line, when Docker no
+   * longer knows the container (404): it was removed since the listing.
    */
   logs(name: string, query: LogQuery, signal: AbortSignal): AsyncIterable<LogLine>;
 }
@@ -174,6 +175,11 @@ export function dockerApi(options: DockerApiOptions): DockerApi {
     try {
       const response = await transport.request("GET", path, requestSignal);
       clearTimeout(timer);
+      if (response.status === 404) {
+        // Removed since the listing: the container has no lines now.
+        await readText(response.body);
+        return;
+      }
       if (response.status < 200 || response.status > 299) {
         await readText(response.body);
         throw new Error(`HTTP ${response.status}`);

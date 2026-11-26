@@ -406,6 +406,24 @@ describe("logs", () => {
     expectNoLeak(h);
   });
 
+  it("skips a container removed since the listing (Docker's 404 on its logs) in a tail", async () => {
+    const h = await harness();
+    h.engine.route("/containers/json", {
+      json: [container("shop-app-1", "app"), container("shop-app-2", "app")],
+    });
+    h.engine.route("/containers/shop-app-1/logs", { chunks: [frame(stamp(1), "still here")] });
+
+    h.message({ v: 1, type: "logs", id: "t1", service: "app" });
+    await until(() => finished(h, "t1"));
+
+    expect(lines(h.of("t1"))).toEqual(["still here"]);
+    expect(last(h, "t1")).toEqual({ v: 1, type: "end", id: "t1", reason: "done" });
+    expect(h.engine.calls.some((call) => call.path.startsWith("/containers/shop-app-2/logs"))).toBe(
+      true,
+    );
+    expectNoLeak(h);
+  });
+
   it("gives Docker an RFC 3339 since as Unix seconds", async () => {
     const h = await harness();
     h.message({ v: 1, type: "logs", id: "t1", service: "app", since: "2026-11-26T09:30:00Z" });

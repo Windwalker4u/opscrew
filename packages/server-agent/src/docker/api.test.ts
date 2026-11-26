@@ -449,7 +449,10 @@ describe("Docker failing", () => {
       ]) {
         engine.route(path, { chunks: [new TextEncoder().encode("<html>not json")] });
       }
-      engine.route("/containers/shop-app-1/logs", { status: 404, json: { message: "gone" } });
+      // A frame of a stream type Docker never sends.
+      engine.route("/containers/shop-app-1/logs", {
+        chunks: [Uint8Array.of(9, 0, 0, 0, 0, 0, 0, 1, 65)],
+      });
 
       await expect(call(docker)).rejects.toBeInstanceOf(DockerUnavailableError);
     });
@@ -472,6 +475,18 @@ describe("a container gone since the listing", () => {
       expect(error).toBeInstanceOf(ContainerGoneError);
       expect(error).not.toBeInstanceOf(DockerUnavailableError);
     }
+  });
+
+  it("logs: Docker's 404 ends the lines at once, with none, for a tail and a follow", async () => {
+    const { engine, docker } = setup();
+    engine.route("/containers/shop-app-1/logs", {
+      status: 404,
+      json: { message: "No such container: shop-app-1" },
+    });
+    const signal = new AbortController().signal;
+
+    expect(await collect(docker.logs("shop-app-1", { tail: 200 }, signal))).toEqual([]);
+    expect(await collect(docker.logs("shop-app-1", { follow: true }, signal))).toEqual([]);
   });
 });
 
