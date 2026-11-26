@@ -348,7 +348,7 @@ dependencies or the lockfile.
 
 ## Phase 5: Wave 4
 
-- [ ] T4011 [US1] [US2] [US3] [US5] The Docker test
+- [x] T4011 [US1] [US2] [US3] [US5] The Docker test
   - **Owns:** `packages/iac-templates/src/runtime/agent.docker.test.ts` (new).
   - **Reads:** plan 10.; `workflow/migrations.docker.test.ts`, `workflow/snapshots.docker.test.ts`
     (how Docker tests are gated, named and cleaned up).
