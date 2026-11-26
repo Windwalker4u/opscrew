@@ -249,3 +249,11 @@ For ADR 0036's acceptance (T4016) and the dashboard's side:
 - **Order across streams:** Docker stamps stdout and stderr separately, so a stderr line written
   after some stdout lines can carry an earlier `ts`. The agent orders a tail by `ts`, as the
   contract says; the dashboard should expect order within a stream, not across them (T4011).
+- **After the review (T4013):** a connection silent for 60 s counts as lost (the dashboard pings
+  every 20 s), so a NAT that drops it without a reset is noticed. Sending waits while the socket is
+  full, holding lines back at Docker; past 4 MiB unsent it closes with 1001 and reconnects. Tails
+  and status replies run one at a time. An env file that becomes unreadable after start gets
+  `unavailable` for requests, and the next refresh exits 1, so Compose restarts the agent and the
+  start-up check applies. Docker's 16 KiB split parts are joined (up to 128 KiB) before masking.
+  Only close codes valid on the wire are echoed, and a socket the dashboard doesn't close goes
+  after 5 s.
