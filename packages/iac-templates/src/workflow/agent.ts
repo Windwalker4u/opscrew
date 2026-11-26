@@ -1,0 +1,119 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are bash and GitHub Actions syntax, not JavaScript templates.
+import type { DeployPlan } from "@opscrew/plan-schema";
+import { AGENT_PROXY_SERVICE, AGENT_SERVICE } from "../runtime/agent";
+import { printfFormat, secret } from "./shared";
+
+/**
+ * The deploy secret of OpsCrew's agent's token (ADR 0036, 5), before `deploySecretName`:
+ * `OPSCREW_AGENT_TOKEN` for the first app's prod, `OPSCREW_DOCS_STAGING_AGENT_TOKEN` for the app
+ * `docs`'s staging.
+ */
+export const AGENT_TOKEN_SECRET = "OPSCREW_AGENT_TOKEN";
+
+/** The repository variable with the dashboard's URL for the agent, shared by every app. */
+export const AGENT_URL_VARIABLE = "OPSCREW_AGENT_URL";
+
+/** The agent's env file in the app's folder: its URL and token, owner-only. */
+export const AGENT_ENV_FILE = "agent.env";
+
+/** The deploy's progress in the app's folder, one line per step change (data-model 7). */
+export const PROGRESS_FILE = ".deploy-progress";
+
+/** The run's id: GitHub writes it into the script before it runs. */
+const RUN_ID = "${{ github.run_id }}";
+
+/** The server's UTC time, as `.deploy-progress` has it. */
+const NOW = "$(date -u +%Y-%m-%dT%H:%M:%SZ)";
+
+/**
+ * What the start script's EXIT trap runs first with the agent: the current step `failed`, unless
+ * the script wrote `done` ({@link progressFunctions}).
+ */
+export const PROGRESS_EXIT = "progress_exit";
+
+/**
+ * Writes `$APP_IMAGE` to `.env` in the app's folder with the deploy user's ids, which the agent's
+ * Compose `user` requires: the switch's `.env` with the agent.
+ */
+export const WRITE_ENV_WITH_IDS = `printf 'APP_IMAGE=%s\\nOPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$APP_IMAGE" "$(id -u)" "$(id -g)" > .env`;
+
+/**
+ * The upload step's `env:` lines for the agent: the dashboard's URL from the repository variable
+ * and the environment's token from its deploy secret, each under its own name.
+ */
+export function agentUploadEnv(plan: DeployPlan): string[] {
+  return [
+    `    ${AGENT_URL_VARIABLE}: \${{ vars.${AGENT_URL_VARIABLE} }}`,
+    `    ${AGENT_TOKEN_SECRET}: ${secret(plan, AGENT_TOKEN_SECRET)}`,
+  ];
+}
+
+/**
+ * The upload step's lines for the agent, `on` the app's machine (a command there, without single
+ * quotes), in the app's folder `dir`:
+ * - `agent.env` from the step's URL and token, on the command's stdin with `umask 077`, never in a
+ *   command line or the log;
+ * - the deploy user's ids in `.env` (`id -u`, `id -g` there), its other lines kept, before any
+ *   Compose command of the deploy: the agent's Compose `user` requires them;
+ * - `.deploy-progress` emptied, with this run's `upload running`.
+ */
+export function agentUploadLines(dir: string, on: (command: string) => string): string[] {
+  const ids =
+    '{ sed "/^OPSCREW_DEPLOY_[UG]ID=/d" .env 2> /dev/null || true; printf "OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n" "$(id -u)" "$(id -g)"; } > .env.ids && mv -f .env.ids .env';
+  const progress = `printf "%s\\tupload\\trunning\\t%s\\n" ${RUN_ID} "${NOW}" > ${PROGRESS_FILE}`;
+  return [
+    `    printf '${AGENT_URL_VARIABLE}=%s\\n${AGENT_TOKEN_SECRET}=%s\\n' "\${${AGENT_URL_VARIABLE}:-}" "\${${AGENT_TOKEN_SECRET}:-}" | ${on(`umask 077 && cat > ${dir}/${AGENT_ENV_FILE}`)}`,
+    `    ${on(`cd ${dir} && ${ids} && ${progress}`)}`,
+  ];
+}
+
+/**
+ * The start script's progress lines (POSIX sh, in the app's folder, after `cd`): `progress <step>
+ * <state>` appends this run's line to `.deploy-progress` with the server's UTC time and remembers
+ * the step; `progress_exit` writes the current step `failed` unless a `done` was written; the
+ * script's EXIT trap runs it first. The upload step wrote `upload running`.
+ */
+export function progressFunctions(logout: string): string[] {
+  return [
+    "progress() {",
+    '  progress_step="$1"',
+    '  progress_state="$2"',
+    `  printf '%s\\t%s\\t%s\\t%s\\n' '${RUN_ID}' "$1" "$2" "${NOW}" >> ${PROGRESS_FILE}`,
+    "}",
+    `${PROGRESS_EXIT}() { if [ "$progress_state" != done ]; then progress "$progress_step" failed; fi; }`,
+    "progress_step=upload",
+    "progress_state=running",
+    `trap '${PROGRESS_EXIT}; ${logout}' EXIT`,
+  ];
+}
+
+/**
+ * The rollback script's line: when this run's start script finished (`outcomeFile`, its
+ * `.start.outcome`, says `finished`), the check from outside failed after it wrote `switch done`,
+ * so the switch failed.
+ */
+export function rollbackProgress(outcomeFile: string): string {
+  return `if [ "$(cat ${outcomeFile} 2> /dev/null || true)" = finished ]; then printf '%s\\tswitch\\tfailed\\t%s\\n' '${RUN_ID}' "${NOW}" >> ${PROGRESS_FILE}; fi`;
+}
+
+/**
+ * After the switch: the agent and its proxy recreated, so the agent reads the new `agent.env` and
+ * offers the new version. A failure only warns, naming the app's folder `folder` (a shell word):
+ * the app's new version serves.
+ */
+export function agentRestart(folder: string): string[] {
+  return [
+    `if ! docker compose up -d --no-deps --force-recreate ${AGENT_PROXY_SERVICE} ${AGENT_SERVICE}; then`,
+    `  printf ${printfFormat(`::warning::The new version serves, but OpsCrew's agent for the dashboard did not start again (the reason is above), so the dashboard can't show this app's logs and status. Deploy again; if it fails again, run docker compose logs ${AGENT_SERVICE} in %s on the server.`)} ${folder}`,
+    "fi",
+  ];
+}
+
+/**
+ * With the agent removed: its containers and its files go, so no `agent.env` outlives the agent
+ * (FR-4018). A no-op once done.
+ */
+export const AGENT_REMOVAL = [
+  `docker compose rm -sf ${AGENT_SERVICE} ${AGENT_PROXY_SERVICE}`,
+  `rm -f ${AGENT_ENV_FILE} ${PROGRESS_FILE}`,
+];

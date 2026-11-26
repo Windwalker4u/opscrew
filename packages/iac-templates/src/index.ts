@@ -86,6 +86,7 @@ export * from "./tunnel";
 export * from "./types";
 export * from "./uptime";
 export * from "./workflow";
+export { AGENT_TOKEN_SECRET, AGENT_URL_VARIABLE } from "./workflow/agent";
 export { migrationRecord, schemaRecordPath } from "./workflow/migrations";
 export {
   OUTSIDE_CHECK_JOBS,
