@@ -14,15 +14,21 @@ import type { OpenUpgrade } from "./ws/client";
 
 /** How long the dashboard has to answer the upgrade. */
 const UPGRADE_TIMEOUT_MS = 30_000;
+/**
+ * How long an open connection may pass no byte either way before the client takes it as lost: the
+ * dashboard pings every 20 s, so a minute of silence means a NAT dropped it without a reset.
+ */
+const SILENCE_TIMEOUT_MS = 60_000;
 /** How long a close frame has to leave once the agent stopped. */
 const EXIT_GRACE_MS = 2000;
 
 /**
  * The upgrade over `https.request`, checking the dashboard's certificate. `response` gives the
  * status of any answer but 101; `upgrade` gives the socket, with the bytes Node read past the
- * answer's headers put back.
+ * answer's headers put back. The stop's signal ends a connect at once (once the socket is
+ * upgraded, Node no longer ties it to the request, so the client's close frame still goes).
  */
-const open: OpenUpgrade = (url, headers) =>
+const open: OpenUpgrade = (url, headers, signal) =>
   new Promise((resolve, reject) => {
     const req = request({
       hostname: url.hostname.replace(/^\[(.*)\]$/, "$1"),
@@ -30,12 +36,13 @@ const open: OpenUpgrade = (url, headers) =>
       path: `${url.pathname}${url.search}`,
       method: "GET",
       headers,
+      ...(signal !== undefined && { signal }),
     });
     req.setTimeout(UPGRADE_TIMEOUT_MS, () => {
       req.destroy(Object.assign(new Error("The upgrade timed out"), { code: "ETIMEDOUT" }));
     });
     req.on("upgrade", (res, socket, head) => {
-      socket.setTimeout(0);
+      socket.setTimeout(SILENCE_TIMEOUT_MS);
       if (head.length > 0) socket.unshift(head);
       resolve({ status: res.statusCode ?? 0, headers: res.headers, socket });
     });

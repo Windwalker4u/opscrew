@@ -1,9 +1,9 @@
 import { Redactor } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it, vi } from "vitest";
-import { type AgentMessage, AgentMessageSchema, LIMITS } from "../protocol";
+import { type AgentMessage, AgentMessageSchema, type ErrorCode, LIMITS } from "../protocol";
 import { FakeConnection } from "./fakes";
-import { CUT_MARK, encodeMessage, Outbox } from "./send";
+import { CUT_MARK, encodeMessage, Outbox, UNSENDABLE } from "./send";
 
 const secret = fakeSecret("generic-password", "send");
 const redactor = new Redactor();
@@ -17,6 +17,11 @@ function log(line: string, id = "r1"): Extract<AgentMessage, { type: "log" }> {
 
 function bytes(text: string): number {
   return Buffer.byteLength(text, "utf8");
+}
+
+/** Lets the queue's turns run. */
+async function turns(count = 5): Promise<void> {
+  for (let i = 0; i < count; i += 1) await new Promise((resolve) => setImmediate(resolve));
 }
 
 /** The leak check over every text sent. */
@@ -102,6 +107,94 @@ describe("Outbox", () => {
     expect(messages.slice(1).map((m) => (m.type === "log" ? m.line : ""))).toEqual(
       Array.from({ length: 120 }, (_, i) => `line ${i} [REDACTED:SESSION_SIGNING]`),
     );
+    expectNoLeak(connection.sent);
+  });
+
+  it("stops sending once the connection is full, and goes on in order once it drained", async () => {
+    const connection = new FakeConnection();
+    const outbox = new Outbox(connection, redact);
+    connection.full = true;
+    for (let i = 0; i < 10; i += 1) outbox.push(log(`line ${i}`));
+    await turns();
+    expect(connection.sent).toHaveLength(1);
+    outbox.sendNow({ v: 1, type: "pong", id: "p1" });
+
+    connection.full = false;
+    outbox.drained();
+    await vi.waitFor(() => expect(connection.sent).toHaveLength(11));
+    expect(connection.messages().map((m) => (m.type === "log" ? m.line : m.type))).toEqual([
+      "line 0",
+      "pong",
+      ...Array.from({ length: 9 }, (_, i) => `line ${i + 1}`),
+    ]);
+  });
+
+  it("has room while the connection takes more and less than a batch is queued", async () => {
+    const connection = new FakeConnection();
+    const outbox = new Outbox(connection, redact);
+    await outbox.room();
+
+    connection.full = true;
+    outbox.push(log("first"));
+    await turns();
+    let roomy = false;
+    void outbox.room().then(() => {
+      roomy = true;
+    });
+    await turns();
+    expect(roomy).toBe(false);
+    connection.full = false;
+    outbox.drained();
+    await turns();
+    expect(roomy).toBe(true);
+
+    for (let i = 0; i < 60; i += 1) outbox.push(log(`line ${i}`));
+    let queued = false;
+    void outbox.room().then(() => {
+      queued = true;
+    });
+    await Promise.resolve();
+    expect(queued).toBe(false);
+    await turns();
+    expect(queued).toBe(true);
+
+    connection.full = true;
+    outbox.push(log("last"));
+    await turns();
+    let closed = false;
+    void outbox.room().then(() => {
+      closed = true;
+    });
+    outbox.close();
+    await turns();
+    expect(closed).toBe(true);
+  });
+
+  it("answers unavailable for a reply that fails the schema, and nothing for one it can't answer", async () => {
+    const connection = new FakeConnection();
+    const outbox = new Outbox(connection, redact);
+    const service = { name: "app", state: "running", restarts: 0, memoryMb: 1, image: "x" };
+    outbox.push({
+      v: 1,
+      type: "status",
+      id: "s1",
+      services: [{ ...service, startedAt: "yesterday" }],
+    });
+    outbox.push({ ...log(secret, "t1"), ts: "yesterday" });
+    // No id to answer, an id too long for any answer, and an error itself.
+    outbox.sendNow({ v: 1, type: "deploy", deploy: "1", step: "start", state: "done", at: "now" });
+    outbox.sendNow({ v: 1, type: "pong", id: "i".repeat(LIMITS.messageBytes) });
+    outbox.sendNow({ v: 1, type: "error", id: "e1", code: "nope" as ErrorCode, message: secret });
+    await turns();
+
+    const unavailable = (id: string) => ({
+      v: 1,
+      type: "error",
+      id,
+      code: "unavailable",
+      message: UNSENDABLE,
+    });
+    expect(connection.messages()).toEqual([unavailable("s1"), unavailable("t1")]);
     expectNoLeak(connection.sent);
   });
 

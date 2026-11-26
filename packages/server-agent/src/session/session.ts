@@ -85,5 +85,8 @@ export function startSession(deps: SessionDeps, connection: Connection): Session
       requests.closeAll();
       outbox.close();
     },
+    drained(): void {
+      outbox.drained();
+    },
   };
 }

@@ -35,16 +35,22 @@ interface Harness {
   engine: FakeEngine;
   /** Each followed log stream the session opened, in order, with the feed the test writes to. */
   streams: { path: string; feed: FakeLogFeed }[];
+  /** The most tail logs calls, and inspect calls, Docker had in flight at once. */
+  peaks: Record<"logs" | "inspect", number>;
   connection: FakeConnection;
   /** Sends one message from the dashboard, as JSON text. */
   message(value: unknown): void;
   /** Hands the session what the client read, as it is. */
   incoming(incoming: Incoming): void;
+  /** Tells the session the connection sent what it held. */
+  drained(): void;
   messages(): AgentMessage[];
   /** The messages of request `id`. */
   of(id: string): AgentMessage[];
   /** Waits until no file read is in flight (the session's first look at the progress file). */
   idle(): Promise<void>;
+  /** Changes app.env, and from now on it can't be read. */
+  breakEnv(): Promise<void>;
 }
 
 async function harness(options: { progress?: string } = {}): Promise<Harness> {
@@ -58,10 +64,14 @@ async function harness(options: { progress?: string } = {}): Promise<Harness> {
   const recorded = filesUnder(root);
   readers.push(recorded);
   const reads = new Set<Promise<string>>();
+  let envBroken = false;
   const files: RecordingFiles = {
     ...recorded,
     readFile(path) {
-      const read = recorded.readFile(path);
+      const read =
+        envBroken && path.startsWith("/run/opscrew/env/")
+          ? Promise.reject(new Error(`EACCES: permission denied, open '${path}'`))
+          : recorded.readFile(path);
       reads.add(read);
       read.then(
         () => reads.delete(read),
@@ -75,13 +85,39 @@ async function harness(options: { progress?: string } = {}): Promise<Harness> {
   engine.route("/containers/json", { json: [container("shop-app-1", "app")] });
   engine.route("/containers/shop-app-1/logs", { chunks: [] });
   const streams: Harness["streams"] = [];
+  const inFlight = { logs: 0, inspect: 0 };
+  const peaks = { logs: 0, inspect: 0 };
   const transport: EngineTransport = {
-    request(method, path, signal) {
+    async request(method, path, signal) {
       calls.push({ method, path });
-      if (query(path).get("follow") !== "1") return engine.request(method, path, signal);
-      const feed = new FakeLogFeed();
-      streams.push({ path, feed });
-      return Promise.resolve({ status: 200, body: feed.read(signal) });
+      if (query(path).get("follow") === "1") {
+        const feed = new FakeLogFeed();
+        streams.push({ path, feed });
+        return { status: 200, body: feed.read(signal) };
+      }
+      const kind = /\/logs\?/.test(path)
+        ? "logs"
+        : /^\/containers\/[^/?]+\/json/.test(path)
+          ? "inspect"
+          : undefined;
+      if (kind === undefined) return engine.request(method, path, signal);
+      inFlight[kind] += 1;
+      peaks[kind] = Math.max(peaks[kind], inFlight[kind]);
+      const response = await engine.request(method, path, signal);
+      return {
+        ...response,
+        body: (async function* () {
+          try {
+            for await (const chunk of response.body) {
+              // Docker takes a turn per chunk, so calls in flight at once overlap.
+              await new Promise((resolve) => setImmediate(resolve));
+              yield chunk;
+            }
+          } finally {
+            inFlight[kind] -= 1;
+          }
+        })(),
+      };
     },
   };
   const docker = dockerApi({ transport, project: "shop", services: SERVICES });
@@ -113,15 +149,21 @@ async function harness(options: { progress?: string } = {}): Promise<Harness> {
     clock,
     engine,
     streams,
+    peaks,
     connection,
     message: (value) => handlers.message({ kind: "text", text: JSON.stringify(value) }),
     incoming: (incoming) => handlers.message(incoming),
+    drained: () => handlers.drained(),
     messages,
     of: (id) => messages().filter((m) => "id" in m && m.id === id),
     idle: async () => {
       while (reads.size > 0) await Promise.allSettled([...reads]);
       // Then the queue's turn, for what the read sent.
       await new Promise((resolve) => setImmediate(resolve));
+    },
+    breakEnv: async () => {
+      envBroken = true;
+      await writeFile(join(root, "env", "app.env"), `SESSION_SIGNING=${appSecret}\nMORE=1\n`);
     },
   };
 }
@@ -364,6 +406,24 @@ describe("logs", () => {
     expectNoLeak(h);
   });
 
+  it("skips a container removed since the listing (Docker's 404 on its logs) in a tail", async () => {
+    const h = await harness();
+    h.engine.route("/containers/json", {
+      json: [container("shop-app-1", "app"), container("shop-app-2", "app")],
+    });
+    h.engine.route("/containers/shop-app-1/logs", { chunks: [frame(stamp(1), "still here")] });
+
+    h.message({ v: 1, type: "logs", id: "t1", service: "app" });
+    await until(() => finished(h, "t1"));
+
+    expect(lines(h.of("t1"))).toEqual(["still here"]);
+    expect(last(h, "t1")).toEqual({ v: 1, type: "end", id: "t1", reason: "done" });
+    expect(h.engine.calls.some((call) => call.path.startsWith("/containers/shop-app-2/logs"))).toBe(
+      true,
+    );
+    expectNoLeak(h);
+  });
+
   it("gives Docker an RFC 3339 since as Unix seconds", async () => {
     const h = await harness();
     h.message({ v: 1, type: "logs", id: "t1", service: "app", since: "2026-11-26T09:30:00Z" });
@@ -566,6 +626,29 @@ describe("the rate limit", () => {
     expectNoLeak(h);
   });
 
+  it("holds lines out of order across streams to 200 a second too", async () => {
+    const h = await harness();
+    h.message({ v: 1, type: "logs", id: "f1", service: "app", follow: true });
+    await until(() => h.streams.length === 1);
+
+    // Docker stamps stdout and stderr apart: stderr's lines come in a second behind.
+    h.streams[0]?.feed.write(
+      Buffer.concat(
+        Array.from({ length: 1000 }, (_, i) =>
+          i % 2 === 0 ? frame(stamp(11, i), `out ${i}`) : frame(stamp(10, i), `err ${i}`, 2),
+        ),
+      ),
+    );
+    await until(() => lines(h.of("f1")).length === 200);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    h.message({ v: 1, type: "cancel", id: "f1" });
+    await until(() => finished(h, "f1"));
+
+    expect(lines(h.of("f1"))).toHaveLength(200);
+    expect(droppedCount(h.of("f1"))).toBe(800);
+    expectNoLeak(h);
+  });
+
   it("sends a follow's flood at 200 lines a second, the count at most once a second", async () => {
     const h = await harness();
     h.message({ v: 1, type: "logs", id: "f1", service: "app", follow: true });
@@ -587,6 +670,67 @@ describe("the rate limit", () => {
       messages.filter((m) => m.type === "dropped").map((m) => m.type === "dropped" && m.count),
     ).toEqual([800, 800]);
     expect(messages.at(-1)).toEqual({ v: 1, type: "end", id: "f1", reason: "cancelled" });
+    expectNoLeak(h);
+  });
+});
+
+describe("turns", () => {
+  it("reads 20 tails and 5 status replies one at a time, while a follow goes on alone", async () => {
+    const h = await harness();
+    h.engine.route("/containers/shop-app-1/logs", { chunks: [frame(stamp(1), "tail line")] });
+    h.engine.route("/containers/shop-app-1/json", {
+      json: {
+        RestartCount: 0,
+        State: { StartedAt: "2026-11-26T09:00:00Z" },
+        HostConfig: { Memory: 0 },
+      },
+    });
+    h.engine.route("/containers/shop-app-1/stats", { json: { memory_stats: { usage: MB } } });
+    h.message({ v: 1, type: "logs", id: "f1", service: "app", follow: true });
+    await until(() => h.streams.length === 1);
+
+    const tails = Array.from({ length: 20 }, (_, i) => `t${i}`);
+    const statuses = tails.filter((_, i) => i % 4 === 0).map((id) => `s${id}`);
+    for (const id of tails) {
+      h.message({ v: 1, type: "logs", id, service: "app" });
+      if (statuses.includes(`s${id}`)) h.message({ v: 1, type: "status", id: `s${id}` });
+    }
+    h.streams[0]?.feed.write(frame(stamp(2), "followed"));
+    await until(
+      () =>
+        tails.every((id) => finished(h, id)) &&
+        statuses.every((id) => h.of(id).length > 0) &&
+        lines(h.of("f1")).length === 2,
+    );
+
+    expect(h.peaks).toEqual({ logs: 1, inspect: 1 });
+    for (const id of tails) {
+      expect(lines(h.of(id))).toEqual(["tail line"]);
+      expect(last(h, id)).toEqual({ v: 1, type: "end", id, reason: "done" });
+    }
+    for (const id of statuses) expect(h.of(id)).toMatchObject([{ type: "status" }]);
+    expect(lines(h.of("f1"))).toEqual(["tail line", "followed"]);
+    expect(finished(h, "f1")).toBe(false);
+    expectNoLeak(h);
+  });
+});
+
+describe("a slow dashboard", () => {
+  it("sends a tail at the connection's pace, in order, then end", async () => {
+    const h = await harness();
+    h.engine.route("/containers/shop-app-1/logs", { chunks: [burst(1000, (i) => i)] });
+    h.connection.full = true;
+
+    h.message({ v: 1, type: "logs", id: "t1", service: "app", tail: 1000 });
+    await until(() => lines(h.of("t1")).length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(lines(h.of("t1"))).toHaveLength(1);
+
+    h.connection.full = false;
+    h.drained();
+    await until(() => finished(h, "t1"));
+    expect(lines(h.of("t1"))).toEqual(Array.from({ length: 1000 }, (_, i) => `line ${i}`));
+    expect(last(h, "t1")).toEqual({ v: 1, type: "end", id: "t1", reason: "done" });
     expectNoLeak(h);
   });
 });
@@ -661,6 +805,53 @@ describe("redaction", () => {
       "Authorization: Bearer [REDACTED:OPSCREW_AGENT_TOKEN]",
     ]);
     expect(h.of("s1")).toMatchObject([{ type: "error", code: "unavailable" }]);
+    expectNoLeak(h);
+  });
+
+  it("answers unavailable without reading Docker once an env file can't be read", async () => {
+    const h = await harness();
+    h.engine.route("/containers/shop-app-1/logs", {
+      chunks: [frame(stamp(1), `app ${appSecret}`)],
+    });
+    await h.breakEnv();
+
+    const ids = ["t1", "f1", "s1"];
+    h.message({ v: 1, type: "logs", id: "t1", service: "app" });
+    h.message({ v: 1, type: "logs", id: "f1", service: "app", follow: true });
+    h.message({ v: 1, type: "status", id: "s1" });
+    await until(() => ids.every((id) => h.of(id).length > 0));
+
+    for (const id of ids) {
+      expect(h.of(id)).toEqual([
+        { v: 1, type: "error", id, code: "unavailable", message: REFUSALS.unmasked },
+      ]);
+    }
+    expect(h.messages().some((m) => m.type === "log")).toBe(false);
+    expect(h.engine.calls).toEqual([]);
+    expect(h.streams).toEqual([]);
+    expect(REFUSALS.unmasked).not.toMatch(/\/run|app\.env/);
+    expectNoLeak(h);
+  });
+
+  it("masks a secret Docker split between two parts of a line", async () => {
+    const h = await harness();
+    const at = Math.floor(appSecret.length / 2);
+    const [head, rest] = [appSecret.slice(0, at), appSecret.slice(at)];
+    h.engine.route("/containers/shop-app-1/logs", {
+      chunks: [
+        muxFrame(1, `${stamp(1)} signing ${head}`),
+        muxFrame(1, `${stamp(1, 1)} ${rest} done\n`),
+      ],
+    });
+
+    h.message({ v: 1, type: "logs", id: "t1", service: "app" });
+    await until(() => finished(h, "t1"));
+
+    expect(lines(h.of("t1"))).toEqual(["signing [REDACTED:SESSION_SIGNING] done"]);
+    for (const text of h.connection.sent) {
+      expect(text).not.toContain(head);
+      expect(text).not.toContain(rest);
+    }
     expectNoLeak(h);
   });
 

@@ -74,11 +74,19 @@ async function settle(rounds = 20): Promise<void> {
   for (let i = 0; i < rounds; i += 1) await new Promise((resolve) => setImmediate(resolve));
 }
 
-/** The dashboard's end of one accepted connection. */
+/** The dashboard's end of one accepted connection, and the agent's (`agent`). */
 class Dashboard {
   received = Buffer.alloc(0);
-  constructor(readonly side: Duplex) {
-    side.on("data", (chunk: Buffer) => {
+  constructor(
+    readonly side: Duplex,
+    readonly agent: Duplex,
+    reads = true,
+  ) {
+    if (reads) this.read();
+  }
+  /** Reads what the agent sends, from now on. */
+  read(): void {
+    this.side.on("data", (chunk: Buffer) => {
       this.received = Buffer.concat([this.received, chunk]);
     });
   }
@@ -93,10 +101,15 @@ class Dashboard {
   }
 }
 
+/**
+ * `reads: false`: a dashboard that reads nothing until the test calls its `read`. `hang`: no
+ * answer, until the upgrade's signal aborts it, as `https.request` does.
+ */
 type Step =
   | { status: number; accept?: "wrong" }
   | { error: Error }
-  | { serve: (dashboard: Dashboard) => Promise<void> };
+  | { hang: true }
+  | { serve: (dashboard: Dashboard) => Promise<void>; reads?: boolean };
 
 interface Harness {
   deps: ClientDeps;
@@ -108,6 +121,10 @@ interface Harness {
   connections: Connection[];
   dashboards: Dashboard[];
   closed: number;
+  /** How often the session heard that the socket drained. */
+  drained: number;
+  /** The timers the client set, which the test runs by hand. */
+  timers: { ms: number; run: () => void; stopped: boolean }[];
   stop: AbortController;
 }
 
@@ -128,6 +145,8 @@ function harness(steps: Step[], random: () => number = () => 0.5): Harness {
     connections: [],
     dashboards: [],
     closed: 0,
+    drained: 0,
+    timers: [],
     stop: new AbortController(),
     deps: undefined as unknown as ClientDeps,
   };
@@ -143,8 +162,15 @@ function harness(steps: Step[], random: () => number = () => 0.5): Harness {
       h.clock.now += ms;
     },
     log: (line) => h.logs.push(line),
+    after: (ms, run) => {
+      const timer = { ms, run, stopped: false };
+      h.timers.push(timer);
+      return () => {
+        timer.stopped = true;
+      };
+    },
     signal: h.stop.signal,
-    open: async (target, headers): Promise<Upgrade> => {
+    open: async (target, headers, signal): Promise<Upgrade> => {
       h.opened.push({ url: target, headers });
       const step = steps.shift();
       if (step === undefined) {
@@ -152,6 +178,16 @@ function harness(steps: Step[], random: () => number = () => 0.5): Harness {
         throw new Error("no more steps");
       }
       if ("error" in step) throw step.error;
+      if ("hang" in step) {
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener(
+            "abort",
+            () =>
+              reject(Object.assign(new Error("The operation was aborted"), { code: "ABORT_ERR" })),
+            { once: true },
+          );
+        });
+      }
       if ("status" in step) {
         const key = headers["Sec-WebSocket-Key"] ?? "";
         const accept = step.accept === "wrong" ? acceptFor(`${key}x`) : acceptFor(key);
@@ -163,7 +199,7 @@ function harness(steps: Step[], random: () => number = () => 0.5): Harness {
         };
       }
       const [ours, theirs] = duplexPair();
-      const dashboard = new Dashboard(theirs);
+      const dashboard = new Dashboard(theirs, ours, step.reads ?? true);
       h.dashboards.push(dashboard);
       void step.serve(dashboard);
       return {
@@ -182,6 +218,9 @@ function harness(steps: Step[], random: () => number = () => 0.5): Harness {
         message: (m) => h.messages.push(m),
         closed: () => {
           h.closed += 1;
+        },
+        drained: () => {
+          h.drained += 1;
         },
       };
     },
@@ -238,6 +277,22 @@ describe("runConnection: the upgrade", () => {
       expectNoLeak(h);
     });
   }
+});
+
+describe("runConnection: a stop", () => {
+  it("reaches the upgrade, so a stop while it connects ends the client at once", async () => {
+    const h = harness([{ hang: true }]);
+    const ran = runConnection(h.deps);
+    await settle();
+    expect(h.opened).toHaveLength(1);
+
+    h.stop.abort();
+
+    expect(await ran).toBe("stopped");
+    expect(h.opened).toHaveLength(1);
+    expect(h.sleeps).toEqual([]);
+    expect(h.connections).toHaveLength(0);
+  });
 });
 
 describe("runConnection: the backoff", () => {
@@ -365,6 +420,61 @@ describe("runConnection: frames", () => {
     expect(h.sleeps).toHaveLength(1);
   });
 
+  it.each([
+    [1000, 1000],
+    [1001, 1001],
+    [1003, 1003],
+    [1011, 1011],
+    [3000, 3000],
+    [4999, 4999],
+    [0, 1000],
+    [999, 1000],
+    [1004, 1000],
+    [1005, 1000],
+    [1006, 1000],
+    [1015, 1000],
+    [5000, 1000],
+    [65535, 1000],
+  ])("answers a close with code %i with %i", async (code, answer) => {
+    const payload = Buffer.alloc(2);
+    payload.writeUInt16BE(code);
+    const h = harness([{ serve: async (d) => d.send(serverFrame(OPCODE.close, payload)) }]);
+    await runConnection(h.deps);
+    expect((await sentFrames(h)).map((f) => [f.opcode, f.payload.readUInt16BE(0)])).toEqual([
+      [OPCODE.close, answer],
+    ]);
+  });
+
+  it("destroys the socket 5 s after its close when the dashboard never closes it", async () => {
+    const h = harness([
+      { serve: async (d) => d.send(serverFrame(OPCODE.close, Buffer.from([0x03, 0xe8]))) },
+    ]);
+    await runConnection(h.deps);
+    await settle();
+    const agent = h.dashboards[0]?.agent;
+    expect(h.timers.map((t) => [t.ms, t.stopped])).toEqual([[5000, false]]);
+    expect(agent?.destroyed).toBe(false);
+
+    h.timers[0]?.run();
+    expect(agent?.destroyed).toBe(true);
+  });
+
+  it("forgets the 5 s once the dashboard closed the connection", async () => {
+    const h = harness([
+      {
+        serve: async (d) => {
+          d.send(serverFrame(OPCODE.close, Buffer.from([0x03, 0xe8])));
+          await settle();
+          d.end();
+        },
+      },
+    ]);
+    await runConnection(h.deps);
+    await settle();
+    expect(h.dashboards[0]?.agent.destroyed).toBe(true);
+    expect(h.timers.map((t) => [t.ms, t.stopped])).toEqual([[5000, true]]);
+  });
+
   it("closes with 1009 on a message over 64 KiB, from its header, and reconnects with the backoff", async () => {
     const big = serverFrame(OPCODE.text, Buffer.alloc(0), MAX_MESSAGE_BYTES + 1);
     const h = harness([{ serve: async (d) => d.send(big) }], () => 0);
@@ -377,6 +487,81 @@ describe("runConnection: frames", () => {
     expect(h.sleeps).toEqual([500]);
     expect(h.logs.join("\n")).toContain("1009");
     expectNoLeak(h);
+  });
+
+  it("takes a socket gone silent (its timeout) as a lost connection, and reconnects", async () => {
+    const h = harness([
+      {
+        serve: async (d) => {
+          await settle();
+          d.agent.emit("timeout");
+        },
+      },
+    ]);
+    expect(await runConnection(h.deps)).toBe("stopped");
+    const agent = h.dashboards[0]?.agent;
+    expect(agent?.destroyed).toBe(true);
+    expect(agent?.listenerCount("timeout")).toBe(0);
+    expect(h.closed).toBe(1);
+    expect(h.opened).toHaveLength(2);
+    expect(h.sleeps).toHaveLength(1);
+    expect(h.logs.join("\n")).toContain("went silent");
+    expectNoLeak(h);
+  });
+
+  it("closes with 1001 once the dashboard leaves 4 MiB unread, and reconnects", async () => {
+    const text = "x".repeat(60_000);
+    const frameBytes = text.length + 8; // the header with a 16-bit length, and the mask
+    const answers: boolean[] = [];
+    const h = harness([
+      {
+        reads: false,
+        serve: async () => {
+          await settle();
+          const connection = h.connections[0];
+          while (h.closed === 0 && answers.length < 200)
+            answers.push(connection?.send(text) ?? true);
+        },
+      },
+    ]);
+    expect(await runConnection(h.deps)).toBe("stopped");
+
+    expect(answers.at(-1)).toBe(false);
+    expect(answers.length * frameBytes).toBeGreaterThan(4 * 1024 * 1024);
+    expect((answers.length - 1) * frameBytes).toBeLessThanOrEqual(4 * 1024 * 1024);
+    expect(h.closed).toBe(1);
+    expect(h.opened).toHaveLength(2);
+    expect(h.sleeps).toHaveLength(1);
+    expect(h.logs.join("\n")).toContain("stopped reading");
+    // What it held goes out before the close, once the dashboard reads.
+    h.dashboards[0]?.read();
+    const frames = await sentFrames(h);
+    expect(frames.filter((f) => f.opcode === OPCODE.text)).toHaveLength(answers.length);
+    expect(frames.at(-1)?.opcode).toBe(OPCODE.close);
+    expect(frames.at(-1)?.payload.readUInt16BE(0)).toBe(1001);
+    expectNoLeak(h);
+  });
+
+  it("answers false for a send the socket can't take at once, and says when it drained", async () => {
+    const seen: { answer?: boolean; drainedBefore?: number } = {};
+    const h = harness([
+      {
+        reads: false,
+        serve: async (d) => {
+          await settle();
+          seen.answer = h.connections[0]?.send("x".repeat(70_000));
+          await settle();
+          seen.drainedBefore = h.drained;
+          d.read();
+          await settle();
+          d.end();
+        },
+      },
+    ]);
+    await runConnection(h.deps);
+
+    expect(seen).toEqual({ answer: false, drainedBefore: 0 });
+    expect(h.drained).toBe(1);
   });
 
   it("ignores what the session sends after the connection closed", async () => {

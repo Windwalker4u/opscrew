@@ -38,7 +38,17 @@ export const REFUSALS = {
   tooManyFollows: `This connection already has ${LIMITS.follows} follows running; cancel one before starting another.`,
   running: "A request with that id is still running; give each request its own id.",
   unavailable: new DockerUnavailableError().message,
+  unmasked:
+    "OpsCrew's agent can't read the app's env files, so it couldn't mask their values; it sends nothing and restarts to check them again. Try again in a minute.",
 } as const;
+
+/** An env file can't be read, so its values couldn't be masked: the request reads nothing. */
+class UnmaskedError extends Error {}
+
+/** The refusal for a request that failed with `error`. */
+function failure(error: unknown): string {
+  return error instanceof UnmaskedError ? REFUSALS.unmasked : REFUSALS.unavailable;
+}
 
 /** Why a request stopped before its end. `closed`: the connection went, so nothing is sent. */
 type StopReason = "cancelled" | "limit" | "closed";
@@ -56,13 +66,21 @@ export interface RequestDeps {
   services: readonly string[];
   clock: Clock;
   outbox: Outbox;
-  /** Reads the env files again where they changed, before a request reads Docker. */
+  /**
+   * Reads the env files again where they changed, before a request reads Docker. It throws when
+   * one can't be read: the request then answers `unavailable` and reads nothing.
+   */
   refresh(): Promise<void>;
 }
 
-/** The requests running on one connection, by `id`. */
+/**
+ * The requests running on one connection, by `id`. Tails and status replies take turns in the
+ * order they came, so however many the dashboard asks for, one reads Docker at a time.
+ */
 export class Requests {
   private readonly running = new Map<string, Running>();
+  /** The last tail or status reply asked for: the next one starts once it is done. */
+  private turn: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly deps: RequestDeps) {}
 
@@ -91,8 +109,9 @@ export class Requests {
     if (this.running.has(id)) {
       this.refuse(id, "bad_request", REFUSALS.running);
     } else {
-      this.running.set(id, { kind: "status", follow: false, controller: new AbortController() });
-      void this.reportStatus(id);
+      const running: Running = { kind: "status", follow: false, controller: new AbortController() };
+      this.running.set(id, running);
+      void this.reportStatus(id, running);
     }
   }
 
@@ -132,7 +151,9 @@ export class Requests {
     const stopTimer = request.follow
       ? clock.after(FOLLOW_MS, () => this.stop(running, "limit"))
       : () => {};
-    const emit = (line: LogLine): void => {
+    /** Sends `line` once the outbox has room, so a slow dashboard holds lines back at Docker. */
+    const emit = async (line: LogLine): Promise<void> => {
+      await outbox.room();
       if (signal.aborted) return;
       if (limiter.take(line.ts, clock.now())) {
         outbox.push({
@@ -149,32 +170,40 @@ export class Requests {
       if (count > 0) outbox.push({ v, type: "dropped", id, count });
     };
 
-    let failed = false;
+    let failed: string | undefined;
     try {
-      await this.deps.refresh().catch(() => {});
-      const readAt = clock.now();
-      const containers = (await docker.containers(this.deps.project)).filter(
-        (container) => container.service === service,
-      );
-      const tails = await Promise.all(
-        containers.map((container) =>
-          collect(
-            docker.logs(container.name, { tail, ...(since !== undefined && { since }) }, signal),
+      // The tail takes its turn; a follow then goes on alone.
+      const read = await this.inTurn(async () => {
+        if (signal.aborted) return undefined;
+        await this.refresh();
+        const readAt = clock.now();
+        const containers = (await docker.containers(this.deps.project)).filter(
+          (container) => container.service === service,
+        );
+        const tails = await Promise.all(
+          containers.map((container) =>
+            collect(
+              docker.logs(container.name, { tail, ...(since !== undefined && { since }) }, signal),
+            ),
           ),
-        ),
-      );
-      for (const line of mergeTail(tails, tail)) emit(line);
-      if (request.follow && !signal.aborted) {
-        const from = Math.max(since ?? 0, Math.floor(readAt / 1000) - 1);
+        );
+        for (const line of mergeTail(tails, tail)) {
+          if (signal.aborted) break;
+          await emit(line);
+        }
+        return { readAt, containers, tails };
+      });
+      if (read !== undefined && request.follow && !signal.aborted) {
+        const from = Math.max(since ?? 0, Math.floor(read.readAt / 1000) - 1);
         await Promise.all(
-          containers.map((container, i) =>
-            this.follow(container, tails[i]?.at(-1), from, signal, emit),
+          read.containers.map((container, i) =>
+            this.follow(container, read.tails[i]?.at(-1), from, signal, emit),
           ),
         );
       }
-    } catch {
+    } catch (error) {
       if (!signal.aborted) {
-        failed = true;
+        failed = failure(error);
         running.controller.abort();
       }
     }
@@ -183,8 +212,8 @@ export class Requests {
     if (running.reason === "closed") return;
     const count = limiter.rest();
     if (count > 0) outbox.push({ v, type: "dropped", id, count });
-    if (failed) {
-      outbox.push({ v, type: "error", id, code: "unavailable", message: REFUSALS.unavailable });
+    if (failed !== undefined) {
+      outbox.push({ v, type: "error", id, code: "unavailable", message: failed });
     } else {
       outbox.push({
         v,
@@ -201,7 +230,7 @@ export class Requests {
     last: LogLine | undefined,
     from: number,
     signal: AbortSignal,
-    emit: (line: LogLine) => void,
+    emit: (line: LogLine) => Promise<void>,
   ): Promise<void> {
     const after = last === undefined ? undefined : tsNanos(last.ts);
     for await (const line of this.deps.docker.logs(
@@ -209,20 +238,41 @@ export class Requests {
       { since: from, follow: true },
       signal,
     )) {
-      if (after === undefined || tsNanos(line.ts) > after) emit(line);
+      if (after === undefined || tsNanos(line.ts) > after) await emit(line);
     }
   }
 
-  private async reportStatus(id: string): Promise<void> {
-    let reply: AgentMessage;
-    try {
-      await this.deps.refresh().catch(() => {});
-      reply = { v, type: "status", id, services: await this.services() };
-    } catch {
-      reply = { v, type: "error", id, code: "unavailable", message: REFUSALS.unavailable };
-    }
+  private async reportStatus(id: string, running: Running): Promise<void> {
+    const reply = await this.inTurn(async (): Promise<AgentMessage | undefined> => {
+      if (running.controller.signal.aborted) return undefined;
+      try {
+        await this.refresh();
+        return { v, type: "status", id, services: await this.services() };
+      } catch (error) {
+        return { v, type: "error", id, code: "unavailable", message: failure(error) };
+      }
+    });
     this.running.delete(id);
-    this.deps.outbox.push(reply);
+    if (reply !== undefined) this.deps.outbox.push(reply);
+  }
+
+  /** The env files read again; {@link UnmaskedError} when one can't be. */
+  private async refresh(): Promise<void> {
+    try {
+      await this.deps.refresh();
+    } catch {
+      throw new UnmaskedError();
+    }
+  }
+
+  /**
+   * Runs `read` once every tail and status reply asked for before it is done, so one reads Docker
+   * at a time.
+   */
+  private inTurn<T>(read: () => Promise<T>): Promise<T> {
+    const result = this.turn.then(read);
+    this.turn = result.catch(() => {});
+    return result;
   }
 
   /** One entry per offered service, from its newest container, or `missing` without one. */
@@ -313,7 +363,9 @@ class LineLimiter {
   /** True when the line with `ts` is sent; false when it is counted instead. */
   take(ts: string, now: number): boolean {
     const second = tsNanos(ts) / NANOS_PER_SECOND;
-    if (second !== this.second) {
+    // Only a later second starts a new count: a line out of order (another container's, or
+    // stderr's behind stdout's) counts in the current one, so nothing passes 200 a second.
+    if (this.second === undefined || second > this.second) {
       this.second = second;
       this.inSecond = 0;
     }

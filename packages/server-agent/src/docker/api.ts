@@ -1,5 +1,5 @@
 import * as z from "zod/mini";
-import { FrameDecoder, frameLines, type LogLine, STDERR, STDOUT } from "./logs";
+import { FrameDecoder, LineJoiner, type LogLine, STDERR, STDOUT } from "./logs";
 
 export type { LogLine } from "./logs";
 
@@ -53,7 +53,8 @@ export interface DockerApi {
   stats(name: string): Promise<ContainerStats>;
   /**
    * The container's lines, oldest first. It ends when Docker closes the stream (a tail is done, or
-   * a followed container stopped) or when `signal` aborts.
+   * a followed container stopped), when `signal` aborts, or at once, with no line, when Docker no
+   * longer knows the container (404): it was removed since the listing.
    */
   logs(name: string, query: LogQuery, signal: AbortSignal): AsyncIterable<LogLine>;
 }
@@ -174,19 +175,26 @@ export function dockerApi(options: DockerApiOptions): DockerApi {
     try {
       const response = await transport.request("GET", path, requestSignal);
       clearTimeout(timer);
+      if (response.status === 404) {
+        // Removed since the listing: the container has no lines now.
+        await readText(response.body);
+        return;
+      }
       if (response.status < 200 || response.status > 299) {
         await readText(response.body);
         throw new Error(`HTTP ${response.status}`);
       }
       const decoder = new FrameDecoder();
+      const lines = new LineJoiner();
       for await (const chunk of response.body) {
         for (const frame of decoder.push(chunk)) {
           if (frame.stream !== STDOUT && frame.stream !== STDERR) {
             throw new Error("Docker sent an error in the log stream");
           }
-          yield* frameLines(frame);
+          yield* lines.push(frame);
         }
       }
+      yield* lines.end();
     } catch (error) {
       if (signal.aborted) return;
       throw new DockerUnavailableError({ cause: error });

@@ -301,6 +301,68 @@ describe("logs", () => {
   });
 });
 
+describe("a line Docker split into parts", () => {
+  const TS1 = "2026-11-26T10:00:00.000000001Z";
+  const TS2 = "2026-11-26T10:00:00.000000002Z";
+  const TS3 = "2026-11-26T10:00:00.000000003Z";
+
+  async function linesOf(chunks: Uint8Array[]): Promise<LogLine[]> {
+    const { engine, docker } = setup();
+    engine.route("/containers/shop-app-1/logs", { chunks });
+    return collect(docker.logs("shop-app-1", {}, new AbortController().signal));
+  }
+
+  it("joins each part's text to the line, with its first part's timestamp, per stream", async () => {
+    const lines = await linesOf([
+      muxFrame(1, `${TS1} first part, `),
+      muxFrame(2, `${TS2} an error between\n`),
+      muxFrame(1, `${TS2} second part, `),
+      muxFrame(1, `${TS3} last part\n${TS3} next line\n`),
+    ]);
+
+    expect(lines).toEqual([
+      { stream: "stderr", ts: TS2, text: "an error between" },
+      { stream: "stdout", ts: TS1, text: "first part, second part, last part" },
+      { stream: "stdout", ts: TS3, text: "next line" },
+    ]);
+  });
+
+  it("joins a character split between two parts", async () => {
+    const text = Buffer.from("prix: 12 €", "utf8");
+    const cut = text.length - 1;
+    const lines = await linesOf([
+      muxFrame(1, Buffer.concat([Buffer.from(`${TS1} `), text.subarray(0, cut)])),
+      muxFrame(1, Buffer.concat([Buffer.from(`${TS2} `), text.subarray(cut), Buffer.from("\n")])),
+    ]);
+
+    expect(lines).toEqual([{ stream: "stdout", ts: TS1, text: "prix: 12 €" }]);
+  });
+
+  it("holds at most 2 × 64 KiB of a line, and leaves out the rest of it", async () => {
+    const part = "x".repeat(16 * 1024);
+    const lines = await linesOf([
+      ...Array.from({ length: 10 }, (_, i) => muxFrame(1, `${i === 0 ? TS1 : TS2} ${part}`)),
+      muxFrame(1, `${TS3} end\n`),
+      muxFrame(1, `${TS3} next\n`),
+    ]);
+
+    expect(lines.map((line) => [line.ts, line.text.length])).toEqual([
+      [TS1, 2 * 64 * 1024],
+      [TS3, 4],
+    ]);
+    expect(lines[0]?.text).not.toContain("end");
+  });
+
+  it("gives a part still held when Docker ends the stream", async () => {
+    const lines = await linesOf([muxFrame(1, `${TS1} written\n`), muxFrame(2, `${TS2} cut short`)]);
+
+    expect(lines).toEqual([
+      { stream: "stdout", ts: TS1, text: "written" },
+      { stream: "stderr", ts: TS2, text: "cut short" },
+    ]);
+  });
+});
+
 describe("names", () => {
   const refused = [
     "shop-admin-app-1",
@@ -387,7 +449,10 @@ describe("Docker failing", () => {
       ]) {
         engine.route(path, { chunks: [new TextEncoder().encode("<html>not json")] });
       }
-      engine.route("/containers/shop-app-1/logs", { status: 404, json: { message: "gone" } });
+      // A frame of a stream type Docker never sends.
+      engine.route("/containers/shop-app-1/logs", {
+        chunks: [Uint8Array.of(9, 0, 0, 0, 0, 0, 0, 1, 65)],
+      });
 
       await expect(call(docker)).rejects.toBeInstanceOf(DockerUnavailableError);
     });
@@ -410,6 +475,18 @@ describe("a container gone since the listing", () => {
       expect(error).toBeInstanceOf(ContainerGoneError);
       expect(error).not.toBeInstanceOf(DockerUnavailableError);
     }
+  });
+
+  it("logs: Docker's 404 ends the lines at once, with none, for a tail and a follow", async () => {
+    const { engine, docker } = setup();
+    engine.route("/containers/shop-app-1/logs", {
+      status: 404,
+      json: { message: "No such container: shop-app-1" },
+    });
+    const signal = new AbortController().signal;
+
+    expect(await collect(docker.logs("shop-app-1", { tail: 200 }, signal))).toEqual([]);
+    expect(await collect(docker.logs("shop-app-1", { follow: true }, signal))).toEqual([]);
   });
 });
 
