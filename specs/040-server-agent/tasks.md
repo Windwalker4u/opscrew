@@ -397,10 +397,10 @@ dependencies or the lockfile.
 
 ## Phase 6: The lead
 
-- [ ] T4013 (lead) A fresh review of the merged feature: a new Opus reviewer over the whole diff
+- [x] T4013 (lead) A fresh review of the merged feature: a new Opus reviewer over the whole diff
   against the spec, the constitution I and IV, and the ADR's protocol. Every finding fixed or
   answered.
-- [ ] T4014 (lead) A `/simplify` pass over the feature's code.
+- [x] T4014 (lead) A `/simplify` pass over the feature's code.
 - [ ] T4015 (lead) The live pass ([quickstart.md](quickstart.md)) on one of the founder's existing
   test servers, against `wss://app.opscrew.dev/agent`. A few days before it, the lead asks the
   dashboard's lead to turn on the token card in an operator's workspace, and mints the token
