@@ -2,7 +2,7 @@
  * The agent's environment (data-model 8): `agent.env`'s URL and token, and what Compose sets. A
  * missing or malformed variable stops the agent with a message naming it, never its value.
  */
-import { z } from "zod";
+import * as z from "zod/mini";
 
 /** What the agent runs with. */
 export interface AgentConfig {
@@ -28,12 +28,14 @@ const FROM_AGENT_ENV = "The deploy writes it into the app's agent.env; deploy th
 const FROM_COMPOSE =
   "Compose sets it from the app's compose.yaml; run opscrew provision again, then deploy.";
 
-const wssUrl = z.string().refine((value) => {
-  if (!URL.canParse(value)) return false;
-  const url = new URL(value);
-  return url.protocol === "wss:" && url.hostname !== "" && !url.username && !url.password;
-});
-const text = z.string().regex(/\S/);
+const wssUrl = z.string().check(
+  z.refine((value) => {
+    if (!URL.canParse(value)) return false;
+    const url = new URL(value);
+    return url.protocol === "wss:" && url.hostname !== "" && !url.username && !url.password;
+  }),
+);
+const text = z.string().check(z.regex(/\S/));
 const name = "[a-zA-Z0-9][a-zA-Z0-9_.-]*";
 
 /** Each variable: its check, what it must hold, and where it comes from. */
@@ -44,7 +46,7 @@ const VARIABLES = {
     from: FROM_AGENT_ENV,
   },
   OPSCREW_AGENT_TOKEN: {
-    schema: z.string().regex(/^[\x21-\x7e]+$/),
+    schema: z.string().check(z.regex(/^[\x21-\x7e]+$/)),
     must: "must be one word of visible characters, as the dashboard minted it",
     from: FROM_AGENT_ENV,
   },
@@ -52,17 +54,17 @@ const VARIABLES = {
   OPSCREW_ENVIRONMENT: { schema: text, must: "must name the environment", from: FROM_COMPOSE },
   OPSCREW_VERSION: { schema: text, must: "must name OpsCrew's version", from: FROM_COMPOSE },
   OPSCREW_PROJECT: {
-    schema: z.string().regex(/^[a-z0-9][a-z0-9_-]*$/),
+    schema: z.string().check(z.regex(/^[a-z0-9][a-z0-9_-]*$/)),
     must: "must be a Compose project name (lower-case letters, digits, - and _)",
     from: FROM_COMPOSE,
   },
   OPSCREW_SERVICES: {
-    schema: z.string().regex(new RegExp(`^${name}(,${name})*$`)),
+    schema: z.string().check(z.regex(new RegExp(`^${name}(,${name})*$`))),
     must: "must list the app's services, separated by commas",
     from: FROM_COMPOSE,
   },
   DOCKER_HOST: {
-    schema: z.string().regex(/^unix:\/\/\/\S+$/),
+    schema: z.string().check(z.regex(/^unix:\/\/\/\S+$/)),
     must: "must be the proxy's socket, as unix:///path",
     from: FROM_COMPOSE,
   },
