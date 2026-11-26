@@ -12,6 +12,7 @@ import { appFlag } from "../../apps/choice";
 import { deploySetupCheck, provisionCheck, resumeCheck } from "../../check/provision";
 import { provisionUptime } from "../../check/uptime";
 import type { PhaseDeps } from "../../context";
+import { reportServerAgent, serverAgentOf } from "../../provision/agent";
 import { missing, setupCloudflare, setupGitHub } from "../../provision/credentials";
 import { deploySetupDependabot } from "../../provision/dependabot";
 import { findSavedPlan, planAndApply, ROTATION_PLAN_SUFFIX } from "../../provision/plan-apply";
@@ -200,6 +201,8 @@ export async function provisionPages(
   // 1. The checks, before any change.
   deps.reporter.step("Checking your Cloudflare and GitHub access");
   const github = await setupGitHub(deps, input.git, services);
+  // OpsCrew's agent runs on servers only: with its token, say why there is none here.
+  reportServerAgent(deps, await serverAgentOf(deps, plan, github));
   const { owner, repo } = github;
   const cloudflare = await setupCloudflare(deps, plan, services);
   const api = services.cloudflare ?? cloudflareConnector(deps).client;

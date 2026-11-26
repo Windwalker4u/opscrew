@@ -896,6 +896,15 @@ describe.skipIf(!findExecutable("git"))("provision on Cloudflare's hosting", () 
     expect(workflow).toContain('BUILD_BRANCH: "main"');
   });
 
+  it("says why OpsCrew's agent isn't installed when the environment has its token", async () => {
+    const s = await setup();
+    s.github.secrets.set("OPSCREW_AGENT_TOKEN", "stored");
+    await runProvision(s.deps, { services: s.services });
+    expect(s.deps.reporter.text()).toContain(
+      "so OpsCrew installs none for a site without a server of its own. The dashboard keeps reading the app's logs through GitHub Actions.",
+    );
+  });
+
   it("says the merged files deploy only after resuming, while a rollback pins the site", async () => {
     const s = await setup();
     const pinned = JSON.stringify({

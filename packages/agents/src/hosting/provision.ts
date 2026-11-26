@@ -20,6 +20,7 @@ import { type DeployPlan, type Requirements, readArtifact } from "@opscrew/plan-
 import type { PhaseDeps } from "../context";
 import { hostingDatabaseVariables } from "../design/hosting";
 import { commandFlags } from "../environments/choice";
+import { reportServerAgent, serverAgentOf } from "../provision/agent";
 import { missing, setupCloudflare, setupGitHub } from "../provision/credentials";
 import { buildAppEnvironment } from "../provision/secrets";
 import { deployBranchFor, deploymentRecord } from "../provision/steps";
@@ -138,6 +139,8 @@ export async function provisionHosting(
   const reach = await reachHostingAccount(deps, plan, hostingServices);
   const { panel, record, folder, hostname } = reach;
   const github = await setupGitHub(deps, input.git, services);
+  // OpsCrew's agent runs on servers only: with its token, say why there is none here.
+  reportServerAgent(deps, await serverAgentOf(deps, plan, github));
   const client = await githubClientFromToken(deps);
   if (client === undefined) {
     throw missing("GitHub", githubConnector({ token: undefined, fetch: deps.fetch }).credentials);

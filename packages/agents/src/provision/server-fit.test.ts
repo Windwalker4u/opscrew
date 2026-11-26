@@ -127,6 +127,25 @@ describe("provision's memory check on a server other apps share", () => {
     await expectNoLeak(s);
   });
 
+  it("counts OpsCrew's agent's 96 MB with its token and URL: a plan that just fits without it is refused", async () => {
+    const without = await forum(550);
+    await runProvision(without.deps, { services: without.services, planOnly: true });
+    expect(without.engine.calls).toContain("plan");
+
+    const s = await forum(550);
+    s.github.secrets.set("OPSCREW_AGENT_TOKEN", "stored");
+    s.github.variables.set("OPSCREW_AGENT_URL", "wss://app.example.com/agent");
+    const error = await runProvision(s.deps, { services: s.services }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect((error as OpsCrewError).message).toBe(
+      `Your server has 3789 MB of memory. After 384 MB for the system and 128 MB for OpsCrew's edge, the other OpsCrew app on it takes 1664 MB of memory limits ("shop" 1664 MB), which leaves 1613 MB, and this app's containers have 1708 MB of memory limits. Nothing was changed.`,
+    );
+    expect(s.handler.requests).toEqual([]);
+    expect(s.engine.calls).toEqual([]);
+    await expectNoLeak(s, error as OpsCrewError);
+  });
+
   it("counts the other second apps' records beside the first app, never this app's own", async () => {
     const s = await forum(256);
     // Provisioned once: this app's own record on the server holds its limits.

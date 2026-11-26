@@ -7,6 +7,7 @@ import { onAppServer } from "../design/placement";
 import { ownServerMemory, type ServerApp } from "../design/sizing";
 import { appMemoryMb } from "../shared/memory";
 import { ownServerFacts } from "../shared/own-server";
+import { AGENT_TOTAL_MEMORY_MB } from "./agent";
 import type { OwnServerInspection } from "./own";
 
 /**
@@ -15,7 +16,8 @@ import type { OwnServerInspection } from "./own";
  * other OpsCrew apps there (a second app's first app, from its plan, and the active records of
  * every other app, this app's own left out), the edge and the system's reserve. Only a server that
  * holds other apps is checked, so a limit raised by hand in opscrew/plan.yaml can't overcommit it.
- * Below 15% free it warns and goes on.
+ * Below 15% free it warns and goes on. With OpsCrew's agent (`agent`), this app's limits include its
+ * 96 MB (FR-4020).
  * @throws OpsCrewError `PHASE_PRECONDITION` in design's words, ending "Nothing was changed.",
  * saying to run design and `again` after lowering the limits.
  */
@@ -24,6 +26,7 @@ export function requireServerFit(
   plan: DeployPlan,
   inspected: Pick<OwnServerInspection, "facts" | "first">,
   again: string,
+  agent = false,
 ): void {
   const { facts, first } = inspected;
   const others: ServerApp[] = [
@@ -45,7 +48,7 @@ export function requireServerFit(
   if (others.length === 0) return;
   const memory = ownServerMemory(
     ownServerFacts(facts).memoryGb * 1024,
-    appMemoryMb(onAppServer(plan)),
+    appMemoryMb(onAppServer(plan)) + (agent ? AGENT_TOTAL_MEMORY_MB : 0),
     others,
     edgeMemoryMb(edgeProxy(plan)),
     undefined,
