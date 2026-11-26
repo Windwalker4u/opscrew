@@ -3,9 +3,10 @@
  * frames it receives are not. A message's size is checked against the ADR's 64 KiB from each
  * frame's header, so a message past the limit is never held.
  */
+import { LIMITS } from "../protocol";
 
 /** The ADR's limit on one message, in bytes (ADR 0036, 6). */
-export const MAX_MESSAGE_BYTES = 64 * 1024;
+export const MAX_MESSAGE_BYTES = LIMITS.messageBytes;
 
 /** The frame opcodes the agent knows (RFC 6455, 5.2). */
 export const OPCODE = {

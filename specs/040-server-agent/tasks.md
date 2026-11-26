@@ -82,7 +82,7 @@ dependencies or the lockfile.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/server-agent && pnpm lint`
   - **Effort:** medium
 
-- [ ] T4002 [P] [US1] [US3] The WebSocket client
+- [x] T4002 [P] [US1] [US3] The WebSocket client
   - **Owns:** `packages/server-agent/src/ws/**`, colocated tests.
   - **Reads:** plan 3., research R2, RFC 6455 sections 4.1–4.2 (handshake) and 5 (framing), the
     contract's Connection.
