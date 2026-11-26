@@ -287,6 +287,8 @@ export interface WorkflowRun {
 }
 
 /** A file's entry in the contents API: just its git blob SHA. */
+/** A secret as GitHub describes it: its name, never its value. */
+const SecretMetaSchema = z.looseObject({ name: z.string() });
 const ContentSchema = z.looseObject({ sha: z.string().regex(/^[0-9a-f]{40,64}$/) });
 const RepoSchema = z.looseObject({
   default_branch: z.string(),
@@ -478,6 +480,8 @@ const DEPENDABOT_OFF = /Dependabot alerts are disabled/i;
 const PULL_REQUESTS_READ = "Pull requests: Read";
 /** The account Dependabot opens its pull requests as. */
 const DEPENDABOT_LOGIN = "dependabot[bot]";
+/** What reading an environment secret's metadata needs. */
+const ENVIRONMENTS_READ = "Environments: Read";
 /** What reading an Actions secret's metadata needs. */
 const SECRETS_READ = "Secrets: Read";
 /** What the repository variable endpoints need. */
@@ -1442,6 +1446,29 @@ export class GitHubClient {
     const key = publicKey ?? (await this.environmentPublicKey(owner, repo, env));
     const secrets = `${environmentPath(owner, repo, env)}/secrets`;
     await this.#putSecret(secrets, name, value, key, ENVIRONMENTS);
+  }
+
+  /**
+   * Whether the GitHub environment `env` has the secret `name`. GitHub returns its name and dates,
+   * never its value; 404 is false. Needs Environments: Read.
+   */
+  async environmentSecretExists(
+    owner: string,
+    repo: string,
+    env: string,
+    name: string,
+  ): Promise<boolean> {
+    assertSecretName(name);
+    const what = `read whether the secret ${name} of the environment ${env} exists`;
+    const { status, json } = await this.#request(
+      "GET",
+      `${environmentPath(owner, repo, env)}/secrets/${name}`,
+      what,
+      { ok: [404], permission: ENVIRONMENTS_READ },
+    );
+    if (status === 404) return false;
+    this.#parse(SecretMetaSchema, json, what);
+    return true;
   }
 
   /** Deletes a secret of the GitHub environment `env`; a missing one (404) counts as deleted. */
