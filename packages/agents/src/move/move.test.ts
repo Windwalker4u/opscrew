@@ -619,6 +619,9 @@ describe("runMove", () => {
     w.servers.app.agent = true;
     await runMove(w.deps, { plan: w.plan, services: w.services });
     expect(w.servers.app.agentEnvs).toEqual([w.env.after]);
+    expect(w.handler.requests[0]?.details).toContain(
+      "Where the app's server runs OpsCrew's agent for the dashboard (its compose.yaml there says so), the agent is created again with the new app.env, so it masks its values: docker compose up -d --no-deps --force-recreate opscrew-agent-proxy opscrew-agent",
+    );
     // Where the server's compose.yaml runs the agent, as the deploy last copied it there.
     const reload = w.servers.app.calls.find((call) => call.includes("--force-recreate"));
     expect(reload).toBe(`cd /srv/apps/shop && ${agentReload(["exit 1"]).join("\n")}`);

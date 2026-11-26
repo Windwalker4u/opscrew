@@ -7,6 +7,8 @@
 import type { ApprovalRecord } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import {
+  AGENT_PROXY_SERVICE,
+  AGENT_SERVICE,
   appDir,
   DEPLOY_SECRETS,
   deploySecretName,
@@ -417,6 +419,7 @@ async function approveWindow(
             `Grafana Alloy's masking file (${ops.folder}/mask.re) is rewritten from the new app.env.`,
           ]
         : []),
+      `Where the app's server runs OpsCrew's agent for the dashboard (its compose.yaml there says so), the agent is created again with the new app.env, so it masks its values: docker compose up -d --no-deps --force-recreate ${AGENT_PROXY_SERVICE} ${AGENT_SERVICE}`,
       `On the app's server: docker compose up -d ${processes}, then a health check of http://app:${plan.app.port}${plan.app.healthPath}`,
       `On ${serverWords(from.name)}: docker compose stop ${db} (the old copy stays, stopped, until \`${FINISH_COMMAND}\` deletes it)`,
       env.switched
