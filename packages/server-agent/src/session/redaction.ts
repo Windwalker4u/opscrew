@@ -3,7 +3,7 @@
  * the agent's token and the values of every env file mounted in `/run/opscrew/env/` (`app.env`
  * and each service's), read again when a file changes.
  */
-import { Redactor } from "@opscrew/core";
+import { Redactor } from "@opscrew/core/redact";
 import { type AgentFiles, ENV_DIR } from "./io";
 
 /**
