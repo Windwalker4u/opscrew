@@ -254,7 +254,9 @@ const asRun = (lines: readonly string[]) =>
 /**
  * The fake `docker`: logs every call; an app project's containers live in $WORK/containers-<folder>;
  * kamal-proxy's deploy fails with UNHEALTHY; recreating the agent fails with AGENT_UP_FAIL; a
- * one-off container (the release command) fails with RELEASE_FAIL.
+ * one-off container (the release command) fails with RELEASE_FAIL. `compose config --services`
+ * lists compose.yaml's services but those with a profile, as Compose does; with AGENT_PULL_FAIL,
+ * a `compose pull` that pulls the agent's image (named, or every service's) fails.
  */
 const FAKE_DOCKER = [
   "#!/bin/sh",
@@ -264,6 +266,11 @@ const FAKE_DOCKER = [
   '  "network inspect") test -f "$WORK/network-$3" ;;',
   '  "network create") touch "$WORK/network-$3" ;;',
   '  "compose ps") cut -d " " -f 1 "$state" ;;',
+  `  "compose config") awk '/^services:/ { s = 1; next } /^[^ ]/ { s = 0 } s && /^  [^ ][^ ]*:$/ { n = substr($0, 3, length($0) - 3) } s && /^    profiles:/ { p[n] = 1 } s && n != "" { all[n] = 1 } END { for (n in all) if (!(n in p)) print n }' compose.yaml ;;`,
+  '  "compose pull")',
+  '    if [ -n "${AGENT_PULL_FAIL:-}" ]; then',
+  '      case " $* " in *" opscrew-agent "* | " compose pull ") echo "toomanyrequests: pull rate limit" >&2; exit 1 ;; esac',
+  "    fi ;;",
   '  "compose up")',
   '    if [ "$last" = opscrew-agent ] && [ -n "${AGENT_UP_FAIL:-}" ]; then echo "agent failed" >&2; exit 1; fi',
   '    if [ "$last" = app ]; then',
@@ -462,6 +469,24 @@ describe.skipIf(!shWorks())("the agent's lines on the server", { timeout: 180_00
     });
     expect(alone.status).toBe(0);
     expect(alone.output).toContain(`in ${work}/shop on the server.`);
+  });
+
+  it("pulls only the app's own images, so a failed pull of the agent's never fails the deploy", () => {
+    const result = start(release, { AGENT_PULL_FAIL: "1" });
+    expect(result.status, result.output).toBe(0);
+    const pulls = read(`${work}/docker.log`)
+      .split("\n")
+      .filter((line) => line.startsWith("docker compose pull"));
+    // Every service the pull without the agent pulls (none with a profile, such as the release),
+    // but the agent's two.
+    const compose = parse(
+      renderCompose(release, { serverAgent: "on", opscrewVersion: "0.1.0" }).content,
+    ) as { services: Record<string, { profiles?: string[] }> };
+    expect(Object.keys(compose.services)).toEqual(
+      expect.arrayContaining(["release", "opscrew-agent", "opscrew-agent-proxy"]),
+    );
+    expect(pulls).toEqual(["docker compose pull app"]);
+    expect(steps().at(-1)).toBe("switch done");
   });
 
   it("has the rollback say the switch failed only after a start that finished", () => {

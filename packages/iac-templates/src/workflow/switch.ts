@@ -31,6 +31,7 @@ import { hostSettingsServices, siteHosts } from "../runtime";
 import { shellQuote } from "../runtime/services";
 import { runtimeDir } from "../runtime-dir";
 import {
+  AGENT_PULL,
   agentRemoval,
   agentRestart,
   PROGRESS_EXIT,
@@ -1525,8 +1526,8 @@ function databaseStep(plan: DeployPlan, others: boolean, agent: boolean): string
  * sends the requests to the new copy (each step before `done` as the next begins), then `switch
  * done` at the end, the current step `done` when
  * a move's marker holds the app, or the current step `failed` on any other exit; `.env` keeps the
- * deploy user's ids; and after the switch the agent and its proxy are recreated
- * ({@link agentRestart}). With `removed`, the agent's containers and files go first
+ * deploy user's ids; the pull leaves out the agent's images ({@link AGENT_PULL}); and after the
+ * switch the agent and its proxy are recreated ({@link agentRestart}). With `removed`, the agent's containers and files go first
  * ({@link agentRemoval}).
  */
 export function switchCommands(
@@ -1598,7 +1599,7 @@ export function switchCommands(
     ...(data ? approvalCheck(plan, others) : []),
     ...keepFailed(plan),
     EDGE_FUNCTION,
-    "docker compose pull",
+    agent ? AGENT_PULL : "docker compose pull",
     ...edgeCommands(plan, edgeFiles),
     ...(steady.length === 0 ? [] : [`docker compose up -d --no-deps --wait ${steady.join(" ")}`]),
     ...portRepair(plan, APP_SERVER),

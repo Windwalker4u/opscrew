@@ -38,6 +38,14 @@ export const PROGRESS_EXIT = "progress_exit";
 export const WRITE_ENV_WITH_IDS = `printf 'APP_IMAGE=%s\\nOPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$APP_IMAGE" "$(id -u)" "$(id -g)" > .env`;
 
 /**
+ * The start script's pull with the agent: the images of every service Compose pulls without one
+ * (those with a profile left out, as Compose leaves them out), but not the agent's two. Their own
+ * `up` after the switch pulls them ({@link agentRestart}), where a failure only warns, so a
+ * registry that refuses the agent's image never fails the deploy.
+ */
+export const AGENT_PULL = `docker compose pull $(docker compose config --services | grep -vxE '${AGENT_SERVICE}|${AGENT_PROXY_SERVICE}')`;
+
+/**
  * The upload step's `env:` lines for the agent: the dashboard's URL from the repository variable
  * and the environment's token from its deploy secret, each under its own name.
  */
