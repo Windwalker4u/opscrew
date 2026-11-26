@@ -40,6 +40,8 @@ interface Harness {
   message(value: unknown): void;
   /** Hands the session what the client read, as it is. */
   incoming(incoming: Incoming): void;
+  /** Tells the session the connection sent what it held. */
+  drained(): void;
   messages(): AgentMessage[];
   /** The messages of request `id`. */
   of(id: string): AgentMessage[];
@@ -116,6 +118,7 @@ async function harness(options: { progress?: string } = {}): Promise<Harness> {
     connection,
     message: (value) => handlers.message({ kind: "text", text: JSON.stringify(value) }),
     incoming: (incoming) => handlers.message(incoming),
+    drained: () => handlers.drained(),
     messages,
     of: (id) => messages().filter((m) => "id" in m && m.id === id),
     idle: async () => {
@@ -587,6 +590,26 @@ describe("the rate limit", () => {
       messages.filter((m) => m.type === "dropped").map((m) => m.type === "dropped" && m.count),
     ).toEqual([800, 800]);
     expect(messages.at(-1)).toEqual({ v: 1, type: "end", id: "f1", reason: "cancelled" });
+    expectNoLeak(h);
+  });
+});
+
+describe("a slow dashboard", () => {
+  it("sends a tail at the connection's pace, in order, then end", async () => {
+    const h = await harness();
+    h.engine.route("/containers/shop-app-1/logs", { chunks: [burst(1000, (i) => i)] });
+    h.connection.full = true;
+
+    h.message({ v: 1, type: "logs", id: "t1", service: "app", tail: 1000 });
+    await until(() => lines(h.of("t1")).length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(lines(h.of("t1"))).toHaveLength(1);
+
+    h.connection.full = false;
+    h.drained();
+    await until(() => finished(h, "t1"));
+    expect(lines(h.of("t1"))).toEqual(Array.from({ length: 1000 }, (_, i) => `line ${i}`));
+    expect(last(h, "t1")).toEqual({ v: 1, type: "end", id: "t1", reason: "done" });
     expectNoLeak(h);
   });
 });

@@ -80,8 +80,13 @@ class Dashboard {
   constructor(
     readonly side: Duplex,
     readonly agent: Duplex,
+    reads = true,
   ) {
-    side.on("data", (chunk: Buffer) => {
+    if (reads) this.read();
+  }
+  /** Reads what the agent sends, from now on. */
+  read(): void {
+    this.side.on("data", (chunk: Buffer) => {
       this.received = Buffer.concat([this.received, chunk]);
     });
   }
@@ -96,10 +101,11 @@ class Dashboard {
   }
 }
 
+/** `reads: false`: a dashboard that reads nothing until the test calls its `read`. */
 type Step =
   | { status: number; accept?: "wrong" }
   | { error: Error }
-  | { serve: (dashboard: Dashboard) => Promise<void> };
+  | { serve: (dashboard: Dashboard) => Promise<void>; reads?: boolean };
 
 interface Harness {
   deps: ClientDeps;
@@ -111,6 +117,8 @@ interface Harness {
   connections: Connection[];
   dashboards: Dashboard[];
   closed: number;
+  /** How often the session heard that the socket drained. */
+  drained: number;
   stop: AbortController;
 }
 
@@ -131,6 +139,7 @@ function harness(steps: Step[], random: () => number = () => 0.5): Harness {
     connections: [],
     dashboards: [],
     closed: 0,
+    drained: 0,
     stop: new AbortController(),
     deps: undefined as unknown as ClientDeps,
   };
@@ -166,7 +175,7 @@ function harness(steps: Step[], random: () => number = () => 0.5): Harness {
         };
       }
       const [ours, theirs] = duplexPair();
-      const dashboard = new Dashboard(theirs, ours);
+      const dashboard = new Dashboard(theirs, ours, step.reads ?? true);
       h.dashboards.push(dashboard);
       void step.serve(dashboard);
       return {
@@ -185,6 +194,9 @@ function harness(steps: Step[], random: () => number = () => 0.5): Harness {
         message: (m) => h.messages.push(m),
         closed: () => {
           h.closed += 1;
+        },
+        drained: () => {
+          h.drained += 1;
         },
       };
     },
@@ -400,6 +412,61 @@ describe("runConnection: frames", () => {
     expect(h.sleeps).toHaveLength(1);
     expect(h.logs.join("\n")).toContain("went silent");
     expectNoLeak(h);
+  });
+
+  it("closes with 1001 once the dashboard leaves 4 MiB unread, and reconnects", async () => {
+    const text = "x".repeat(60_000);
+    const frameBytes = text.length + 8; // the header with a 16-bit length, and the mask
+    const answers: boolean[] = [];
+    const h = harness([
+      {
+        reads: false,
+        serve: async () => {
+          await settle();
+          const connection = h.connections[0];
+          while (h.closed === 0 && answers.length < 200)
+            answers.push(connection?.send(text) ?? true);
+        },
+      },
+    ]);
+    expect(await runConnection(h.deps)).toBe("stopped");
+
+    expect(answers.at(-1)).toBe(false);
+    expect(answers.length * frameBytes).toBeGreaterThan(4 * 1024 * 1024);
+    expect((answers.length - 1) * frameBytes).toBeLessThanOrEqual(4 * 1024 * 1024);
+    expect(h.closed).toBe(1);
+    expect(h.opened).toHaveLength(2);
+    expect(h.sleeps).toHaveLength(1);
+    expect(h.logs.join("\n")).toContain("stopped reading");
+    // What it held goes out before the close, once the dashboard reads.
+    h.dashboards[0]?.read();
+    const frames = await sentFrames(h);
+    expect(frames.filter((f) => f.opcode === OPCODE.text)).toHaveLength(answers.length);
+    expect(frames.at(-1)?.opcode).toBe(OPCODE.close);
+    expect(frames.at(-1)?.payload.readUInt16BE(0)).toBe(1001);
+    expectNoLeak(h);
+  });
+
+  it("answers false for a send the socket can't take at once, and says when it drained", async () => {
+    const seen: { answer?: boolean; drainedBefore?: number } = {};
+    const h = harness([
+      {
+        reads: false,
+        serve: async (d) => {
+          await settle();
+          seen.answer = h.connections[0]?.send("x".repeat(70_000));
+          await settle();
+          seen.drainedBefore = h.drained;
+          d.read();
+          await settle();
+          d.end();
+        },
+      },
+    ]);
+    await runConnection(h.deps);
+
+    expect(seen).toEqual({ answer: false, drainedBefore: 0 });
+    expect(h.drained).toBe(1);
   });
 
   it("ignores what the session sends after the connection closed", async () => {

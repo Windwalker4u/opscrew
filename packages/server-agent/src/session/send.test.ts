@@ -19,6 +19,11 @@ function bytes(text: string): number {
   return Buffer.byteLength(text, "utf8");
 }
 
+/** Lets the queue's turns run. */
+async function turns(count = 5): Promise<void> {
+  for (let i = 0; i < count; i += 1) await new Promise((resolve) => setImmediate(resolve));
+}
+
 /** The leak check over every text sent. */
 function expectNoLeak(texts: readonly (string | undefined)[]): void {
   for (const text of texts) expect(text ?? "").not.toContain(secret);
@@ -103,6 +108,66 @@ describe("Outbox", () => {
       Array.from({ length: 120 }, (_, i) => `line ${i} [REDACTED:SESSION_SIGNING]`),
     );
     expectNoLeak(connection.sent);
+  });
+
+  it("stops sending once the connection is full, and goes on in order once it drained", async () => {
+    const connection = new FakeConnection();
+    const outbox = new Outbox(connection, redact);
+    connection.full = true;
+    for (let i = 0; i < 10; i += 1) outbox.push(log(`line ${i}`));
+    await turns();
+    expect(connection.sent).toHaveLength(1);
+    outbox.sendNow({ v: 1, type: "pong", id: "p1" });
+
+    connection.full = false;
+    outbox.drained();
+    await vi.waitFor(() => expect(connection.sent).toHaveLength(11));
+    expect(connection.messages().map((m) => (m.type === "log" ? m.line : m.type))).toEqual([
+      "line 0",
+      "pong",
+      ...Array.from({ length: 9 }, (_, i) => `line ${i + 1}`),
+    ]);
+  });
+
+  it("has room while the connection takes more and less than a batch is queued", async () => {
+    const connection = new FakeConnection();
+    const outbox = new Outbox(connection, redact);
+    await outbox.room();
+
+    connection.full = true;
+    outbox.push(log("first"));
+    await turns();
+    let roomy = false;
+    void outbox.room().then(() => {
+      roomy = true;
+    });
+    await turns();
+    expect(roomy).toBe(false);
+    connection.full = false;
+    outbox.drained();
+    await turns();
+    expect(roomy).toBe(true);
+
+    for (let i = 0; i < 60; i += 1) outbox.push(log(`line ${i}`));
+    let queued = false;
+    void outbox.room().then(() => {
+      queued = true;
+    });
+    await Promise.resolve();
+    expect(queued).toBe(false);
+    await turns();
+    expect(queued).toBe(true);
+
+    connection.full = true;
+    outbox.push(log("last"));
+    await turns();
+    let closed = false;
+    void outbox.room().then(() => {
+      closed = true;
+    });
+    outbox.close();
+    await turns();
+    expect(closed).toBe(true);
   });
 
   it("sends nothing once closed, and drops what was queued", async () => {

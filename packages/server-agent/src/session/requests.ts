@@ -132,7 +132,9 @@ export class Requests {
     const stopTimer = request.follow
       ? clock.after(FOLLOW_MS, () => this.stop(running, "limit"))
       : () => {};
-    const emit = (line: LogLine): void => {
+    /** Sends `line` once the outbox has room, so a slow dashboard holds lines back at Docker. */
+    const emit = async (line: LogLine): Promise<void> => {
+      await outbox.room();
       if (signal.aborted) return;
       if (limiter.take(line.ts, clock.now())) {
         outbox.push({
@@ -163,7 +165,10 @@ export class Requests {
           ),
         ),
       );
-      for (const line of mergeTail(tails, tail)) emit(line);
+      for (const line of mergeTail(tails, tail)) {
+        if (signal.aborted) break;
+        await emit(line);
+      }
       if (request.follow && !signal.aborted) {
         const from = Math.max(since ?? 0, Math.floor(readAt / 1000) - 1);
         await Promise.all(
@@ -201,7 +206,7 @@ export class Requests {
     last: LogLine | undefined,
     from: number,
     signal: AbortSignal,
-    emit: (line: LogLine) => void,
+    emit: (line: LogLine) => Promise<void>,
   ): Promise<void> {
     const after = last === undefined ? undefined : tsNanos(last.ts);
     for await (const line of this.deps.docker.logs(
@@ -209,7 +214,7 @@ export class Requests {
       { since: from, follow: true },
       signal,
     )) {
-      if (after === undefined || tsNanos(line.ts) > after) emit(line);
+      if (after === undefined || tsNanos(line.ts) > after) await emit(line);
     }
   }
 

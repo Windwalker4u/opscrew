@@ -91,10 +91,13 @@ export class FakeConnection implements Connection {
   readonly closes: number[] = [];
   /** Called after each text is kept, so a test can act between two sends. */
   onSend: ((text: string) => void) | undefined;
+  /** While set, each send answers that the connection holds more than it can send at once. */
+  full = false;
 
-  send(text: string): void {
+  send(text: string): boolean {
     this.sent.push(text);
     this.onSend?.(text);
+    return !this.full;
   }
 
   close(code: number): void {

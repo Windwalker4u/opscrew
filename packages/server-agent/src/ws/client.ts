@@ -14,6 +14,8 @@ export const REFUSED_LOG =
 /** A connection lasting this long resets the backoff. */
 const RESET_AFTER_MS = 60_000;
 const MAX_DELAY_S = 60;
+/** What the socket may hold unsent before the dashboard counts as stalled and the client closes. */
+const MAX_UNSENT_BYTES = 4 * 1024 * 1024;
 
 /**
  * The answer to the upgrade request. `socket` is there on a 101; any bytes Node read past the
@@ -28,8 +30,12 @@ export type OpenUpgrade = (url: URL, headers: Record<string, string>) => Promise
 
 /** An open connection, as the session sees it. Both calls do nothing once it is closed. */
 export interface Connection {
-  /** Sends one text message. */
-  send(text: string): void;
+  /**
+   * Sends one text message. False when the connection now holds more than it sends at once (or is
+   * closed): the session waits for {@link SessionHandlers.drained} before it sends more. Past
+   * 4 MiB unsent, the dashboard counts as stalled: the client closes with 1001 and reconnects.
+   */
+  send(text: string): boolean;
   /** Closes the connection with `code`; the client then reconnects. */
   close(code: number): void;
 }
@@ -41,6 +47,8 @@ export type Incoming = { kind: "text"; text: string } | { kind: "binary" };
 export interface SessionHandlers {
   message(message: Incoming): void;
   closed(): void;
+  /** The connection sent what it held after a `send` answered false. */
+  drained(): void;
 }
 
 export interface ClientDeps {
@@ -153,6 +161,7 @@ function serve(
       socket.off("end", lost);
       socket.off("close", lost);
       socket.off("timeout", silent);
+      socket.off("drain", drained);
       handlers.closed();
       resolve({ kind: "ended", lastedMs: deps.now() - openedAt, why });
     };
@@ -164,7 +173,14 @@ function serve(
     };
     const connection: Connection = {
       send: (text) => {
-        if (open) socket.write(encodeFrame(OPCODE.text, Buffer.from(text, "utf8"), mask()));
+        if (!open) return false;
+        const more = socket.write(encodeFrame(OPCODE.text, Buffer.from(text, "utf8"), mask()));
+        if (socket.writableLength <= MAX_UNSENT_BYTES) return more;
+        closeWith(
+          1001,
+          `Closed the connection to ${where}: the dashboard stopped reading (code 1001)`,
+        );
+        return false;
       },
       close: (code) => closeWith(code, `Closed the connection to ${where} (code ${code})`),
     };
@@ -203,12 +219,14 @@ function serve(
       socket.destroy();
       finish(`The connection to ${where} went silent`);
     };
+    const drained = () => handlers.drained();
     const stop = () => closeWith(1001, "Stopped");
     socket.on("data", read);
     socket.on("end", lost);
     socket.on("close", lost);
     socket.on("error", lost);
     socket.on("timeout", silent);
+    socket.on("drain", drained);
     deps.signal?.addEventListener("abort", stop, { once: true });
   });
 }
