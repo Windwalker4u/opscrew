@@ -23,7 +23,7 @@ export interface SessionDeps {
   /** `hello.agent`. */
   agentVersion: string;
   docker: DockerApi;
-  redaction: Pick<EnvRedaction, "redact" | "refresh">;
+  redaction: Pick<EnvRedaction, "redact" | "refresh" | "withoutSplitValue">;
   files: AgentFiles;
   clock: Clock;
 }
@@ -39,6 +39,7 @@ export function startSession(deps: SessionDeps, connection: Connection): Session
     clock,
     outbox,
     refresh: () => deps.redaction.refresh(),
+    withoutSplitValue: deps.redaction.withoutSplitValue,
   });
   outbox.sendNow({
     v: PROTOCOL_VERSION,

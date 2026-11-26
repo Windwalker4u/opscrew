@@ -71,6 +71,8 @@ export interface RequestDeps {
    * one can't be read: the request then answers `unavailable` and reads nothing.
    */
   refresh(): Promise<void>;
+  /** A capped line's text without the end where the cap could have cut a value to mask. */
+  withoutSplitValue(text: string): string;
 }
 
 /**
@@ -163,7 +165,7 @@ export class Requests {
           service,
           ts: line.ts,
           stream: line.stream,
-          line: line.text,
+          line: line.capped ? this.deps.withoutSplitValue(line.text) : line.text,
         });
       }
       const count = limiter.due(clock.now());

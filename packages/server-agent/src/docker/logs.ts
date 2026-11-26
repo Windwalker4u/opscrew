@@ -7,6 +7,11 @@ export interface LogLine {
   ts: string;
   /** The line without its timestamp and its newline. */
   text: string;
+  /**
+   * Set when the line passed {@link HELD_BYTES} and its rest was left out: its end may hold the
+   * start of a value the cap cut, which the redactor can no longer match.
+   */
+  capped?: true;
 }
 
 /** The multiplexed stream's types (stdin, 0, and Docker's own error, 3, are never lines). */
@@ -58,10 +63,11 @@ const HELD_BYTES = 2 * LIMITS.messageBytes;
 const NEWLINE = 0x0a;
 const SPACE = 0x20;
 
-/** A line not ended yet: its first part's timestamp, and its text's bytes so far. */
+/** A line not ended yet: its first part's timestamp, its text's bytes so far, and the cap. */
 interface Held {
   ts: string;
   bytes: Buffer;
+  capped?: true;
 }
 
 /**
@@ -69,7 +75,8 @@ interface Held {
  * into parts, each in a frame of its own with its own timestamp, and only the last part ends with
  * a newline. A part is held, per stream, and the next parts' text (without their timestamps) is
  * joined to it, so the line is redacted and cut whole, with its first part's timestamp. A line is
- * held up to {@link HELD_BYTES}; the rest of it is left out, since no more of it is sent.
+ * held up to {@link HELD_BYTES}, cut at a character's start; the rest of it is left out, since no
+ * more of it is sent, and the line is marked {@link LogLine.capped}.
  */
 export class LineJoiner {
   private readonly held = new Map<"stdout" | "stderr", Held>();
@@ -90,34 +97,30 @@ export class LineJoiner {
       if (piece === undefined) continue;
       const held = this.held.get(stream);
       this.held.delete(stream);
-      lines.push(
-        held === undefined
-          ? { stream, ts: piece.ts, text: piece.bytes.toString("utf8") }
-          : { stream, ts: held.ts, text: joined(held.bytes, piece.bytes).toString("utf8") },
-      );
+      lines.push(logLine(stream, held === undefined ? joined(piece) : joined(held, piece.bytes)));
     }
   }
 
   /** Docker ended the stream: the lines still held, as they are. */
   end(): LogLine[] {
-    const lines = [...this.held].map(([stream, held]) => ({
-      stream,
-      ts: held.ts,
-      text: held.bytes.toString("utf8"),
-    }));
+    const lines = [...this.held].map(([stream, held]) => logLine(stream, held));
     this.held.clear();
     return lines;
   }
 
   private hold(stream: "stdout" | "stderr", piece: Held): void {
     const held = this.held.get(stream);
-    this.held.set(
-      stream,
-      held === undefined
-        ? { ts: piece.ts, bytes: joined(Buffer.alloc(0), piece.bytes) }
-        : { ts: held.ts, bytes: joined(held.bytes, piece.bytes) },
-    );
+    this.held.set(stream, held === undefined ? joined(piece) : joined(held, piece.bytes));
   }
+}
+
+function logLine(stream: "stdout" | "stderr", held: Held): LogLine {
+  return {
+    stream,
+    ts: held.ts,
+    text: held.bytes.toString("utf8"),
+    ...(held.capped && { capped: true }),
+  };
 }
 
 /** `<timestamp> <text>` split in two; `undefined` for a piece without Docker's timestamp. */
@@ -128,8 +131,15 @@ function parsePiece(piece: Buffer): Held | undefined {
   return { ts, bytes: space === -1 ? Buffer.alloc(0) : piece.subarray(space + 1) };
 }
 
-/** `bytes` then `more`, up to {@link HELD_BYTES}, copied out of the frame. */
-function joined(bytes: Buffer, more: Buffer): Buffer {
-  const room = Math.max(0, HELD_BYTES - bytes.length);
-  return Buffer.concat([bytes, more.subarray(0, room)]);
+/**
+ * `held` then `more`, up to {@link HELD_BYTES}, copied out of the frame. Past the cap, the rest
+ * is left out from a character's start, so the line never ends in part of one.
+ */
+function joined(held: Held, more: Buffer = Buffer.alloc(0)): Held {
+  if (held.capped) return held;
+  const added = Buffer.concat([held.bytes, more]);
+  if (added.length <= HELD_BYTES) return { ts: held.ts, bytes: added };
+  let end = HELD_BYTES;
+  while (end > 0 && ((added[end] ?? 0) & 0xc0) === 0x80) end -= 1;
+  return { ts: held.ts, bytes: added.subarray(0, end), capped: true };
 }

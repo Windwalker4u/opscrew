@@ -44,6 +44,8 @@ interface Harness {
   incoming(incoming: Incoming): void;
   /** Tells the session the connection sent what it held. */
   drained(): void;
+  /** Tells the session the connection closed. */
+  close(): void;
   messages(): AgentMessage[];
   /** The messages of request `id`. */
   of(id: string): AgentMessage[];
@@ -154,6 +156,7 @@ async function harness(options: { progress?: string } = {}): Promise<Harness> {
     message: (value) => handlers.message({ kind: "text", text: JSON.stringify(value) }),
     incoming: (incoming) => handlers.message(incoming),
     drained: () => handlers.drained(),
+    close: () => handlers.closed(),
     messages,
     of: (id) => messages().filter((m) => "id" in m && m.id === id),
     idle: async () => {
@@ -733,9 +736,64 @@ describe("a slow dashboard", () => {
     expect(last(h, "t1")).toEqual({ v: 1, type: "end", id: "t1", reason: "done" });
     expectNoLeak(h);
   });
+
+  it("sends a follow's end cancelled while the connection is full once it drained", async () => {
+    const h = await harness();
+    h.message({ v: 1, type: "logs", id: "f1", service: "app", follow: true });
+    await until(() => h.streams.length === 1);
+    h.connection.full = true;
+    h.streams[0]?.feed.write(frame(stamp(2), "sent"));
+    await until(() => lines(h.of("f1")).length === 1);
+    // This line waits for room, and the cancel comes while it waits.
+    h.streams[0]?.feed.write(frame(stamp(3), "waiting"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    h.message({ v: 1, type: "cancel", id: "f1" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(h.of("f1")).toHaveLength(1);
+
+    h.connection.full = false;
+    h.drained();
+    await until(() => finished(h, "f1"));
+    expect(lines(h.of("f1"))).toEqual(["sent"]);
+    expect(last(h, "f1")).toEqual({ v: 1, type: "end", id: "f1", reason: "cancelled" });
+  });
+
+  it("wakes a request waiting for room when the connection closes, and sends nothing more", async () => {
+    const h = await harness();
+    h.engine.route("/containers/shop-app-1/logs", { chunks: [burst(1000, (i) => i)] });
+    h.connection.full = true;
+    h.message({ v: 1, type: "logs", id: "f1", service: "app", tail: 1000, follow: true });
+    await until(() => lines(h.of("f1")).length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const sent = h.connection.sent.length;
+
+    h.close();
+    // The follow's 30-minute timer goes once the request woke and stopped.
+    await until(() => h.clock.pending === 0);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(h.connection.sent).toHaveLength(sent);
+    expect(h.streams).toEqual([]);
+  });
 });
 
 describe("pings", () => {
+  it("answers a ping at once while the connection is full", async () => {
+    const h = await harness();
+    h.engine.route("/containers/shop-app-1/logs", { chunks: [burst(1000, (i) => i)] });
+    h.connection.full = true;
+    h.message({ v: 1, type: "logs", id: "t1", service: "app", tail: 1000 });
+    await until(() => lines(h.of("t1")).length === 1);
+
+    h.message({ v: 1, type: "ping", id: "p1" });
+    expect(h.messages().at(-1)).toEqual({ v: 1, type: "pong", id: "p1" });
+    expect(lines(h.of("t1"))).toHaveLength(1);
+
+    h.connection.full = false;
+    h.drained();
+    await until(() => finished(h, "t1"));
+    expect(lines(h.of("t1"))).toHaveLength(1000);
+  });
+
   it("answers a ping during a flood before the queued lines", async () => {
     const h = await harness();
     h.engine.route("/containers/shop-app-1/logs", { chunks: [burst(1000, (i) => i)] });
@@ -852,6 +910,33 @@ describe("redaction", () => {
       expect(text).not.toContain(head);
       expect(text).not.toContain(rest);
     }
+    expectNoLeak(h);
+  });
+
+  it("sends no part of a value the cap on a joined line cut", async () => {
+    const h = await harness();
+    // Longer than its placeholder, so the masked line is short enough to reach the cap's end.
+    const key = Array.from({ length: 4 }, (_, i) =>
+      fakeSecret("generic-password", `key-${i}`),
+    ).join("");
+    await writeFile(join(h.root, "env", "keys.env"), `KEY=${key}\n`);
+    const held = 2 * LIMITS.messageBytes;
+    expect(held % key.length).toBeGreaterThan(0);
+    // Docker's 16 KiB parts of one line of copies of the key, past the cap.
+    const text = key.repeat(Math.ceil(held / key.length) + 2);
+    const part = 16 * 1024;
+    const parts: Uint8Array[] = [];
+    for (let at = 0; at < text.length; at += part) {
+      const newline = at + part >= text.length ? "\n" : "";
+      parts.push(muxFrame(1, `${stamp(1, at)} ${text.slice(at, at + part)}${newline}`));
+    }
+    h.engine.route("/containers/shop-app-1/logs", { chunks: parts });
+
+    h.message({ v: 1, type: "logs", id: "t1", service: "app" });
+    await until(() => finished(h, "t1"));
+
+    expect(lines(h.of("t1"))).toEqual(["[REDACTED:KEY]".repeat(Math.floor(held / key.length))]);
+    for (const sent of h.connection.sent) expect(sent).not.toContain(key.slice(0, 8));
     expectNoLeak(h);
   });
 
