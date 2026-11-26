@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expandFakeSecrets, fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
-import { DockerUnavailableError, dockerApi, type LogLine } from "./api";
+import { ContainerGoneError, DockerUnavailableError, dockerApi, type LogLine } from "./api";
 import { type FakeEngine, FakeLogFeed, fakeEngine, muxFrame } from "./fake";
 
 const SERVICES = ["app", "worker"];
@@ -392,6 +392,25 @@ describe("Docker failing", () => {
       await expect(call(docker)).rejects.toBeInstanceOf(DockerUnavailableError);
     });
   }
+});
+
+describe("a container gone since the listing", () => {
+  it("inspect and stats: Docker's 404 gives ContainerGoneError, not unavailable", async () => {
+    const { engine, docker } = setup();
+    engine.route("/containers/shop-app-1/json", {
+      status: 404,
+      json: { message: "No such container: shop-app-1" },
+    });
+
+    const inspected = await docker.inspect("shop-app-1").catch((e: unknown) => e);
+    // The fake answers 404 on a path it has no route for, as Docker does.
+    const stats = await docker.stats("shop-app-1").catch((e: unknown) => e);
+
+    for (const error of [inspected, stats]) {
+      expect(error).toBeInstanceOf(ContainerGoneError);
+      expect(error).not.toBeInstanceOf(DockerUnavailableError);
+    }
+  });
 });
 
 describe("read-only", () => {

@@ -47,7 +47,9 @@ export interface LogQuery {
 export interface DockerApi {
   /** The project's containers, stopped ones included. */
   containers(project: string): Promise<ContainerSummary[]>;
+  /** Throws {@link ContainerGoneError} when Docker no longer knows the container. */
   inspect(name: string): Promise<ContainerInspect>;
+  /** Throws {@link ContainerGoneError} when Docker no longer knows the container. */
   stats(name: string): Promise<ContainerStats>;
   /**
    * The container's lines, oldest first. It ends when Docker closes the stream (a tail is done, or
@@ -65,6 +67,17 @@ export class DockerUnavailableError extends Error {
       options,
     );
     this.name = "DockerUnavailableError";
+  }
+}
+
+/**
+ * Docker answered 404 for a container: it went between the listing and this call. The session
+ * reports its service as missing.
+ */
+export class ContainerGoneError extends Error {
+  constructor() {
+    super("That container is gone.");
+    this.name = "ContainerGoneError";
   }
 }
 
@@ -137,16 +150,18 @@ export function dockerApi(options: DockerApiOptions): DockerApi {
     return `/containers/${encodeURIComponent(name)}/${action}`;
   }
 
-  /** `GET path`, its body read whole and parsed with `schema`. */
+  /** `GET path`, its body read whole and parsed with `schema`. A 404 is {@link ContainerGoneError}. */
   async function getJson<T>(path: string, schema: z.ZodType<T>): Promise<T> {
     const timer = AbortSignal.timeout(timeoutMs);
     try {
       const response = await transport.request("GET", path, timer);
       const text = await readText(response.body);
+      if (response.status === 404) throw new ContainerGoneError();
       if (response.status < 200 || response.status > 299)
         throw new Error(`HTTP ${response.status}`);
       return schema.parse(JSON.parse(text));
     } catch (error) {
+      if (error instanceof ContainerGoneError) throw error;
       throw new DockerUnavailableError({ cause: error });
     }
   }
