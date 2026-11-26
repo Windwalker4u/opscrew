@@ -10,6 +10,7 @@ import {
   DockerUnavailableError,
   type LogLine,
 } from "../docker/api";
+import { tsNanos } from "../docker/logs";
 import {
   type AgentMessage,
   type DashboardMessage,
@@ -325,16 +326,6 @@ function sinceSeconds(since: string | undefined, now: number): number | undefine
   if (duration === null) return Math.floor(Date.parse(since) / 1000);
   const unit = { s: 1, m: 60, h: 3600, d: 86400 }[duration[2] as "s" | "m" | "h" | "d"];
   return Math.floor(now / 1000) - Number(duration[1]) * unit;
-}
-
-const TIMESTAMP = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/;
-
-/** Docker's RFC 3339 time in nanoseconds since the epoch, to order and count lines by it. */
-function tsNanos(ts: string): bigint {
-  const match = ts.match(TIMESTAMP);
-  if (match === null) return 0n;
-  const seconds = Date.parse(`${match[1]}${match[3]}`);
-  return BigInt(seconds) * 1_000_000n + BigInt((match[2] ?? "").slice(0, 9).padEnd(9, "0"));
 }
 
 /** Every container's lines merged by `ts` (a stable sort), the last `tail` of them. */

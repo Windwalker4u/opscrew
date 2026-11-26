@@ -54,8 +54,19 @@ export class FrameDecoder {
   }
 }
 
-/** The RFC 3339 time Docker writes in front of each line with `timestamps=1`, then a space. */
-const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+/**
+ * The RFC 3339 time Docker writes in front of each line with `timestamps=1`, then a space: its
+ * whole seconds, its fraction and its offset.
+ */
+const TIMESTAMP = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/;
+
+/** Docker's RFC 3339 time in nanoseconds since the epoch, to order and count lines by it. */
+export function tsNanos(ts: string): bigint {
+  const match = ts.match(TIMESTAMP);
+  if (match === null) return 0n;
+  const wholeMs = Date.parse(`${match[1]}${match[3]}`);
+  return BigInt(wholeMs) * 1_000_000n + BigInt((match[2] ?? "").slice(0, 9).padEnd(9, "0"));
+}
 
 /** How much of one line is held while Docker sends it in parts: twice the message limit. */
 const HELD_BYTES = 2 * LIMITS.messageBytes;
