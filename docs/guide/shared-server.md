@@ -152,7 +152,9 @@ is in the middle of a [move](retarget.md).
 Both apps run on the server as the same `deploy` user, and that user can become root through
 Docker. So anyone who can change `blog`'s deploy workflow or its deploy key can reach `shop`'s data
 and secrets too. Design, and the approval of the host plan, say so plainly. Share a server only
-between apps the same people may change.
+between apps the same people may change. Each app's [agent for the hosted dashboard](server-agent.md)
+has its own token and reads only its own app's containers, but the other app's deploys can read that
+token too, as the same user.
 
 ## What the first app can no longer do
 
