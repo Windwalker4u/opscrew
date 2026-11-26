@@ -243,7 +243,7 @@ dependencies or the lockfile.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/server-agent && pnpm lint`
   - **Effort:** xhigh
 
-- [ ] T4005 [US2] [US4] The deploy writes `agent.env`, the ids and the progress, and restarts the agent
+- [x] T4005 [US2] [US4] The deploy writes `agent.env`, the ids and the progress, and restarts the agent
   - **Owns:**
     - `packages/iac-templates/src/workflow/agent.ts` (new) and its tests;
     - the agent's hooks in `packages/iac-templates/src/workflow/{index,switch}.ts`;
