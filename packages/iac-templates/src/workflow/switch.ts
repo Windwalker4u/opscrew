@@ -31,7 +31,7 @@ import { hostSettingsServices, siteHosts } from "../runtime";
 import { shellQuote } from "../runtime/services";
 import { runtimeDir } from "../runtime-dir";
 import {
-  AGENT_REMOVAL,
+  agentRemoval,
   agentRestart,
   PROGRESS_EXIT,
   progressFunctions,
@@ -1526,7 +1526,7 @@ function databaseStep(plan: DeployPlan, others: boolean, agent: boolean): string
  * a move's marker holds the app, or the current step `failed` on any other exit; `.env` keeps the
  * deploy user's ids; and after the switch the agent and its proxy are recreated
  * ({@link agentRestart}). With `removed`, the agent's containers and files go first
- * ({@link AGENT_REMOVAL}).
+ * ({@link agentRemoval}).
  */
 export function switchCommands(
   plan: DeployPlan,
@@ -1590,7 +1590,7 @@ export function switchCommands(
     ...heldRefusal(plan, o),
     ...(o.preview === true ? [] : moveRollbackRefusal()),
     `echo started > ${START_OUTCOME}`,
-    ...(o.serverAgent === "removed" ? AGENT_REMOVAL : []),
+    ...(o.serverAgent === "removed" ? agentRemoval(plan.app.name) : []),
     'export APP_IMAGE="$1"',
     'RUN_IMAGE="$1"',
     'MODE="${2:-deploy}"',

@@ -14,9 +14,9 @@ import type { RenderContext } from "../types";
 import { inEnvironment, NIGHTLY, ofApp, withPlan, withProcesses } from "./__fixtures__/plans";
 import { COMPOSE_PROLOGUE, fakeBin, runSh, shWorks, write } from "./__fixtures__/sh";
 import {
-  AGENT_REMOVAL,
   AGENT_TOKEN_SECRET,
   AGENT_URL_VARIABLE,
+  agentRemoval,
   agentRestart,
   agentUploadLines,
   progressFunctions,
@@ -105,18 +105,22 @@ describe("the deploy with the agent removed", () => {
   it("adds only the removal, after the start's checks and before the switch", () => {
     for (const plan of [server, inPlace, machine, busy]) {
       const removed = content(plan, "removed");
+      const removal = agentRemoval(plan.app.name);
       const lines = removed.split("\n");
-      const at = AGENT_REMOVAL.map((line) => lines.findIndex((l) => l.trim() === line));
-      expect(at.every((i) => i > 0)).toBe(true);
-      // Without the two lines, the workflow is the one without the agent.
-      expect(lines.filter((_, i) => !at.includes(i)).join("\n")).toBe(content(plan));
+      const first = lines.findIndex((l) => l.trim() === removal[0]);
+      expect(first).toBeGreaterThan(0);
+      expect(lines.slice(first, first + removal.length).map((l) => l.trim())).toEqual(
+        removal.map((l) => l.trim()),
+      );
+      // Without the removal's lines, the workflow is the one without the agent.
+      lines.splice(first, removal.length);
+      expect(lines.join("\n")).toBe(content(plan));
+      expect(removed).not.toContain("docker compose rm");
       const start = stepOf(plan, "removed", "start").run ?? "";
       expect(start.indexOf(`echo started > ${START_OUTCOME}`)).toBeLessThan(
-        start.indexOf(AGENT_REMOVAL[0] ?? ""),
+        start.indexOf(removal[0] ?? ""),
       );
-      expect(start.indexOf(AGENT_REMOVAL[1] ?? "")).toBeLessThan(
-        start.indexOf("kamal-proxy deploy"),
-      );
+      expect(start.indexOf(removal.at(-1) ?? "")).toBeLessThan(start.indexOf("kamal-proxy deploy"));
     }
   });
 });
@@ -270,7 +274,23 @@ const FAKE_DOCKER = [
   '  "compose run") cat > /dev/null; test -z "${RELEASE_FAIL:-}" ;;',
   '  "compose exec") if [ "$5 $6" = "kamal-proxy deploy" ]; then test -z "${UNHEALTHY:-}"; fi ;;',
   `  "inspect --format") cat "$WORK"/containers-* | awk -v id="$last" '$1 == id { print "/" $2 }' ;;`,
-  '  "rm "*) for f in "$WORK"/containers-*; do grep -v "^$last " "$f" > "$f.tmp" || true; mv "$f.tmp" "$f"; done ;;',
+  // Old Compose v2 releases refuse a service the Compose file no longer has.
+  '  "compose rm") echo "no such service: $last" >&2; exit 1 ;;',
+  // By the Compose labels: the project's containers named <project>-<service>-<n>.
+  '  "ps -aq")',
+  '    p=""; s=""',
+  '    for arg in "$@"; do',
+  '      case "$arg" in',
+  '        label=com.docker.compose.project=*) p="${arg##*=}" ;;',
+  '        label=com.docker.compose.service=*) s="${arg##*=}" ;;',
+  "      esac",
+  "    done",
+  '    touch "$WORK/containers-$p"',
+  '    while read -r id name; do case "$name" in "$p-$s-"[0-9]*) echo "$id" ;; esac; done < "$WORK/containers-$p" ;;',
+  '  "rm "*)',
+  '    for id in "$@"; do',
+  '      for f in "$WORK"/containers-*; do grep -v "^$id " "$f" > "$f.tmp" || true; mv "$f.tmp" "$f"; done',
+  "    done ;;",
   "esac",
 ].join("\n");
 
@@ -474,15 +494,29 @@ describe.skipIf(!shWorks())("the agent's lines on the server", { timeout: 180_00
     const dir = app("").replace(/\/$/, "");
     write(app("agent.env"), `OPSCREW_AGENT_TOKEN=${TOKEN}\n`);
     write(app(".deploy-progress"), `${RUN_ID}\tswitch\tdone\t2026-11-26T10:00:00Z\n`);
-    write(`${work}/containers-shop`, "c1 shop-opscrew-agent-1\nc2 shop-app-1\n");
+    write(
+      `${work}/containers-shop`,
+      "c1 shop-opscrew-agent-1\nc2 shop-app-1\nc3 shop-opscrew-agent-proxy-1\n",
+    );
+    // Another project's agent stays.
+    write(`${work}/containers-docs`, "c4 docs-opscrew-agent-1\n");
     for (const _ of [1, 2]) {
-      const result = runSh(["set -eu", `cd ${dir}`, ...AGENT_REMOVAL], [], { WORK: work });
+      const result = runSh(["set -eu", `cd ${dir}`, ...agentRemoval("shop")], [], { WORK: work });
       expect(result.status, result.output).toBe(0);
       expect(existsSync(app("agent.env"))).toBe(false);
       expect(existsSync(app(".deploy-progress"))).toBe(false);
+      expect(read(`${work}/containers-shop`)).toBe("c2 shop-app-1\n");
+      expect(read(`${work}/containers-docs`)).toBe("c4 docs-opscrew-agent-1\n");
     }
-    expect(read(`${work}/docker.log`)).toBe(
-      "docker compose rm -sf opscrew-agent opscrew-agent-proxy\n".repeat(2),
+    const calls = read(`${work}/docker.log`).split("\n").filter(Boolean);
+    // The second run finds no container and removes none.
+    expect(calls.filter((call) => call.startsWith("docker rm"))).toEqual([
+      "docker rm -f c3",
+      "docker rm -f c1",
+    ]);
+    expect(calls.filter((call) => call.startsWith("docker ps"))).toHaveLength(4);
+    expect(calls).toContain(
+      "docker ps -aq --filter label=com.docker.compose.project=shop --filter label=com.docker.compose.service=opscrew-agent",
     );
   });
 });

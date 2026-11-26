@@ -110,10 +110,17 @@ export function agentRestart(folder: string): string[] {
 }
 
 /**
- * With the agent removed: its containers and its files go, so no `agent.env` outlives the agent
- * (FR-4018). A no-op once done.
+ * With the agent removed: its containers in the Compose project `project` and its files go, so no
+ * `agent.env` outlives the agent (FR-4018). The containers go by their Compose labels, not with
+ * `docker compose rm`, which older Compose releases refuse for a service the Compose file no
+ * longer has. A no-op once done.
  */
-export const AGENT_REMOVAL = [
-  `docker compose rm -sf ${AGENT_SERVICE} ${AGENT_PROXY_SERVICE}`,
-  `rm -f ${AGENT_ENV_FILE} ${PROGRESS_FILE}`,
-];
+export function agentRemoval(project: string): string[] {
+  return [
+    `for service in ${AGENT_PROXY_SERVICE} ${AGENT_SERVICE}; do`,
+    `  ids="$(docker ps -aq --filter label=com.docker.compose.project=${project} --filter label=com.docker.compose.service=$service)"`,
+    '  if [ -n "$ids" ]; then docker rm -f $ids > /dev/null; fi',
+    "done",
+    `rm -f ${AGENT_ENV_FILE} ${PROGRESS_FILE}`,
+  ];
+}
