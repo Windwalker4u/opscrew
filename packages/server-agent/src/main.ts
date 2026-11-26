@@ -7,7 +7,7 @@ import { randomBytes } from "node:crypto";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { request } from "node:https";
 import { socketTransport } from "./docker/socket";
-import { AGENT_VERSION } from "./generated/bundle";
+import { AGENT_VERSION } from "./generated/version";
 import { runAgent } from "./session/agent";
 import type { AgentFiles, Clock } from "./session/io";
 import type { OpenUpgrade } from "./ws/client";

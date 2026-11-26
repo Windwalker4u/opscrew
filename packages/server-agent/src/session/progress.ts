@@ -2,7 +2,7 @@
  * The deploy's progress (FR-4010, data-model 7): `.deploy-progress` holds one line per step
  * change, `<run id>\t<step>\t<state>\t<at>`, and each line becomes a `deploy` message.
  */
-import { z } from "zod";
+import * as z from "zod/mini";
 import type { AgentMessage } from "../protocol";
 import { type AgentFiles, PROGRESS_FILE } from "./io";
 
@@ -13,7 +13,7 @@ export type DeployMessage = Extract<AgentMessage, { type: "deploy" }>;
 const RECENT_MS = 60 * 60 * 1000;
 
 const LineSchema = z.tuple([
-  z.string().regex(/^\d+$/),
+  z.string().check(z.regex(/^\d+$/)),
   z.enum(["upload", "release", "start", "switch"]),
   z.enum(["running", "done", "failed"]),
   // `YYYY-MM-DDTHH:MM:SSZ`: whole seconds, in UTC.

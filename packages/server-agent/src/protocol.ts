@@ -3,7 +3,7 @@
  * WebSocket text message, each with `v` and `type`. The schemas follow the ADR's tables field for
  * field; unknown fields are accepted and dropped.
  */
-import { z } from "zod";
+import * as z from "zod/mini";
 
 /** The protocol's major version, sent as `v` on every message. */
 export const PROTOCOL_VERSION = 1;
@@ -36,7 +36,7 @@ export const ERROR_CODES = [
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
 const v = z.literal(PROTOCOL_VERSION);
-const id = z.string().min(1);
+const id = z.string().check(z.minLength(1));
 const rfc3339 = z.iso.datetime({ offset: true });
 
 // --- From the agent ---
@@ -65,7 +65,7 @@ const DroppedSchema = z.object({
   v,
   type: z.literal("dropped"),
   id,
-  count: z.number().int().positive(),
+  count: z.number().check(z.int(), z.positive()),
 });
 
 const EndSchema = z.object({
@@ -78,11 +78,11 @@ const EndSchema = z.object({
 const ServiceStatusSchema = z.object({
   name: z.string(),
   state: z.string(),
-  health: z.string().optional(),
-  restarts: z.number().int().nonnegative(),
-  startedAt: rfc3339.optional(),
-  memoryMb: z.number().nonnegative(),
-  memoryLimitMb: z.number().nonnegative().optional(),
+  health: z.optional(z.string()),
+  restarts: z.number().check(z.int(), z.nonnegative()),
+  startedAt: z.optional(rfc3339),
+  memoryMb: z.number().check(z.nonnegative()),
+  memoryLimitMb: z.optional(z.number().check(z.nonnegative())),
   image: z.string(),
 });
 
@@ -105,7 +105,7 @@ const DeploySchema = z.object({
 const ErrorSchema = z.object({
   v,
   type: z.literal("error"),
-  id: id.optional(),
+  id: z.optional(id),
   code: z.enum(ERROR_CODES),
   message: z.string(),
 });
@@ -133,16 +133,16 @@ export type ErrorMessage = z.infer<typeof ErrorSchema>;
 // --- From the dashboard ---
 
 /** RFC 3339, or a duration: a number then `s`, `m`, `h` or `d`. */
-const since = z.union([rfc3339, z.string().regex(/^\d+[smhd]$/)]);
+const since = z.union([rfc3339, z.string().check(z.regex(/^\d+[smhd]$/))]);
 
 const LogsSchema = z.object({
   v,
   type: z.literal("logs"),
   id,
   service: z.string(),
-  since: since.optional(),
-  tail: z.number().int().min(1).max(LIMITS.tail).optional(),
-  follow: z.boolean().optional(),
+  since: z.optional(since),
+  tail: z.optional(z.number().check(z.int(), z.gte(1), z.lte(LIMITS.tail))),
+  follow: z.optional(z.boolean()),
 });
 
 const CancelSchema = z.object({ v, type: z.literal("cancel"), id });
@@ -163,7 +163,7 @@ export const DashboardMessageSchema = z.discriminatedUnion("type", [
 export type DashboardMessage = z.infer<typeof DashboardMessageSchema>;
 
 const DASHBOARD_TYPES: ReadonlySet<string> = new Set(
-  DashboardMessageSchema.options.map((o) => o.shape.type.value),
+  DashboardMessageSchema.def.options.flatMap((o) => o.shape.type.def.values),
 );
 
 /** The outcome of {@link parseDashboardMessage}. */
@@ -235,7 +235,7 @@ function refuse(code: ErrorCode, message: string, requestId?: string): ParsedDas
  * Objects don't forbid extra fields, since a field may be added within the same `v`.
  */
 export function protocolJsonSchema(): object {
-  const definition = (schema: z.ZodType) => {
+  const definition = (schema: z.ZodMiniType) => {
     const { $schema: _, ...rest } = z.toJSONSchema(schema, { io: "input" });
     return rest;
   };

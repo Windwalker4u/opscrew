@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod/mini";
 import { FrameDecoder, frameLines, type LogLine, STDERR, STDOUT } from "./logs";
 
 export type { LogLine } from "./logs";
@@ -114,24 +114,24 @@ const ListingSchema = z.array(
     Image: z.string(),
     Created: z.number(),
     State: z.string(),
-    Labels: z.record(z.string(), z.string()).nullish(),
+    Labels: z.nullish(z.record(z.string(), z.string())),
   }),
 );
 
 /** Only these fields survive parsing; `Config.Env` and everything else are stripped. */
 const InspectSchema = z.object({
-  RestartCount: z.number().int().nonnegative(),
+  RestartCount: z.number().check(z.int(), z.nonnegative()),
   State: z.object({
     StartedAt: z.string(),
-    Health: z.object({ Status: z.string() }).nullish(),
+    Health: z.nullish(z.object({ Status: z.string() })),
   }),
-  HostConfig: z.object({ Memory: z.number().nonnegative() }),
+  HostConfig: z.object({ Memory: z.number().check(z.nonnegative()) }),
 });
 
 const StatsSchema = z.object({
   memory_stats: z.object({
-    usage: z.number().nonnegative().optional(),
-    stats: z.record(z.string(), z.number()).optional(),
+    usage: z.optional(z.number().check(z.nonnegative())),
+    stats: z.optional(z.record(z.string(), z.number())),
   }),
 });
 
@@ -151,7 +151,7 @@ export function dockerApi(options: DockerApiOptions): DockerApi {
   }
 
   /** `GET path`, its body read whole and parsed with `schema`. A 404 is {@link ContainerGoneError}. */
-  async function getJson<T>(path: string, schema: z.ZodType<T>): Promise<T> {
+  async function getJson<T>(path: string, schema: z.ZodMiniType<T>): Promise<T> {
     const timer = AbortSignal.timeout(timeoutMs);
     try {
       const response = await transport.request("GET", path, timer);

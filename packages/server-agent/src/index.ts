@@ -2,7 +2,8 @@
  * `@opscrew/server-agent`: OpsCrew's read-only agent on the server, which streams logs and status
  * to the dashboard (ADR 0036).
  */
-export { AGENT_SCRIPT, AGENT_VERSION } from "./generated/bundle";
+export { AGENT_SCRIPT } from "./generated/bundle";
+export { AGENT_VERSION } from "./generated/version";
 export {
   type AgentMessage,
   AgentMessageSchema,

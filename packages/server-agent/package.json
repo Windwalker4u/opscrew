@@ -11,7 +11,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run --passWithNoTests",
-    "gen:schema": "tsx scripts/gen-schema.ts"
+    "gen:schema": "tsx scripts/gen-schema.ts",
+    "gen:bundle": "tsx scripts/gen-bundle.ts"
   },
   "dependencies": {
     "@opscrew/core": "workspace:*",
