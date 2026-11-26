@@ -119,6 +119,16 @@ describe("serverRuns", () => {
     expect(runs[1]?.script).toContain("sh rotate.sh begin <hash>");
     expect(serverRuns(plan, [])).toEqual([]);
   });
+
+  it("keeps OpsCrew's agent's ids in the app's .env only with the agent on", () => {
+    const plan = stagingPlan([{ kind: "postgres", name: "db" }]);
+    const steps = serviceSteps(plan, plan.services);
+    const [withAgent] = serverRuns(plan, steps, false, "on");
+    const [without] = serverRuns(plan, steps);
+    expect(withAgent?.script).toContain("OPSCREW_DEPLOY_UID");
+    expect(without?.script).not.toContain("OPSCREW_DEPLOY_UID");
+    expect(serverRuns(plan, steps, false, "removed")[0]?.script).toBe(without?.script);
+  });
 });
 
 describe("the rotation's hash and approval", () => {

@@ -13,7 +13,12 @@ import {
   upperFirst,
 } from "@opscrew/core";
 import { engineLabel } from "@opscrew/iac-engine";
-import { CHECK_PAUSED_VARIABLE, checkEnvironmentKey } from "@opscrew/iac-templates";
+import {
+  AGENT_TOKEN_SECRET,
+  CHECK_PAUSED_VARIABLE,
+  checkEnvironmentKey,
+  deploySecretName,
+} from "@opscrew/iac-templates";
 import { type DeployPlan, ghcrImageFor, isServerlessTarget } from "@opscrew/plan-schema";
 import { appPaths } from "../apps/list";
 import { changeCheckPause } from "../check/pause";
@@ -22,6 +27,7 @@ import { checksInActions } from "../check/settings";
 import { applyUptimeTeardown, type UptimeStep, uptimeTeardownNote } from "../check/uptime";
 import type { PhaseDeps } from "../context";
 import { VPS_PROVIDERS } from "../providers";
+import { agentCanRun, agentTokenPlaces } from "../provision/agent";
 import {
   deploySecretNames,
   deploySecretPlaces,
@@ -606,6 +612,37 @@ function ownSecretsEnvironment(plan: DeployPlan): string | undefined {
   return prods ? undefined : environment;
 }
 
+/** The API tells whether a secret exists, by its name. */
+function readsSecrets(
+  api: DestroyGitHubApi,
+): api is DestroyGitHubApi &
+  Required<Pick<DestroyGitHubApi, "actionsSecretExists" | "environmentSecretExists">> {
+  return api.actionsSecretExists !== undefined && api.environmentSecretExists !== undefined;
+}
+
+/**
+ * Where GitHub holds OpsCrew's agent's token of `plan`'s environment (`agentTokenPlaces`), where
+ * the agent can run and the API tells whether a secret exists; none otherwise. A read GitHub
+ * refuses (a token without Environments: Read) stops nothing: a warning names the token to delete.
+ */
+async function agentTokenOf(
+  deps: Pick<PhaseDeps, "reporter">,
+  github: { api: DestroyGitHubApi; owner: string; repo: string },
+  plan: DeployPlan,
+): Promise<SecretPlace[]> {
+  const { api, owner, repo } = github;
+  if (!agentCanRun(plan) || !readsSecrets(api)) return [];
+  try {
+    return await agentTokenPlaces({ api, owner, repo }, plan);
+  } catch (error) {
+    if (!isUserFacingError(error)) throw error;
+    deps.reporter.warn(
+      `OpsCrew could not check whether GitHub holds the dashboard's token for OpsCrew's agent (${deploySecretName(plan, AGENT_TOKEN_SECRET)}), so it did not delete it: ${error.message} If the dashboard stored it, delete it in the repository's Settings → Secrets and variables → Actions, or in its environment.`,
+    );
+    return [];
+  }
+}
+
 /**
  * 8. Removes the plan environment's deploy secrets ({@link deploySecretPlaces}, its own names only)
  * and the scheduled check's it no longer needs (`teardownCheckSecretNames`) after one
@@ -627,10 +664,12 @@ export async function removeDeploySecrets(
   const environment = ownSecretsEnvironment(input.plan);
   const created =
     environment !== undefined && (await readSecretsRecord(deps))?.createdEnvironment === true;
-  // The scheduled check's repository secrets go with them (its server's holds the address).
+  // The scheduled check's repository secrets go with them (its server's holds the address), and
+  // OpsCrew's agent's token where GitHub has it (the dashboard stores it; FR-4019).
   const places: SecretPlace[] = [
     ...deploySecretPlaces(input.plan, environment),
     ...(await teardownCheckSecretNames(deps.paths, input.plan)).map((name) => ({ name })),
+    ...(await agentTokenOf(deps, { api, owner, repo }, input.plan)),
   ];
   const inEnvironment = places.filter((place) => place.environment !== undefined);
   const oneByOne = created ? places.filter((place) => place.environment === undefined) : places;
@@ -648,12 +687,10 @@ export async function removeDeploySecrets(
             ...repository.map((place) => `  ${place.name}`),
           ]
         : []),
-      ...(kept.length > 0
-        ? [
-            `Secrets to delete from the GitHub environment ${environment}, which stays as you set it up (names only):`,
-            ...kept.map((place) => `  ${place.name}`),
-          ]
-        : []),
+      ...[...new Set(kept.map((place) => place.environment))].flatMap((name) => [
+        `Secrets to delete from the GitHub environment ${name}, which stays as you set it up (names only):`,
+        ...kept.filter((place) => place.environment === name).map((place) => `  ${place.name}`),
+      ]),
       ...(created
         ? [
             `The GitHub environment ${environment}, which OpsCrew created, to delete with the deploy secrets it holds (names only):`,
