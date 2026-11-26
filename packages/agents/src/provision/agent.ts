@@ -60,11 +60,6 @@ function notOnServer(plan: DeployPlan): string | undefined {
   return undefined;
 }
 
-/** Whether OpsCrew's agent can run for `plan`: on the app's server of a server, never elsewhere. */
-export function agentCanRun(plan: DeployPlan): boolean {
-  return notOnServer(plan) === undefined;
-}
-
 /**
  * Where the agent's token of `plan`'s environment is, by name only (its value is never read):
  * in the deploy job's GitHub environment (`githubEnvironment`) when it has one, and in the
