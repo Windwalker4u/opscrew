@@ -603,10 +603,8 @@ export function expectedRuntimeFiles(
       "compose.yaml": sha256Hex(
         keepNewerPins(
           committedCompose,
-          renderCompose(plan, {
-            opscrewVersion: ctx.opscrewVersion,
-            ...(ctx.serverAgent !== undefined ? { serverAgent: ctx.serverAgent } : {}),
-          }).content,
+          renderCompose(plan, { opscrewVersion: ctx.opscrewVersion, serverAgent: ctx.serverAgent })
+            .content,
         ),
       ),
       ...(site !== undefined ? { site: sha256Hex(site.content) } : {}),
@@ -1062,7 +1060,7 @@ export async function ownHostDrift(
     plan,
     {
       opscrewVersion: deps.version,
-      ...(options.serverAgent !== undefined ? { serverAgent: options.serverAgent } : {}),
+      serverAgent: options.serverAgent,
       ...(contactEmail ? { acmeEmail: contactEmail } : {}),
       ...siteContext(
         (await recordedEdge(deps, plan)).edge,

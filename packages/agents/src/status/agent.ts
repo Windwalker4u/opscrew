@@ -4,7 +4,8 @@ import type { ServiceContainer } from "./components";
 /** Whether OpsCrew's agent and its proxy run on the app's server. */
 export type AgentState = "running" | "stopped";
 
-const AGENT_SERVICES: ReadonlySet<string> = new Set([AGENT_SERVICE, AGENT_PROXY_SERVICE]);
+/** The Compose services of OpsCrew's agent and its proxy, which are no component of a plan. */
+export const AGENT_SERVICES: ReadonlySet<string> = new Set([AGENT_SERVICE, AGENT_PROXY_SERVICE]);
 
 /**
  * The state of OpsCrew's agent and its proxy among the app's containers `containers`: `running`
