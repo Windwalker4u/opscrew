@@ -33,6 +33,7 @@ import { runtimeDir } from "../runtime-dir";
 import { siteEnvSecret } from "../serverless/site";
 import { homeMode, sshHostname, tunnelMode } from "../tunnel";
 import type { RenderedFile } from "../types";
+import { agentUploadEnv, agentUploadLines } from "./agent";
 import { buildReads } from "./build";
 import {
   CLOUDFLARE_DEPLOY_SECRETS,
@@ -462,11 +463,11 @@ function envFileEnv(plan: DeployPlan, envFiles: readonly EnvFile[]): string[] {
  * What the upload copies next to compose.yaml, from the environment's {@link runtimeDir}: the
  * `services` folder and the crontab when {@link renderRuntimeFiles} renders them, and the `edge`
  * folder (the edge's Compose file, the app's site and, with origin TLS, `tls/pull.pem`), which the
- * start step puts in place.
+ * start step puts in place; with OpsCrew's agent (`serverAgent` `on`), its `agent` folder.
  */
-function runtimeUploads(plan: DeployPlan): string[] {
+function runtimeUploads(plan: DeployPlan, serverAgent: RuntimeContext["serverAgent"]): string[] {
   const dir = runtimeDir(plan);
-  const top = renderRuntimeFiles(plan).map(
+  const top = renderRuntimeFiles(plan, { serverAgent }).map(
     (file) => `${dir}/${file.path.slice(dir.length + 1).split("/")[0]}`,
   );
   return [...new Set(top)];
@@ -475,10 +476,15 @@ function runtimeUploads(plan: DeployPlan): string[] {
 /**
  * The push filter's patterns of the repository paths the upload copies (`files`): every file of a
  * folder {@link renderRuntimeFiles} renders into (`services`, and `edge`, which the edge check reads
- * too), or the file itself (`compose.yaml`, the crontab, the additions).
+ * too, and the agent's with `serverAgent` `on`), or the file itself (`compose.yaml`, the crontab,
+ * the additions).
  */
-function uploadReads(plan: DeployPlan, files: readonly string[]): string[] {
-  const rendered = renderRuntimeFiles(plan).map((file) => file.path);
+function uploadReads(
+  plan: DeployPlan,
+  files: readonly string[],
+  serverAgent: RuntimeContext["serverAgent"],
+): string[] {
+  const rendered = renderRuntimeFiles(plan, { serverAgent }).map((file) => file.path);
   return files.map((path) =>
     rendered.some((file) => file.startsWith(`${path}/`)) ? inFolder(path) : path,
   );
@@ -665,6 +671,17 @@ function snapshotUpload(plan: DeployPlan, server: string, dir: string, on: On): 
 const SAVE_PREVIOUS = `rm -f .env.previous ${DATABASE_CHANGED} && if [ -f .env ]; then cp .env .env.previous && sed -n "s/^APP_IMAGE=//p" .env; fi`;
 
 /**
+ * {@link SAVE_PREVIOUS} with OpsCrew's agent, whose upload writes the deploy user's ids into `.env`
+ * first: a `.env` that names no image (a first deploy) holds no previous version.
+ */
+const SAVE_PREVIOUS_AGENT = `rm -f .env.previous ${DATABASE_CHANGED} && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous && sed -n "s/^APP_IMAGE=//p" .env; fi`;
+
+/** What the start step runs in the app's folder to save the running version ({@link Upload}). */
+function savePrevious(upload: Upload): string {
+  return upload.serverAgent === "on" ? SAVE_PREVIOUS_AGENT : SAVE_PREVIOUS;
+}
+
+/**
  * Prints the image `.env` names in the app's folder `dir`, if any, also before the folder exists
  * (a first deploy); changes nothing.
  */
@@ -707,6 +724,7 @@ interface Reach {
  */
 function startStep(
   plan: DeployPlan,
+  ctx: RuntimeContext,
   edgeFiles: EdgeFiles,
   reach: Reach,
   others: readonly string[],
@@ -737,7 +755,9 @@ function startStep(
     "    {",
     `      ${reach.sh} -s -- "$IMAGE" "$MODE"${restored ? ' "$RESTORED"' : ""} <<'REMOTE'`,
     // The services' one-time setup steps come from the catalog; no entry has any yet.
-    ...remote(switchCommands(plan, initStepsFor(plan), edgeFiles)),
+    ...remote(
+      switchCommands(plan, initStepsFor(plan), edgeFiles, { serverAgent: ctx.serverAgent }),
+    ),
     '    } | tee "$RUNNER_TEMP/opscrew-start.out"',
     `    if grep -qxF ${shellQuote(MOVE_WAITING_NOTICE)} "$RUNNER_TEMP/opscrew-start.out"; then echo "waiting=true" >> "$GITHUB_OUTPUT"; fi`,
     `    if grep -qxF ${shellQuote(MOVE_COPIED_NOTICE)} "$RUNNER_TEMP/opscrew-start.out"; then echo "moved=true" >> "$GITHUB_OUTPUT"; fi`,
@@ -871,7 +891,7 @@ function rollbackStep(
     ...reach.prelude,
     ...putBack,
     "    cat > \"$RUNNER_TEMP/rollback.sh\" <<'REMOTE'",
-    ...remote(rollbackCommands(plan, localhost)),
+    ...remote(rollbackCommands(plan, localhost, { serverAgent: ctx.serverAgent })),
     "    outcome=unchanged",
     `    if [[ "\${IMAGE:-}" =~ ${DIGEST_REF_PATTERN} ]]; then`,
     `      outcome="$(${reach.sh} -s -- "$IMAGE" < "$RUNNER_TEMP/rollback.sh")"`,
@@ -940,6 +960,11 @@ interface Upload {
   edgeFiles: EdgeFiles;
   /** The upload is the job's first contact with the app's server: it checks the hold first. */
   held: boolean;
+  /**
+   * OpsCrew's agent (`RenderContext.serverAgent`): with `on`, the upload also writes its
+   * `agent.env`, the deploy user's ids and the progress ({@link agentUploadLines}).
+   */
+  serverAgent: RuntimeContext["serverAgent"];
 }
 
 /**
@@ -1007,6 +1032,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
     `    ${OVER_SSH(`mkdir -p ${dir}`)}`,
     `    scp -r "\${ssh_opts[@]}" ${upload.files.join(" ")} "deploy@\${HOST}:${dir}/"`,
     ...envFileWrites(upload.envFiles, dir, OVER_SSH),
+    ...(upload.serverAgent === "on" ? agentUploadLines(dir, OVER_SSH) : []),
     ...maskFileWrite(plan, APP_SERVER, appEnvFiles(plan), dir, OVER_SSH).map(
       (line) => `    ${line}`,
     ),
@@ -1021,7 +1047,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
     reach: {
       env: hostEnv,
       prelude: [sshOpts],
-      savePrevious: OVER_SSH(`cd ${dir} && ${SAVE_PREVIOUS}`),
+      savePrevious: OVER_SSH(`cd ${dir} && ${savePrevious(upload)}`),
       readRunning: OVER_SSH(readRunning(dir)),
       held,
       login: [
@@ -1524,6 +1550,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
     '    mkdir -p "$dir"',
     `    cp -r ${upload.files.join(" ")} "$dir"/`,
     ...envFileWrites(upload.envFiles, '"$dir"', HERE),
+    ...(upload.serverAgent === "on" ? agentUploadLines('"$dir"', HERE) : []),
     ...maskFileWrite(plan, APP_SERVER, appEnvFiles(plan), '"$dir"', HERE).map(
       (line) => `    ${line}`,
     ),
@@ -1536,7 +1563,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
     reach: {
       env: [],
       prelude: local ? [...localDeployLock(plan), dir] : [dir],
-      savePrevious: `cd "$dir" && ${SAVE_PREVIOUS}`,
+      savePrevious: `cd "$dir" && ${savePrevious(upload)}`,
       readRunning: `(${readRunning('"$dir"')})`,
       held,
       // The scripts run here, so they must not inherit the job's token. On this computer the app's
@@ -1740,15 +1767,17 @@ export function renderWorkflow(plan: DeployPlan, ctx: RuntimeContext): RenderedF
       ...(edgeFiles.originTls
         ? [`    ${DEPLOY_SECRETS.originTls}: ${secret(plan, DEPLOY_SECRETS.originTls)}`]
         : []),
+      ...(ctx.serverAgent === "on" ? agentUploadEnv(plan) : []),
     ],
     envFiles,
     files: [
       `${runtimeDir(plan)}/compose.yaml`,
-      ...runtimeUploads(plan),
+      ...runtimeUploads(plan, ctx.serverAgent),
       ...(edgeFiles.additions ? [additionsPath(plan)] : []),
     ],
     edgeFiles,
     held: !early,
+    serverAgent: ctx.serverAgent,
   };
   const own = deploysInPlace(plan);
   const { connect, setup, reach } = own ? localDeploy(plan, upload) : sshDeploy(plan, ctx, upload);
@@ -1777,7 +1806,7 @@ export function renderWorkflow(plan: DeployPlan, ctx: RuntimeContext): RenderedF
     ...(early ? [] : connect),
     ...setup,
     ...(others.length > 0 ? othersStep(plan, ctx, reach, others) : []),
-    ...startStep(plan, edgeFiles, reach, others),
+    ...startStep(plan, ctx, edgeFiles, reach, others),
     "- id: health",
     "  name: Check that the app is healthy",
     // A move to the server started only the app's services: the app starts after the copy.
@@ -1823,7 +1852,7 @@ export function renderWorkflow(plan: DeployPlan, ctx: RuntimeContext): RenderedF
         plan,
         [
           ...buildReads(plan),
-          ...uploadReads(plan, upload.files),
+          ...uploadReads(plan, upload.files, ctx.serverAgent),
           ...(plan.servers ?? []).map((server) => serverComposePath(plan, server.name)),
         ],
         ctx,

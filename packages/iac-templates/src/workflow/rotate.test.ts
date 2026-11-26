@@ -141,6 +141,12 @@ const FAKE_DOCKER = [
   "    shift 2",
   "  done",
   '  set -- compose "$@"',
+  // With OpsCrew's agent (REQUIRE_IDS), Compose refuses a project whose .env lacks the ids.
+  '  if [[ -n "${REQUIRE_IDS:-}" && "$project" != opscrew-edge ]]; then',
+  "    for id in OPSCREW_DEPLOY_UID OPSCREW_DEPLOY_GID; do",
+  '      grep -q "^$id=[0-9]" .env || { echo "required variable $id is missing a value" >&2; exit 1; }',
+  "    done",
+  "  fi",
   "fi",
   'last="${*: -1}"',
   'apps="$WORK/apps"',
@@ -305,11 +311,13 @@ function run(
     plan?: DeployPlan;
     server?: string;
     input?: string;
+    serverAgent?: "on";
   } = {},
 ) {
   const steps = o.steps ?? STEPS;
   const script = `${work}/rotate.sh`;
-  write(script, `${renderRotateScript(o.plan ?? PLAN, steps, o.server).join("\n")}\n`);
+  const agent = o.serverAgent === undefined ? {} : { serverAgent: o.serverAgent };
+  write(script, `${renderRotateScript(o.plan ?? PLAN, steps, o.server, agent).join("\n")}\n`);
   const input =
     o.input ??
     rotateInput(
@@ -455,6 +463,23 @@ describe("renderRotateScript", () => {
       ups.some((line) => line.trim().startsWith("docker compose up -d --no-deps worker")),
     ).toBe(true);
   });
+
+  it("is the same without OpsCrew's agent, and with it changes only the write of .env", () => {
+    expect(renderRotateScript(PLAN, STEPS, undefined, {}).join("\n")).toBe(script);
+    expect(renderRotateScript(PLAN, STEPS, undefined, { serverAgent: undefined }).join("\n")).toBe(
+      script,
+    );
+    const agent = renderRotateScript(PLAN, STEPS, undefined, { serverAgent: "on" });
+    const plain = renderRotateScript(PLAN, STEPS);
+    const changed = agent.filter((line, i) => line !== plain[i]);
+    expect(agent).toHaveLength(plain.length);
+    expect(changed.length).toBeGreaterThan(0);
+    for (const line of changed) {
+      expect(line.trim()).toBe(
+        `printf 'APP_IMAGE=%s\\nOPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$APP_IMAGE" "$(id -u)" "$(id -g)" > .env`,
+      );
+    }
+  });
 });
 
 describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
@@ -522,6 +547,33 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
     expect(again.status).toBe(1);
     expect(again.stderr).toContain("A rotation needs its one-time approval");
     expect(ran("db change")).toBe(1);
+  });
+
+  it("keeps the deploy user's ids in .env with OpsCrew's agent, so Compose works after it", () => {
+    const ids = `APP_IMAGE=${IMAGE}\nOPSCREW_DEPLOY_UID=1000\nOPSCREW_DEPLOY_GID=1000\n`;
+    write(at(".env"), ids);
+    approve();
+    const result = run([HASH], { REQUIRE_IDS: "1" }, { serverAgent: "on" });
+    expect(result.status, result.output).toBe(0);
+    expectRotated();
+    expect(read(at(".env"))).toMatch(
+      new RegExp(`^APP_IMAGE=${IMAGE}\nOPSCREW_DEPLOY_UID=\\d+\nOPSCREW_DEPLOY_GID=\\d+\n$`),
+    );
+    // A later Compose call in the app's folder, as the next deploy or opscrew logs makes.
+    const after = runSh([`cd ${appDir()}`, "docker compose ps -q db"], [], {
+      WORK: work,
+      REQUIRE_IDS: "1",
+    });
+    expect(after.status, after.output).toBe(0);
+    expect(after.stdout).toBe("c-db");
+  });
+
+  it("drops the ids without the agent's option, and Compose then refuses the agent's project", () => {
+    write(at(".env"), `APP_IMAGE=${IMAGE}\nOPSCREW_DEPLOY_UID=1000\nOPSCREW_DEPLOY_GID=1000\n`);
+    approve();
+    const result = run([HASH], { REQUIRE_IDS: "1" });
+    expect(result.status).not.toBe(0);
+    expect(read(at(".env"))).toBe(`APP_IMAGE=${IMAGE}\n`);
   });
 
   describe("refuses before any change", () => {
