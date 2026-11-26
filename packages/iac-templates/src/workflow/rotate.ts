@@ -294,12 +294,12 @@ function indent(pad: string, lines: readonly string[]): string[] {
  * Each `begin` and `finish` command is a unit of its own, and the state ({@link STATE}) records the
  * last unit done, so running it again goes on after it, under this rotation's hold only. A failure
  * stops it there with the step and how to go on or, before step 6 began, undo it; deploys stay
- * held. `--undo`, before step 6 began, puts the `.previous` env files back (the masking file and the agent too),
- * creates the recreated services again, runs each `begin` command that ran again with the values
- * swapped, switches the app back if its switch began, then runs each begun step's `finish` swapped,
- * or its own `undo`, and releases the hold; it goes on after its own last unit too. The commands'
- * output stays in {@link ROTATE_LOG}; nothing it prints holds a value, and no value is ever on a
- * command line.
+ * held. `--undo`, before step 6 began, puts the `.previous` env files back (the masking file and
+ * the agent too), creates the recreated services again, runs each `begin` command that ran again
+ * with the values swapped, switches the app back if its switch began, then runs each begun step's
+ * `finish` swapped, or its own `undo`, and releases the hold; it goes on after its own last unit
+ * too. The commands' output stays in {@link ROTATE_LOG}; nothing it prints holds a value, and no
+ * value is ever on a command line.
  */
 export function renderRotateScript(
   plan: DeployPlan,

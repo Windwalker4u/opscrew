@@ -1,13 +1,9 @@
 import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, upperFirst } from "@opscrew/core";
-import {
-  AGENT_PROXY_SERVICE,
-  AGENT_SERVICE,
-  hostSettingsServices,
-  serviceSpec,
-} from "@opscrew/iac-templates";
+import { hostSettingsServices, serviceSpec } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import { hasExtraServers } from "../shared/servers";
+import { AGENT_SERVICES } from "./agent";
 
 /** A component of the plan that runs as containers: its Compose service and what it is. */
 export interface PlannedComponent {
@@ -134,8 +130,9 @@ export function componentStatus(
   const oneShot = oneShotServices(plan);
   // OpsCrew's agent and its proxy are no component of the plan, and no stray service either.
   const others = [...counts.keys()]
-    .filter((service) => !planned.has(service) && !oneShot.has(service))
-    .filter((service) => service !== AGENT_SERVICE && service !== AGENT_PROXY_SERVICE)
+    .filter(
+      (service) => !planned.has(service) && !oneShot.has(service) && !AGENT_SERVICES.has(service),
+    )
     .sort();
   return { components, others };
 }

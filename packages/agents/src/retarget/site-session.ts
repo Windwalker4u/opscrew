@@ -22,7 +22,6 @@ import {
   setupCloudflare,
   setupGitHub,
 } from "../provision";
-import { serverAgentOf } from "../provision/agent";
 import { withCloudflareZone } from "../provision/render";
 import {
   diffRenderedFiles,
@@ -192,8 +191,6 @@ export async function siteContext(
     // A site has no SSH deploy: its files never use the deploy key.
     deployPublicKey: "",
     cloudflare: session.cloudflare,
-    // OpsCrew's agent never runs for a site: off, as for every render (`serverAgentOf`).
-    serverAgent: (await serverAgentOf(session.deps, zoned)).serverAgent,
   });
   return { plan: zoned, ctx };
 }

@@ -1518,10 +1518,10 @@ function databaseStep(plan: DeployPlan, others: boolean, agent: boolean): string
  * ({@link progressFunctions}): `release running` before the release command (in mode `rollback`,
  * before the database step), `start running` before the switch, `switch running` once kamal-proxy
  * sends the requests to the new copy (each step before `done` as the next begins), then `switch
- * done` at the end, the current step `done` when
- * a move's marker holds the app, or the current step `failed` on any other exit; `.env` keeps the
- * deploy user's ids; the pull leaves out the agent's images ({@link AGENT_PULL}); and after the
- * switch the agent and its proxy are recreated ({@link agentRestart}). With `removed`, the agent's containers and files go first
+ * done` at the end, the current step `done` when a move's marker holds the app, or the current
+ * step `failed` on any other exit; `.env` keeps the deploy user's ids; the pull leaves out the
+ * agent's images ({@link AGENT_PULL}); and after the switch the agent and its proxy are recreated
+ * ({@link agentRestart}). With `removed`, the agent's containers and files go first
  * ({@link agentRemoval}).
  */
 export function switchCommands(
