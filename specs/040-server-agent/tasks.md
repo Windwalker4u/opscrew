@@ -107,7 +107,7 @@ dependencies or the lockfile.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/server-agent && npx vitest run --root packages/server-agent src/ws && pnpm lint`
   - **Effort:** high
 
-- [ ] T4003 [P] [US1] [US2] [US5] The Docker reader
+- [x] T4003 [P] [US1] [US2] [US5] The Docker reader
   - **Owns:** `packages/server-agent/src/docker/**`, colocated tests and `__fixtures__`.
   - **Reads:** plan 4., research R4, data-model 6, the Engine API v1.47 file's
     `/containers/json`, `/containers/{id}/json`, `/containers/{id}/logs` and
