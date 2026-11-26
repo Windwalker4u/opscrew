@@ -186,7 +186,7 @@ dependencies or the lockfile.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/connector-github && npx vitest run --root packages/connectors/github && pnpm lint`
   - **Effort:** medium
 
-- [ ] T4007 [P] [US4] [US5] The host adapter treats `agent.env` as a secret file and removes it
+- [x] T4007 [P] [US4] [US5] The host adapter treats `agent.env` as a secret file and removes it
   - **Owns:** `packages/connectors/ssh-host/src/{constants,plan,steps}.ts` (the parts named here),
     colocated tests and `__fixtures__`.
   - **Reads:** plan 8., research R9; `SECRET_RUNTIME_FILES`, `planTeardown` (with and without
