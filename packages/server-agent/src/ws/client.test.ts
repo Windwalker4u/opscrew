@@ -119,6 +119,8 @@ interface Harness {
   closed: number;
   /** How often the session heard that the socket drained. */
   drained: number;
+  /** The timers the client set, which the test runs by hand. */
+  timers: { ms: number; run: () => void; stopped: boolean }[];
   stop: AbortController;
 }
 
@@ -140,6 +142,7 @@ function harness(steps: Step[], random: () => number = () => 0.5): Harness {
     dashboards: [],
     closed: 0,
     drained: 0,
+    timers: [],
     stop: new AbortController(),
     deps: undefined as unknown as ClientDeps,
   };
@@ -155,6 +158,13 @@ function harness(steps: Step[], random: () => number = () => 0.5): Harness {
       h.clock.now += ms;
     },
     log: (line) => h.logs.push(line),
+    after: (ms, run) => {
+      const timer = { ms, run, stopped: false };
+      h.timers.push(timer);
+      return () => {
+        timer.stopped = true;
+      };
+    },
     signal: h.stop.signal,
     open: async (target, headers): Promise<Upgrade> => {
       h.opened.push({ url: target, headers });
@@ -378,6 +388,61 @@ describe("runConnection: frames", () => {
     expect(h.closed).toBe(1);
     expect(h.opened).toHaveLength(2);
     expect(h.sleeps).toHaveLength(1);
+  });
+
+  it.each([
+    [1000, 1000],
+    [1001, 1001],
+    [1003, 1003],
+    [1011, 1011],
+    [3000, 3000],
+    [4999, 4999],
+    [0, 1000],
+    [999, 1000],
+    [1004, 1000],
+    [1005, 1000],
+    [1006, 1000],
+    [1015, 1000],
+    [5000, 1000],
+    [65535, 1000],
+  ])("answers a close with code %i with %i", async (code, answer) => {
+    const payload = Buffer.alloc(2);
+    payload.writeUInt16BE(code);
+    const h = harness([{ serve: async (d) => d.send(serverFrame(OPCODE.close, payload)) }]);
+    await runConnection(h.deps);
+    expect((await sentFrames(h)).map((f) => [f.opcode, f.payload.readUInt16BE(0)])).toEqual([
+      [OPCODE.close, answer],
+    ]);
+  });
+
+  it("destroys the socket 5 s after its close when the dashboard never closes it", async () => {
+    const h = harness([
+      { serve: async (d) => d.send(serverFrame(OPCODE.close, Buffer.from([0x03, 0xe8]))) },
+    ]);
+    await runConnection(h.deps);
+    await settle();
+    const agent = h.dashboards[0]?.agent;
+    expect(h.timers.map((t) => [t.ms, t.stopped])).toEqual([[5000, false]]);
+    expect(agent?.destroyed).toBe(false);
+
+    h.timers[0]?.run();
+    expect(agent?.destroyed).toBe(true);
+  });
+
+  it("forgets the 5 s once the dashboard closed the connection", async () => {
+    const h = harness([
+      {
+        serve: async (d) => {
+          d.send(serverFrame(OPCODE.close, Buffer.from([0x03, 0xe8])));
+          await settle();
+          d.end();
+        },
+      },
+    ]);
+    await runConnection(h.deps);
+    await settle();
+    expect(h.dashboards[0]?.agent.destroyed).toBe(true);
+    expect(h.timers.map((t) => [t.ms, t.stopped])).toEqual([[5000, true]]);
   });
 
   it("closes with 1009 on a message over 64 KiB, from its header, and reconnects with the backoff", async () => {

@@ -16,6 +16,10 @@ const RESET_AFTER_MS = 60_000;
 const MAX_DELAY_S = 60;
 /** What the socket may hold unsent before the dashboard counts as stalled and the client closes. */
 const MAX_UNSENT_BYTES = 4 * 1024 * 1024;
+/** How long the dashboard has to close the TCP connection after the agent's close frame. */
+const CLOSE_GRACE_MS = 5000;
+/** Close codes that are never sent on the wire (RFC 6455, 7.4.1). */
+const UNSENDABLE_CODES = [1004, 1005, 1006, 1015];
 
 /**
  * The answer to the upgrade request. `socket` is there on a 101; any bytes Node read past the
@@ -62,6 +66,8 @@ export interface ClientDeps {
   random(): number;
   randomBytes(size: number): Uint8Array;
   log(line: string): void;
+  /** Calls `run` once after `ms` unless stopped first: the grace after the agent's close. */
+  after(ms: number, run: () => void): () => void;
   /** Called on each new connection, before its first message. */
   connected(connection: Connection): SessionHandlers;
   /** Aborting it closes the connection with 1001 and ends the client. */
@@ -105,6 +111,11 @@ function pause(deps: ClientDeps, ms: number): Promise<void> {
     deps.signal?.addEventListener("abort", done, { once: true });
     void deps.sleep(ms).then(done);
   });
+}
+
+/** `code` when the agent may send it back in its close frame, else 1000. */
+function echoable(code: number): number {
+  return code >= 1000 && code <= 4999 && !UNSENDABLE_CODES.includes(code) ? code : 1000;
 }
 
 /** The `code` of a network error (`ECONNREFUSED`), never its message, which may hold the URL. */
@@ -165,10 +176,17 @@ function serve(
       handlers.closed();
       resolve({ kind: "ended", lastedMs: deps.now() - openedAt, why });
     };
-    /** Sends a close frame and ends the stream; the dashboard closes the TCP connection. */
+    /**
+     * Sends a close frame and ends the stream; the dashboard closes the TCP connection, or the
+     * agent destroys it after {@link CLOSE_GRACE_MS}.
+     */
     const closeWith = (code: number, why: string) => {
       if (!open) return;
       socket.end(encodeClose(code, mask()));
+      socket.once(
+        "close",
+        deps.after(CLOSE_GRACE_MS, () => socket.destroy()),
+      );
       finish(why);
     };
     const connection: Connection = {
@@ -195,7 +213,7 @@ function serve(
           socket.write(encodeFrame(OPCODE.pong, event.payload, mask()));
         else if (event.type === "close") {
           const code = event.code ?? 1000;
-          closeWith(code, `The connection to ${where} closed (code ${code})`);
+          closeWith(echoable(code), `The connection to ${where} closed (code ${code})`);
         } else if (event.type === "fail") {
           const why =
             event.code === 1009 ? "a message over 64 KiB" : "a frame WebSocket doesn't allow";

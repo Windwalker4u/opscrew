@@ -77,6 +77,7 @@ export async function runAgent(deps: AgentDeps): Promise<number> {
     random: deps.random,
     randomBytes: deps.randomBytes,
     log,
+    after: (ms, run) => deps.clock.after(ms, run),
     signal,
     connected: (connection) =>
       startSession(
