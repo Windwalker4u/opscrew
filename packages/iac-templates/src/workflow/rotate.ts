@@ -5,14 +5,13 @@ import type { RotationCommand, RotationMode, RotationStep } from "../catalog/typ
 import { shellQuote } from "../runtime/services";
 import { agentReload } from "./agent";
 import { maskFileScript } from "./index";
-import { opscrew, RELEASE_DB_ENV, said } from "./shared";
+import { opscrew, processServices, RELEASE_DB_ENV, said } from "./shared";
 import { SNAPSHOT_GENERATIONS, SNAPSHOTS_DIR } from "./snapshots";
 import {
   appFolder,
   approvalExpiry,
   EDGE_FUNCTION,
   heldStop,
-  processServices,
   proxyHosts,
   RESTORE_HELD,
   ROTATION_HOLDER,

@@ -34,7 +34,7 @@ import {
 } from "../shared";
 import { connectAndInspectOwnServer, readOwnServerRecord } from "../shared/own-server";
 import { appServers, extraServers } from "../shared/servers";
-import { type AgentState, agentStatusLines, withoutAgent } from "./agent";
+import { type AgentState, agentState, agentStatusLines } from "./agent";
 import { type CheckState, checkStateReport } from "./check-state";
 import {
   type AppContainer,
@@ -642,6 +642,7 @@ export async function readComponentStatus(
   }
   if (plan.target.provider === "localhost") return localComponentStatus(deps, plan);
   const containers = await readServerContainers(deps, plan, options);
-  const { containers: app, agent } = withoutAgent(serviceContainers(plan.app.name, containers));
+  const app = serviceContainers(plan.app.name, containers);
+  const agent = agentState(app);
   return { ...componentStatus(plan, app), ...(agent !== undefined ? { agent } : {}) };
 }

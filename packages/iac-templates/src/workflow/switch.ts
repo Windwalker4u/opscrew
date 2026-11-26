@@ -43,11 +43,11 @@ import { migrationDown, migrationRecord } from "./migrations";
 import { portRepair } from "./servers";
 import {
   appFlag,
-  hasCronJobs,
   healthPath,
   opscrew,
   planFilePath,
   printfFormat,
+  processServices,
   RELEASE_LOG,
   runbookFilePath,
   said,
@@ -368,14 +368,6 @@ function serviceInit(
     "  fi",
     "fi",
   ]);
-}
-
-/** The Compose services of the enabled workers, and `cron` when a cron job is enabled. */
-export function processServices(plan: DeployPlan): string[] {
-  return [
-    ...plan.processes.workers.filter((worker) => worker.enabled).map((worker) => worker.name),
-    ...(hasCronJobs(plan) ? ["cron"] : []),
-  ];
 }
 
 /** How long every worker and cron container must keep running after the deploy starts it. */

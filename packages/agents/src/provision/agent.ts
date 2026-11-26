@@ -9,12 +9,13 @@ import {
   AGENT_SERVICE,
   AGENT_TOKEN_SECRET,
   AGENT_URL_VARIABLE,
+  agentUnavailable,
   deploySecretName,
   githubEnvironment,
   type RenderContext,
   runtimeDir,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, isHostingTarget, isServerlessTarget } from "@opscrew/plan-schema";
+import type { DeployPlan } from "@opscrew/plan-schema";
 import { parse } from "yaml";
 import type { PhaseDeps } from "../context";
 import { trackedFiles } from "../shared/github";
@@ -44,20 +45,6 @@ export interface ServerAgentState {
   committed: boolean;
   /** Why GitHub could not tell, and that the committed files decided instead. */
   warning?: string;
-}
-
-/**
- * Where the agent can't run for `plan` (FR-4002), in words after "installs none", or undefined on
- * the app's server of a server OpsCrew created or one the user owns.
- */
-function notOnServer(plan: DeployPlan): string | undefined {
-  const { target } = plan;
-  if (plan.environment?.previews !== undefined) return "for previews";
-  if (target.provider === "portainer") return "in your existing Portainer";
-  if (target.provider === "localhost") return "on this computer";
-  if (isHostingTarget(target)) return "on a hosting account";
-  if (isServerlessTarget(target)) return "for a site without a server of its own";
-  return undefined;
 }
 
 /**
@@ -145,7 +132,7 @@ export async function serverAgentOf(
 ): Promise<ServerAgentState> {
   const { root } = deps.paths;
   const name = deploySecretName(plan, AGENT_TOKEN_SECRET);
-  const where = notOnServer(plan);
+  const where = agentUnavailable(plan);
   if (where !== undefined) {
     const token =
       github === undefined
@@ -216,7 +203,7 @@ export async function previewServerAgent(
   plan: DeployPlan,
   github: () => Promise<AgentGitHub | undefined>,
 ): Promise<RenderContext["serverAgent"]> {
-  if (notOnServer(plan) !== undefined) return undefined;
+  if (agentUnavailable(plan) !== undefined) return undefined;
   return (await serverAgentOf(deps, plan, await github())).serverAgent;
 }
 

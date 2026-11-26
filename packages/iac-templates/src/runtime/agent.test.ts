@@ -4,15 +4,16 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import { testContext, testPlan } from "../__fixtures__/plans";
-import { renderProxyCaddyfile } from "../addons/proxy";
+import { renderAgentCaddyfile } from "../addons/proxy";
 import { withServices } from "../catalog/__fixtures__/plans";
 import { localhostPlan } from "../edge/__fixtures__/localhost";
 import { IMAGES } from "../pins";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
+import { previewPlan } from "../previews/__fixtures__/plans";
 import { cloudflarePlan, pagesPlan } from "../serverless/__fixtures__/plans";
 import { renderWorkflow } from "../workflow";
 import { inEnvironment, splitPlan, withProcesses } from "../workflow/__fixtures__/plans";
-import { agentFiles, offeredServices } from "./agent";
+import { agentFiles, agentUnavailable, offeredServices } from "./agent";
 import { renderCompose, renderRuntimeFiles } from "./index";
 
 /** The agent's script as the bundle would hold it; T4000's stub is empty. */
@@ -212,7 +213,7 @@ describe("offeredServices", () => {
     const files = agentFiles(busyPlan(), BUNDLE);
     const caddyfile = files.find((file) => file.path.endsWith("/agent/Caddyfile"));
     expect(caddyfile?.content).toBe(
-      renderProxyCaddyfile("agent", { project: "shop", services: ["app", "worker", "cron", "db"] }),
+      renderAgentCaddyfile({ project: "shop", services: ["app", "worker", "cron", "db"] }),
     );
   });
 });
@@ -350,13 +351,26 @@ describe("refusals", () => {
         security: { httpAllowedFrom: "any" },
       }),
     ],
+    ["a preview environment", previewPlan()],
   ])("refuses the agent on %s", (_label, plan) => {
+    const where = agentUnavailable(plan);
+    expect(where).toBeDefined();
     for (const serverAgent of ["on", "removed"] as const) {
       const compose = refusal(() => renderCompose(plan, { serverAgent, opscrewVersion: VERSION }));
       expect(compose.code).toBe("INVALID_INPUT");
-      expect(compose.message).toMatch(/OpsCrew's agent/);
+      expect(compose.message).toBe(
+        `OpsCrew's agent for the dashboard runs only on the app's server, a server OpsCrew created or one you own, so it can't run ${where}.`,
+      );
       const files = refusal(() => renderRuntimeFiles(plan, { serverAgent }));
       expect(files.code).toBe("INVALID_INPUT");
     }
+  });
+
+  it("names where the agent can't run, and nothing on a server", () => {
+    expect(agentUnavailable(portainerTestPlan())).toBe("in your existing Portainer");
+    expect(agentUnavailable(localhostPlan())).toBe("on this computer");
+    expect(agentUnavailable(pagesPlan())).toBe("for a site without a server of its own");
+    expect(agentUnavailable(previewPlan())).toBe("for previews");
+    expect(agentUnavailable(testPlan())).toBeUndefined();
   });
 });

@@ -78,7 +78,7 @@ export {
   AGENT_PROXY_MEMORY_MB,
   AGENT_PROXY_SERVICE,
   AGENT_SERVICE,
-  offeredServices,
+  agentUnavailable,
 } from "./runtime/agent";
 export { runtimeDir } from "./runtime-dir";
 export * from "./serverless";
