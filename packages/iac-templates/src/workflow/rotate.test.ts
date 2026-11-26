@@ -311,13 +311,11 @@ function run(
     plan?: DeployPlan;
     server?: string;
     input?: string;
-    serverAgent?: "on";
   } = {},
 ) {
   const steps = o.steps ?? STEPS;
   const script = `${work}/rotate.sh`;
-  const agent = o.serverAgent === undefined ? {} : { serverAgent: o.serverAgent };
-  write(script, `${renderRotateScript(o.plan ?? PLAN, steps, o.server, agent).join("\n")}\n`);
+  write(script, `${renderRotateScript(o.plan ?? PLAN, steps, o.server).join("\n")}\n`);
   const input =
     o.input ??
     rotateInput(
@@ -464,21 +462,9 @@ describe("renderRotateScript", () => {
     ).toBe(true);
   });
 
-  it("is the same without OpsCrew's agent, and with it changes only the write of .env", () => {
-    expect(renderRotateScript(PLAN, STEPS, undefined, {}).join("\n")).toBe(script);
-    expect(renderRotateScript(PLAN, STEPS, undefined, { serverAgent: undefined }).join("\n")).toBe(
-      script,
-    );
-    const agent = renderRotateScript(PLAN, STEPS, undefined, { serverAgent: "on" });
-    const plain = renderRotateScript(PLAN, STEPS);
-    const changed = agent.filter((line, i) => line !== plain[i]);
-    expect(agent).toHaveLength(plain.length);
-    expect(changed.length).toBeGreaterThan(0);
-    for (const line of changed) {
-      expect(line.trim()).toBe(
-        `printf 'APP_IMAGE=%s\\nOPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$APP_IMAGE" "$(id -u)" "$(id -g)" > .env`,
-      );
-    }
+  it("writes .env with the ids the server's .env has, never ids of its own", () => {
+    expect(script).not.toContain("id -u");
+    expect(script).not.toMatch(/printf 'APP_IMAGE=%s\\n' "\$APP_IMAGE" > \.env/);
   });
 });
 
@@ -549,16 +535,22 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
     expect(ran("db change")).toBe(1);
   });
 
-  it("keeps the deploy user's ids in .env with OpsCrew's agent, so Compose works after it", () => {
-    const ids = `APP_IMAGE=${IMAGE}\nOPSCREW_DEPLOY_UID=1000\nOPSCREW_DEPLOY_GID=1000\n`;
+  it("keeps the deploy user's ids the server's .env has (OpsCrew's agent), through an undo and a rotation", () => {
+    // Ids no `id -u` of the test's user gives: they come from the server's .env.
+    const ids = `APP_IMAGE=${IMAGE}\nOPSCREW_DEPLOY_UID=4242\nOPSCREW_DEPLOY_GID=4343\n`;
     write(at(".env"), ids);
     approve();
-    const result = run([HASH], { REQUIRE_IDS: "1" }, { serverAgent: "on" });
-    expect(result.status, result.output).toBe(0);
+    expect(run([HASH], { REQUIRE_IDS: "1", HEALTH_FAIL: "1" }).status).toBe(1);
+    approve("undo");
+    const undone = run(["--undo", HASH], { REQUIRE_IDS: "1" });
+    expect(undone.status, undone.output).toBe(0);
+    expectUndone();
+    expect(read(at(".env"))).toBe(ids);
+    approve();
+    const rotated = run([HASH], { REQUIRE_IDS: "1" });
+    expect(rotated.status, rotated.output).toBe(0);
     expectRotated();
-    expect(read(at(".env"))).toMatch(
-      new RegExp(`^APP_IMAGE=${IMAGE}\nOPSCREW_DEPLOY_UID=\\d+\nOPSCREW_DEPLOY_GID=\\d+\n$`),
-    );
+    expect(read(at(".env"))).toBe(ids);
     // A later Compose call in the app's folder, as the next deploy or opscrew logs makes.
     const after = runSh([`cd ${appDir()}`, "docker compose ps -q db"], [], {
       WORK: work,
@@ -566,14 +558,6 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
     });
     expect(after.status, after.output).toBe(0);
     expect(after.stdout).toBe("c-db");
-  });
-
-  it("drops the ids without the agent's option, and Compose then refuses the agent's project", () => {
-    write(at(".env"), `APP_IMAGE=${IMAGE}\nOPSCREW_DEPLOY_UID=1000\nOPSCREW_DEPLOY_GID=1000\n`);
-    approve();
-    const result = run([HASH], { REQUIRE_IDS: "1" });
-    expect(result.status).not.toBe(0);
-    expect(read(at(".env"))).toBe(`APP_IMAGE=${IMAGE}\n`);
   });
 
   describe("refuses before any change", () => {
@@ -872,6 +856,8 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
       expect(undone.status, undone.output).toBe(0);
       expect(undone.stdout).toContain("OpsCrew put the old values back on the app's server");
       expectUndone();
+      // Without the agent's ids, the switch back writes .env as the deploy does.
+      expect(read(at(".env"))).toBe(`APP_IMAGE=${IMAGE}\n`);
       const old = envFiles("old");
       expect(read(`${work}/created/search`)).toBe(old["search.env"]);
       expect(read(`${work}/created/stream`)).toBe(old["stream.env"]);

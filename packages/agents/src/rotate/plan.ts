@@ -7,7 +7,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { canonicalJson, listText, sha256Hex, toPosixRelative } from "@opscrew/core";
 import {
-  type RenderContext,
   type RotateStep,
   renderRotateScript,
   type SecretRotation,
@@ -176,14 +175,11 @@ export interface ServerRun {
  * The servers a rotation of `steps` runs on: the app's server (its settings change with every
  * service's), then each extra server with a step, in the plan's order. None without a step, unless
  * `app`: the app's own secrets change, which only the app's server's run (no step) switches to.
- * `serverAgent` is OpsCrew's agent on the app's server (`serverAgentOf`): with `on`, the app's
- * switch keeps the deploy user's ids the agent needs in `.env`.
  */
 export function serverRuns(
   plan: DeployPlan,
   steps: readonly ServiceStep[],
   app = false,
-  serverAgent?: RenderContext["serverAgent"],
 ): ServerRun[] {
   if (steps.length === 0 && !app) return [];
   return [APP_SERVER, ...extraServers(plan)]
@@ -195,7 +191,6 @@ export function serverRuns(
         plan,
         run.steps.map((step) => step.step),
         run.server,
-        { serverAgent },
       ).join("\n")}\n`,
     }));
 }

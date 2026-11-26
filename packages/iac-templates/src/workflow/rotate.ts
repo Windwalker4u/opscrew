@@ -204,14 +204,21 @@ function maskRewrite(plan: DeployPlan, server: string): string[] {
 }
 
 /**
+ * The switch's write of `$APP_IMAGE` to `.env` in a rotation, decided on the server: with the
+ * deploy user's ids the server's `.env` has (OpsCrew's agent's Compose service requires them),
+ * else the image alone, as the deploy writes it without the agent.
+ */
+const WRITE_ENV_KEEPING_IDS = `rot_ids="$(sed -n '/^OPSCREW_DEPLOY_[UG]ID=/p' .env)"; { printf 'APP_IMAGE=%s\\n' "$APP_IMAGE"; if [ -n "$rot_ids" ]; then printf '%s\\n' "$rot_ids"; fi; } > .env`;
+
+/**
  * The app's switch to the env files in place (`values`: which they hold) with the image that runs
  * (`.env`'s, as the deploy records it; nothing is pulled): the deploy's own switch by
  * `deploy.strategy` ({@link switchApp}, its EXIT trap also calling `rot_exit`), then the workers and
  * cron created again from the new `app.env`, each of which must keep running
- * ({@link startProcesses}). The services never move. With OpsCrew's agent (`agent`), `.env` keeps
- * the deploy user's ids, which the agent's Compose service requires.
+ * ({@link startProcesses}). The services never move. `.env` keeps the deploy user's ids it has
+ * ({@link WRITE_ENV_KEEPING_IDS}).
  */
-function appSwitch(plan: DeployPlan, values: "new" | "old", agent: boolean): string[] {
+function appSwitch(plan: DeployPlan, values: "new" | "old"): string[] {
   const kept =
     plan.deploy.strategy === "rolling"
       ? "so OpsCrew removed it, and the copy that ran keeps serving"
@@ -226,7 +233,7 @@ function appSwitch(plan: DeployPlan, values: "new" | "old", agent: boolean): str
         `echo ${shellQuote(`The app's new copy did not pass its health check with the ${values} values (kamal-proxy's reason is above), ${kept}.`)} >&2`,
       ],
       ["rot_exit"],
-      agent ? { switched: [] } : undefined,
+      { writeEnv: WRITE_ENV_KEEPING_IDS },
     ),
     ...startProcesses(processServices(plan), [
       `${said(`The %s container did not keep running after it started with the ${values} values.`)} "$service" >&2`,
@@ -246,15 +253,6 @@ function recreated(steps: readonly RotateStep[]): string[] {
 /** `lines` indented by `pad`. */
 function indent(pad: string, lines: readonly string[]): string[] {
   return lines.map((line) => `${pad}${line}`);
-}
-
-/** How {@link renderRotateScript} renders a rotation. */
-export interface RotateScriptOptions {
-  /**
-   * OpsCrew's agent (`RenderContext.serverAgent`): with `on`, the app's switch keeps the deploy
-   * user's ids in `.env`. Without it the script is as before.
-   */
-  serverAgent?: "on" | "removed" | undefined;
 }
 
 /**
@@ -292,10 +290,8 @@ export function renderRotateScript(
   plan: DeployPlan,
   steps: readonly RotateStep[],
   server: string = APP_SERVER,
-  o: RotateScriptOptions = {},
 ): string[] {
   const app = server === APP_SERVER;
-  const agent = o.serverAgent === "on";
   const folder = appFolder(plan);
   const files = rotateEnvFiles(steps, server);
   const number = new Map(files.map((file, i) => [file, i + 1]));
@@ -377,7 +373,7 @@ export function renderRotateScript(
     units.push({
       step: 5,
       what: "switching the app to the new values",
-      lines: appSwitch(plan, "new", agent),
+      lines: appSwitch(plan, "new"),
     });
   }
   const switchUnit = units.length;
@@ -489,7 +485,7 @@ export function renderRotateScript(
           {
             what: "switching the app back to the old values",
             when: `[ "$rot_done" -ge ${switchUnit - 1} ]`,
-            lines: appSwitch(plan, "old", agent),
+            lines: appSwitch(plan, "old"),
           },
         ]
       : []),

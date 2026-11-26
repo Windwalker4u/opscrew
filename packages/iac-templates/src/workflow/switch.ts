@@ -672,23 +672,25 @@ export function resumeRequests(plan: DeployPlan): string {
  * services the Compose file no longer has go with the new copy's start. When the new copy never
  * becomes healthy, the `failed` lines run (they print why), the copy is removed and the script
  * exits 1. `hosts` are kamal-proxy's for the service ({@link proxyHosts}). On OpenLiteSpeed the
- * switch ends with {@link afterSwitch}. With OpsCrew's agent (`agent`), `.env` also holds the deploy
- * user's ids, and `agent.switched` runs once kamal-proxy sends the requests to the new copy.
+ * switch ends with {@link afterSwitch}. `hooks` change how `.env` is written and add the lines once
+ * kamal-proxy sends the requests to the new copy (OpsCrew's agent's).
  */
 export function switchApp(
   plan: DeployPlan,
   hosts: string,
   failed: readonly string[],
   onExit: readonly string[] = [],
-  agent?: AgentSwitch,
+  hooks: SwitchHooks = {},
 ): string[] {
-  return [...switchLines(plan, hosts, failed, onExit, agent), ...afterSwitch(plan)];
+  return [...switchLines(plan, hosts, failed, onExit, hooks), ...afterSwitch(plan)];
 }
 
-/** OpsCrew's agent's hooks in {@link switchApp}. */
-interface AgentSwitch {
+/** How {@link switchApp} writes `.env`, and what it runs once switched. */
+export interface SwitchHooks {
+  /** The line that writes `$APP_IMAGE` to `.env`; by default the image alone. */
+  writeEnv?: string;
   /** The lines once kamal-proxy sends the requests to the new copy. */
-  switched: readonly string[];
+  switched?: readonly string[];
 }
 
 /**
@@ -728,11 +730,11 @@ function switchLines(
   hosts: string,
   failed: readonly string[],
   onExit: readonly string[],
-  agent: AgentSwitch | undefined,
+  hooks: SwitchHooks,
 ): string[] {
   const { strategy, drainSeconds } = plan.deploy;
   const app = plan.app.name;
-  const writeEnv = agent === undefined ? WRITE_ENV : WRITE_ENV_WITH_IDS;
+  const writeEnv = hooks.writeEnv ?? WRITE_ENV;
   const kamal = [
     'name="$(docker inspect --format \'{{.Name}}\' "$new")"',
     `if ! ${kamalProxy(`deploy ${app} --target "\${name#/}:${plan.app.port}"${hosts} --health-check-path ${shellQuote(healthPath(plan))} --deploy-timeout ${DEPLOY_TIMEOUT_SECONDS}s --drain-timeout ${drainSeconds}s --target-timeout ${TARGET_TIMEOUT_SECONDS}s`)}; then`,
@@ -740,7 +742,7 @@ function switchLines(
     '  docker rm -f "$new" > /dev/null',
     "  exit 1",
     "fi",
-    ...(agent?.switched ?? []),
+    ...(hooks.switched ?? []),
   ];
   if (strategy === "recreate") {
     return [
@@ -1567,7 +1569,7 @@ export function switchCommands(
       hosts,
       ['keep_failed app "$new" health', `echo ${shellQuote(healthFailed(p))}`],
       exitCommands(agent),
-      agent ? { switched: ["progress switch running"] } : undefined,
+      agent ? { writeEnv: WRITE_ENV_WITH_IDS, switched: ["progress switch running"] } : {},
     );
   // The database step always recreates: the newer version must not write to a database being replaced.
   const switching =
@@ -2065,7 +2067,7 @@ export function rollbackCommands(
       proxyHosts(plan, localhost),
       [`echo ${shellQuote("::error::The previous version did not pass its health check either.")}`],
       [],
-      agent ? { switched: [] } : undefined,
+      agent ? { writeEnv: WRITE_ENV_WITH_IDS } : {},
     ),
     ...restoreProcesses(processServices(plan)),
   ];

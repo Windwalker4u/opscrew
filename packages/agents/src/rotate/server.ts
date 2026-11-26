@@ -35,7 +35,6 @@ import {
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { requireNoOtherPause, withDeploysPausedUntilDone } from "../move/deploys";
-import { serverAgentOf } from "../provision/agent";
 import type { GitHubSetup } from "../provision/credentials";
 import { requireNoCloudflareMove } from "../provision/guard";
 import { deploySecretPlace, releaseDbEnvFile, setSecretAt } from "../provision/secrets";
@@ -630,12 +629,9 @@ export async function rotateOnServer(
   options: Pick<RotateServicesOptions, "remote">,
 ): Promise<void> {
   const { server, values, hash, again, appEnv } = input;
-  const run = serverRuns(
-    plan,
-    input.steps,
-    server === APP_SERVER,
-    (await serverAgentOf(deps, plan)).serverAgent,
-  ).find((each) => each.server === server);
+  const run = serverRuns(plan, input.steps, server === APP_SERVER).find(
+    (each) => each.server === server,
+  );
   if (run === undefined) return;
   const host = await rotateHost(deps, plan, server, options);
   const app = server === APP_SERVER;
@@ -818,8 +814,6 @@ async function runRotation(
       ...grantSteps(grants),
     ],
     app.length > 0,
-    // OpsCrew's agent as the committed Compose file has it, which the server runs.
-    (await serverAgentOf(deps, plan)).serverAgent,
   );
   const hosts = new Map<string, RotateHost>();
   for (const run of runs) hosts.set(run.server, await rotateHost(deps, plan, run.server, options));

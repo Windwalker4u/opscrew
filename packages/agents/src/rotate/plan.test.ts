@@ -120,14 +120,11 @@ describe("serverRuns", () => {
     expect(serverRuns(plan, [])).toEqual([]);
   });
 
-  it("keeps OpsCrew's agent's ids in the app's .env only with the agent on", () => {
+  it("keeps OpsCrew's agent's ids in the app's .env as the server has them, asking nothing here", () => {
     const plan = stagingPlan([{ kind: "postgres", name: "db" }]);
-    const steps = serviceSteps(plan, plan.services);
-    const [withAgent] = serverRuns(plan, steps, false, "on");
-    const [without] = serverRuns(plan, steps);
-    expect(withAgent?.script).toContain("OPSCREW_DEPLOY_UID");
-    expect(without?.script).not.toContain("OPSCREW_DEPLOY_UID");
-    expect(serverRuns(plan, steps, false, "removed")[0]?.script).toBe(without?.script);
+    const [run] = serverRuns(plan, serviceSteps(plan, plan.services));
+    expect(run?.script).toContain(`rot_ids="$(sed -n '/^OPSCREW_DEPLOY_[UG]ID=/p' .env)"`);
+    expect(run?.script).not.toContain("id -u");
   });
 });
 
