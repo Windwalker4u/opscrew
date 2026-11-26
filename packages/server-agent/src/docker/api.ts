@@ -1,0 +1,254 @@
+import { z } from "zod";
+import { FrameDecoder, frameLines, type LogLine, STDERR, STDOUT } from "./logs";
+
+export type { LogLine } from "./logs";
+
+/** One of the app's containers, from Docker's listing. */
+export interface ContainerSummary {
+  /** `<project>-<service>-<n>`. */
+  name: string;
+  /** Its Compose service. */
+  service: string;
+  /** Docker's state: `running`, `exited`, `restarting`, … */
+  state: string;
+  image: string;
+  /** When it was created, in Unix seconds. */
+  created: number;
+}
+
+/** The four facts the agent reads from a container's inspect, and nothing else. */
+export interface ContainerInspect {
+  restarts: number;
+  /** Absent for a container that never started. */
+  startedAt?: string;
+  /** Absent without a health check. */
+  health?: string;
+  /** Absent without a memory limit. */
+  memoryLimitMb?: number;
+}
+
+export interface ContainerStats {
+  /** Memory used now, without the page cache, in MB. */
+  memoryMb: number;
+}
+
+export interface LogQuery {
+  /** The newest lines to send; all of them when absent. */
+  tail?: number;
+  /** Only lines from this Unix time (seconds) on. */
+  since?: number;
+  follow?: boolean;
+}
+
+/**
+ * The agent's read-only view of Docker, through its proxy. Containers are always addressed by
+ * name, and only the app's own (`<project>-<service>-<n>` for an offered service).
+ */
+export interface DockerApi {
+  /** The project's containers, stopped ones included. */
+  containers(project: string): Promise<ContainerSummary[]>;
+  inspect(name: string): Promise<ContainerInspect>;
+  stats(name: string): Promise<ContainerStats>;
+  /**
+   * The container's lines, oldest first. It ends when Docker closes the stream (a tail is done, or
+   * a followed container stopped) or when `signal` aborts.
+   */
+  logs(name: string, query: LogQuery, signal: AbortSignal): AsyncIterable<LogLine>;
+}
+
+/** Docker failed, or didn't answer in time. The session answers it with `unavailable`. */
+export class DockerUnavailableError extends Error {
+  readonly code = "unavailable";
+  constructor(options?: { cause?: unknown }) {
+    super(
+      "Docker isn't answering on this server right now. Try again in a moment; if it keeps failing, check that the app's opscrew-agent-proxy service is running.",
+      options,
+    );
+    this.name = "DockerUnavailableError";
+  }
+}
+
+/** An Engine API answer: its status and its body, as it streams. */
+export interface EngineResponse {
+  status: number;
+  body: AsyncIterable<Uint8Array>;
+}
+
+/** How the reader reaches the Engine API. It only ever sends `GET`. */
+export interface EngineTransport {
+  request(method: "GET", path: string, signal: AbortSignal): Promise<EngineResponse>;
+}
+
+export interface DockerApiOptions {
+  transport: EngineTransport;
+  /** The Compose project, the first part of every container name. */
+  project: string;
+  /** The offered services, the only ones whose containers are read. */
+  services: readonly string[];
+  /** How long Docker has to answer (and, except for logs, to send its whole body). */
+  timeoutMs?: number;
+}
+
+const PROJECT_LABEL = "com.docker.compose.project";
+const SERVICE_LABEL = "com.docker.compose.service";
+/** Docker's zero time, the `StartedAt` of a container that never started. */
+const ZERO_TIME = "0001-01-01T00:00:00Z";
+const MB = 1024 * 1024;
+
+const ListingSchema = z.array(
+  z.object({
+    Names: z.array(z.string()),
+    Image: z.string(),
+    Created: z.number(),
+    State: z.string(),
+    Labels: z.record(z.string(), z.string()).nullish(),
+  }),
+);
+
+/** Only these fields survive parsing; `Config.Env` and everything else are stripped. */
+const InspectSchema = z.object({
+  RestartCount: z.number().int().nonnegative(),
+  State: z.object({
+    StartedAt: z.string(),
+    Health: z.object({ Status: z.string() }).nullish(),
+  }),
+  HostConfig: z.object({ Memory: z.number().nonnegative() }),
+});
+
+const StatsSchema = z.object({
+  memory_stats: z.object({
+    usage: z.number().nonnegative().optional(),
+    stats: z.record(z.string(), z.number()).optional(),
+  }),
+});
+
+/** The reader over `transport`, bound to the app's project and offered services. */
+export function dockerApi(options: DockerApiOptions): DockerApi {
+  const { transport, project, services, timeoutMs = 10_000 } = options;
+  const namePattern = new RegExp(
+    `^${escapeRegExp(project)}-(${services.map(escapeRegExp).join("|")})-[0-9]+$`,
+  );
+
+  /** The container's path, only for one of the app's own containers. */
+  function containerPath(name: string, action: "json" | "stats" | "logs"): string {
+    if (services.length === 0 || !namePattern.test(name)) {
+      throw new Error(`The container ${JSON.stringify(name)} isn't one of this app's containers.`);
+    }
+    return `/containers/${encodeURIComponent(name)}/${action}`;
+  }
+
+  /** `GET path`, its body read whole and parsed with `schema`. */
+  async function getJson<T>(path: string, schema: z.ZodType<T>): Promise<T> {
+    const timer = AbortSignal.timeout(timeoutMs);
+    try {
+      const response = await transport.request("GET", path, timer);
+      const text = await readText(response.body);
+      if (response.status < 200 || response.status > 299)
+        throw new Error(`HTTP ${response.status}`);
+      return schema.parse(JSON.parse(text));
+    } catch (error) {
+      throw new DockerUnavailableError({ cause: error });
+    }
+  }
+
+  async function* readLogs(path: string, signal: AbortSignal): AsyncGenerator<LogLine> {
+    if (signal.aborted) return;
+    const answered = new AbortController();
+    const timer = setTimeout(() => answered.abort(), timeoutMs);
+    const requestSignal = AbortSignal.any([signal, answered.signal]);
+    try {
+      const response = await transport.request("GET", path, requestSignal);
+      clearTimeout(timer);
+      if (response.status < 200 || response.status > 299) {
+        await readText(response.body);
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const decoder = new FrameDecoder();
+      for await (const chunk of response.body) {
+        for (const frame of decoder.push(chunk)) {
+          if (frame.stream !== STDOUT && frame.stream !== STDERR) {
+            throw new Error("Docker sent an error in the log stream");
+          }
+          yield* frameLines(frame);
+        }
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      throw new DockerUnavailableError({ cause: error });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return {
+    async containers(listed) {
+      const filters = JSON.stringify({ label: [`${PROJECT_LABEL}=${listed}`] });
+      const params = new URLSearchParams({ all: "1", filters });
+      const listing = await getJson(`/containers/json?${params}`, ListingSchema);
+      return listing.flatMap((entry) => {
+        const labels = entry.Labels ?? {};
+        const service = labels[SERVICE_LABEL];
+        const name = entry.Names[0]?.replace(/^\//, "");
+        // Docker's filter is the first check; the label and a Compose-shaped name (no one-off
+        // `run` container) are the second, so another project's container is never read.
+        if (labels[PROJECT_LABEL] !== listed || !service || !name) return [];
+        if (!new RegExp(`^${escapeRegExp(`${listed}-${service}`)}-[0-9]+$`).test(name)) return [];
+        return [{ name, service, state: entry.State, image: entry.Image, created: entry.Created }];
+      });
+    },
+
+    async inspect(name) {
+      const path = containerPath(name, "json");
+      const inspected = await getJson(path, InspectSchema);
+      const memory = inspected.HostConfig.Memory;
+      return {
+        restarts: inspected.RestartCount,
+        ...(inspected.State.StartedAt !== ZERO_TIME && { startedAt: inspected.State.StartedAt }),
+        ...(inspected.State.Health && { health: inspected.State.Health.Status }),
+        ...(memory > 0 && { memoryLimitMb: toMb(memory) }),
+      };
+    },
+
+    async stats(name) {
+      const path = `${containerPath(name, "stats")}?stream=false&one-shot=true`;
+      const { memory_stats: memory } = await getJson(path, StatsSchema);
+      return { memoryMb: toMb(usedWithoutCache(memory.usage ?? 0, memory.stats ?? {})) };
+    },
+
+    logs(name, query, signal) {
+      const params = new URLSearchParams({
+        stdout: "1",
+        stderr: "1",
+        timestamps: "1",
+        follow: query.follow ? "1" : "0",
+      });
+      if (query.tail !== undefined) params.set("tail", String(query.tail));
+      if (query.since !== undefined) params.set("since", String(query.since));
+      return readLogs(`${containerPath(name, "logs")}?${params}`, signal);
+    },
+  };
+}
+
+/** Memory in use without the page cache, as `docker stats` counts it (cgroup v1 and v2). */
+function usedWithoutCache(usage: number, stats: Record<string, number>): number {
+  const v1 = stats.total_inactive_file;
+  if (v1 !== undefined && v1 < usage) return usage - v1;
+  const v2 = stats.inactive_file;
+  if (v2 !== undefined && v2 < usage) return usage - v2;
+  return usage;
+}
+
+/** Bytes in MB, to one decimal. */
+function toMb(bytes: number): number {
+  return Math.round((bytes / MB) * 10) / 10;
+}
+
+async function readText(body: AsyncIterable<Uint8Array>): Promise<string> {
+  const chunks: Uint8Array[] = [];
+  for await (const chunk of body) chunks.push(chunk);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}

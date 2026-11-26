@@ -1,0 +1,47 @@
+{
+  "Id": "1111111111111111111111111111111111111111111111111111111111111111",
+  "Created": "2026-11-26T09:00:00.000000000Z",
+  "Path": "node",
+  "Args": ["server.js"],
+  "State": {
+    "Status": "running",
+    "Running": true,
+    "Paused": false,
+    "Restarting": false,
+    "OOMKilled": false,
+    "Dead": false,
+    "Pid": 4242,
+    "ExitCode": 0,
+    "Error": "",
+    "StartedAt": "2026-11-26T09:00:01.123456789Z",
+    "FinishedAt": "0001-01-01T00:00:00Z",
+    "Health": {
+      "Status": "healthy",
+      "FailingStreak": 0,
+      "Log": [{ "Start": "2026-11-26T09:05:00Z", "End": "2026-11-26T09:05:01Z", "ExitCode": 0, "Output": "ok" }]
+    }
+  },
+  "Image": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "Name": "/shop-app-1",
+  "RestartCount": 3,
+  "HostConfig": {
+    "Memory": 268435456,
+    "MemorySwap": 536870912,
+    "RestartPolicy": { "Name": "unless-stopped", "MaximumRetryCount": 0 }
+  },
+  "Config": {
+    "Hostname": "shop-app-1",
+    "Env": [
+      "DATABASE_URL=postgres://shop:{{FAKE:generic-password}}@db:5432/shop",
+      "SESSION_SECRET={{FAKE:generic-password:session}}",
+      "NODE_ENV=production"
+    ],
+    "Image": "ghcr.io/example/shop:1.4.0",
+    "Labels": {
+      "com.docker.compose.project": "shop",
+      "com.docker.compose.service": "app"
+    }
+  },
+  "Mounts": [{ "Type": "bind", "Source": "/srv/shop/app.env", "Destination": "/run/app.env" }],
+  "NetworkSettings": { "Networks": { "shop_default": { "IPAddress": "203.0.113.10" } } }
+}
