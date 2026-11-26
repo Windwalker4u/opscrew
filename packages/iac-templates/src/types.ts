@@ -129,6 +129,13 @@ export interface RenderContext {
    * dashboards' files stay the same from every app's plan.
    */
   dashboardsOnNetwork?: boolean | undefined;
+  /**
+   * OpsCrew's agent for the hosted dashboard (ADR 0036): `on` when the environment has its token
+   * and the repository its URL; `removed` when it had the agent before (the committed workflow has
+   * its lines), so the deploy removes it and its `agent.env`; absent renders exactly what it did
+   * before.
+   */
+  serverAgent?: "on" | "removed" | undefined;
 }
 
 /**

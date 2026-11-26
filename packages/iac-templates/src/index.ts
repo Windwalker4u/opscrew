@@ -73,6 +73,13 @@ export { imageDigest } from "./registry";
 export * from "./render";
 export * from "./runbook";
 export * from "./runtime";
+export {
+  AGENT_MEMORY_MB,
+  AGENT_PROXY_MEMORY_MB,
+  AGENT_PROXY_SERVICE,
+  AGENT_SERVICE,
+  offeredServices,
+} from "./runtime/agent";
 export { runtimeDir } from "./runtime-dir";
 export * from "./serverless";
 export * from "./tunnel";
