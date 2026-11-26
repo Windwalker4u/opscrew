@@ -1,0 +1,62 @@
+[
+  {
+    "Id": "1111111111111111111111111111111111111111111111111111111111111111",
+    "Names": ["/shop-app-1"],
+    "Image": "ghcr.io/example/shop:1.4.0",
+    "ImageID": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "Command": "node server.js",
+    "Created": 1764150000,
+    "State": "running",
+    "Status": "Up 2 hours",
+    "Labels": {
+      "com.docker.compose.project": "shop",
+      "com.docker.compose.service": "app",
+      "com.docker.compose.oneoff": "False"
+    }
+  },
+  {
+    "Id": "2222222222222222222222222222222222222222222222222222222222222222",
+    "Names": ["/shop-worker-2"],
+    "Image": "ghcr.io/example/shop:1.4.0",
+    "ImageID": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "Command": "node worker.js",
+    "Created": 1764150100,
+    "State": "exited",
+    "Status": "Exited (1) 5 minutes ago",
+    "Labels": {
+      "com.docker.compose.project": "shop",
+      "com.docker.compose.service": "worker",
+      "com.docker.compose.oneoff": "False"
+    }
+  },
+  {
+    "Id": "3333333333333333333333333333333333333333333333333333333333333333",
+    "Names": ["/shop-admin-app-1"],
+    "Image": "ghcr.io/example/shop-admin:2.0.0",
+    "ImageID": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "Command": "node admin.js",
+    "Created": 1764150200,
+    "State": "running",
+    "Status": "Up 1 hour",
+    "Labels": {
+      "com.docker.compose.project": "shop-admin",
+      "com.docker.compose.service": "app",
+      "com.docker.compose.oneoff": "False"
+    }
+  },
+  {
+    "Id": "4444444444444444444444444444444444444444444444444444444444444444",
+    "Names": ["/shop-app-run-3f2a9c1b7d4e"],
+    "Image": "ghcr.io/example/shop:1.4.0",
+    "ImageID": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "Command": "node migrate.js",
+    "Created": 1764150300,
+    "State": "exited",
+    "Status": "Exited (0) 1 minute ago",
+    "Labels": {
+      "com.docker.compose.project": "shop",
+      "com.docker.compose.service": "app",
+      "com.docker.compose.oneoff": "True"
+    }
+  }
+]
