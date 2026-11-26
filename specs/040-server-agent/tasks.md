@@ -133,7 +133,7 @@ dependencies or the lockfile.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/server-agent && npx vitest run --root packages/server-agent src/docker && pnpm lint`
   - **Effort:** high
 
-- [ ] T4004 [P] [US3] [US4] [US5] The agent's services, files and proxy in the rendered runtime
+- [x] T4004 [P] [US3] [US4] [US5] The agent's services, files and proxy in the rendered runtime
   - **Owns:**
     - `packages/iac-templates/src/runtime/agent.ts` (new) and its tests;
     - `packages/iac-templates/src/runtime/index.ts` (the `renderCompose` and
