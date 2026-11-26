@@ -7,21 +7,16 @@ export type AgentState = "running" | "stopped";
 const AGENT_SERVICES: ReadonlySet<string> = new Set([AGENT_SERVICE, AGENT_PROXY_SERVICE]);
 
 /**
- * The app's containers `containers` apart from those of OpsCrew's agent and its proxy, which are no
- * component of the plan, and the agent's state: `running` when each of them runs, `stopped` when
- * one doesn't, absent when the project has none.
+ * The state of OpsCrew's agent and its proxy among the app's containers `containers`: `running`
+ * when each of them runs, `stopped` when one doesn't, undefined when the project has none.
  */
-export function withoutAgent(containers: readonly ServiceContainer[]): {
-  containers: ServiceContainer[];
-  agent?: AgentState;
-} {
+export function agentState(containers: readonly ServiceContainer[]): AgentState | undefined {
   const agent = containers.filter((container) => AGENT_SERVICES.has(container.service));
-  const rest = containers.filter((container) => !AGENT_SERVICES.has(container.service));
-  if (agent.length === 0) return { containers: rest };
+  if (agent.length === 0) return undefined;
   const running = [...AGENT_SERVICES].every((service) =>
     agent.some((container) => container.service === service && container.running),
   );
-  return { containers: rest, agent: running ? "running" : "stopped" };
+  return running ? "running" : "stopped";
 }
 
 /**

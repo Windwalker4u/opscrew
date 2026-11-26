@@ -583,13 +583,14 @@ export interface ExpectedRuntimeFiles {
  * `plan` now (the deploy workflow copies exactly these to the app's folder and the shared edge). The site
  * gets what provision renders it with (`siteContext`: its origin TLS, additions and Cloudflare's
  * ranges) and the contact email for certificates, so no secret and no connection is needed. The
- * Compose file keeps the newer pins of `committedCompose`, its committed copy (FR-1222).
+ * Compose file has OpsCrew's agent as provision renders it (`ctx.serverAgent`, with the version)
+ * and keeps the newer pins of `committedCompose`, its committed copy (FR-1222).
  */
 export function expectedRuntimeFiles(
   plan: DeployPlan,
   ctx: Pick<
     RuntimeContext,
-    "opscrewVersion" | "acmeEmail" | "originTls" | "additions" | "cloudflareRanges"
+    "opscrewVersion" | "acmeEmail" | "originTls" | "additions" | "cloudflareRanges" | "serverAgent"
   >,
   committedCompose = "",
 ): ExpectedRuntimeFiles {
@@ -599,7 +600,15 @@ export function expectedRuntimeFiles(
   const [site] = renderEdgeSite(plan, full);
   return {
     rendered: {
-      "compose.yaml": sha256Hex(keepNewerPins(committedCompose, renderCompose(plan).content)),
+      "compose.yaml": sha256Hex(
+        keepNewerPins(
+          committedCompose,
+          renderCompose(plan, {
+            opscrewVersion: ctx.opscrewVersion,
+            ...(ctx.serverAgent !== undefined ? { serverAgent: ctx.serverAgent } : {}),
+          }).content,
+        ),
+      ),
       ...(site !== undefined ? { site: sha256Hex(site.content) } : {}),
     },
     sitePath: `${EDGE_DIR}/sites/${plan.app.name}.${EDGE_PROXIES[edgeProxy(plan)].site}`,
@@ -1000,6 +1009,8 @@ export async function ownHostDrift(
     tunnelId?: string;
     /** Reads Cloudflare's current IP ranges (default: Cloudflare's public endpoint). */
     cloudflare?: Pick<CloudflareApi, "getIpRanges"> | null;
+    /** OpsCrew's agent as the deployment files are rendered (`previewServerAgent`). */
+    serverAgent?: RuntimeContext["serverAgent"];
   },
 ): Promise<HostDrift> {
   const deployPublicKey = await readDeployPublicKey(
@@ -1051,6 +1062,7 @@ export async function ownHostDrift(
     plan,
     {
       opscrewVersion: deps.version,
+      ...(options.serverAgent !== undefined ? { serverAgent: options.serverAgent } : {}),
       ...(contactEmail ? { acmeEmail: contactEmail } : {}),
       ...siteContext(
         (await recordedEdge(deps, plan)).edge,

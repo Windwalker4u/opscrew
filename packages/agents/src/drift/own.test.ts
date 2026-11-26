@@ -3,6 +3,7 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { HostFactsSchema } from "@opscrew/connector-ssh-host";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { renderEdgeSite } from "@opscrew/iac-templates";
 import { DeployPlanSchema, readArtifact, serviceOf, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -551,6 +552,19 @@ describe.skipIf(!findExecutable("git"))("runDrift on a server the user owns", ()
       });
       expect(expected.rendered.site).toBeDefined();
       expect(expected.rendered).toEqual({ "compose.yaml": sums.compose, site: sums.site });
+      await deployed(s);
+      const report = await runDrift(s.deps, { services: s.services });
+      expect(report.host).toEqual({ differences: [] });
+    });
+
+    it("matches the Compose file with OpsCrew's agent where the environment runs it: clean", async () => {
+      const s = await ownProject();
+      s.github.secrets.set("OPSCREW_AGENT_TOKEN", fakeSecret("github-token"));
+      s.github.variables.set("OPSCREW_AGENT_URL", "wss://app.example.com/agent");
+      await provisionOwn(s);
+      const compose = await readFile(join(s.root, "opscrew", "runtime", "compose.yaml"), "utf8");
+      expect(compose).toContain("\n  opscrew-agent:\n");
+      expect(compose).toContain(`OPSCREW_VERSION: ${s.deps.version}`);
       await deployed(s);
       const report = await runDrift(s.deps, { services: s.services });
       expect(report.host).toEqual({ differences: [] });

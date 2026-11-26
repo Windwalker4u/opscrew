@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { HostFactsSchema } from "@opscrew/connector-ssh-host";
 import { findExecutable, OpsCrewError, tfstateFile } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
+import { deploySecretName } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { ownProject, provisionOwn } from "../drift/__fixtures__/own-project";
@@ -22,12 +23,15 @@ import {
   fakeCloudflare,
   firstAppLook,
   HOST_KEY,
+  portainerPlan,
+  previewTestPlan,
   projectRunner,
   ScriptedApprovalHandler,
   ScriptedDestroyEngine,
   SERVER_IPV4,
   testPlan,
 } from "../testing";
+import { removeDeploySecrets } from "./common";
 import { runDestroy } from "./run";
 import type { DestroyServices } from "./types";
 
@@ -178,6 +182,26 @@ describe.skipIf(!findExecutable("git"))("destroy and OpsCrew's agent's token", (
     const result = await runDestroy(s.deps, { services: s.services, snapshot: false });
     expect(result.secretsRemoved).not.toContain("OPSCREW_AGENT_TOKEN");
     expect(secretsApproval(s)).not.toContain("AGENT");
+  });
+});
+
+describe("the agent's token where the agent never ran", () => {
+  it.each([
+    ["the user's Portainer", portainerPlan()],
+    ["a preview environment", previewTestPlan()],
+  ])("deletes a token the dashboard stored for %s with the deploy secrets", async (_l, plan) => {
+    const handler = new ScriptedApprovalHandler(() => true);
+    const deps = await createTestPhaseDeps({ approvalHandler: handler });
+    const github = new FakeDestroyGitHub();
+    const name = deploySecretName(plan, "OPSCREW_AGENT_TOKEN");
+    github.secrets.set(name, fakeSecret("github-token"));
+    const removed = await removeDeploySecrets(
+      deps,
+      { api: github, owner: "acme", repo: "shop" },
+      { plan, done: "The app is deleted.", reach: "the app" },
+    );
+    expect(removed).toContain(name);
+    expect(github.secrets.has(name)).toBe(false);
   });
 });
 

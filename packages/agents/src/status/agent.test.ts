@@ -7,7 +7,7 @@ import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { recordServerAddress } from "../shared";
 import { createTestPhaseDeps, SERVER_IPV4, testPlan } from "../testing";
-import { agentStatusLines, withoutAgent } from "./agent";
+import { agentState, agentStatusLines } from "./agent";
 import { componentStatusReport, readComponentStatus } from "./run";
 
 /** A deployed Hetzner app whose server's `docker ps` lists `containers` (`name|state`). */
@@ -32,15 +32,15 @@ async function server(containers: string[]) {
 
 const APP = ["shop-app-1|running", "shop-db-1|running"];
 
-describe("withoutAgent and agentStatusLines", () => {
+describe("agentState and agentStatusLines", () => {
   it("running only while the agent and its proxy both run", () => {
     const app = { service: "app", running: true };
     const agent = { service: "opscrew-agent", running: true };
     const proxy = { service: "opscrew-agent-proxy", running: true };
-    expect(withoutAgent([app])).toEqual({ containers: [app] });
-    expect(withoutAgent([app, agent, proxy])).toEqual({ containers: [app], agent: "running" });
-    expect(withoutAgent([app, agent, { ...proxy, running: false }]).agent).toBe("stopped");
-    expect(withoutAgent([app, agent]).agent).toBe("stopped");
+    expect(agentState([app])).toBeUndefined();
+    expect(agentState([app, agent, proxy])).toBe("running");
+    expect(agentState([app, agent, { ...proxy, running: false }])).toBe("stopped");
+    expect(agentState([app, agent])).toBe("stopped");
 
     expect(agentStatusLines(undefined, "opscrew provision")).toEqual([]);
     expect(agentStatusLines("running", "opscrew provision")).toEqual([

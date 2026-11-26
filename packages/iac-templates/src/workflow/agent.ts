@@ -38,6 +38,14 @@ export const PROGRESS_EXIT = "progress_exit";
 export const WRITE_ENV_WITH_IDS = `printf 'APP_IMAGE=%s\\nOPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$APP_IMAGE" "$(id -u)" "$(id -g)" > .env`;
 
 /**
+ * The start script's pull with the agent: the images of every service Compose pulls without one
+ * (those with a profile left out, as Compose leaves them out), but not the agent's two. Their own
+ * `up` after the switch pulls them ({@link agentRestart}), where a failure only warns, so a
+ * registry that refuses the agent's image never fails the deploy.
+ */
+export const AGENT_PULL = `docker compose pull $(docker compose config --services | grep -vxE '${AGENT_SERVICE}|${AGENT_PROXY_SERVICE}')`;
+
+/**
  * The upload step's `env:` lines for the agent: the dashboard's URL from the repository variable
  * and the environment's token from its deploy secret, each under its own name.
  */
@@ -70,15 +78,19 @@ export function agentUploadLines(dir: string, on: (command: string) => string): 
 /**
  * The start script's progress lines (POSIX sh, in the app's folder, after `cd`): `progress <step>
  * <state>` appends this run's line to `.deploy-progress` with the server's UTC time and remembers
- * the step; `progress_exit` writes the current step `failed` unless a `done` was written; the
- * script's EXIT trap runs it first. The upload step wrote `upload running`.
+ * the step, after the line of the step before `done` when it was still `running` (FR-4010: each
+ * step `running`, then `done` or `failed`); `progress_exit` writes the current step `failed`
+ * unless a `done` was written; the script's EXIT trap runs it first. The upload step wrote
+ * `upload running`.
  */
 export function progressFunctions(logout: string): string[] {
   return [
+    `progress_line() { printf '%s\\t%s\\t%s\\t%s\\n' '${RUN_ID}' "$1" "$2" "${NOW}" >> ${PROGRESS_FILE}; }`,
     "progress() {",
+    '  if [ "$1" != "$progress_step" ] && [ "$progress_state" = running ]; then progress_line "$progress_step" done; fi',
     '  progress_step="$1"',
     '  progress_state="$2"',
-    `  printf '%s\\t%s\\t%s\\t%s\\n' '${RUN_ID}' "$1" "$2" "${NOW}" >> ${PROGRESS_FILE}`,
+    '  progress_line "$1" "$2"',
     "}",
     `${PROGRESS_EXIT}() { if [ "$progress_state" != done ]; then progress "$progress_step" failed; fi; }`,
     "progress_step=upload",
@@ -96,6 +108,9 @@ export function rollbackProgress(outcomeFile: string): string {
   return `if [ "$(cat ${outcomeFile} 2> /dev/null || true)" = finished ]; then printf '%s\\tswitch\\tfailed\\t%s\\n' '${RUN_ID}' "${NOW}" >> ${PROGRESS_FILE}; fi`;
 }
 
+/** The agent and its proxy created again, in the app's folder. */
+const AGENT_RECREATE = `docker compose up -d --no-deps --force-recreate ${AGENT_PROXY_SERVICE} ${AGENT_SERVICE}`;
+
 /**
  * After the switch: the agent and its proxy recreated, so the agent reads the new `agent.env` and
  * offers the new version. A failure only warns, naming the app's folder `folder` (a shell word):
@@ -103,17 +118,37 @@ export function rollbackProgress(outcomeFile: string): string {
  */
 export function agentRestart(folder: string): string[] {
   return [
-    `if ! docker compose up -d --no-deps --force-recreate ${AGENT_PROXY_SERVICE} ${AGENT_SERVICE}; then`,
+    `if ! ${AGENT_RECREATE}; then`,
     `  printf ${printfFormat(`::warning::The new version serves, but OpsCrew's agent for the dashboard did not start again (the reason is above), so the dashboard can't show this app's logs and status. Deploy again; if it fails again, run docker compose logs ${AGENT_SERVICE} in %s on the server.`)} ${folder}`,
     "fi",
   ];
 }
 
 /**
- * With the agent removed: its containers in the Compose project `project` and its files go, so no
- * `agent.env` outlives the agent (FR-4018). The containers go by their Compose labels, not with
- * `docker compose rm`, which older Compose releases refuse for a service the Compose file no
- * longer has. A no-op once done.
+ * After a rotation or a move replaced one of the app's env files with a new file (POSIX sh, in the
+ * app's folder): the agent and its proxy recreated as after a deploy's switch ({@link agentRestart}),
+ * when the folder's `compose.yaml` (the server's, as the last deploy copied it there) runs the
+ * agent; nothing otherwise. The agent's mounts of single files keep showing the file they were
+ * created with, so it would go on masking only the old values (FR-4011). Compose's output goes to
+ * `log` when given; a failure runs `failed` and goes on, since Compose stops the old agent before
+ * it creates the new one.
+ */
+export function agentReload(failed: readonly string[], log?: string): string[] {
+  return [
+    `if grep -qx '  ${AGENT_SERVICE}:' compose.yaml 2> /dev/null; then`,
+    `  if ! ${AGENT_RECREATE}${log === undefined ? "" : ` >> ${log} 2>&1`}; then`,
+    ...failed.map((line) => `    ${line}`),
+    "  fi",
+    "fi",
+  ];
+}
+
+/**
+ * With the agent removed: its containers in the Compose project `project` and its files go (its
+ * env file, the deploy's progress and the `agent/` folder the deploy copied), so no `agent.env`
+ * outlives the agent (FR-4018). The containers go by their Compose labels, not with `docker
+ * compose rm`, which older Compose releases refuse for a service the Compose file no longer has. A
+ * no-op once done.
  */
 export function agentRemoval(project: string): string[] {
   return [
@@ -122,5 +157,6 @@ export function agentRemoval(project: string): string[] {
     '  if [ -n "$ids" ]; then docker rm -f $ids > /dev/null; fi',
     "done",
     `rm -f ${AGENT_ENV_FILE} ${PROGRESS_FILE}`,
+    "rm -rf agent",
   ];
 }

@@ -7,6 +7,8 @@
 import type { ApprovalRecord } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import {
+  AGENT_PROXY_SERVICE,
+  AGENT_SERVICE,
   appDir,
   DEPLOY_SECRETS,
   deploySecretName,
@@ -39,7 +41,14 @@ import {
 import { downtimeMinutes, MAINTENANCE_WINDOW_TITLE, sizeText } from "../retarget/texts";
 import { requireGitRepo, serverWords, writePlanIfChanged } from "../shared";
 import { codeOf, hintOf } from "../shared/errors";
-import { type SwitchedEnv, storeAppEnv, switchedEnv, writeAppEnv, writeMask } from "./app-env";
+import {
+  reloadAgent,
+  type SwitchedEnv,
+  storeAppEnv,
+  switchedEnv,
+  writeAppEnv,
+  writeMask,
+} from "./app-env";
 import { withDeploysPaused } from "./deploys";
 import { type MoveShell, runningServices } from "./shells";
 
@@ -194,6 +203,7 @@ export async function moveWindow(run: MoveRun): Promise<DeployPlan> {
         await writeAppEnv(app, plan, env, "after", deps.redactor);
         await audited(deps, "switch the app's settings", app.name, `${move.service} on ${to.name}`);
         await writeMask(app, plan, deps.redactor);
+        await reloadAgent(deps, app, plan);
         done.secretSet = true;
         await storeAppEnv(deps, github, plan, env, "after");
       }
@@ -238,6 +248,7 @@ async function rollForward(
     try {
       if (env.after !== env.before) await storeAppEnv(deps, github, plan, env, "after");
       await writeMask(app, plan, deps.redactor);
+      await reloadAgent(deps, app, plan);
       await startOnNewCopy(run, ops, { appStarted: false });
     } catch (error) {
       throw await forwardFailure(run, setup, approval, error);
@@ -408,6 +419,7 @@ async function approveWindow(
             `Grafana Alloy's masking file (${ops.folder}/mask.re) is rewritten from the new app.env.`,
           ]
         : []),
+      `Where the app's server runs OpsCrew's agent for the dashboard (its compose.yaml there says so), the agent is created again with the new app.env, so it masks its values: docker compose up -d --no-deps --force-recreate ${AGENT_PROXY_SERVICE} ${AGENT_SERVICE}`,
       `On the app's server: docker compose up -d ${processes}, then a health check of http://app:${plan.app.port}${plan.app.healthPath}`,
       `On ${serverWords(from.name)}: docker compose stop ${db} (the old copy stays, stopped, until \`${FINISH_COMMAND}\` deletes it)`,
       env.switched
@@ -558,6 +570,7 @@ async function rollBack(run: MoveRun, cause: unknown, done: WindowDone): Promise
         },
       );
     }
+    await reloadAgent(deps, app, plan);
   }
   try {
     await startService(app.remote, "app", done.ops);

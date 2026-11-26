@@ -27,7 +27,7 @@ import { checksInActions } from "../check/settings";
 import { applyUptimeTeardown, type UptimeStep, uptimeTeardownNote } from "../check/uptime";
 import type { PhaseDeps } from "../context";
 import { VPS_PROVIDERS } from "../providers";
-import { agentCanRun, agentTokenPlaces } from "../provision/agent";
+import { agentTokenPlaces } from "../provision/agent";
 import {
   deploySecretNames,
   deploySecretPlaces,
@@ -621,9 +621,10 @@ function readsSecrets(
 }
 
 /**
- * Where GitHub holds OpsCrew's agent's token of `plan`'s environment (`agentTokenPlaces`), where
- * the agent can run and the API tells whether a secret exists; none otherwise. A read GitHub
- * refuses (a token without Environments: Read) stops nothing: a warning names the token to delete.
+ * Where GitHub holds OpsCrew's agent's token of `plan`'s environment (`agentTokenPlaces`), on any
+ * target (the dashboard may store one where the agent never ran, FR-4019), when the API tells
+ * whether a secret exists; none otherwise. A read GitHub refuses (a token without Environments:
+ * Read) stops nothing: a warning names the token to delete.
  */
 async function agentTokenOf(
   deps: Pick<PhaseDeps, "reporter">,
@@ -631,7 +632,7 @@ async function agentTokenOf(
   plan: DeployPlan,
 ): Promise<SecretPlace[]> {
   const { api, owner, repo } = github;
-  if (!agentCanRun(plan) || !readsSecrets(api)) return [];
+  if (!readsSecrets(api)) return [];
   try {
     return await agentTokenPlaces({ api, owner, repo }, plan);
   } catch (error) {

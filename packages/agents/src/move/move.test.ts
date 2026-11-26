@@ -1,4 +1,4 @@
-import { CHECK_PAUSED_VARIABLE, DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
+import { agentReload, CHECK_PAUSED_VARIABLE, DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import { ADDON_MEMORY_DEFAULTS, DeployPlanSchema, readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { MONITORING_VERSIONS } from "../monitoring/settings";
@@ -132,6 +132,10 @@ describe("runMove", () => {
       expect.stringContaining("pg_restore --list"),
       "rm -f /srv/apps/shop/opscrew-move.dump",
       expect.stringContaining("cat > /srv/apps/shop/app.env.opscrew"),
+      // OpsCrew's agent created again where it runs, so it masks the new settings.
+      expect.stringContaining(
+        "docker compose up -d --no-deps --force-recreate opscrew-agent-proxy opscrew-agent",
+      ),
       "docker compose up -d app",
       expect.stringContaining("wget"),
       "cat /srv/apps/shop/app.env",
@@ -608,6 +612,43 @@ describe("runMove", () => {
     };
     await runMove(failed.deps, { plan: failed.plan, services: failed.services }).catch(() => {});
     expect(failed.servers.app.masks).toEqual([failed.env.after, failed.env.before]);
+  });
+
+  it("creates OpsCrew's agent again after the app's settings change, and again when they go back", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    w.servers.app.agent = true;
+    await runMove(w.deps, { plan: w.plan, services: w.services });
+    expect(w.servers.app.agentEnvs).toEqual([w.env.after]);
+    expect(w.handler.requests[0]?.details).toContain(
+      "Where the app's server runs OpsCrew's agent for the dashboard (its compose.yaml there says so), the agent is created again with the new app.env, so it masks its values: docker compose up -d --no-deps --force-recreate opscrew-agent-proxy opscrew-agent",
+    );
+    // Where the server's compose.yaml runs the agent, as the deploy last copied it there.
+    const reload = w.servers.app.calls.find((call) => call.includes("--force-recreate"));
+    expect(reload).toBe(`cd /srv/apps/shop && ${agentReload(["exit 1"]).join("\n")}`);
+
+    const failed = await moveWorld({ step: "deployed" });
+    failed.servers.app.agent = true;
+    const set = failed.github.setActionsSecret.bind(failed.github);
+    failed.github.setActionsSecret = async (owner, repo, name, value) => {
+      if (value === failed.env.after) throw new Error("GitHub refused the secret");
+      await set(owner, repo, name, value);
+    };
+    await runMove(failed.deps, { plan: failed.plan, services: failed.services }).catch(() => {});
+    expect(failed.servers.app.agentEnvs).toEqual([failed.env.after, failed.env.before]);
+  });
+
+  it("only warns when OpsCrew's agent doesn't start again, and the window goes on", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    w.servers.app.fail = /--force-recreate opscrew-agent-proxy opscrew-agent/;
+    const plan = await runMove(w.deps, { plan: w.plan, services: w.services });
+    expect(plan.move?.step).toBe("switched");
+    expect(w.servers.app.running.has("app")).toBe(true);
+    expect(w.deps.reporter.lines.filter((line) => line.level === "warn")).toContainEqual(
+      expect.objectContaining({
+        message:
+          "OpsCrew's agent for the dashboard did not start again on the app's server after the app's settings changed: something broke, so the dashboard can't show the app's logs and status until the next deploy starts it.",
+      }),
+    );
   });
 
   it("rewrites the masking file with self-hosted monitoring on and Grafana Cloud off, and says so", async () => {

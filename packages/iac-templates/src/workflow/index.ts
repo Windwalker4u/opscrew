@@ -132,6 +132,7 @@ export {
   githubEnvironment,
   hasReleaseDbEnv,
   healthPath,
+  processServices,
   RELEASE_DB_ENV,
   ROLLBACK_INPUTS,
   runnerLabel,
@@ -157,7 +158,6 @@ export {
   DATABASE_CHANGED,
   type EdgeFiles,
   OTHERS_HELD,
-  processServices,
   rollbackCommands,
   switchCommands,
 } from "./switch";

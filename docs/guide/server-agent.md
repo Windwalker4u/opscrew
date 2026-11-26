@@ -55,13 +55,15 @@ The agent never touches Docker's socket. It reads Docker through a small proxy n
 (`opscrew-agent-proxy`), which passes only reads:
 
 - Docker's ping;
-- the list of containers;
+- the list of containers: the proxy passes the whole server's list, other apps' container names
+  included, and the agent asks only for your app's, by its Compose project, and checks each answer;
 - the details, logs and figures of your app's own containers, by their names.
 
 The proxy refuses everything else with an error: creating, starting, stopping or removing a
-container, running a command in one, and any read of another app's container. The proxy has no
-network at all. The agent (`opscrew-agent`) runs on a network of its own, apart from your app's, as
-the server's `deploy` user, with a read-only file system and no Linux capability.
+container, running a command in one, and the details, logs and figures of another app's container.
+The proxy has no network at all. The agent (`opscrew-agent`) runs on a network of its own, apart
+from your app's, as the server's `deploy` user, with a read-only file system and no Linux
+capability.
 
 ## What it masks
 
@@ -75,8 +77,11 @@ It masks:
 - **anything shaped like a known kind of secret,** such as an API token or a private key.
 
 A masked value shows as `[REDACTED:<name>]`. The agent reads the env files again when a deploy
-changes them, and keeps masking the old values too. A setting such as `production` is masked as
-well; that is the cost of masking every value.
+changes them, and a value it read once stays masked while it runs. A
+[credential rotation](credential-rotation.md) or a
+[service's move to another server](split-placement.md) replaces the files instead, so OpsCrew
+starts the agent again after it, and the agent masks the new values. A setting such as `production`
+is masked as well; that is the cost of masking every value.
 
 When the agent can't read one of the env files, it stops rather than send lines it couldn't mask.
 
@@ -95,7 +100,7 @@ it works behind a home router and when [only Cloudflare reaches your server](ori
 
 When the dashboard can't be reached, the agent tries again, waiting from 1 second up to a minute
 between tries. When the dashboard refuses its token, it stops trying and says so in its own log,
-until the next deploy starts it again.
+until it is started again, as each deploy starts it.
 
 ## The token and the address
 
@@ -135,19 +140,22 @@ npx opscrew provision
 
 Its pull request adds the agent's script (`agent/agent.mjs` in the app's runtime folder, such as
 `opscrew/runtime/`), its proxy's allow-list (`agent/Caddyfile` beside it) and the two services to
-the app's Compose file, and says what the agent does. Merge it, and the deploy that follows starts the agent. The agent's
-image is OpsCrew's pinned Node image, and every later deploy writes `agent.env` again and restarts
-the agent.
+the app's Compose file, and says what the agent does. Merge it, and the deploy that follows starts
+the agent. The agent's image is OpsCrew's pinned Node image, and every later deploy writes
+`agent.env` again and restarts the agent. The agent never fails a deploy: when its image can't be
+pulled or it doesn't start, the deploy says so, and the app's new version serves.
 
-When the environment has the token but the repository has no valid `OPSCREW_AGENT_URL` (or the
-other way round), provision installs no agent and says which one is missing.
+When the environment has the token but the repository has no valid `OPSCREW_AGENT_URL`,
+provision installs no agent and says what to set. Without the token it installs none and says
+nothing, since the address serves every app in the repository.
 
 `npx opscrew status` then shows `OpsCrew's agent for the dashboard: running` under the app's
 containers, or `stopped` with what to do.
 
 **Removing it:** delete the token, from the dashboard or from GitHub, then run
-`npx opscrew provision` again. Its pull request removes the agent's files, and the deploy after it
-removes the agent's containers and deletes `agent.env` on the server.
+`npx opscrew provision` again. Its pull request removes the two services and the agent's files
+(`agent/` in the runtime folder), and the deploy after it removes the agent's containers and
+deletes its files on the server: `agent.env`, the deploy's progress and the `agent/` folder.
 
 `npx opscrew destroy`, and the removal of an app from a server you own or a shared server, remove
 the agent with the app's containers and delete `agent.env`, even when the data is kept. Destroy
@@ -157,5 +165,6 @@ variable `OPSCREW_AGENT_URL` stays, since every app shares it.
 ## What it costs
 
 At most 96 MB of the server's memory: 64 MB for the agent and 32 MB for its proxy, each a hard
-limit. `npx opscrew provision` counts them when it checks that everything fits on the server. While
-the dashboard is unreachable, it costs nothing more.
+limit. On a server that holds other OpsCrew apps, `npx opscrew provision` counts them when it
+checks that everything fits, and the other apps' agents too. While the dashboard is unreachable,
+it costs nothing more.

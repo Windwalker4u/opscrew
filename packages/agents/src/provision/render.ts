@@ -347,6 +347,8 @@ export interface DeploymentPreview {
   created: string[];
   changed: string[];
   unchanged: string[];
+  /** OpsCrew's agent as the files were rendered with it (`previewServerAgent`); absent: off. */
+  serverAgent?: RuntimeContext["serverAgent"];
 }
 
 /**
@@ -459,5 +461,6 @@ export async function previewDeploymentFiles(
     created: diff.created.map((f) => f.path),
     changed: diff.changed.map((f) => f.path),
     unchanged: diff.unchanged.map((f) => f.path),
+    ...(serverAgent !== undefined ? { serverAgent } : {}),
   };
 }

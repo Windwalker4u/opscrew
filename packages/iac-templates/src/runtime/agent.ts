@@ -13,12 +13,12 @@ import {
   PROXY_SOCKET_DIR,
   PROXY_VOLUME,
   proxyService,
-  renderProxyCaddyfile,
+  renderAgentCaddyfile,
 } from "../addons/proxy";
 import { IMAGES } from "../pins";
 import { runtimeDir } from "../runtime-dir";
 import type { RenderContext, RenderedFile } from "../types";
-import { environmentName, planFilePath } from "../workflow/shared";
+import { environmentName, planFilePath, processServices } from "../workflow/shared";
 import { memoryLimit } from "./components";
 import { hardened } from "./services";
 
@@ -40,20 +40,25 @@ export const AGENT_PROXY_MEMORY_MB = 32;
 /** Where the agent reads the env files it redacts. */
 const ENV_DIR = "/run/opscrew/env";
 
-/** Why the agent can't run on the plan's target, or undefined on a server. */
-function noServer(plan: DeployPlan): string | undefined {
+/**
+ * Where OpsCrew's agent can't run for `plan` (FR-4002), in words after "can't run" or "installs
+ * none": previews, the user's Portainer, this computer, a hosting account, a site; undefined on the
+ * app's server of a server OpsCrew created or one the user owns.
+ */
+export function agentUnavailable(plan: DeployPlan): string | undefined {
   const { target } = plan;
+  if (plan.environment?.previews !== undefined) return "for previews";
   if (target.provider === "portainer") return "in your existing Portainer";
   if (target.provider === "localhost") return "on this computer";
   if (isHostingTarget(target)) return "on a hosting account";
-  if (isServerlessTarget(target)) return "on a host without a server of its own";
+  if (isServerlessTarget(target)) return "for a site without a server of its own";
   return undefined;
 }
 
 /**
- * Refuses `serverAgent` (either value) where the agent can't run: off a server OpsCrew created or
- * the user owns, and when one of the plan's services, workers or cron jobs is named as one of the
- * agent's two services (the deploy starts and removes those by name).
+ * Refuses `serverAgent` (either value) where the agent can't run ({@link agentUnavailable}), and
+ * when one of the plan's services, workers or cron jobs is named as one of the agent's two services
+ * (the deploy starts and removes those by name).
  * @throws OpsCrewError `INVALID_INPUT`.
  */
 export function checkServerAgent(
@@ -61,11 +66,11 @@ export function checkServerAgent(
   serverAgent: RenderContext["serverAgent"],
 ): void {
   if (serverAgent === undefined) return;
-  const where = noServer(plan);
+  const where = agentUnavailable(plan);
   if (where !== undefined) {
     throw new OpsCrewError(
       "INVALID_INPUT",
-      `OpsCrew's agent for the dashboard runs only on a server OpsCrew created or one you own, and this app runs ${where}.`,
+      `OpsCrew's agent for the dashboard runs only on the app's server, a server OpsCrew created or one you own, so it can't run ${where}.`,
       {
         hint: "Remove the agent's token from the environment's GitHub secrets, then run `opscrew provision` again.",
       },
@@ -87,15 +92,14 @@ export function checkServerAgent(
 }
 
 /**
- * The Compose services whose logs and status the agent offers: `app`, each enabled worker, `cron`
- * with an enabled job, and each enabled service on the app's server (as `plannedComponents` lists
+ * The Compose services whose logs and status the agent offers: `app`, the workers and cron that run
+ * (`processServices`), and each enabled service on the app's server (as `plannedComponents` lists
  * them on it). Not the release, the seed, the edge, a service on an extra server or the agent's own.
  */
 export function offeredServices(plan: DeployPlan): string[] {
   return [
     "app",
-    ...plan.processes.workers.filter((worker) => worker.enabled).map((worker) => worker.name),
-    ...(plan.processes.cron.some((job) => job.enabled) ? ["cron"] : []),
+    ...processServices(plan),
     ...servicesOn(plan, APP_SERVER).map((service) => service.name),
   ];
 }
@@ -173,6 +177,6 @@ export function agentFiles(plan: DeployPlan, script: string = AGENT_SCRIPT): Ren
   const scope = { project: plan.app.name, services: offeredServices(plan) };
   return [
     { path: `${dir}/agent.mjs`, content: script, kind: "runtime" },
-    { path: `${dir}/Caddyfile`, content: renderProxyCaddyfile("agent", scope), kind: "runtime" },
+    { path: `${dir}/Caddyfile`, content: renderAgentCaddyfile(scope), kind: "runtime" },
   ];
 }

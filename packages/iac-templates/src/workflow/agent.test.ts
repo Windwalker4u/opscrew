@@ -16,6 +16,7 @@ import { COMPOSE_PROLOGUE, fakeBin, runSh, shWorks, write } from "./__fixtures__
 import {
   AGENT_TOKEN_SECRET,
   AGENT_URL_VARIABLE,
+  agentReload,
   agentRemoval,
   agentRestart,
   agentUploadLines,
@@ -254,7 +255,9 @@ const asRun = (lines: readonly string[]) =>
 /**
  * The fake `docker`: logs every call; an app project's containers live in $WORK/containers-<folder>;
  * kamal-proxy's deploy fails with UNHEALTHY; recreating the agent fails with AGENT_UP_FAIL; a
- * one-off container (the release command) fails with RELEASE_FAIL.
+ * one-off container (the release command) fails with RELEASE_FAIL. `compose config --services`
+ * lists compose.yaml's services but those with a profile, as Compose does; with AGENT_PULL_FAIL,
+ * a `compose pull` that pulls the agent's image (named, or every service's) fails.
  */
 const FAKE_DOCKER = [
   "#!/bin/sh",
@@ -264,6 +267,11 @@ const FAKE_DOCKER = [
   '  "network inspect") test -f "$WORK/network-$3" ;;',
   '  "network create") touch "$WORK/network-$3" ;;',
   '  "compose ps") cut -d " " -f 1 "$state" ;;',
+  `  "compose config") awk '/^services:/ { s = 1; next } /^[^ ]/ { s = 0 } s && /^  [^ ][^ ]*:$/ { n = substr($0, 3, length($0) - 3) } s && /^    profiles:/ { p[n] = 1 } s && n != "" { all[n] = 1 } END { for (n in all) if (!(n in p)) print n }' compose.yaml ;;`,
+  '  "compose pull")',
+  '    if [ -n "${AGENT_PULL_FAIL:-}" ]; then',
+  '      case " $* " in *" opscrew-agent "* | " compose pull ") echo "toomanyrequests: pull rate limit" >&2; exit 1 ;; esac',
+  "    fi ;;",
   '  "compose up")',
   '    if [ "$last" = opscrew-agent ] && [ -n "${AGENT_UP_FAIL:-}" ]; then echo "agent failed" >&2; exit 1; fi',
   '    if [ "$last" = app ]; then',
@@ -402,14 +410,17 @@ describe.skipIf(!shWorks())("the agent's lines on the server", { timeout: 180_00
     });
   }
 
-  it("writes each step, then done, and restarts the agent after the switch", () => {
+  it("writes each step running, then done, and restarts the agent after the switch", () => {
     const result = start(release);
     expect(result.status, result.output).toBe(0);
     for (const line of progress()) expect(line).toMatch(LINE);
     expect(steps()).toEqual([
       "upload running",
+      "upload done",
       "release running",
+      "release done",
       "start running",
+      "start done",
       "switch running",
       "switch done",
     ]);
@@ -426,16 +437,23 @@ describe.skipIf(!shWorks())("the agent's lines on the server", { timeout: 180_00
   it("writes the same lines in a rollback, without the release command", () => {
     const result = start(release, {}, "rollback");
     expect(result.status, result.output).toBe(0);
-    expect(steps()).toEqual(["upload running", "start running", "switch running", "switch done"]);
+    expect(steps()).toEqual([
+      "upload running",
+      "upload done",
+      "start running",
+      "start done",
+      "switch running",
+      "switch done",
+    ]);
   });
 
-  it("writes the failed step at the exit", () => {
+  it("writes the failed step at the exit, the steps before it done", () => {
     const failedRelease = start(release, { RELEASE_FAIL: "1" });
     expect(failedRelease.status).toBe(1);
-    expect(steps()).toEqual(["upload running", "release running", "release failed"]);
+    expect(steps()).toEqual(["upload running", "upload done", "release running", "release failed"]);
     const unhealthy = start(plain, { UNHEALTHY: "1" });
     expect(unhealthy.status).toBe(1);
-    expect(steps()).toEqual(["upload running", "start running", "start failed"]);
+    expect(steps()).toEqual(["upload running", "upload done", "start running", "start failed"]);
     for (const line of progress()) expect(line).toMatch(LINE);
   });
 
@@ -452,6 +470,59 @@ describe.skipIf(!shWorks())("the agent's lines on the server", { timeout: 180_00
     });
     expect(alone.status).toBe(0);
     expect(alone.output).toContain(`in ${work}/shop on the server.`);
+  });
+
+  it("pulls only the app's own images, so a failed pull of the agent's never fails the deploy", () => {
+    const result = start(release, { AGENT_PULL_FAIL: "1" });
+    expect(result.status, result.output).toBe(0);
+    const pulls = read(`${work}/docker.log`)
+      .split("\n")
+      .filter((line) => line.startsWith("docker compose pull"));
+    // Every service the pull without the agent pulls (none with a profile, such as the release),
+    // but the agent's two.
+    const compose = parse(
+      renderCompose(release, { serverAgent: "on", opscrewVersion: "0.1.0" }).content,
+    ) as { services: Record<string, { profiles?: string[] }> };
+    expect(Object.keys(compose.services)).toEqual(
+      expect.arrayContaining(["release", "opscrew-agent", "opscrew-agent-proxy"]),
+    );
+    expect(pulls).toEqual(["docker compose pull app"]);
+    expect(steps().at(-1)).toBe("switch done");
+  });
+
+  it("recreates the agent after an env file is replaced, only where the server's compose.yaml runs it", () => {
+    const dir = app("").replace(/\/$/, "");
+    const reload = (env: Record<string, string> = {}) =>
+      runSh([`cd ${dir}`, ...agentReload(["echo 'the agent failed' >&2", "exit 3"])], [], {
+        WORK: work,
+        ...env,
+      });
+    const recreates = () =>
+      read(`${work}/docker.log`)
+        .split("\n")
+        .filter((line) => line.includes("--force-recreate opscrew-agent-proxy opscrew-agent"));
+    // No compose.yaml, and one without the agent: nothing.
+    expect(reload().status).toBe(0);
+    write(app("compose.yaml"), renderCompose(plain).content);
+    expect(reload().status).toBe(0);
+    expect(recreates()).toEqual([]);
+    // With the agent: recreated as after a deploy; a failure runs the given lines.
+    uploaded(plain);
+    expect(reload().status).toBe(0);
+    expect(recreates()).toEqual([
+      "docker compose up -d --no-deps --force-recreate opscrew-agent-proxy opscrew-agent",
+    ]);
+    const failed = reload({ AGENT_UP_FAIL: "1" });
+    expect(failed.status).toBe(3);
+    expect(failed.output).toContain("the agent failed");
+    // Compose's output goes to the log when one is given.
+    const logged = runSh([`cd ${dir}`, ...agentReload(["exit 3"], "reload.log")], [], {
+      WORK: work,
+      AGENT_UP_FAIL: "1",
+    });
+    expect(logged.status).toBe(3);
+    expect(logged.output).not.toContain("agent failed");
+    expect(read(app("reload.log"))).toContain("agent failed");
   });
 
   it("has the rollback say the switch failed only after a start that finished", () => {
@@ -481,7 +552,7 @@ describe.skipIf(!shWorks())("the agent's lines on the server", { timeout: 180_00
       { WORK: work },
     );
     expect(ok.status).toBe(0);
-    expect(steps()).toEqual(["switch done"]);
+    expect(steps()).toEqual(["upload done", "switch done"]);
     write(app(".deploy-progress"), "");
     const failed = runSh([`cd ${dir}`, ...asRun(progressFunctions("true")), "false"], [], {
       WORK: work,
@@ -490,10 +561,13 @@ describe.skipIf(!shWorks())("the agent's lines on the server", { timeout: 180_00
     expect(steps()).toEqual(["upload failed"]);
   });
 
-  it("removes the agent's containers and files, a no-op the second time", () => {
+  it("removes the agent's containers, its files and its folder, a no-op the second time", () => {
     const dir = app("").replace(/\/$/, "");
     write(app("agent.env"), `OPSCREW_AGENT_TOKEN=${TOKEN}\n`);
     write(app(".deploy-progress"), `${RUN_ID}\tswitch\tdone\t2026-11-26T10:00:00Z\n`);
+    write(app("agent/agent.mjs"), "// OpsCrew's agent\n");
+    write(app("agent/Caddyfile"), "http:// {}\n");
+    write(app("app.env"), "PORT=3000\n");
     write(
       `${work}/containers-shop`,
       "c1 shop-opscrew-agent-1\nc2 shop-app-1\nc3 shop-opscrew-agent-proxy-1\n",
@@ -505,6 +579,8 @@ describe.skipIf(!shWorks())("the agent's lines on the server", { timeout: 180_00
       expect(result.status, result.output).toBe(0);
       expect(existsSync(app("agent.env"))).toBe(false);
       expect(existsSync(app(".deploy-progress"))).toBe(false);
+      expect(existsSync(app("agent"))).toBe(false);
+      expect(read(app("app.env"))).toBe("PORT=3000\n");
       expect(read(`${work}/containers-shop`)).toBe("c2 shop-app-1\n");
       expect(read(`${work}/containers-docs`)).toBe("c4 docs-opscrew-agent-1\n");
     }
