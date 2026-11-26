@@ -60,9 +60,14 @@ export interface RequestDeps {
   refresh(): Promise<void>;
 }
 
-/** The requests running on one connection, by `id`. */
+/**
+ * The requests running on one connection, by `id`. Tails and status replies take turns in the
+ * order they came, so however many the dashboard asks for, one reads Docker at a time.
+ */
 export class Requests {
   private readonly running = new Map<string, Running>();
+  /** The last tail or status reply asked for: the next one starts once it is done. */
+  private turn: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly deps: RequestDeps) {}
 
@@ -91,8 +96,9 @@ export class Requests {
     if (this.running.has(id)) {
       this.refuse(id, "bad_request", REFUSALS.running);
     } else {
-      this.running.set(id, { kind: "status", follow: false, controller: new AbortController() });
-      void this.reportStatus(id);
+      const running: Running = { kind: "status", follow: false, controller: new AbortController() };
+      this.running.set(id, running);
+      void this.reportStatus(id, running);
     }
   }
 
@@ -153,27 +159,32 @@ export class Requests {
 
     let failed = false;
     try {
-      await this.deps.refresh().catch(() => {});
-      const readAt = clock.now();
-      const containers = (await docker.containers(this.deps.project)).filter(
-        (container) => container.service === service,
-      );
-      const tails = await Promise.all(
-        containers.map((container) =>
-          collect(
-            docker.logs(container.name, { tail, ...(since !== undefined && { since }) }, signal),
+      // The tail takes its turn; a follow then goes on alone.
+      const read = await this.inTurn(async () => {
+        if (signal.aborted) return undefined;
+        await this.deps.refresh().catch(() => {});
+        const readAt = clock.now();
+        const containers = (await docker.containers(this.deps.project)).filter(
+          (container) => container.service === service,
+        );
+        const tails = await Promise.all(
+          containers.map((container) =>
+            collect(
+              docker.logs(container.name, { tail, ...(since !== undefined && { since }) }, signal),
+            ),
           ),
-        ),
-      );
-      for (const line of mergeTail(tails, tail)) {
-        if (signal.aborted) break;
-        await emit(line);
-      }
-      if (request.follow && !signal.aborted) {
-        const from = Math.max(since ?? 0, Math.floor(readAt / 1000) - 1);
+        );
+        for (const line of mergeTail(tails, tail)) {
+          if (signal.aborted) break;
+          await emit(line);
+        }
+        return { readAt, containers, tails };
+      });
+      if (read !== undefined && request.follow && !signal.aborted) {
+        const from = Math.max(since ?? 0, Math.floor(read.readAt / 1000) - 1);
         await Promise.all(
-          containers.map((container, i) =>
-            this.follow(container, tails[i]?.at(-1), from, signal, emit),
+          read.containers.map((container, i) =>
+            this.follow(container, read.tails[i]?.at(-1), from, signal, emit),
           ),
         );
       }
@@ -218,16 +229,25 @@ export class Requests {
     }
   }
 
-  private async reportStatus(id: string): Promise<void> {
-    let reply: AgentMessage;
-    try {
-      await this.deps.refresh().catch(() => {});
-      reply = { v, type: "status", id, services: await this.services() };
-    } catch {
-      reply = { v, type: "error", id, code: "unavailable", message: REFUSALS.unavailable };
-    }
+  private async reportStatus(id: string, running: Running): Promise<void> {
+    const reply = await this.inTurn(async (): Promise<AgentMessage | undefined> => {
+      if (running.controller.signal.aborted) return undefined;
+      try {
+        await this.deps.refresh().catch(() => {});
+        return { v, type: "status", id, services: await this.services() };
+      } catch {
+        return { v, type: "error", id, code: "unavailable", message: REFUSALS.unavailable };
+      }
+    });
     this.running.delete(id);
-    this.deps.outbox.push(reply);
+    if (reply !== undefined) this.deps.outbox.push(reply);
+  }
+
+  /** Runs `read` once every tail and status reply asked before it is done, so one reads Docker at a time. */
+  private inTurn<T>(read: () => Promise<T>): Promise<T> {
+    const result = this.turn.then(read);
+    this.turn = result.catch(() => {});
+    return result;
   }
 
   /** One entry per offered service, from its newest container, or `missing` without one. */

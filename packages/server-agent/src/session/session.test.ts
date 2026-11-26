@@ -35,6 +35,8 @@ interface Harness {
   engine: FakeEngine;
   /** Each followed log stream the session opened, in order, with the feed the test writes to. */
   streams: { path: string; feed: FakeLogFeed }[];
+  /** The most tail logs calls, and inspect calls, Docker had in flight at once. */
+  peaks: Record<"logs" | "inspect", number>;
   connection: FakeConnection;
   /** Sends one message from the dashboard, as JSON text. */
   message(value: unknown): void;
@@ -77,13 +79,39 @@ async function harness(options: { progress?: string } = {}): Promise<Harness> {
   engine.route("/containers/json", { json: [container("shop-app-1", "app")] });
   engine.route("/containers/shop-app-1/logs", { chunks: [] });
   const streams: Harness["streams"] = [];
+  const inFlight = { logs: 0, inspect: 0 };
+  const peaks = { logs: 0, inspect: 0 };
   const transport: EngineTransport = {
-    request(method, path, signal) {
+    async request(method, path, signal) {
       calls.push({ method, path });
-      if (query(path).get("follow") !== "1") return engine.request(method, path, signal);
-      const feed = new FakeLogFeed();
-      streams.push({ path, feed });
-      return Promise.resolve({ status: 200, body: feed.read(signal) });
+      if (query(path).get("follow") === "1") {
+        const feed = new FakeLogFeed();
+        streams.push({ path, feed });
+        return { status: 200, body: feed.read(signal) };
+      }
+      const kind = /\/logs\?/.test(path)
+        ? "logs"
+        : /^\/containers\/[^/?]+\/json/.test(path)
+          ? "inspect"
+          : undefined;
+      if (kind === undefined) return engine.request(method, path, signal);
+      inFlight[kind] += 1;
+      peaks[kind] = Math.max(peaks[kind], inFlight[kind]);
+      const response = await engine.request(method, path, signal);
+      return {
+        ...response,
+        body: (async function* () {
+          try {
+            for await (const chunk of response.body) {
+              // Docker takes a turn per chunk, so calls in flight at once overlap.
+              await new Promise((resolve) => setImmediate(resolve));
+              yield chunk;
+            }
+          } finally {
+            inFlight[kind] -= 1;
+          }
+        })(),
+      };
     },
   };
   const docker = dockerApi({ transport, project: "shop", services: SERVICES });
@@ -115,6 +143,7 @@ async function harness(options: { progress?: string } = {}): Promise<Harness> {
     clock,
     engine,
     streams,
+    peaks,
     connection,
     message: (value) => handlers.message({ kind: "text", text: JSON.stringify(value) }),
     incoming: (incoming) => handlers.message(incoming),
@@ -590,6 +619,47 @@ describe("the rate limit", () => {
       messages.filter((m) => m.type === "dropped").map((m) => m.type === "dropped" && m.count),
     ).toEqual([800, 800]);
     expect(messages.at(-1)).toEqual({ v: 1, type: "end", id: "f1", reason: "cancelled" });
+    expectNoLeak(h);
+  });
+});
+
+describe("turns", () => {
+  it("reads 20 tails and 5 status replies one at a time, while a follow goes on alone", async () => {
+    const h = await harness();
+    h.engine.route("/containers/shop-app-1/logs", { chunks: [frame(stamp(1), "tail line")] });
+    h.engine.route("/containers/shop-app-1/json", {
+      json: {
+        RestartCount: 0,
+        State: { StartedAt: "2026-11-26T09:00:00Z" },
+        HostConfig: { Memory: 0 },
+      },
+    });
+    h.engine.route("/containers/shop-app-1/stats", { json: { memory_stats: { usage: MB } } });
+    h.message({ v: 1, type: "logs", id: "f1", service: "app", follow: true });
+    await until(() => h.streams.length === 1);
+
+    const tails = Array.from({ length: 20 }, (_, i) => `t${i}`);
+    const statuses = tails.filter((_, i) => i % 4 === 0).map((id) => `s${id}`);
+    for (const id of tails) {
+      h.message({ v: 1, type: "logs", id, service: "app" });
+      if (statuses.includes(`s${id}`)) h.message({ v: 1, type: "status", id: `s${id}` });
+    }
+    h.streams[0]?.feed.write(frame(stamp(2), "followed"));
+    await until(
+      () =>
+        tails.every((id) => finished(h, id)) &&
+        statuses.every((id) => h.of(id).length > 0) &&
+        lines(h.of("f1")).length === 2,
+    );
+
+    expect(h.peaks).toEqual({ logs: 1, inspect: 1 });
+    for (const id of tails) {
+      expect(lines(h.of(id))).toEqual(["tail line"]);
+      expect(last(h, id)).toEqual({ v: 1, type: "end", id, reason: "done" });
+    }
+    for (const id of statuses) expect(h.of(id)).toMatchObject([{ type: "status" }]);
+    expect(lines(h.of("f1"))).toEqual(["tail line", "followed"]);
+    expect(finished(h, "f1")).toBe(false);
     expectNoLeak(h);
   });
 });
