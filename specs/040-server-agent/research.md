@@ -229,3 +229,20 @@ The ADR has `opscrew provision` install it "as a container in the app's Compose 
 **Rendering elsewhere:** other callers that render the deploy files (`opscrew_render`, the checks
 that compare with the committed files) use one helper. It asks GitHub the same way, and without
 GitHub it keeps what the committed Compose file has.
+
+## R10. Decided while building (the lead, 2026-11-26)
+
+For ADR 0036's acceptance (T4016) and the dashboard's side:
+- **Masking (R8's rule widened):** the agent masks every value of 8 or more characters from its env
+  files, except the host lists and `APP_URL`, not only secret-shaped names. Generated keys such as
+  Rails' `SECRET_KEY_BASE` and Laravel's `APP_KEY` have names `registerEnvSecrets` would miss. The
+  cost: a plain value like `production` is masked in log lines too.
+- **Fails closed:** the agent exits 1 when it can't read `/run/opscrew/env` or a file in it, since
+  it couldn't mask their values.
+- **The rate limit** counts by each line's own timestamp, so a tail over 200 lines isn't cut to
+  its oldest 200; a live flood is still held to 200 lines a second.
+- **Order of checks:** a duplicate `id` is refused before Docker is asked. It differs from the
+  contract's order only while Docker is down.
+- **A vanished container** (404 on inspect or stats after the listing named it) is reported as
+  `missing`, sent as `{state: "missing", restarts: 0, memoryMb: 0, image: ""}`.
+- **The bundle** stays unminified and under 512 KiB with the agent's schemas on `zod/mini`.
