@@ -19,7 +19,7 @@ const MAX_UNSENT_BYTES = 4 * 1024 * 1024;
 /** How long the dashboard has to close the TCP connection after the agent's close frame. */
 const CLOSE_GRACE_MS = 5000;
 /** Close codes that are never sent on the wire (RFC 6455, 7.4.1). */
-const UNSENDABLE_CODES = [1004, 1005, 1006, 1015];
+const NEVER_SENT_CODES = [1004, 1005, 1006, 1015];
 
 /**
  * The answer to the upgrade request. `socket` is there on a 101; any bytes Node read past the
@@ -122,7 +122,7 @@ function pause(deps: ClientDeps, ms: number): Promise<void> {
 
 /** `code` when the agent may send it back in its close frame, else 1000. */
 function echoable(code: number): number {
-  return code >= 1000 && code <= 4999 && !UNSENDABLE_CODES.includes(code) ? code : 1000;
+  return code >= 1000 && code <= 4999 && !NEVER_SENT_CODES.includes(code) ? code : 1000;
 }
 
 /** The `code` of a network error (`ECONNREFUSED`), never its message, which may hold the URL. */

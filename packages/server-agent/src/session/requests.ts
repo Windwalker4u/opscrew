@@ -265,7 +265,10 @@ export class Requests {
     }
   }
 
-  /** Runs `read` once every tail and status reply asked before it is done, so one reads Docker at a time. */
+  /**
+   * Runs `read` once every tail and status reply asked for before it is done, so one reads Docker
+   * at a time.
+   */
   private inTurn<T>(read: () => Promise<T>): Promise<T> {
     const result = this.turn.then(read);
     this.turn = result.catch(() => {});
