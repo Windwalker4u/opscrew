@@ -1,12 +1,13 @@
 import { otherActiveApps, tunnelOf } from "@opscrew/connector-ssh-host";
 import { OpsCrewError } from "@opscrew/core";
-import { edgeMemoryMb, edgeProxy } from "@opscrew/iac-templates";
+import { AGENT_SERVICE, edgeMemoryMb, edgeProxy } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { onAppServer } from "../design/placement";
 import { ownServerMemory, type ServerApp } from "../design/sizing";
 import { appMemoryMb } from "../shared/memory";
 import { ownServerFacts } from "../shared/own-server";
+import { containerService } from "../status/components";
 import { AGENT_TOTAL_MEMORY_MB } from "./agent";
 import type { OwnServerInspection } from "./own";
 
@@ -17,7 +18,7 @@ import type { OwnServerInspection } from "./own";
  * every other app, this app's own left out), the edge and the system's reserve. Only a server that
  * holds other apps is checked, so a limit raised by hand in opscrew/plan.yaml can't overcommit it.
  * Below 15% free it warns and goes on. With OpsCrew's agent (`agent`), this app's limits include its
- * 96 MB (FR-4020).
+ * 96 MB (FR-4020), and so do another app's where its containers there show its agent.
  * @throws OpsCrewError `PHASE_PRECONDITION` in design's words, ending "Nothing was changed.",
  * saying to run design and `again` after lowering the limits.
  */
@@ -29,19 +30,28 @@ export function requireServerFit(
   agent = false,
 ): void {
   const { facts, first } = inspected;
+  /** `memoryMb` of the app `name`, with its agent's 96 MB where its containers show the agent. */
+  const withAgent = (name: string, memoryMb: number) =>
+    memoryMb +
+    (facts.containers.some(
+      (container) =>
+        container.project === name && containerService(name, container.name) === AGENT_SERVICE,
+    )
+      ? AGENT_TOTAL_MEMORY_MB
+      : 0);
   const others: ServerApp[] = [
     ...(first === undefined
       ? []
       : [
           {
             name: first.plan.app.name,
-            memoryMb: appMemoryMb(first.plan),
+            memoryMb: withAgent(first.plan.app.name, appMemoryMb(first.plan)),
             tunnel: false,
           },
         ]),
     ...otherActiveApps(facts.apps, plan.app.name).map((record) => ({
       name: record.app,
-      memoryMb: record.memoryMb,
+      memoryMb: withAgent(record.app, record.memoryMb),
       tunnel: tunnelOf(facts, record.app).installed,
     })),
   ];
