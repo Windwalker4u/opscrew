@@ -14,6 +14,11 @@ import type { OpenUpgrade } from "./ws/client";
 
 /** How long the dashboard has to answer the upgrade. */
 const UPGRADE_TIMEOUT_MS = 30_000;
+/**
+ * How long an open connection may pass no byte either way before the client takes it as lost: the
+ * dashboard pings every 20 s, so a minute of silence means a NAT dropped it without a reset.
+ */
+const SILENCE_TIMEOUT_MS = 60_000;
 /** How long a close frame has to leave once the agent stopped. */
 const EXIT_GRACE_MS = 2000;
 
@@ -35,7 +40,7 @@ const open: OpenUpgrade = (url, headers) =>
       req.destroy(Object.assign(new Error("The upgrade timed out"), { code: "ETIMEDOUT" }));
     });
     req.on("upgrade", (res, socket, head) => {
-      socket.setTimeout(0);
+      socket.setTimeout(SILENCE_TIMEOUT_MS);
       if (head.length > 0) socket.unshift(head);
       resolve({ status: res.statusCode ?? 0, headers: res.headers, socket });
     });

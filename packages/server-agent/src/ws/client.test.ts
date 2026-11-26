@@ -74,10 +74,13 @@ async function settle(rounds = 20): Promise<void> {
   for (let i = 0; i < rounds; i += 1) await new Promise((resolve) => setImmediate(resolve));
 }
 
-/** The dashboard's end of one accepted connection. */
+/** The dashboard's end of one accepted connection, and the agent's (`agent`). */
 class Dashboard {
   received = Buffer.alloc(0);
-  constructor(readonly side: Duplex) {
+  constructor(
+    readonly side: Duplex,
+    readonly agent: Duplex,
+  ) {
     side.on("data", (chunk: Buffer) => {
       this.received = Buffer.concat([this.received, chunk]);
     });
@@ -163,7 +166,7 @@ function harness(steps: Step[], random: () => number = () => 0.5): Harness {
         };
       }
       const [ours, theirs] = duplexPair();
-      const dashboard = new Dashboard(theirs);
+      const dashboard = new Dashboard(theirs, ours);
       h.dashboards.push(dashboard);
       void step.serve(dashboard);
       return {
@@ -376,6 +379,26 @@ describe("runConnection: frames", () => {
     expect(h.closed).toBe(1);
     expect(h.sleeps).toEqual([500]);
     expect(h.logs.join("\n")).toContain("1009");
+    expectNoLeak(h);
+  });
+
+  it("takes a socket gone silent (its timeout) as a lost connection, and reconnects", async () => {
+    const h = harness([
+      {
+        serve: async (d) => {
+          await settle();
+          d.agent.emit("timeout");
+        },
+      },
+    ]);
+    expect(await runConnection(h.deps)).toBe("stopped");
+    const agent = h.dashboards[0]?.agent;
+    expect(agent?.destroyed).toBe(true);
+    expect(agent?.listenerCount("timeout")).toBe(0);
+    expect(h.closed).toBe(1);
+    expect(h.opened).toHaveLength(2);
+    expect(h.sleeps).toHaveLength(1);
+    expect(h.logs.join("\n")).toContain("went silent");
     expectNoLeak(h);
   });
 

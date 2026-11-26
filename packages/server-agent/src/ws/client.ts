@@ -152,6 +152,7 @@ function serve(
       socket.off("data", read);
       socket.off("end", lost);
       socket.off("close", lost);
+      socket.off("timeout", silent);
       handlers.closed();
       resolve({ kind: "ended", lastedMs: deps.now() - openedAt, why });
     };
@@ -194,11 +195,20 @@ function serve(
       socket.destroy();
       finish(`The connection to ${where} closed`);
     };
+    /**
+     * No byte either way for the socket's timeout (`main.ts` sets it): a NAT dropped the
+     * connection without a reset, since the dashboard pings every 20 s.
+     */
+    const silent = () => {
+      socket.destroy();
+      finish(`The connection to ${where} went silent`);
+    };
     const stop = () => closeWith(1001, "Stopped");
     socket.on("data", read);
     socket.on("end", lost);
     socket.on("close", lost);
     socket.on("error", lost);
+    socket.on("timeout", silent);
     deps.signal?.addEventListener("abort", stop, { once: true });
   });
 }
