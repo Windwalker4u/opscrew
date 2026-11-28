@@ -16,6 +16,7 @@ import type {
 } from "@opscrew/contracts";
 import {
   errorMessage,
+  executeBuiltinTool,
   isRecord,
   modelOutputMismatch,
   NodeCommandRunner,
@@ -34,7 +35,7 @@ import {
   resolveModelPrice,
   supportsReasoningEffort,
 } from "./pricing";
-import { executeBuiltinTool, toolDefinitionsFor } from "./tools";
+import { toolDefinitionsFor } from "./tools";
 
 /** Default OpenAI model for the Code-change agent and general phases (`gpt-6.2-sol`). */
 export const DEFAULT_OPENAI_MODEL = "gpt-6.2-sol";
