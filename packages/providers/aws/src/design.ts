@@ -216,15 +216,12 @@ function selectCompute(
           : AWS_UNIT_RATES_USD.fargateQuarterMonthly;
       const workerTasks = hasWorkers ? 1 : 0;
       const computeUsd = regionalUsd(taskUnit * (replicas + workerTasks), region);
-      const expressMode = web && !hasWorkers && preset === "balanced";
       const totalUsd = roundUsd(computeUsd + (web ? albCost : 0) + ipv4 * (replicas + 1));
       return {
         compute: "ecs-fargate",
         decision: {
-          service: expressMode ? "ecs-fargate-express" : "ecs-fargate",
-          why: expressMode
-            ? "Amazon ECS on Fargate (Express Mode — AWS's replacement for App Runner) with zero-downtime rolling deploys, private DB networking, and IAM task roles."
-            : `Amazon ECS on Fargate (${replicas} ${web ? "web" : "worker"} task${replicas > 1 ? "s" : ""}${hasWorkers ? " + worker service" : ""})${web ? " behind an ALB" : ""} with zero-downtime rolling deploys and least-privilege IAM task roles.`,
+          service: "ecs-fargate",
+          why: `Amazon ECS on Fargate (${replicas} ${web ? "web" : "worker"} task${replicas > 1 ? "s" : ""}${hasWorkers ? " + worker service" : ""})${web ? " behind an ALB" : ""} with zero-downtime rolling deploys and least-privilege IAM task roles.`,
           alternatives: [
             {
               service: "lightsail-containers",
@@ -244,7 +241,6 @@ function selectCompute(
             memoryMb: preset === "production-ha" ? 1024 : 512,
             desiredCount: replicas,
             architecture: "arm64",
-            expressMode,
             alb: web,
           },
         },

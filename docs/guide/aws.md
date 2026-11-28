@@ -54,7 +54,7 @@ cheaper/higher-availability alternatives:
 | Preset | Typical compute | Best for |
 | --- | --- | --- |
 | `aws-lean` | Lambda Web Functions (for stateless Node/Python web apps) or EC2 + Compose / Lightsail Containers | Side projects, low-traffic apps, tight budgets |
-| `aws-balanced` | ECS Fargate (with optional Express Mode) + RDS Single-AZ + S3/CloudFront | Production SaaS with managed upgrades and zero server patching |
+| `aws-balanced` | ECS Fargate behind an ALB + RDS Single-AZ + S3/CloudFront | Production SaaS with managed upgrades and zero server patching |
 | `aws-production-ha` | ECS Fargate multi-task + RDS Multi-AZ / Aurora Serverless v2 + ElastiCache Valkey | High-availability workloads with strict uptime needs |
 
 Override any individual component decision with repeatable `--set` flags:
