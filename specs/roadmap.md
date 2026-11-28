@@ -691,6 +691,11 @@ It covers, in order:
   under ADR 0026's standing approval. That needs a MINOR constitution amendment, like 029's for its
   updater, which covers the release sent back below too. What watches the figures and decides
   (the front server itself, or a scheduled GitHub Actions run) is research.
+- **ECS services on AWS scale too, in the same phase** (founder, 2026-11-28): Cloud Run and
+  Container Apps already scale between the plan's fewest and most instances, but an ECS service
+  (Fargate or EC2) runs a fixed task count. Phase 2 adds AWS's own target-tracking autoscaling
+  (Application Auto Scaling on CPU and the ALB's requests per task) between a fewest and a most
+  task count in the plan, approved with it, as AWS's counterpart of the recipe above.
 - **A release that keeps crashing after the switch, sent back by itself** (founder, 2026-11-15):
   today a release that fails its health check never gets traffic, but one that passes and then
   keeps restarting stays. An opt-in rule, approved once like the recipe: that many restarts within
