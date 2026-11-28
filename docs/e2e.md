@@ -3798,6 +3798,141 @@ or leaves a `<name>(1)` duplicate (SC-3509); a size change's refusal; the datace
 EU-FR. Whether Kamatera keeps a server's snapshots once it is terminated isn't checked: the pass
 deletes them first, as the guide tells users to.
 
+## UpCloud
+
+`packages/cli/test/live/upcloud.test.ts`, with `OPSCREW_E2E_UPCLOUD=1`, runs OpsCrew on UpCloud
+(SC-3517, SC-3519, SC-3521): `examples/flask-sqlite` on one `PREMIUM-2xCPU-2GB` (2 vCPU, 2 GB,
+50 GB MaxIOPS disk) in de-fra1 (Frankfurt), on an UpCloud account of yours.
+
+**It costs money.** It runs on the contributor's own UpCloud account, just before the release that
+ships UpCloud, and the founder is asked then. UpCloud bills from prepaid EUR credits, by the started
+hour, until the server is deleted (a stopped Premium server is taken to bill too): a
+`PREMIUM-2xCPU-2GB` costs about €0.024 an hour (€16 a month over 672 hours) before VAT. The backup
+of step 6 costs €0.056 per GB a month (at most 50 GB, so under €0.004 an hour) while it exists, and
+OpsCrew never deletes it: the destroy leaves it, and the test lists it for you to delete. A pass
+takes one to three hours, so it costs under €0.10, plus the backup until you delete it. The prices
+are in `packages/providers/upcloud/src/static-prices.ts` and on
+[UpCloud's price page](https://upcloud.com/pricing/).
+
+The app is named after the run, `e2e-upc-<run id>`, so no server of an earlier run is ever taken for
+this one's. OpsCrew gets the token as `UPCLOUD_TOKEN`, as a user's run does, and no other
+provider's values. `OPSCREW_E2E_APP` and `OPSCREW_E2E_REGION` are ignored.
+
+### Before the first run (once, in UpCloud's control panel)
+
+1. **The account and its credits.** Use an UpCloud account for the pass alone, or one that holds
+   nothing else you care about, with a few euros of credits. A trial account's firewall is locked
+   to some ports; use an account past its trial.
+2. **A sub-account.** In [UpCloud's control panel](https://hub.upcloud.com/), People: create a
+   sub-account with API access, limited to servers and storage. A token can't be limited to some
+   resources, only to the account that makes it.
+3. **The token.** Signed in as the sub-account, Account → API tokens: create a token with an expiry
+   of 90 days or less. It is shown once: that is `UPCLOUD_TOKEN` (`ucat_…`).
+4. **The limits.** The account's resource limits must allow one more server of 2 cores, 2 GB and a
+   50 GB MaxIOPS disk, and one public IPv4 address.
+
+### The steps
+
+Each step below is one numbered test, so a run reads as "N of 11 steps":
+1. **The token and the interview.** OpsCrew's token check must pass, and UpCloud's plan list
+   (`GET /1.3/plan`) must hold the five `PREMIUM-` plans OpsCrew offers (`PREMIUM-2xCPU-2GB`,
+   `-2xCPU-4GB`, `-2xCPU-8GB`, `-4xCPU-8GB`, `-4xCPU-16GB`). The example goes to the throwaway
+   repository's `main`, as for [environments](#environments-and-promotion). Then `init --fix`,
+   `analyze --no-ai`, the run's name set in `opscrew/architecture.json`, and `interview --answers`
+   without a provider (`eu-central`, fewer than 1,000 users a month, the run's own hostname behind
+   Cloudflare). With only UpCloud's token set, the interview must choose UpCloud.
+2. **Design.** The plan must be one `PREMIUM-2xCPU-2GB` in de-fra1, with no Simple Backup, priced in
+   EUR. Then the pass runs `snapshot offsite off` (it tests UpCloud, not the R2 copies, whose key
+   only Cloudflare's dashboard makes) and, for the recovery copy's age key, `secrets folder` and
+   `--key-out` on every provision, as the rotation passes do.
+3. **Provision.** `adapt`'s pull request is merged. The account must have no server titled `<app>`
+   or `<app>-…` yet. Then provision, each plan approved by its hash. Its output must hold no takeover
+   note, and the account must then have exactly one server titled after the app, with the label
+   `opscrew-app = <app>`, the plan and zone above, and UpCloud's own firewall off; OpsCrew must
+   record its address.
+4. **The first boot.** Over SSH as `deploy` (root's files read through Docker, as `secure` reads
+   them): `cloud-init status` must be `done` and the cloud-config's marker `/var/lib/opscrew-ready`
+   written; the boothook's marker `/etc/opscrew/server-firewall.done` must exist; the user data
+   cloud-init got from UpCloud (`/var/lib/cloud/instance/user-data.txt`) must be MIME multipart
+   with a `text/cloud-boothook` part followed by a `text/cloud-config` part; the server firewall's
+   line (`opscrew: server firewall on <time>`) must be in the first boot's log at a time before
+   cloud-init's config modules started (`/var/lib/cloud/data/status.json`); and
+   `nft list table inet opscrew-firewall` must show the input chain's drop policy and SSH let in.
+5. **Deploy, verify and status.** The deploy-setup pull request is merged and its deploy run must
+   succeed. The app must answer on its hostname through Cloudflare; `verify` and `status` must
+   pass. A value is written through the app into its SQLite file.
+6. **A whole-server snapshot.** `snapshot --server` must give its price per GB per month,
+   `snapshot list --json` must list it as kind `server` of the app's server, and UpCloud must list
+   the backup titled `opscrew-<app>-<server>-<time>`.
+7. **Its restore.** A second value is written. Then `restore --server <id>`, run first without
+   `--approve` and then with `--confirm <app> --approve <hash>`, as in
+   [Snapshots and restores](#snapshots-and-restores); its result must say "and the app answers".
+   The account must still have the one server (the same UUID), OpsCrew's record the same address,
+   the app must read back the first value, and `verify` must pass again.
+8. **Secure and drift.** `secure` must write `SECURITY_REPORT.md` with its check of the server's
+   own firewall passing (cloud firewall: none; server firewall: on: the live nftables rules are the
+   plan's), and without the findings of a server without that firewall or without an SSH key;
+   `drift` must find no difference.
+9. **A reboot.** The test restarts the server through UpCloud's API. The app must answer again with
+   the first value, and `secure`'s firewall check must pass again: the rules are kept across
+   reboots. How many times the firewall's line is then in the logs (the boothook's runs) is logged.
+10. **Destroy.** `destroy --confirm <app> --no-snapshot`, each plan approved by its hash. The account
+    must have no server titled `<app>` or `<app>-…` (whatever its labels), and Cloudflare nothing of
+    the app. The backups titled `opscrew-<app>-…` that remain are logged with their ids and sizes:
+    OpsCrew never deletes them.
+11. **Nothing leaked** (SC-3519), always run: neither `UPCLOUD_TOKEN` nor any other known secret in
+    any CLI output, the deploy job's log, any audit entry, saved plan, state file, report or
+    Cloudflare record, any commit (every branch) or pull request of the run, as for environments.
+    The server has no password (`create_password = false`), so the state holds none.
+
+Facts the pass settles for research R6 are logged as `observed:` lines: the token check's message,
+how many `PREMIUM-` plans UpCloud lists, how long provision took, cloud-init's status, how long
+before the config modules the server firewall was on, the boothook's runs after a reboot, and
+whether UpCloud keeps the backups after the destroy.
+
+### Cleanup and what stays
+
+The cleanup is the one for environments, after every step and always: `opscrew destroy` if a step
+failed after provision started, then the GitHub environments, deploy secrets and deploy pauses, the
+app's records in Cloudflare, and the repository reset. Then a server titled `<app>` or `<app>-…`
+still in the account fails the run, each named, and the backups of the app that remain are listed.
+
+**After every run, delete the backups.** UpCloud keeps a deleted server's backups, and OpsCrew never
+deletes them, so step 10 and the cleanup log each `opscrew-e2e-upc-<run id>-…` with its id: in
+UpCloud's control panel, Storage → Backups, delete each. Until then each costs €0.056 per GB a
+month. The sub-account and its token stay for the next run; they cost nothing (the token expires on
+its own).
+
+**If a run was interrupted**, in UpCloud's control panel: stop and delete the server
+`e2e-upc-<run id>` (Servers, deleted with its storage), then delete its backups
+`opscrew-e2e-upc-<run id>-…` under Storage → Backups. In the throwaway repository and in
+Cloudflare, delete what the environments test lists.
+
+| Variable | What it is |
+|---|---|
+| `OPSCREW_E2E_UPCLOUD` | `1` runs this test, just before the release that ships UpCloud, after the founder agrees: it costs up to €0.10, plus the backup until you delete it. |
+| `UPCLOUD_TOKEN` | The sub-account's API token ([above](#before-the-first-run-once-in-upclouds-control-panel)). |
+| `OPSCREW_E2E_GITHUB_REPO`, `OPSCREW_E2E_GITHUB_TOKEN` | The throwaway repository and its token, as for environments. |
+| `OPSCREW_E2E_CLOUDFLARE_TOKEN`, `OPSCREW_E2E_DOMAIN` | As for your own server: the app answers on the run's own hostname in that zone. |
+
+Without them the test is skipped, with a message naming each one it misses. Set
+`OPSCREW_E2E_UPCLOUD=1` only on the command line of this one file, never in `.env.e2e` or an
+exported shell.
+
+```bash
+pnpm --filter opscrew build
+cd packages/cli
+OPSCREW_E2E_UPCLOUD=1 UPCLOUD_TOKEN=… \
+  OPSCREW_E2E_GITHUB_REPO=you/opscrew-e2e OPSCREW_E2E_GITHUB_TOKEN=… \
+  OPSCREW_E2E_CLOUDFLARE_TOKEN=… OPSCREW_E2E_DOMAIN=e2e.example.com \
+  npx vitest run test/live/upcloud.test.ts
+```
+
+What this pass doesn't cover (fakes do): moves to and from UpCloud, several servers, previews,
+monitoring, rollback, data snapshots, Simple Backup, `advise` and `rotate` on UpCloud; a takeover
+of an existing server; a size change's refusal; the zones other than de-fra1; whether a stopped
+Premium server keeps billing.
+
 ## A cPanel account
 
 `packages/cli/test/live/cpanel.test.ts`, with `OPSCREW_E2E_CPANEL=1`, runs feature 027 on the
