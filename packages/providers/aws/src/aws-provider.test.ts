@@ -311,4 +311,45 @@ describe("034 AWS HCL renderer & keyless OIDC workflow (T3405)", () => {
     expect(lambdaCompute).toContain('resource "aws_cloudwatch_log_group" "lambda"');
     expect(lambdaCompute).toContain("retention_in_days = 30");
   });
+
+  it("creates the Lambda function from var.app_image but ignores image_uri afterwards, so an apply keeps the deployed image (#87)", () => {
+    const designed = designAwsTarget({
+      facts: {
+        appKind: "api",
+        languages: ["typescript"],
+        services: [{ kind: "postgres", evidence: ["pg"] }],
+        cronJobs: [],
+      },
+      requirements: {
+        region: "us-east",
+        expectedMonthlyUsers: "<1k",
+        uptime: "best-effort",
+        dataCriticality: "none",
+        budgetMonthly: { amount: 20, currency: "USD" },
+      },
+      preset: "lean",
+    });
+    expect(designed.target.compute).toBe("lambda-web");
+
+    const computeTf =
+      renderAwsHcl({
+        appName: "shop",
+        environment: "prod",
+        infraDir: "infra",
+        target: designed.target,
+        github: { owner: "acme", repo: "shop", environmentName: "prod" },
+      }).find((f) => f.path === "infra/compute.tf")?.content ?? "";
+
+    // The function's own resource block only (top-level blocks close with "}" at column 0).
+    const start = computeTf.indexOf('resource "aws_lambda_function" "app" {');
+    expect(start).toBeGreaterThanOrEqual(0);
+    const end = computeTf.indexOf("\n}\n", start);
+    expect(end).toBeGreaterThan(start);
+    const fnBlock = computeTf.slice(start, end + 2);
+
+    expect(fnBlock).toMatch(/^\s*image_uri\s*=\s*var\.app_image\s*$/m);
+    expect(fnBlock).toMatch(
+      /lifecycle\s*\{[^}]*ignore_changes\s*=\s*\[\s*image_uri\s*,?\s*\][^}]*\}/,
+    );
+  });
 });
