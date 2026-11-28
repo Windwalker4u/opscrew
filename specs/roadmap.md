@@ -1148,6 +1148,32 @@ needs nothing here: 042 already serves self-managed GitLab.
   user's computer). Check Atlassian's current dates for Data Center before building for it, and
   leave it out if its end is near.
 
+## 052 Gemini: a plugin, and Gemini and open models for the analysis
+
+**The decision** (the founder, 2026-11-28): a plugin for Google's Gemini tools, and, in the same
+feature, Gemini and the protocols open models are served through as runtimes for the phases that
+use a model (the Analyst and the Code-change agent). Placed after 051; he can move it.
+
+**What it builds:**
+- **The plugin,** as 032 did for Codex: one copy of the skills and the deterministic MCP server
+  (`opscrew mcp`), packaged the way Gemini CLI loads extensions (and Antigravity, if it reads the
+  same), pinned to the release like the other plugins and bumped in `docs/releasing.md`'s step 6.
+- **A Gemini runtime** behind the `AgentRuntime` contract, like 044's: the Gemini API with
+  `GEMINI_API_KEY`, and Vertex AI with the cloud's own login.
+- **Open models:** a runtime for the OpenAI-compatible Chat Completions API that most model servers
+  offer (Ollama, vLLM, LM Studio, llama.cpp's server, and gateways), with a base URL and an
+  optional key; 044's runtime uses the Responses API, which many of these servers don't have.
+  Ollama's own API too if research shows Chat Completions isn't enough.
+- **The same safety and accounting as 044:** every tool call through OpsCrew's tool policy and
+  redaction, structured output validated with zod, spend in the cost ledger (a local model costs
+  nothing, and the ledger says so) and `--max-budget` honoured.
+
+**Research first** (official sources only): how Gemini CLI and Antigravity install extensions,
+skills and MCP servers; the Gemini API's tool calling and structured output, its default model and
+prices; which servers implement Chat Completions' tool calls and JSON output fully; and which
+open models handle OpsCrew's tool loop well enough to recommend, with design refusing or warning
+for a model too weak for the Code-change agent.
+
 ## Later, not yet placed
 
 - **Anthropic without a stored key in Actions** (the founder, 2026-11-26): Anthropic's Console offers
