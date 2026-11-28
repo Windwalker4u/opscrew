@@ -747,6 +747,11 @@ resource "aws_lambda_function" "app" {
   timeout       = 30
   memory_size   = 512
 
+  lifecycle {
+    # The deploy workflow updates each release's image; a later apply keeps it.
+    ignore_changes = [image_uri]
+  }
+
   depends_on = [aws_cloudwatch_log_group.lambda]
 }
 
