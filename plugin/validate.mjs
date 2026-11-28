@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 // Checks the OpsCrew plugin for Claude Code and for Codex, and the repository's marketplace file
 // for each: the required fields of each format, a name and a description for every skill, and the
-// MCP server pinned to the plugin's version (FR-111, FR-3209). Exit code 1 on any error.
+// MCP server pinned to the plugin's version (FR-111, FR-3209). Also checks the manifest of the
+// Gemini CLI extension that scripts/gemini-extension.mjs builds at each release (052 plan
+// decision 7). Exit code 1 on any error.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { geminiManifest } from "../scripts/gemini-extension.mjs";
 
 const pluginDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(pluginDir, "..");
@@ -193,10 +196,53 @@ if (codexMarketplace) {
   }
 }
 
+// gemini-extension.json, generated into the release archive with skills/ beside it: the Claude
+// plugin's name and version, only the fields Gemini CLI reads, and the Codex plugin's server,
+// `npx -y opscrew@<version> mcp`, since Gemini CLI installs no npm package for an extension either.
+let gemini;
+try {
+  gemini = await geminiManifest();
+} catch (error) {
+  errors.push(`gemini-extension.json: ${error.message}`);
+}
+if (gemini) {
+  const where = "gemini-extension.json (scripts/gemini-extension.mjs)";
+  if (gemini.name !== manifest?.name || gemini.version !== version) {
+    errors.push(`${where}: \`name\` and \`version\` must equal the Claude manifest's`);
+  }
+  const allowed = ["name", "version", "description", "mcpServers", "contextFileName", "settings"];
+  for (const key of Object.keys(gemini)) {
+    if (!allowed.includes(key)) errors.push(`${where}: Gemini CLI doesn't read \`${key}\``);
+  }
+  const geminiServers = Object.keys(gemini.mcpServers ?? {});
+  const server = gemini.mcpServers?.opscrew;
+  const args = ["-y", `opscrew@${version}`, "mcp"];
+  if (
+    JSON.stringify(geminiServers) !== JSON.stringify(["opscrew"]) ||
+    server?.command !== "npx" ||
+    JSON.stringify(server?.args) !== JSON.stringify(args) ||
+    server?.command !== codexServer?.command ||
+    JSON.stringify(server?.args) !== JSON.stringify(codexServer?.args)
+  ) {
+    errors.push(`${where}: only mcpServers.opscrew, running npx ${args.join(" ")} as Codex does`);
+  }
+  if (server && "trust" in server) {
+    errors.push(
+      `${where}: Gemini CLI ignores \`trust\` in an extension, and OpsCrew never sets it`,
+    );
+  }
+  if (
+    gemini.contextFileName !== undefined &&
+    !/^[A-Za-z0-9._-]+\.md$/.test(gemini.contextFileName)
+  ) {
+    errors.push(`${where}: \`contextFileName\` must be a Markdown file at the archive's root`);
+  }
+}
+
 if (errors.length > 0) {
   for (const error of errors) console.error(`error: ${error}`);
   process.exit(1);
 }
 console.log(
-  `OpsCrew plugin OK for Claude Code and Codex: ${skills.length} skills, ${Object.keys(servers ?? {}).length} MCP server(s).`,
+  `OpsCrew plugin OK for Claude Code, Codex and Gemini CLI: ${skills.length} skills, ${Object.keys(servers ?? {}).length} MCP server(s).`,
 );

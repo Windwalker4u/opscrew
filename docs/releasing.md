@@ -1,7 +1,8 @@
 # Releasing OpsCrew
 
-A release is the `opscrew` CLI on npm (`packages/cli`) and the Claude Code plugin, which pins the
-same version. Follow these steps in order for every release.
+A release is the `opscrew` CLI on npm (`packages/cli`), the plugins for Claude Code and Codex, and
+the Gemini CLI extension attached to the GitHub release, which all pin the same version. Follow
+these steps in order for every release.
 
 ## Before you start
 
@@ -53,7 +54,9 @@ section.
 
 The tag starts the Release workflow (`.github/workflows/release.yml`). It checks that the tag
 matches `packages/cli`'s version, builds the CLI and stages it on npm through trusted publishing,
-with no token. Watch it to the end with `gh run watch`.
+with no token. It also builds the Gemini CLI extension for the tag's version
+(`node scripts/gemini-extension.mjs --version <version>`) and keeps it as the run's
+`opscrew-gemini-extension` artifact. Watch it to the end with `gh run watch`.
 
 ## 4. Approve the staged version
 
@@ -76,16 +79,43 @@ To run the workflow again for the same version, first remove the staged one with
 
 ## 5. Publish the GitHub release
 
-Once npm has the version, publish its release on GitHub from the existing tag, with the
-changelog's section as its notes:
+Do this after step 4, when npm has the version: the release's Gemini CLI extension runs
+`npx -y opscrew@<version> mcp`, which fails until npm has that version. First check that this
+prints `<version>`:
+
+```bash
+npm view opscrew@<version> version
+```
+
+Then publish the release on GitHub from the existing tag. Its notes are the changelog's section,
+and its only asset is the Gemini CLI extension, `opscrew-gemini-extension.tar.gz`. Take the
+archive from the tag's Release run (`gh run list --workflow release.yml` shows the run's id):
 
 ```bash
 node scripts/release-notes.mjs <version> > release-notes.md
-gh release create v<version> --verify-tag --title "OpsCrew <version>" --notes-file release-notes.md
-rm release-notes.md
+gh run download <run id> -n opscrew-gemini-extension -D gemini-extension
+gh release create v<version> --verify-tag --title "OpsCrew <version>" --notes-file release-notes.md gemini-extension/opscrew-gemini-extension.tar.gz
+rm -r release-notes.md gemini-extension
 ```
 
 The script makes the section's links absolute, at the tag, and adds the compare link.
+
+If the run's artifact has expired, build the archive yourself in place of the `gh run download`
+line, in a clean, detached worktree of the tag. Run these from the repository's root:
+
+```bash
+git worktree add --detach ../opscrew-v<version> v<version>
+node ../opscrew-v<version>/scripts/gemini-extension.mjs --version <version> --out gemini-extension
+git worktree remove ../opscrew-v<version>
+```
+
+The rebuilt archive holds the same files as the run's. Its bytes can still differ, because
+another Node, zlib or platform build can compress the same files differently. Line endings from
+`core.autocrlf` change the bytes too. So don't compare the two archives by checksum.
+
+`gemini extensions install https://github.com/opscrew-hub/opscrew --ref v<version>` installs the
+release's asset, whose root holds `gemini-extension.json` and `skills/`. Gemini CLI uses a
+release's asset only when it is the only one or is named for a platform, so attach no other file.
 
 ## 6. Update the plugins for Claude Code and Codex
 
@@ -99,9 +129,11 @@ registry, and the Codex plugin downloads that version with npx.
      `.agents/plugins/marketplace.json`, and `opscrew@<version>` in the manifest's
      `mcpServers.opscrew.args`.
 2. Regenerate the lockfile: run `npm install --package-lock-only --ignore-scripts` in `plugin/`.
-3. Check them: `node plugin/validate.mjs` (both plugins), `claude plugin validate plugin`, and
-   `npx vitest run --root packages/cli src/mcp-clients/codex-plugin.test.ts`, which fails when the
-   Codex plugin's server or versions differ from the Claude plugin's.
+3. Check them: `node plugin/validate.mjs` (both plugins, and the Gemini CLI extension's manifest,
+   which takes the Claude plugin's version), `claude plugin validate plugin`, and
+   `npx vitest run --root packages/cli src/mcp-clients/codex-plugin.test.ts src/mcp-clients/gemini-extension.test.ts`,
+   which fails when the Codex plugin's or the Gemini CLI extension's server or versions differ from
+   the Claude plugin's.
 4. Install it as Claude Code does: copy `plugin/package.json` and `plugin/package-lock.json` into
    an empty folder outside the repository and run `npm ci --ignore-scripts` there. Check that
    `node node_modules/opscrew/dist/opscrew.js --version` prints the new version, and that the size
@@ -126,11 +158,34 @@ version was announced already. The key is a row in the forum database's `api_key
 Flarum has no screen for: to replace it, delete that row and add a new one with a 40-character
 random key for user 1.
 
-**Option, not the default:** when the approval will come later, for example overnight, steps 5 and
-6 can be done before step 4, so that approving finishes the release. The Release run keeps the
-staged tarball as its `opscrew-tarball` artifact. Download it with
-`gh run download <run id> -n opscrew-tarball -D <folder>`, then run
-`node scripts/plugin-lock.mjs <folder>/opscrew-<version>.tgz` in place of step 6's lockfile
-command: it pins the plugin to that version with the tarball's integrity. Until the approval,
-installing the plugin fails, because npm doesn't have the version yet. The forum's announcement
-(step 7) still waits for the approval.
+## Option: prepare steps 5 and 6 before the approval
+
+This is not the default. Use it when the approval will come later, for example overnight, so
+that little is left to do after approving.
+
+1. **Step 5, as a draft.** Run step 5's commands but skip the `npm view` check, and add `--draft`
+   to `gh release create`:
+
+   ```bash
+   gh release create v<version> --draft --verify-tag --title "OpsCrew <version>" --notes-file release-notes.md gemini-extension/opscrew-gemini-extension.tar.gz
+   ```
+
+   Only the repository's maintainers can see a draft, so nobody can install the Gemini CLI
+   extension before npm has its version. Don't publish the draft yet.
+2. **Step 6, with the staged tarball.** The Release run keeps the staged tarball as its
+   `opscrew-tarball` artifact. Download it with
+   `gh run download <run id> -n opscrew-tarball -D <folder>`. Then run
+   `node scripts/plugin-lock.mjs <folder>/opscrew-<version>.tgz` in place of step 6's lockfile
+   command: it pins the plugin to that version with the tarball's integrity. Skip step 6's
+   install check (item 4), which needs the version on npm, and do it after the approval. Until
+   the approval, installing the plugin fails, because npm doesn't have the version yet.
+3. **Step 4.** Approve the staged version.
+4. **After the approval, publish the draft.** Check that `npm view opscrew@<version> version`
+   prints `<version>`, then publish the draft:
+
+   ```bash
+   gh release edit v<version> --draft=false
+   ```
+
+   Then do step 6's install check, then step 7. The announcement links to the GitHub release,
+   so publish the release before you announce it.
