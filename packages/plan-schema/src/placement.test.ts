@@ -405,7 +405,7 @@ describe("the extra servers", () => {
       {
         path: "servers.1",
         message:
-          "runs no enabled service: place a service on box (services[].server), or remove the server (it is deleted at the next provision, after your approval)",
+          "runs no enabled service: place a service on box (services[].server), add it to app.servers or a worker's servers, or remove the server (it is deleted at the next provision, after your approval)",
       },
     ]);
     const moving = {
@@ -735,5 +735,48 @@ describe("the JSON schema of the plan", () => {
     expect(
       NetworkSchema.safeParse({ ...closed, publicSshAllowedCidrs: ["somewhere"] }).success,
     ).toBe(false);
+  });
+});
+
+describe("033 worker copies local-storage refusals", () => {
+  it("refuses worker copies with storage.sqlite and storage.files", async () => {
+    const base = await splitPlan();
+    const withWorker = {
+      ...base,
+      processes: {
+        workers: [
+          {
+            name: "jobs",
+            command: "node worker.js",
+            source: "procfile",
+            enabled: true,
+            count: 1,
+            memoryMb: 256,
+            servers: ["data"],
+          },
+        ],
+        cron: [],
+      },
+    };
+    const sqlite = DeployPlanSchema.safeParse({
+      ...withWorker,
+      storage: { sqlite: { dir: "/data" } },
+    });
+    expect(issues(sqlite)).toContainEqual(
+      expect.objectContaining({
+        path: "processes.workers.0.servers",
+        message: expect.stringContaining("storage.sqlite"),
+      }),
+    );
+    const files = DeployPlanSchema.safeParse({
+      ...withWorker,
+      storage: { files: { dir: "/uploads" } },
+    });
+    expect(issues(files)).toContainEqual(
+      expect.objectContaining({
+        path: "processes.workers.0.servers",
+        message: expect.stringContaining("storage.files"),
+      }),
+    );
   });
 });

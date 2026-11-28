@@ -2,6 +2,7 @@
 import { posix } from "node:path";
 import { OpsCrewError } from "@opscrew/core";
 import {
+  APP_SERVER,
   type DeployPlan,
   deploySecretPrefix,
   githubEnvironmentFor,
@@ -102,11 +103,20 @@ export function hasCronJobs(plan: DeployPlan): boolean {
   return plan.processes.cron.some((job) => job.enabled);
 }
 
-/** The Compose services of the enabled workers, and `cron` when a cron job is enabled. */
-export function processServices(plan: DeployPlan): string[] {
+/**
+ * The Compose services of the enabled workers on `server` (all enabled workers on `APP_SERVER`,
+ * plus `cron` when a cron job is enabled; on a copy server, only workers placed there, never `cron`).
+ */
+export function processServices(plan: DeployPlan, server: string = APP_SERVER): string[] {
   return [
-    ...plan.processes.workers.filter((worker) => worker.enabled).map((worker) => worker.name),
-    ...(hasCronJobs(plan) ? ["cron"] : []),
+    ...plan.processes.workers
+      .filter(
+        (worker) =>
+          worker.enabled &&
+          (server === APP_SERVER ? true : (worker.servers?.includes(server) ?? false)),
+      )
+      .map((worker) => worker.name),
+    ...(server === APP_SERVER && hasCronJobs(plan) ? ["cron"] : []),
   ];
 }
 

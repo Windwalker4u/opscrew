@@ -7,6 +7,7 @@ import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
   APP_SERVER,
   type DeployPlan,
+  hasRemoteAppCopies,
   type PlanService,
   poolerName,
   postgresPooler,
@@ -23,6 +24,7 @@ import { POOLER_HEALTHCHECK, POOLER_MEMORY_MB, POOLER_PORT, poolerStart } from "
 import { RUNTIME_PASSWORD_ENV } from "../catalog/postgres-logins";
 import type { ServiceHealthcheck, ServiceSpec } from "../catalog/types";
 import { GENERATED_USERS } from "../docker/stacks";
+import { APP_COPY_PROXY_PORT, APP_KAMAL_PROXY_SERVICE } from "../edge";
 import { IMAGES } from "../pins";
 import { runtimeDir } from "../runtime-dir";
 import { BESZEL_PORT, PORTAINER_PORT } from "../tunnel";
@@ -31,7 +33,7 @@ import { BUILDPACKS_RUN_USER, RAILPACK_USER } from "../workflow/build";
 import { filesFolder, planFilePath, sqliteFolder } from "../workflow/shared";
 import { RUBY_WITHOUT_RUBYOPT } from "./healthcheck";
 import { servicesRunningOn } from "./move";
-import { dashboardAddress, publishedAddress } from "./network";
+import { dashboardAddress, privateAddress, publishedAddress } from "./network";
 import { composeLiteral, hardened, scriptLiteral, shellQuote } from "./services";
 
 /** `mem_limit` and an equal `memswap_limit`: Docker's default lets a container swap as much again. */
@@ -316,7 +318,9 @@ export function renderServices(
  * server reaches it; none on the app's server, where the app reaches it on the internal network.
  */
 function poolerAddress(plan: DeployPlan, service: PlanService): string | undefined {
-  return service.server === undefined ? undefined : publishedAddress(plan, service);
+  return service.server === undefined && !hasRemoteAppCopies(plan)
+    ? undefined
+    : publishedAddress(plan, service);
 }
 
 /**
@@ -402,8 +406,18 @@ export function publishedOnNetwork(
         : [{ service: poolerName(service), port: POOLER_PORT, address: pooler }]),
     ];
   });
+  const copyProxy =
+    server !== APP_SERVER && (plan.app.servers?.includes(server) ?? false)
+      ? [
+          {
+            service: APP_KAMAL_PROXY_SERVICE,
+            port: APP_COPY_PROXY_PORT,
+            address: privateAddress(plan, server),
+          },
+        ]
+      : [];
   const address = server === APP_SERVER ? dashboardAddress(plan, options) : undefined;
-  if (address === undefined) return services;
+  if (address === undefined) return [...services, ...copyProxy];
   const beszel = plan.observability?.beszel;
   const dashboard = (service: string, port: number) => ({
     service,
@@ -413,6 +427,7 @@ export function publishedOnNetwork(
   });
   return [
     ...services,
+    ...copyProxy,
     ...(beszel?.enabled && beszel.mode === "hub" ? [dashboard("beszel", BESZEL_PORT)] : []),
     ...(plan.portainer?.enabled ? [dashboard("portainer", PORTAINER_PORT)] : []),
   ];
@@ -658,7 +673,11 @@ export interface ProcessBase {
  * period, `deploy.replicas` for a worker's count, and the SQLite and kept folder's volumes
  * ({@link appVolumes}).
  */
-export function renderProcesses(plan: DeployPlan, base: ProcessBase): Record<string, object> {
+export function renderProcesses(
+  plan: DeployPlan,
+  base: ProcessBase,
+  server = APP_SERVER,
+): Record<string, object> {
   const end = (memoryMb: number) => ({
     healthcheck: { disable: true },
     ...memoryLimit(memoryMb),
@@ -668,7 +687,12 @@ export function renderProcesses(plan: DeployPlan, base: ProcessBase): Record<str
       : {}),
   });
   const services: Record<string, object> = {};
-  for (const worker of plan.processes.workers.filter((worker) => worker.enabled)) {
+  const workers = plan.processes.workers.filter(
+    (worker) =>
+      worker.enabled &&
+      (server === APP_SERVER ? true : (worker.servers?.includes(server) ?? false)),
+  );
+  for (const worker of workers) {
     services[worker.name] = {
       image: base.image,
       ...base.pull,
@@ -681,7 +705,8 @@ export function renderProcesses(plan: DeployPlan, base: ProcessBase): Record<str
       ...end(worker.memoryMb),
     };
   }
-  const cronMb = cronMemoryMb(plan);
+  // Cron jobs run on the primary app server only — never duplicated across copy servers (033).
+  const cronMb = server === APP_SERVER ? cronMemoryMb(plan) : undefined;
   if (cronMb !== undefined) {
     services.cron = {
       image: base.image,

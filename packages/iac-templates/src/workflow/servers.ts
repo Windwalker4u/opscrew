@@ -1,4 +1,5 @@
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
+import { APP_KAMAL_PROXY_SERVICE } from "../edge";
 import { publishedOnNetwork } from "../runtime";
 import { shellQuote } from "../runtime/services";
 
@@ -11,6 +12,16 @@ import { shellQuote } from "../runtime/services";
 export function serverDeploySecrets(name: string): { host: string; knownHosts: string } {
   const server = `OPSCREW_SERVER_${name.toUpperCase().replaceAll("-", "_")}`;
   return { host: `${server}_HOST`, knownHosts: `${server}_KNOWN_HOSTS` };
+}
+
+/**
+ * The GitHub Actions secrets of a copy server `name`'s app environment files (`app.env`, and
+ * `worker.db.env` beside a PostgreSQL pooler when workers run there), before `deploySecretName`'s
+ * prefix: `OPSCREW_SERVER_<NAME>_APP_ENV` and `OPSCREW_SERVER_<NAME>_WORKER_DB_ENV` (033).
+ */
+export function copyServerEnvSecrets(name: string): { appEnv: string; workerDbEnv: string } {
+  const server = `OPSCREW_SERVER_${name.toUpperCase().replaceAll("-", "_")}`;
+  return { appEnv: `${server}_APP_ENV`, workerDbEnv: `${server}_WORKER_DB_ENV` };
 }
 
 /** True when `network.publicSsh` is `false`: SSH answers only on the private network. */
@@ -28,7 +39,10 @@ export function publicSshClosed(plan: DeployPlan): boolean {
  */
 export function portRepair(plan: DeployPlan, server: string): string[] {
   // Without options it lists no dashboards, which live in other Compose projects.
-  const ports = publishedOnNetwork(plan, server);
+  // Copy-server `app-proxy` is ensured and repaired when the copy switch runs (`ensureCopyAppProxy`).
+  const ports = publishedOnNetwork(plan, server).filter(
+    (p) => p.service !== APP_KAMAL_PROXY_SERVICE,
+  );
   if (ports.length === 0) return [];
   const where = server === APP_SERVER ? "the app's server" : `the server ${server}`;
   return [
