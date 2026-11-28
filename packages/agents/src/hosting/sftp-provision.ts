@@ -18,6 +18,7 @@ import {
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { reportServerAgent, serverAgentOf } from "../provision/agent";
 import { setupGitHub } from "../provision/credentials";
 import { buildAppEnvironment } from "../provision/secrets";
 import { deployBranchFor, deploymentRecord } from "../provision/steps";
@@ -104,6 +105,8 @@ export async function provisionSftp(
   deps.reporter.step("Checking your SFTP host and GitHub access");
   const reach = await reachSftpHost(deps, plan);
   const github = await setupGitHub(deps, input.git, services);
+  // OpsCrew's agent runs on servers only: with its token, say why there is none here.
+  reportServerAgent(deps, await serverAgentOf(deps, plan, github));
   const deployBranch = await deployBranchFor(deps, {
     git: input.git,
     github,

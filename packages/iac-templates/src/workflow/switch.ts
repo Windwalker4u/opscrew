@@ -38,15 +38,24 @@ import { OPENLITESPEED_SITE_FILES } from "../edge/openlitespeed";
 import { hostSettingsServices, siteHosts } from "../runtime";
 import { shellQuote } from "../runtime/services";
 import { runtimeDir } from "../runtime-dir";
+import {
+  AGENT_PULL,
+  agentRemoval,
+  agentRestart,
+  PROGRESS_EXIT,
+  progressFunctions,
+  rollbackProgress,
+  WRITE_ENV_WITH_IDS,
+} from "./agent";
 import { migrationDown, migrationRecord } from "./migrations";
 import { portRepair } from "./servers";
 import {
   appFlag,
-  hasCronJobs,
   healthPath,
   opscrew,
   planFilePath,
   printfFormat,
+  processServices,
   RELEASE_LOG,
   runbookFilePath,
   said,
@@ -184,16 +193,18 @@ const WRITE_ENV = "printf 'APP_IMAGE=%s\\n' \"$APP_IMAGE\" > .env";
  * it again); {@link START_OUTCOME} says `waiting <image>`; the notice says why
  * ({@link MOVE_WAITING_NOTICE}); and the script ends successfully before the snapshot, the release
  * command, the switch, the workers and cron: nothing changes kamal-proxy's routes. Once the marker
- * says {@link MOVE_COPIED}, the deploy goes on, with {@link MOVE_COPIED_NOTICE}.
+ * says {@link MOVE_COPIED}, the deploy goes on, with {@link MOVE_COPIED_NOTICE}. With OpsCrew's
+ * agent (`agent`), `.env` also holds the deploy user's ids, and the current step is `done`.
  */
-function moveWaiting(beforeExit: readonly string[] = []): string[] {
+function moveWaiting(agent: boolean, beforeExit: readonly string[] = []): string[] {
   return [
     `if [ "$MODE" = deploy ] && ${MOVE_HOLDS}; then`,
     ...beforeExit.map((line) => `  ${line}`),
     "  docker compose up --no-start --no-deps app",
-    `  ${WRITE_ENV}`,
+    `  ${agent ? WRITE_ENV_WITH_IDS : WRITE_ENV}`,
     `  echo "waiting $APP_IMAGE" > ${START_OUTCOME}`,
     `  echo ${shellQuote(MOVE_WAITING_NOTICE)}`,
+    ...(agent ? ['  progress "$progress_step" done'] : []),
     "  exit 0",
     "fi",
     `if [ "$MODE" = deploy ] && [ -f ${MOVE_WAITING} ]; then echo ${shellQuote(MOVE_COPIED_NOTICE)}; fi`,
@@ -368,14 +379,6 @@ function serviceInit(
     "  fi",
     "fi",
   ]);
-}
-
-/** The Compose services of the enabled workers, and `cron` when a cron job is enabled. */
-export function processServices(plan: DeployPlan): string[] {
-  return [
-    ...plan.processes.workers.filter((worker) => worker.enabled).map((worker) => worker.name),
-    ...(hasCronJobs(plan) ? ["cron"] : []),
-  ];
 }
 
 /** How long every worker and cron container must keep running after the deploy starts it. */
@@ -688,16 +691,27 @@ export function resumeRequests(plan: DeployPlan): string {
  * services the Compose file no longer has go with the new copy's start. When the new copy never
  * becomes healthy, the `failed` lines run (they print why), the copy is removed and the script
  * exits 1. `hosts` are kamal-proxy's for the service ({@link proxyHosts}). On OpenLiteSpeed the
- * switch ends with {@link afterSwitch}.
+ * switch ends with {@link afterSwitch}. `hooks` change how `.env` is written and add the lines once
+ * kamal-proxy sends the requests to the new copy (OpsCrew's agent's).
  */
 export function switchApp(
   plan: DeployPlan,
   hosts: string,
   failed: readonly string[],
   onExit: readonly string[] = [],
-  options: { installEdge?: boolean } = {},
+  hooks: SwitchHooks = {},
 ): string[] {
-  return [...switchLines(plan, hosts, failed, onExit, options), ...afterSwitch(plan)];
+  return [...switchLines(plan, hosts, failed, onExit, hooks), ...afterSwitch(plan)];
+}
+
+/** How {@link switchApp} installs edge config, writes `.env`, and runs post-switch hooks. */
+export interface SwitchHooks {
+  /** Install the app's edge config during the switch (true on server deploys). */
+  installEdge?: boolean;
+  /** The line that writes `$APP_IMAGE` to `.env`; by default the image alone. */
+  writeEnv?: string;
+  /** The lines once kamal-proxy sends the requests to the new copy. */
+  switched?: readonly string[];
 }
 
 /**
@@ -737,10 +751,11 @@ function switchLines(
   hosts: string,
   failed: readonly string[],
   onExit: readonly string[],
-  options: { installEdge?: boolean } = {},
+  hooks: SwitchHooks = {},
 ): string[] {
   const { strategy, drainSeconds } = plan.deploy;
   const app = plan.app.name;
+  const writeEnv = hooks.writeEnv ?? WRITE_ENV;
   const deployArgs = (target: string) =>
     `deploy ${app} --target ${target}${hosts} --health-check-path ${shellQuote(healthPath(plan))} --deploy-timeout ${DEPLOY_TIMEOUT_SECONDS}s --drain-timeout ${drainSeconds}s --target-timeout ${TARGET_TIMEOUT_SECONDS}s`;
   const kamal = [
@@ -750,11 +765,12 @@ function switchLines(
     '  docker rm -f "$new" > /dev/null',
     "  exit 1",
     "fi",
+    ...(hooks.switched ?? []),
   ];
   const rollingInstallEdge =
-    options.installEdge === true ? ["_switch_mode=rolling", "install_edge", '_switch_mode=""'] : [];
+    hooks.installEdge === true ? ["_switch_mode=rolling", "install_edge", '_switch_mode=""'] : [];
   const dropSharedRoute =
-    options.installEdge === true
+    hooks.installEdge === true
       ? [`${sharedKamalProxy(`remove ${app}`)} > /dev/null 2>&1 || true`]
       : [];
   if (strategy === "recreate") {
@@ -765,7 +781,7 @@ function switchLines(
       // container and `.env` untouched. On a first deploy or 0.2.12 -> 0.2.13 upgrade (no route
       // on `app-proxy` yet), defer `install_edge` until after `kamal-proxy deploy` so requests
       // stay held on the legacy shared proxy instead of hitting an empty per-app proxy.
-      ...(options.installEdge === true
+      ...(hooks.installEdge === true
         ? [
             '_edge_installed=""',
             `if ${kamalProxy("list")} 2> /dev/null | grep -Eq ${shellQuote(`(^|[[:space:]])${app}([[:space:]]|$)`)}; then`,
@@ -775,11 +791,11 @@ function switchLines(
           ]
         : []),
       ...holdRequests(plan, onExit),
-      WRITE_ENV,
+      writeEnv,
       "docker compose up -d --no-deps --remove-orphans app",
       'new="$(docker compose ps -aq app)"',
       ...kamal,
-      ...(options.installEdge === true
+      ...(hooks.installEdge === true
         ? ['if [ -z "$_edge_installed" ]; then', "  install_edge", "fi"]
         : []),
       kamalProxy(`resume ${app}`),
@@ -796,7 +812,7 @@ function switchLines(
     "done",
     ...kamal,
     ...rollingInstallEdge,
-    WRITE_ENV,
+    writeEnv,
     "for id in $old; do",
     '  docker stop "$id" > /dev/null',
     '  docker rm "$id" > /dev/null',
@@ -1208,6 +1224,16 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
 export interface ScriptOptions {
   /** A preview's scripts: no rollback changes a preview's data. */
   preview?: boolean;
+  /** OpsCrew's agent (`RenderContext.serverAgent`): its deploy lines, or its removal. */
+  serverAgent?: "on" | "removed" | undefined;
+}
+
+/**
+ * What the start script's EXIT trap runs: with OpsCrew's agent (`agent`), the progress's
+ * {@link PROGRESS_EXIT} first, then the registry logout.
+ */
+function exitCommands(agent: boolean): string[] {
+  return agent ? [PROGRESS_EXIT, LOGOUT] : [LOGOUT];
 }
 
 /**
@@ -1396,8 +1422,11 @@ function snapshotLogNote(plan: DeployPlan): string {
  * step fails, the running version doesn't start here: the workflow's rollback step puts those
  * servers' data back first, then starts it. Without a part on the app's server, the marker never
  * says `changed=1`: the extra servers' own markers cover the data the step changes.
+ *
+ * With OpsCrew's agent (`agent`), the step is the deploy's `release` in `.deploy-progress`, and
+ * the EXIT trap also writes the progress ({@link exitCommands}).
  */
-function databaseStep(plan: DeployPlan, others: boolean): string[] {
+function databaseStep(plan: DeployPlan, others: boolean, agent: boolean): string[] {
   const folder = appFolder(plan);
   const parts = snapshotParts(plan);
   const { migrations } = plan.app;
@@ -1489,6 +1518,7 @@ function databaseStep(plan: DeployPlan, others: boolean): string[] {
         ];
   return [
     'if [ "$database" != keep ]; then',
+    ...(agent ? ["  progress release running"] : []),
     '  if [ -z "$running" ] || [ "$running" = "$target" ]; then',
     `    echo ${shellQuote("::error::The server's .env names no other version by its image digest, so OpsCrew can't save its database before changing it, and the rollback changed nothing. Run opscrew rollback again and keep the database as it is.")}`,
     "    exit 1",
@@ -1506,7 +1536,7 @@ function databaseStep(plan: DeployPlan, others: boolean): string[] {
     '  saved=""',
     "  before=\"$(sed -n 's/^APP_IMAGE=//p' .env)\"",
     mark(0),
-    ...holdRequests(plan, [LOGOUT]).map((line) => `  ${line}`),
+    ...holdRequests(plan, exitCommands(agent)).map((line) => `  ${line}`),
     `  ${stopApp(plan)}`,
     ...save,
     ...changing,
@@ -1566,6 +1596,16 @@ function databaseStep(plan: DeployPlan, others: boolean): string[] {
  * {@link SCRIPT_ROOTS}, so the local executor runs it on this computer under its own folders, and
  * holds {@link START_LOCK} from its first lines in the app's folder to its end. While a restore or a
  * rotation holds the app ({@link RESTORE_HELD}) it changes nothing and fails, saying which.
+ *
+ * With `o.serverAgent` `on` (OpsCrew's agent, ADR 0036), it writes the deploy's progress
+ * ({@link progressFunctions}): `release running` before the release command (in mode `rollback`,
+ * before the database step), `start running` before the switch, `switch running` once kamal-proxy
+ * sends the requests to the new copy (each step before `done` as the next begins), then `switch
+ * done` at the end, the current step `done` when a move's marker holds the app, or the current
+ * step `failed` on any other exit; `.env` keeps the deploy user's ids; the pull leaves out the
+ * agent's images ({@link AGENT_PULL}); and after the switch the agent and its proxy are recreated
+ * ({@link agentRestart}). With `removed`, the agent's containers and files go first
+ * ({@link agentRemoval}).
  */
 export function switchCommands(
   plan: DeployPlan,
@@ -1574,6 +1614,7 @@ export function switchCommands(
   o: ScriptOptions = {},
 ): string[] {
   const steady = steadyServices(plan);
+  const agent = o.serverAgent === "on";
   const data = databaseRollback(plan, o);
   const others = changesOthers(plan, o);
   const record = recordProcesses(processServices(plan));
@@ -1586,6 +1627,7 @@ export function switchCommands(
             ? `  if [ "$database" = keep ]; then echo ${shellQuote(NO_RELEASE)}; else echo ${shellQuote("A rollback runs no release command.")}; fi`
             : `  echo ${shellQuote(NO_RELEASE)}`,
           "else",
+          ...(agent ? ["  progress release running"] : []),
           `  if ! (umask 077; docker compose run --rm --no-deps -T release < /dev/null > ${releaseLog(plan)} 2>&1); then`,
           `    echo ${shellMessage(releaseFailed(plan))}`,
           "    exit 1",
@@ -1601,8 +1643,11 @@ export function switchCommands(
       p,
       hosts,
       ['keep_failed app "$new" health', `echo ${shellQuote(healthFailed(p))}`],
-      [LOGOUT],
-      { installEdge: true },
+      exitCommands(agent),
+      {
+        installEdge: true,
+        ...(agent ? { writeEnv: WRITE_ENV_WITH_IDS, switched: ["progress switch running"] } : {}),
+      },
     );
   // The database step always recreates: the newer version must not write to a database being replaced.
   const switching =
@@ -1622,17 +1667,19 @@ export function switchCommands(
     `export DOCKER_CONFIG=${appFolder(plan)}/.docker`,
     `trap '${LOGOUT}' EXIT`,
     `cd ${appFolder(plan)}`,
+    ...(agent ? progressFunctions(LOGOUT) : []),
     ...startLock(plan),
     ...heldRefusal(plan, o),
     ...(o.preview === true ? [] : moveRollbackRefusal()),
     `echo started > ${START_OUTCOME}`,
+    ...(o.serverAgent === "removed" ? agentRemoval(plan.app.name) : []),
     'export APP_IMAGE="$1"',
     'RUN_IMAGE="$1"',
     'MODE="${2:-deploy}"',
     ...(data ? approvalCheck(plan, others) : []),
     ...keepFailed(plan),
     EDGE_FUNCTION,
-    "docker compose pull",
+    agent ? AGENT_PULL : "docker compose pull",
     ...(steady.length === 0 ? [] : [`docker compose up -d --no-deps --wait ${steady.join(" ")}`]),
     ...portRepair(plan, APP_SERVER),
     ...serviceInit(plan, init, initLog(plan)),
@@ -1644,7 +1691,7 @@ export function switchCommands(
     // <app>-kamal-proxy on opscrew-edge during reload without starting `app`.
     ...(o.preview === true
       ? []
-      : moveWaiting(['_switch_mode=""; old=""; new=""', ...ENSURE_APP_PROXY, "install_edge"])),
+      : moveWaiting(agent, ['_switch_mode=""; old=""; new=""', ...ENSURE_APP_PROXY, "install_edge"])),
     ...(o.preview === true ? [] : snapshotScheduleLines(plan, APP_SERVER)),
     ...(data ? snapshotStep(plan, appFolder(plan)) : []),
     ...release,
@@ -1660,13 +1707,16 @@ export function switchCommands(
           "fi",
         ]
       : record),
-    ...(data ? databaseStep(plan, others) : []),
+    ...(data ? databaseStep(plan, others, agent) : []),
+    ...(agent ? ["progress start running"] : []),
     ...switching,
+    ...(agent ? agentRestart(appFolder(plan)) : []),
     ...startProcesses(processServices(plan), [
       `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
       'keep_failed "$service" "$id" "process $service"',
     ]),
     `echo finished > ${START_OUTCOME}`,
+    ...(agent ? ["progress switch done"] : []),
   ];
 }
 
@@ -2078,7 +2128,8 @@ export function runningCommands(plan: DeployPlan): string[] {
  * that still runs for up to 15 minutes, after which it stops with nothing changed. On this
  * computer `localhost` is the app's hostname there, as the start script had it. Once it holds the
  * lock, while the app is held ({@link RESTORE_HELD}), it prints `held` and what holds it, and
- * changes nothing.
+ * changes nothing. With `o.serverAgent` `on`, `.env` keeps the deploy user's ids, and after a
+ * start script that finished, the progress says the switch failed ({@link rollbackProgress}).
  */
 export function rollbackCommands(
   plan: DeployPlan,
@@ -2092,11 +2143,16 @@ export function rollbackCommands(
     '  for id in $(docker compose ps -aq app); do keep_failed app "$id" "$why"; done',
     "fi",
   ];
+  const agent = o.serverAgent === "on";
   /** The switch to `$APP_IMAGE` by `p`'s strategy, then the workers and cron that ran. */
   const back = (p: DeployPlan) => [
-    ...switchApp(p, proxyHosts(plan, localhost), [
-      `echo ${shellQuote("::error::The previous version did not pass its health check either.")}`,
-    ]),
+    ...switchApp(
+      p,
+      proxyHosts(plan, localhost),
+      [`echo ${shellQuote("::error::The previous version did not pass its health check either.")}`],
+      [],
+      agent ? { writeEnv: WRITE_ENV_WITH_IDS } : {},
+    ),
     ...restoreProcesses(processServices(plan)),
   ];
   const data = databaseRollback(plan, o);
@@ -2109,6 +2165,7 @@ export function rollbackCommands(
       `::error::The start script of this run is still running on the server after ${START_LOCK_WAIT_SECONDS / 60} minutes, so the rollback step changed nothing. Check the app on the server (${runbookFilePath(plan)} has the SSH command), then run the deploy or opscrew rollback again.`,
     ),
     ...heldRefusal(plan, o, "held"),
+    ...(agent ? [rollbackProgress(START_OUTCOME)] : []),
     'RUN_IMAGE="$1"',
     ...keepFailed(plan),
     EDGE_FUNCTION,

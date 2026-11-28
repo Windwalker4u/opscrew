@@ -8,6 +8,7 @@ import {
 } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, poolerName, postgresPooler } from "@opscrew/plan-schema";
 import { hasExtraServers } from "../shared/servers";
+import { AGENT_SERVICES } from "./agent";
 
 /** A component of the plan that runs as containers: its Compose service and what it is. */
 export interface PlannedComponent {
@@ -96,7 +97,10 @@ export interface ComponentState extends PlannedComponent {
   running: number;
 }
 
-/** Each planned component's containers, and the app's other services found on the server. */
+/**
+ * Each planned component's containers, and the app's other services found on the server (never
+ * OpsCrew's agent's two).
+ */
 export interface ComponentStatus {
   components: ComponentState[];
   /** The app's Compose services on the server that are no component of the plan, sorted. */
@@ -162,11 +166,13 @@ export function componentStatus(
   const planned = new Set(components.map((component) => component.service));
   const oneShot = oneShotServices(plan);
   const expectsAppProxy = server === APP_SERVER && plan.target.provider !== "portainer";
+  // OpsCrew's agent and its proxy are no component of the plan, and no stray service either.
   const others = [...counts.keys()]
     .filter(
       (service) =>
         !planned.has(service) &&
         !oneShot.has(service) &&
+        !AGENT_SERVICES.has(service) &&
         !(expectsAppProxy && service === APP_KAMAL_PROXY_SERVICE),
     )
     .sort();

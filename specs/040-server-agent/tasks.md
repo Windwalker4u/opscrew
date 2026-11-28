@@ -4,7 +4,7 @@
 [research.md](research.md) R1–R9, [data-model.md](data-model.md),
 [contracts/agent-protocol.md](contracts/agent-protocol.md), [ADR 0036](../../docs/adr/0036-server-agent.md).
 
-**Numbering**: T4000–T4099. Ships in 0.2.13 with 032.
+**Numbering**: T4000–T4099. Ships in 0.2.13.
 
 **Format**: `- [ ] T#### [P] [USn] description` + `Owns / Reads / Depends / Accept / Verify /
 Effort`. Implementers never edit `tasks.md`, specs, root configuration, a `package.json`'s
@@ -37,7 +37,7 @@ dependencies or the lockfile.
 
 ## Phase 1: Foundation (lead)
 
-- [ ] T4000 (lead) The package, its dependencies and the stub
+- [x] T4000 (lead) The package, its dependencies and the stub
   - **Owns:**
     - `packages/server-agent/{package.json,tsconfig.json,vitest.config.ts}`;
     - `packages/server-agent/src/index.ts` (exports only the stub, which T4001 extends);
@@ -55,7 +55,7 @@ dependencies or the lockfile.
 
 ## Phase 2: Wave 1 (parallel)
 
-- [ ] T4001 [P] [US1] [US2] The protocol schema and its JSON Schema file
+- [x] T4001 [P] [US1] [US2] The protocol schema and its JSON Schema file
   - **Owns:**
     - `packages/server-agent/src/{protocol,index}.ts`, colocated tests;
     - `packages/server-agent/scripts/gen-schema.ts`;
@@ -82,7 +82,7 @@ dependencies or the lockfile.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/server-agent && pnpm lint`
   - **Effort:** medium
 
-- [ ] T4002 [P] [US1] [US3] The WebSocket client
+- [x] T4002 [P] [US1] [US3] The WebSocket client
   - **Owns:** `packages/server-agent/src/ws/**`, colocated tests.
   - **Reads:** plan 3., research R2, RFC 6455 sections 4.1–4.2 (handshake) and 5 (framing), the
     contract's Connection.
@@ -107,7 +107,7 @@ dependencies or the lockfile.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/server-agent && npx vitest run --root packages/server-agent src/ws && pnpm lint`
   - **Effort:** high
 
-- [ ] T4003 [P] [US1] [US2] [US5] The Docker reader
+- [x] T4003 [P] [US1] [US2] [US5] The Docker reader
   - **Owns:** `packages/server-agent/src/docker/**`, colocated tests and `__fixtures__`.
   - **Reads:** plan 4., research R4, data-model 6, the Engine API v1.47 file's
     `/containers/json`, `/containers/{id}/json`, `/containers/{id}/logs` and
@@ -133,7 +133,7 @@ dependencies or the lockfile.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/server-agent && npx vitest run --root packages/server-agent src/docker && pnpm lint`
   - **Effort:** high
 
-- [ ] T4004 [P] [US3] [US4] [US5] The agent's services, files and proxy in the rendered runtime
+- [x] T4004 [P] [US3] [US4] [US5] The agent's services, files and proxy in the rendered runtime
   - **Owns:**
     - `packages/iac-templates/src/runtime/agent.ts` (new) and its tests;
     - `packages/iac-templates/src/runtime/index.ts` (the `renderCompose` and
@@ -172,7 +172,7 @@ dependencies or the lockfile.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && npx vitest run --root packages/iac-templates src/runtime src/addons && pnpm lint`
   - **Effort:** high
 
-- [ ] T4006 [P] [US4] The GitHub client reads whether an environment secret exists
+- [x] T4006 [P] [US4] The GitHub client reads whether an environment secret exists
   - **Owns:**
     - `packages/connectors/github/src/github.ts` (`environmentSecretExists` only) and its tests;
     - the connector's exported types, if the method must be listed there.
@@ -186,7 +186,7 @@ dependencies or the lockfile.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/connector-github && npx vitest run --root packages/connectors/github && pnpm lint`
   - **Effort:** medium
 
-- [ ] T4007 [P] [US4] [US5] The host adapter treats `agent.env` as a secret file and removes it
+- [x] T4007 [P] [US4] [US5] The host adapter treats `agent.env` as a secret file and removes it
   - **Owns:** `packages/connectors/ssh-host/src/{constants,plan,steps}.ts` (the parts named here),
     colocated tests and `__fixtures__`.
   - **Reads:** plan 8., research R9; `SECRET_RUNTIME_FILES`, `planTeardown` (with and without
@@ -205,7 +205,7 @@ dependencies or the lockfile.
 
 ## Phase 3: Wave 2
 
-- [ ] T4008 [US1] [US2] [US3] The agent's session and its entry
+- [x] T4008 [US1] [US2] [US3] The agent's session and its entry
   - **Owns:** `packages/server-agent/src/{session/**,main.ts}`, colocated tests.
   - **Reads:** plan 5., the contract (all of it), data-model 7 and 8, research R3 and R8;
     `@opscrew/core`'s `Redactor` and `registerEnvSecrets`.
@@ -243,7 +243,7 @@ dependencies or the lockfile.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/server-agent && pnpm lint`
   - **Effort:** xhigh
 
-- [ ] T4005 [US2] [US4] The deploy writes `agent.env`, the ids and the progress, and restarts the agent
+- [x] T4005 [US2] [US4] The deploy writes `agent.env`, the ids and the progress, and restarts the agent
   - **Owns:**
     - `packages/iac-templates/src/workflow/agent.ts` (new) and its tests;
     - the agent's hooks in `packages/iac-templates/src/workflow/{index,switch}.ts`;
@@ -280,7 +280,7 @@ dependencies or the lockfile.
 
 ## Phase 4: Wave 3
 
-- [ ] T4009 [US4] [US5] Provision, status and destroy
+- [x] T4009 [US4] [US5] Provision, status and destroy
   - **Owns:**
     - `packages/agents/src/provision/agent.ts` (new) and its tests;
     - the agent's hooks in `packages/agents/src/provision/{render,server-fit,run}.ts`;
@@ -324,7 +324,7 @@ dependencies or the lockfile.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && OPSCREW_TEST_TMP=D:/opscrew-test-tmp npx vitest run --root packages/agents src/provision src/status src/destroy && pnpm lint`
   - **Effort:** high
 
-- [ ] T4010 [P] [US1] The bundle
+- [x] T4010 [P] [US1] The bundle
   - **Owns:**
     - `packages/server-agent/scripts/gen-bundle.ts`;
     - `packages/server-agent/src/generated/bundle.ts` (generated);
@@ -348,7 +348,7 @@ dependencies or the lockfile.
 
 ## Phase 5: Wave 4
 
-- [ ] T4011 [US1] [US2] [US3] [US5] The Docker test
+- [x] T4011 [US1] [US2] [US3] [US5] The Docker test
   - **Owns:** `packages/iac-templates/src/runtime/agent.docker.test.ts` (new).
   - **Reads:** plan 10.; `workflow/migrations.docker.test.ts`, `workflow/snapshots.docker.test.ts`
     (how Docker tests are gated, named and cleaned up).
@@ -371,7 +371,7 @@ dependencies or the lockfile.
   - **Verify:** `OPSCREW_DOCKER_TESTS=1 OPSCREW_TEST_TMP=D:/opscrew-test-tmp npx vitest run --root packages/iac-templates src/runtime/agent.docker.test.ts && pnpm lint`
   - **Effort:** high
 
-- [ ] T4012 [P] [US3] [US4] The guide
+- [x] T4012 [P] [US3] [US4] The guide
   - **Owns:**
     - `docs/guide/server-agent.md` (new);
     - a link and one sentence in each of `docs/guide/{logs-and-status,shared-server,index}.md`.
@@ -397,10 +397,10 @@ dependencies or the lockfile.
 
 ## Phase 6: The lead
 
-- [ ] T4013 (lead) A fresh review of the merged feature: a new Opus reviewer over the whole diff
+- [x] T4013 (lead) A fresh review of the merged feature: a new Opus reviewer over the whole diff
   against the spec, the constitution I and IV, and the ADR's protocol. Every finding fixed or
   answered.
-- [ ] T4014 (lead) A `/simplify` pass over the feature's code.
+- [x] T4014 (lead) A `/simplify` pass over the feature's code.
 - [ ] T4015 (lead) The live pass ([quickstart.md](quickstart.md)) on one of the founder's existing
   test servers, against `wss://app.opscrew.dev/agent`. A few days before it, the lead asks the
   dashboard's lead to turn on the token card in an operator's workspace, and mints the token

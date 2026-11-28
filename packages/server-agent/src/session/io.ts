@@ -1,0 +1,30 @@
+/**
+ * The side effects the session reads through, injected so tests use a temp folder and a fake
+ * clock: the agent's mounted files (read-only, under `/run/opscrew/`) and its timers.
+ */
+
+/** Where Compose mounts the app's env files, one by one and read-only. */
+export const ENV_DIR = "/run/opscrew/env";
+
+/** Where Compose mounts the deploy's `.deploy-progress`, read-only. */
+export const PROGRESS_FILE = "/run/opscrew/deploy-progress";
+
+/** The agent's only access to files: it reads, never writes. Paths are absolute. */
+export interface AgentFiles {
+  readdir(path: string): Promise<string[]>;
+  stat(path: string): Promise<{ mtimeMs: number; size: number }>;
+  /** The file's text, as UTF-8. */
+  readFile(path: string): Promise<string>;
+}
+
+/** Stops a timer {@link Clock} started. */
+export type StopTimer = () => void;
+
+export interface Clock {
+  /** Milliseconds since the Unix epoch. */
+  now(): number;
+  /** Calls `run` every `ms` until stopped. */
+  every(ms: number, run: () => void): StopTimer;
+  /** Calls `run` once after `ms` unless stopped first. */
+  after(ms: number, run: () => void): StopTimer;
+}

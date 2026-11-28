@@ -55,6 +55,8 @@ overrides this file.
   each release; on an SFTP-only host GitHub Actions pushes it over SFTP.
 - `packages/cli` — the `opscrew` CLI (bundled for publishing).
 - `packages/mcp-server` — deterministic MCP server (`opscrew mcp`).
+- `packages/server-agent` — OpsCrew's read-only agent on a server, which streams its logs and status
+  to the dashboard (ADR 0036); iac-templates ships it as one generated script.
 - `plugin/` — the Claude Code and Codex plugin: one copy of the skills, Claude's manifest and `.mcp.json`,
   Codex's `.codex-plugin/plugin.json`; `.claude-plugin/` and `.agents/plugins/` hold their marketplaces.
 - `examples/` — fixture apps for end-to-end tests. `docs/adr/` — architecture decision records.

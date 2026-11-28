@@ -481,6 +481,9 @@ importers:
       '@opscrew/providers':
         specifier: workspace:*
         version: link:../providers/registry
+      '@opscrew/server-agent':
+        specifier: workspace:*
+        version: link:../server-agent
       yaml:
         specifier: ^2.9.1
         version: 2.9.1
@@ -680,6 +683,19 @@ importers:
       zod:
         specifier: ^4.6.5
         version: 4.6.5
+
+  packages/server-agent:
+    dependencies:
+      '@opscrew/core':
+        specifier: workspace:*
+        version: link:../core
+      zod:
+        specifier: ^4.6.5
+        version: 4.6.5
+    devDependencies:
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
 
 packages:
 

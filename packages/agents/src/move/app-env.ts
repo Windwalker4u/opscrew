@@ -7,8 +7,9 @@
  * the database's own address. Their text holds secrets: it is never logged, shown or audited.
  */
 import type { CommandResult } from "@opscrew/contracts";
-import { OpsCrewError, type Redactor } from "@opscrew/core";
+import { errorMessage, OpsCrewError, type Redactor } from "@opscrew/core";
 import {
+  agentReload,
   appDir,
   DEPLOY_SECRETS,
   maskFileScript,
@@ -241,6 +242,28 @@ export async function writeMask(
     "COMMAND_FAILED",
     `Could not rewrite Grafana Alloy's masking file (mask.re) on ${serverWords(app.name)}${failureDetail(result, redactor)}.`,
     { hint: "Check the free disk space on the app's server (`df -h /srv`)." },
+  );
+}
+
+/**
+ * Creates OpsCrew's agent for the dashboard again on the app's server (`agentReload`), where the
+ * app's folder's compose.yaml runs it, so it masks the settings' new values in the logs it sends:
+ * {@link writeAppEnv} replaces the files, and the agent's mounts keep showing the replaced ones.
+ * Nothing where the agent doesn't run. A failure only warns: Compose stops the old agent before it
+ * creates the new one, and the next deploy starts it again.
+ */
+export async function reloadAgent(
+  deps: Pick<PhaseDeps, "reporter" | "redactor">,
+  app: MoveShell,
+  plan: DeployPlan,
+): Promise<void> {
+  const script = `cd ${appDir(plan)} && ${agentReload(["exit 1"]).join("\n")}`;
+  const result = await app.remote
+    .run(script, { timeoutMs: 5 * 60_000 })
+    .catch((error: unknown) => ({ exitCode: 255, stderr: errorMessage(error) }));
+  if (result.exitCode === 0) return;
+  deps.reporter.warn(
+    `OpsCrew's agent for the dashboard did not start again on ${serverWords(app.name)} after the app's settings changed${failureDetail(result, deps.redactor)}, so the dashboard can't show the app's logs and status until the next deploy starts it.`,
   );
 }
 

@@ -25,6 +25,9 @@ import {
 export const APP_HOST = SERVER_IPV4;
 export const DATA_HOST = "203.0.113.30";
 
+/** How `agentReload` creates OpsCrew's agent and its proxy again. */
+const AGENT_UP = "docker compose up -d --no-deps --force-recreate opscrew-agent-proxy opscrew-agent";
+
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 const ok = (stdout = ""): CommandResult => ({ exitCode: 0, stdout, stderr: "" });
 const broken = (stderr: string): CommandResult => ({ exitCode: 1, stdout: "", stderr });
@@ -48,6 +51,10 @@ export class FakeServer implements RemoteExec {
   readonly deleted: string[] = [];
   /** The `app.env` each rewrite of Grafana Alloy's masking file was made from. */
   readonly masks: (string | undefined)[] = [];
+  /** The app's folder's compose.yaml runs OpsCrew's agent for the dashboard. */
+  agent = false;
+  /** The `app.env` each time OpsCrew's agent was created again, where it runs. */
+  readonly agentEnvs: (string | undefined)[] = [];
   /** Commands that match it fail. */
   fail: RegExp | undefined;
 
@@ -83,6 +90,11 @@ export class FakeServer implements RemoteExec {
     }
     if (command === "bash -s" && options.input?.includes("/srv/apps/shop/mask.re")) {
       this.masks.push(this.env);
+      return ok();
+    }
+    // OpsCrew's agent created again where compose.yaml runs it (`agentReload`).
+    if (command.includes("compose.yaml 2> /dev/null; then") && command.includes(AGENT_UP)) {
+      if (this.agent) this.agentEnvs.push(this.env);
       return ok();
     }
     const stopped = match(/docker compose stop (.+)$/);

@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are Compose syntax, not JavaScript templates.
 
-import type { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError } from "@opscrew/core";
 import { APP_SERVER, type DeployPlan, isServerlessTarget } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
 import {
@@ -38,6 +38,7 @@ import {
   RELEASE_DB_ENV,
   WORKER_DB_ENV,
 } from "../workflow/shared";
+import { agentFiles, agentServices, checkServerAgent } from "./agent";
 import {
   appVolumes,
   crontab,
@@ -153,10 +154,17 @@ export function siteHosts(plan: DeployPlan): string[] {
  * Throws for a Portainer target, whose stack `renderPortainerStack` renders.
  * With `o.seed` (a preview's seed command) a `seed` service like `release` runs it, also only
  * through `docker compose run seed`.
+ * With `o.serverAgent: "on"` it also runs OpsCrew's agent and its read-only Docker proxy
+ * ({@link agentServices}), which report `o.opscrewVersion`; either value refuses a target or a
+ * plan the agent can't run with ({@link checkServerAgent}).
  * @throws OpsCrewError `INVALID_INPUT` for a service OpsCrew cannot run as planned, or a SQLite
  * or kept folder in an image whose app folder OpsCrew does not know.
  */
-export function renderCompose(plan: DeployPlan, o: { seed?: string } = {}): RenderedFile {
+export function renderCompose(
+  plan: DeployPlan,
+  o: { seed?: string } & Partial<Pick<RenderContext, "serverAgent" | "opscrewVersion">> = {},
+): RenderedFile {
+  checkServerAgent(plan, o.serverAgent);
   if (plan.target.provider === "portainer") throw notForPortainer();
   if (isServerlessTarget(plan.target)) throw notOnServer(plan.target.provider, "Compose file");
   const local = plan.target.provider === "localhost";
@@ -243,12 +251,27 @@ export function renderCompose(plan: DeployPlan, o: { seed?: string } = {}): Rend
       ? { [STACK_CRONTAB.source]: { content: composeLiteral(crontab(plan)) } }
       : {}),
   };
-  const volumes = ["kamal-proxy-config", ...backing.volumes];
+  const volumes: Record<string, object> = Object.fromEntries(
+    ["kamal-proxy-config", ...backing.volumes].map((volume) => [volume, {}]),
+  );
+  const networks: Record<string, object> = { internal: {}, [EDGE_PROJECT]: { external: true } };
+  if (o.serverAgent === "on") {
+    if (o.opscrewVersion === undefined) {
+      throw new OpsCrewError(
+        "INTERNAL",
+        "OpsCrew's agent needs the version of OpsCrew that installs it.",
+      );
+    }
+    const agent = agentServices(plan, o.opscrewVersion);
+    Object.assign(services, agent.services);
+    Object.assign(networks, agent.networks);
+    Object.assign(volumes, agent.volumes);
+  }
   const document = {
     name: local ? localComposeProject(plan) : plan.app.name,
     services,
-    networks: { internal: {}, [EDGE_PROJECT]: { external: true } },
-    volumes: Object.fromEntries(volumes.map((volume) => [volume, {}])),
+    networks,
+    ...(Object.keys(volumes).length > 0 ? { volumes } : {}),
     ...(Object.keys(configs).length > 0 ? { configs } : {}),
   };
   return {
@@ -305,15 +328,17 @@ export function renderServerCompose(plan: DeployPlan, name: string): RenderedFil
  * `rabbitmq.conf`, `nats.conf`, `garage.toml`), also of the services on extra servers, with an
  * enabled cron job `crontab`, and the shared edge's `edge/compose.yaml` ({@link renderEdgeCompose},
  * which trusts `ctx.cloudflareRanges` on Caddy). None holds a secret. On this computer only the
- * edge's: the others are inline in the app's Compose file. Throws for a Portainer target, whose
- * stack holds them inline.
- * @throws OpsCrewError `INVALID_INPUT` for a service OpsCrew cannot run as planned, or a cron
- * route the image cannot call.
+ * edge's: the others are inline in the app's Compose file. With `ctx.serverAgent: "on"`, also
+ * OpsCrew's agent's `agent/agent.mjs` and `agent/Caddyfile` ({@link agentFiles}). Throws for a
+ * Portainer target, whose stack holds them inline.
+ * @throws OpsCrewError `INVALID_INPUT` for a service OpsCrew cannot run as planned, a cron route
+ * the image cannot call, or the agent where it can't run ({@link checkServerAgent}).
  */
 export function renderRuntimeFiles(
   plan: DeployPlan,
-  ctx: Pick<RuntimeContext, "cloudflareRanges"> = {},
+  ctx: Pick<RuntimeContext, "cloudflareRanges" | "serverAgent"> = {},
 ): RenderedFile[] {
+  checkServerAgent(plan, ctx.serverAgent);
   if (plan.target.provider === "portainer") throw notForPortainer();
   const path = `${runtimeDir(plan)}/${SERVER_CRONTAB.file}`;
   const servers = [APP_SERVER, ...(plan.servers ?? []).map((server) => server.name)];
@@ -323,6 +348,7 @@ export function renderRuntimeFiles(
       ? [{ path, content: crontab(plan), kind: "runtime" as const }]
       : []),
     renderEdgeCompose(plan, ctx.cloudflareRanges),
+    ...(ctx.serverAgent === "on" ? agentFiles(plan) : []),
   ];
 }
 

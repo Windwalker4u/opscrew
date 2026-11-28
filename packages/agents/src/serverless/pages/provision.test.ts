@@ -233,6 +233,16 @@ describe.skipIf(!findExecutable("git"))("provision on GitHub Pages", () => {
     expect(github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBe(pinned);
   });
 
+  it("says why OpsCrew's agent isn't installed when the environment has its token", async () => {
+    const { run, github } = await setup();
+    github.secrets.set("OPSCREW_AGENT_TOKEN", "stored");
+    const { deps, result } = await run({ pagesVerification: VERIFICATION });
+    await result;
+    expect(deps.reporter.text()).toContain(
+      "so OpsCrew installs none for a site without a server of its own. The dashboard keeps reading the app's logs through GitHub Actions.",
+    );
+  });
+
   it("sets up an apex with www: A and AAAA records, and the www CNAME", async () => {
     const { root, run, log } = await setup({ plan: { domain: "example.com", www: true } });
     const { deps, result } = await run({ pagesVerification: VERIFICATION });

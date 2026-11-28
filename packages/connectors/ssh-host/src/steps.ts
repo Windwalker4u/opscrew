@@ -2292,6 +2292,9 @@ fi`
       DELETE_DATA: p.deleteData,
       APP_DIR: dirs.app,
       APP_COMPOSE: `${dirs.app}/compose.yaml`,
+      // OpsCrew's agent's token file and the deploy's progress lines (feature 040).
+      AGENT_ENV: `${dirs.app}/agent.env`,
+      PROGRESS: `${dirs.app}/.deploy-progress`,
       DATA_DIR: dirs.data,
       SITE: runtimeFilePath(p.app, "site"),
       NGINX_SITE: `${EDGE_DIR}/sites/${p.app}.conf`,
@@ -2341,6 +2344,9 @@ done
 read_schedule || fail "OpsCrew could not read the deploy user's crontab, so it did not remove the app's scheduled snapshots."
 if [ "$(cron_count)" != 0 ]; then ${loginForm.drop}; fi
 remove_project "$APP" "$APP_COMPOSE" "$APP_DIR" "$DELETE_DATA"
+# The agent's token goes with its container, before anything else can stop the teardown: the
+# dashboard keeps the token valid until it is removed there.
+rm -f "$AGENT_ENV" "$PROGRESS"
 # The app's site (Caddy's, nginx's or OpenLiteSpeed's), its additions, its origin certificate and
 # its kamal-proxy service leave the shared edge, which stays for other apps (remove_project started
 # Docker when it was stopped).

@@ -148,6 +148,12 @@ import { takeSnapshot } from "../snapshot/take";
 import { deployShell } from "../status/certificates";
 import { checkAdditions } from "./additions";
 import {
+  agentPullRequestParagraph,
+  removeAgentFiles,
+  reportServerAgent,
+  serverAgentOf,
+} from "./agent";
+import {
   cancelApprovalNotes,
   cancelFailedNote,
   cancelledByPlan,
@@ -676,7 +682,6 @@ async function provisionFlow(
   // A preview environment on the user's own server is refused first when the server holds another
   // app: previews need a server with nothing else on it.
   if (previews && early !== undefined) requireServerForPreviews(early.facts, plan.app.name, again);
-  if (early !== undefined) requireServerFit(deps, plan, early, rerun);
   const cloudflare = await setupCloudflare(deps, plan, services);
   // Previews below the app's zone (FR-2231): the zone checked again, read-only, before any plan.
   const belowZone = appZoneDomain(plan);
@@ -689,6 +694,11 @@ async function provisionFlow(
     });
   }
   const github = await setupGitHub(deps, git, services);
+  // OpsCrew's agent for the dashboard (ADR 0036): on with its token and URL, by their names only;
+  // its 96 MB count in the memory check.
+  const agent = await serverAgentOf(deps, plan, github);
+  reportServerAgent(deps, agent);
+  if (early !== undefined) requireServerFit(deps, plan, early, rerun, agent.serverAgent === "on");
   // A rollback pins the environment (ADR 0023): a move's deploy and window need its deploys, and
   // what this run merges deploys only once the pin ends. Only a move needs the variable read; the
   // note doesn't ask a token for a new permission.
@@ -1093,6 +1103,7 @@ async function provisionFlow(
     // inside the infrastructure plan, as drift's preview renders it.
     ...(keyLine !== undefined ? { checkKeyLine: keyLine } : {}),
     dashboardsOnNetwork: dashboardsOnNetwork(plan, ownRun?.facts),
+    serverAgent: agent.serverAgent,
   });
   // Dependabot's configuration comes with the workflow and runtime files it watches (FR-1221); a
   // preview environment has no runtime files for it.
@@ -1802,6 +1813,8 @@ async function provisionFlow(
       ...check.removed,
       // Out of home with the repository's last app there: the outside check's workflow goes.
       ...(await removeUnusedOutsideCheck(deps, plan)),
+      // Without OpsCrew's agent, its committed script and proxy settings go.
+      ...(await removeAgentFiles(deps, plan, agent)),
     ],
     push: options.push !== false,
     secretsStored,
@@ -1810,6 +1823,7 @@ async function provisionFlow(
     dependabot,
     ...(recovery !== undefined ? { recovery } : {}),
     ...(recoveryCopy !== undefined ? { recoveryCopy } : {}),
+    agentNote: agentPullRequestParagraph(agent),
   });
   plan = published.plan;
   // No first deploy for a preview environment: its previews come from pull requests.

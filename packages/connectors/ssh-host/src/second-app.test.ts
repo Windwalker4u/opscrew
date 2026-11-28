@@ -655,6 +655,37 @@ describe("planTeardown of a second app", () => {
     expect(fake.files.has(RECORD_PATH)).toBe(false);
   });
 
+  it("removes the app's agent.env and .deploy-progress, and the first app's folder and agent stay", async () => {
+    const fake = await withShop();
+    const file = (content: string, mode: string) => ({
+      content,
+      owner: "deploy",
+      group: "deploy",
+      mode,
+    });
+    for (const app of ["shop", FIRST]) {
+      fake.appFiles
+        .get(app)
+        ?.set("agent.env", file("OPSCREW_AGENT_URL=wss://example.com\n", "600"));
+      fake.containers.push({ name: `${app}-opscrew-agent-1`, project: app, ports: "" });
+    }
+    const hostPlan = teardown(await facts(fake));
+    const { apply } = stepScripts(hostPlan, stepOf(hostPlan, "app-dirs"));
+    expect(apply).toContain("AGENT_ENV='/srv/apps/shop/agent.env'");
+    expect(apply).toContain("PROGRESS='/srv/apps/shop/.deploy-progress'");
+    expect(apply).not.toContain(`/srv/apps/${FIRST}/`);
+    expect(apply).toContain('rm -f "$AGENT_ENV" "$PROGRESS"');
+
+    await applyApproved(fake, hostPlan, { command: "opscrew destroy", rootImage: IMAGE });
+    expect(fake.containers.some((container) => container.project === "shop")).toBe(false);
+    expect(fake.appFiles.get("shop")).toBeUndefined();
+    expect(fake.containers.map((container) => container.name)).toContain(
+      `${FIRST}-opscrew-agent-1`,
+    );
+    expect(fake.dirs.has(`/srv/apps/${FIRST}`)).toBe(true);
+    expect(fake.appFiles.get(FIRST)?.has("agent.env")).toBe(true);
+  });
+
   it("blocks every step for the first app's name, naming it", async () => {
     const hostPlan = teardown(await facts(createdServer()), true, { app: FIRST });
     expect(codes(hostPlan)).toContain("first-app-name");

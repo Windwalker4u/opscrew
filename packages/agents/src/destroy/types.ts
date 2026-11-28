@@ -12,7 +12,8 @@ import type { PortainerServices } from "../provision/types";
  * the user's Portainer its deploy branch, for a hosting account its release branch and the
  * agent's deploy key (without `deleteBranch` or `removeDeployKey` they stay and are listed under
  * what remains), and with the repository's last app at home the pull request that removes the
- * outside check's workflow (without the pull request calls it stays, listed the same way).
+ * outside check's workflow (without the pull request calls it stays, listed the same way), and
+ * where OpsCrew's agent's token is (without those calls it stays).
  */
 export type DestroyGitHubApi = Pick<
   GitHubClient,
@@ -32,6 +33,10 @@ export type DestroyGitHubApi = Pick<
       | "findOpenPullRequest"
       | "createPullRequest"
       | "updatePullRequest"
+      // Whether OpsCrew's agent's token is there, by its name, to delete it with the deploy
+      // secrets (without them it is not looked for).
+      | "actionsSecretExists"
+      | "environmentSecretExists"
     >
   >;
 

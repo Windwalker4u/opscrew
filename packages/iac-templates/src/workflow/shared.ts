@@ -97,6 +97,14 @@ export function hasCronJobs(plan: DeployPlan): boolean {
   return plan.processes.cron.some((job) => job.enabled);
 }
 
+/** The Compose services of the enabled workers, and `cron` when a cron job is enabled. */
+export function processServices(plan: DeployPlan): string[] {
+  return [
+    ...plan.processes.workers.filter((worker) => worker.enabled).map((worker) => worker.name),
+    ...(hasCronJobs(plan) ? ["cron"] : []),
+  ];
+}
+
 /**
  * The architecture the image gets supercronic for: the image's, when the plan has an enabled cron
  * job; otherwise undefined. The seal and the generated Dockerfile's runtime stage add it.

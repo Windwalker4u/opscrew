@@ -716,6 +716,9 @@ export class FakeGitHub implements GitHubApi {
   async deleteEnvironmentSecret(_owner: string, _repo: string, env: string, name: string) {
     this.environments.get(env)?.delete(name);
   }
+  async environmentSecretExists(_owner: string, _repo: string, env: string, name: string) {
+    return this.environments.get(env)?.has(name) === true;
+  }
   async deleteEnvironment(_owner: string, _repo: string, name: string) {
     this.environments.delete(name);
     this.rules.delete(name);

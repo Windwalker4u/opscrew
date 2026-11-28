@@ -70,6 +70,8 @@ export type GitHubApi = Pick<
   | "deleteActionsSecret"
   | "setActionsSecret"
   | "actionsSecretExists"
+  // Whether the environment has OpsCrew's agent's token, by its name only (ADR 0036).
+  | "environmentSecretExists"
   | "findOpenPullRequest"
   | "createPullRequest"
   | "updatePullRequest"

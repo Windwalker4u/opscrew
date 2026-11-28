@@ -62,3 +62,54 @@ describe.skipIf(!findExecutable("git"))("a move's session", () => {
     );
   });
 });
+
+/** A move's session from Hetzner to DigitalOcean, the plan at its new side. */
+async function serverMove(token: boolean) {
+  const h = await moveHarness();
+  const plan = DeployPlanSchema.parse({
+    ...h.plan,
+    dns: { ...h.plan.dns, zone: "example.com" },
+    target: {
+      ...h.plan.target,
+      provider: "digitalocean",
+      location: "fra1",
+      serverType: "s-1vcpu-2gb",
+      image: "ubuntu-24-04-x64",
+    },
+    retarget: {
+      from: { target: h.plan.target },
+      step: "started",
+      startedAt: "2026-11-06T12:00:00.000Z",
+    },
+  });
+  await writeArtifact("plan", h.paths.files.plan, plan);
+  if (token) {
+    h.github.secrets.set("OPSCREW_AGENT_TOKEN", "stored");
+    h.github.variables.set("OPSCREW_AGENT_URL", "wss://app.example.com/agent");
+  }
+  const session = await openSession(h.deps, plan, {
+    command: "opscrew retarget",
+    providers: ["hetzner", "digitalocean"],
+    services: h.services,
+    servers: { from: { ipv4: SERVER_IPV4 } },
+  });
+  return renderFiles(session);
+}
+
+describe.skipIf(!findExecutable("git"))("a move between servers and OpsCrew's agent", () => {
+  it("keeps the agent's services and files with its token, and renders none without", async () => {
+    const withAgent = await serverMove(true);
+    const compose = withAgent.find((file) => file.path === "opscrew/runtime/compose.yaml");
+    expect(compose?.content).toContain("opscrew-agent-proxy:");
+    expect(withAgent.map((file) => file.path)).toEqual(
+      expect.arrayContaining([
+        "opscrew/runtime/agent/agent.mjs",
+        "opscrew/runtime/agent/Caddyfile",
+      ]),
+    );
+
+    const without = await serverMove(false);
+    expect(without.map((file) => file.path).filter((path) => path.includes("agent/"))).toEqual([]);
+    for (const file of without) expect(file.content, file.path).not.toContain("opscrew-agent");
+  });
+});
