@@ -231,6 +231,7 @@ function fakeEngine(options?: {
   hasDestroy?: boolean;
   deleteCount?: number;
   outputs?: Record<string, unknown>;
+  applyResult?: IacApplyResult;
 }): IacEngine & { applied: boolean; applyCalls: number } {
   const engine = {
     applied: false,
@@ -272,6 +273,7 @@ function fakeEngine(options?: {
     apply: vi.fn(async (): Promise<IacApplyResult> => {
       engine.applied = true;
       engine.applyCalls += 1;
+      if (options?.applyResult !== undefined) return options.applyResult;
       return { ok: true, outputs: options?.outputs ?? {}, log: "Apply complete!" };
     }),
     output: vi.fn(async () => options?.outputs ?? {}),
@@ -532,5 +534,107 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
     await expect(runAzureDesign(deps, { plugin: incompletePlugin })).rejects.toThrow(
       /missing required design\/render hooks/,
     );
+  });
+});
+
+describe("Azure apply result ok=false fails closed (issue #87)", () => {
+  const FAILED_APPLY: IacApplyResult = { ok: false, outputs: {}, log: "synthetic apply failure" };
+  const FAKE_SECRET_VALUE = "synthetic-fake-azure-secret";
+
+  async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
+    return promise.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+  }
+
+  it("rejects Azure provision after a failed hash-bound apply and writes no Key Vault secrets or asuid records", async () => {
+    const { deps, audit } = await createTestDeps();
+    const designed = await runAzureDesign(deps, {
+      optionId: "azure-lean",
+      allowWorkspaceFallback: true,
+    });
+    // Design reports its own success; only the provision's reports count below.
+    vi.mocked(deps.reporter.success).mockClear();
+    const engine = fakeEngine({ applyResult: FAILED_APPLY });
+    const connector = fakeConnector();
+    const upsertDnsRecord = vi.fn(async () => undefined);
+    const request = vi.spyOn(deps.approvals, "request");
+
+    const error = await rejectionOf(
+      runAzureProvision(deps, {
+        plan: designed.plan,
+        engine,
+        githubRepo: "acme/shop",
+        connector,
+        allowWorkspaceFallback: true,
+        secrets: [{ store: "key-vault", name: "APP-SECRET", value: FAKE_SECRET_VALUE }],
+        cloudflare: { upsertDnsRecord },
+      }),
+    );
+
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect((error as OpsCrewError).code).toBe("ENGINE_FAILED");
+    expect((error as OpsCrewError).message).toMatch(/Azure/);
+    expect((error as OpsCrewError).message).not.toContain(FAKE_SECRET_VALUE);
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({ planHash: PLAN_HASH }));
+    expect(engine.applyCalls).toBe(1);
+    expect(engine.apply).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.any(String),
+      { approvedPlanHash: PLAN_HASH },
+      expect.anything(),
+    );
+    expect(connector.writeSecrets).not.toHaveBeenCalled();
+    expect(upsertDnsRecord).not.toHaveBeenCalled();
+    expect(deps.reporter.success).not.toHaveBeenCalled();
+    expect(audit.entries.some((e) => e.kind === "secret-set")).toBe(false);
+    expect((error as OpsCrewError).message).toMatch(/failed part-way/);
+    expect(
+      audit.entries.some(
+        (e) => e.kind === "iac" && e.target === PLAN_HASH && e.decision === "refused",
+      ),
+    ).toBe(true);
+  });
+
+  it("rejects Azure destroy after a failed typed-confirmed, hash-bound apply", async () => {
+    const { deps, audit } = await createTestDeps({ approve: true, confirmText: "shop-api" });
+    const designed = await runAzureDesign(deps, {
+      optionId: "azure-balanced",
+      allowWorkspaceFallback: true,
+    });
+    // Design reports its own success; only the destroy's reports count below.
+    vi.mocked(deps.reporter.success).mockClear();
+    const engine = fakeEngine({ hasDestroy: true, deleteCount: 3, applyResult: FAILED_APPLY });
+    const request = vi.spyOn(deps.approvals, "request");
+
+    const error = await rejectionOf(
+      runAzureDestroy(deps, { plan: designed.plan, engine, allowWorkspaceFallback: true }),
+    );
+
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect((error as OpsCrewError).code).toBe("ENGINE_FAILED");
+    expect((error as OpsCrewError).message).toMatch(/Azure/);
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        planHash: DESTROY_HASH,
+        allowDestroy: true,
+        confirmPhrase: "shop-api",
+      }),
+    );
+    expect(engine.applyCalls).toBe(1);
+    expect(engine.apply).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.any(String),
+      { approvedPlanHash: DESTROY_HASH, allowDestroy: true },
+      expect.anything(),
+    );
+    expect(deps.reporter.success).not.toHaveBeenCalled();
+    expect((error as OpsCrewError).message).toMatch(/failed part-way/);
+    expect(
+      audit.entries.some(
+        (e) => e.kind === "iac" && e.target === DESTROY_HASH && e.decision === "refused",
+      ),
+    ).toBe(true);
   });
 });

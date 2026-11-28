@@ -309,6 +309,14 @@ new server). Otherwise check the server in [Hetzner Console](https://console.het
 message gives a command that shows what the server is doing), then run `npx opscrew provision`
 again: it continues where it stopped.
 
+### On AWS, Azure or Google Cloud
+
+When the apply on [AWS](aws.md), [Azure](azure.md) or [Google Cloud](gcp.md) fails part-way,
+`provision` stops there: it writes no secrets and no DNS records, and doesn't report success.
+Resources the apply already created can remain in your account, and are billed as usual. Look in
+your provider's console to see what exists, fix the cause, then run `npx opscrew provision` again:
+it plans the remaining changes, and asks for your approval of that new plan.
+
 ## When the server itself is in trouble
 
 - **A reboot or a crash:** every running container restarts by itself when [Docker](https://www.docker.com/) starts, and

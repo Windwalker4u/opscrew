@@ -25,6 +25,7 @@ import {
   readArtifact,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   type AwsPluginOptions,
   loadAwsPlugin,
@@ -583,7 +584,7 @@ export async function runAwsDestroy(
   }
   await deps.approvals.assertApprovedPlan(planSummary.planHash, { allowDestroy: true });
 
-  await options.engine.apply(
+  const applyResult = await options.engine.apply(
     infraDir,
     planFile,
     {
@@ -592,6 +593,14 @@ export async function runAwsDestroy(
     },
     { env: deps.env },
   );
+  await requireManagedApplySucceeded(deps, {
+    provider: "AWS",
+    auditPrefix: "aws",
+    operation: "destroy",
+    appName: plan.app.name,
+    planHash: planSummary.planHash,
+    result: applyResult,
+  });
 
   deps.reporter.success(`Destroyed AWS deployment ${plan.app.name} in ${target.region}.`);
   return { planSummary, destroyed: true };
