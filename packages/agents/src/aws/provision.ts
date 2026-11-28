@@ -23,6 +23,7 @@ import { OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
+import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   type AwsPluginOptions,
   loadAwsPlugin,
@@ -262,6 +263,14 @@ export async function runAwsProvision(
     },
     { env: deps.env },
   );
+  await requireManagedApplySucceeded(deps, {
+    provider: "AWS",
+    auditPrefix: "aws",
+    operation: "provision",
+    appName: plan.app.name,
+    planHash: planSummary.planHash,
+    result: applyResult,
+  });
 
   let writtenSecretNames: readonly string[] = [];
   if (options.secrets !== undefined && options.secrets.length > 0) {

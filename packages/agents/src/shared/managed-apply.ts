@@ -1,0 +1,61 @@
+/**
+ * The result of a managed-cloud apply (AWS, Azure, Google Cloud; issue #87). The engine reports a
+ * failed apply as `{ ok: false }` rather than throwing, so each managed-cloud provision and destroy
+ * checks it here before anything follows the apply (secrets, DNS records, success messages).
+ */
+import type { IacApplyResult } from "@opscrew/contracts";
+import { OpsCrewError } from "@opscrew/core";
+import type { PhaseDeps } from "../context";
+
+export interface ManagedApplyOutcome {
+  /** The provider in prose, for example `AWS`, `Azure` or `Google Cloud`. */
+  readonly provider: string;
+  /** Prefix of the audit action, as the provider's other entries use it (`aws`, `azure`, `gcp`). */
+  readonly auditPrefix: string;
+  /** `provision` applies a plan; `destroy` applies a destroy plan. */
+  readonly operation: "provision" | "destroy";
+  readonly appName: string;
+  /** The approved plan's hash: the audit entry's target. */
+  readonly planHash: string;
+  readonly result: IacApplyResult;
+}
+
+/** The last `count` lines of an engine log. */
+function lastLines(text: string, count = 8): string {
+  return text.trim().split(/\r?\n/).slice(-count).join("\n");
+}
+
+/**
+ * Records the apply's outcome in the audit log, then stops with `ENGINE_FAILED` when the engine
+ * reported a failure. The engine may have created, changed or deleted resources before it stopped,
+ * and the message says so; it shows the last lines of the redacted engine log.
+ */
+export async function requireManagedApplySucceeded(
+  deps: Pick<PhaseDeps, "audit" | "clock" | "redactor">,
+  outcome: ManagedApplyOutcome,
+): Promise<void> {
+  const { provider, operation, appName, planHash, result } = outcome;
+  await deps.audit.append({
+    at: deps.clock.now().toISOString(),
+    kind: "iac",
+    actor: "opscrew",
+    action: `${outcome.auditPrefix}-${operation === "destroy" ? "destroy-apply" : "apply"}`,
+    ...(operation === "provision" ? { phase: "provision" as const } : {}),
+    target: planHash,
+    decision: result.ok ? "approved" : "refused",
+    detail: result.ok ? "apply finished" : "apply failed",
+  });
+  if (result.ok) return;
+
+  const log = lastLines(deps.redactor.redact(result.log));
+  if (operation === "destroy") {
+    const head = `Destroying the ${provider} deployment ${appName} failed part-way. Some of its resources may already be deleted while others remain and are still billed.`;
+    throw new OpsCrewError("ENGINE_FAILED", log === "" ? head : `${head}\n${log}`, {
+      hint: `Check in the ${provider} console what is still running. Fix the cause shown above, then run \`opscrew destroy\` again; it plans the removal of what remains and asks for your typed confirmation again.`,
+    });
+  }
+  const head = `Applying the approved ${provider} plan for ${appName} failed part-way. ${provider} may already have created, changed or deleted some of its resources, and what it created is billed.`;
+  throw new OpsCrewError("ENGINE_FAILED", log === "" ? head : `${head}\n${log}`, {
+    hint: `OpsCrew stopped there and wrote no secrets and no DNS records. OpsCrew does not undo what the apply already changed: check it in the ${provider} console. Fix the cause shown above, then run \`opscrew provision\` again; it plans the remaining changes and asks for your approval again.`,
+  });
+}
