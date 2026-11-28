@@ -135,6 +135,7 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
         ...(input.githubRepoId === undefined ? {} : { repoId: Number(input.githubRepoId) }),
         ...(input.branch === undefined ? {} : { branch: input.branch }),
       },
+      ...(input.containerPort === undefined ? {} : { containerPort: input.containerPort }),
       ...(input.endpointUrl === undefined ? {} : { endpointUrl: input.endpointUrl }),
     });
   },
