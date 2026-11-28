@@ -143,12 +143,13 @@ export function dataSnapshotOffer(
 ): string {
   const data = listText([
     ...new Set(
-      servers.flatMap((server) =>
-        serverData({
+      servers.flatMap((server) => {
+        const items = serverData({
           services: servicesOn(plan, server.server),
           storage: server.server === APP_SERVER ? plan.storage : undefined,
-        }),
-      ),
+        });
+        return items.length > 0 ? items : [`any data on server ${server.server}`];
+      }),
     ),
   ]);
   const offsite = snapshotOffsiteOf(plan);
@@ -235,8 +236,8 @@ function dayText(value: string): string {
 }
 
 /**
- * After the apply, reads the cancelled `servers` back (`findAppServers` of the app, once per
- * provider) and returns, for each, when its contract ends in plain English, or that the provider
+ * After the apply, reads the cancelled `servers` back (`findAppServers` of the app with their names,
+ * once per provider) and returns, for each, when its contract ends in plain English, or that the provider
  * did not say (never a guess). Each answer is audited; a failed lookup is said and audited too,
  * since the cancel itself was applied.
  */
@@ -252,7 +253,10 @@ export async function cancelDates(
     const { company, noun, console } = texts;
     let found: Awaited<ReturnType<ReturnType<typeof serverApi>["findAppServers"]>>;
     try {
-      found = await serverApi({ ...scope, provider }, input).findAppServers(app);
+      found = await serverApi({ ...scope, provider }, input).findAppServers(
+        app,
+        group.map((server) => nameOf(server, app)),
+      );
     } catch (error) {
       const reason = failureReason(error);
       for (const server of group) {
