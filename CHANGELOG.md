@@ -4,6 +4,34 @@ What changed in each release of OpsCrew: the `opscrew` CLI on npm and the Claude
 installs the same version. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Until 1.0, a release can change the files OpsCrew writes and the commands' flags.
 
+## [0.2.13] - 2026-11-28
+
+OpsCrew now isolates every app on a shared server behind its own proxy container (`app-proxy`) on its own Docker network, so upgrading from `0.2.12` updates each environment's Compose and deploy workflow. Run `npx opscrew provision` for each environment and merge its pull request.
+
+### Added
+
+- **Read-only server agent for live dashboard logs and status.** When an environment has `OPSCREW_AGENT_TOKEN` and the repository has `OPSCREW_AGENT_URL`, `opscrew provision` adds a lightweight read-only agent (`opscrew-agent`) and Docker socket proxy (`opscrew-agent-proxy`, 96 MB combined) that stream redacted container logs, container status, and deploy progress to the dashboard in about a second without opening inbound ports or granting shell/write access. Removing the token cleans up the agent and its files on the next deploy. See [Server agent](docs/guide/server-agent.md).
+- **Horizontal scaling across servers (Phase 1).** Run multiple stateless copies of your web app (`app.servers`) and workers (`processes.workers[].servers`) across any mix of cloud providers and your own servers over WireGuard, with front-server load balancing and failover in Caddy, nginx, and OpenLiteSpeed (`round_robin`, `least_conn`, `ip_hash`), stateless-readiness detection (blocking SQLite/local uploads and detecting local file/memory sessions across Laravel, Express, Django, and Rails), PgBouncer recommendations, and zero-downtime serial 1-by-1 rolling deploys and rollbacks. See [Scaling](docs/guide/scaling.md).
+- **AWS, Microsoft Azure, and Google Cloud (GCP) managed-services targets.** Design, price, override (`--set`), provision, verify, check status/logs, drill snapshots, and destroy managed cloud stacks on AWS (Lambda Web, Lightsail, ECS Fargate, EC2 + Compose, RDS/Aurora, ElastiCache Valkey, S3/CloudFront, Secrets Manager, keyless GitHub OIDC), Azure (Container Apps, App Service, VM + Compose, Flexible Server, Managed Redis, Blob Storage, Key Vault, Azure OIDC), and Google Cloud (Cloud Run, Compute Engine + Compose, Cloud SQL, Memorystore, Cloud Storage, Secret Manager, Artifact Registry, Workload Identity Federation) with explicit cost-trap guardrails and SecOps policies. All three providers are bundled directly in `opscrew` (plus `opscrew plugin list|add|remove` and companion Claude Code skills). See [AWS](docs/guide/aws.md), [Azure](docs/guide/azure.md), and [Google Cloud](docs/guide/gcp.md).
+- **Bunny.net, Gcore, and Fastly edge providers.** Place Bunny.net, Gcore, or Fastly in front of your app in place of Cloudflare's proxy, with automatic origin protection (shared secret header on Bunny.net and Gcore; compact-CIDR firewall + origin mTLS on Fastly), TLS certificates, and probe blocking. See [Bunny.net](docs/guide/bunny.md), [Gcore](docs/guide/gcore.md), and [Fastly](docs/guide/fastly.md).
+- **Kamatera as a server provider, plus in-place server firewall updates.** Provision and operate servers on Kamatera with a fail-closed on-server `nftables` firewall, live pricing, snapshots, and in-place hash-approved firewall updates when allowed networks change. See [Kamatera](docs/guide/kamatera.md).
+- **GitLab, Forgejo, and Gitea git platforms — plus self-hosted Gitea add-on.** Detect GitLab, Forgejo, and Gitea remotes in `opscrew init`, render `.gitlab-ci.yml` and Forgejo/Gitea Actions workflows, manage environment variables/secrets and deploy keys, and optionally provision a self-hosted Gitea instance (`opscrew addon enable gitea`) with automated non-admin app API token and webhook wiring. See [GitLab](docs/guide/gitlab.md), [Forgejo](docs/guide/forgejo.md), [Gitea](docs/guide/gitea.md), and [Self-hosted Gitea](docs/guide/gitea-self-hosted.md).
+- **Non-interactive GitHub Actions runs (`--report` and sealed secrets).** Run `opscrew` commands non-interactively in GitHub Actions with `--plan-only` and `--approve <hash>`, producing a versioned redacted `report.json` (including AI spend) and NaCl-sealed secret outputs (`--secrets-key-id`, `--secrets-key`, `--env-secrets-*`) while refusing local/home targets in Actions. See [Actions runs](docs/guide/actions-runs.md).
+- **Non-prod-first bootstrapping with `opscrew design --env <name>`.** Design and bootstrap a staging or other non-production environment first on a brand-new app without requiring a `prod` plan first.
+
+### Changed
+
+- **Per-app proxy and network isolation on shared servers.** Each app on a shared server now runs its own `app-proxy` container on its own isolated Docker network so compromised containers in one app cannot reach another app's ports or forge forwarded headers; the edge proxy routes only to each app's proxy. See [Shared servers](docs/guide/shared-server.md).
+- **`httpAllowedFrom: edge` replaces Cloudflare-specific naming** across plans and firewalls to support all four edge providers consistently. See [Origin protection](docs/guide/origin-protection.md).
+- **MCP server tool list** adds `opscrew_plugins` and `gitea` add-on support while staying under the 40,000-character budget.
+
+### Fixed
+
+- **Safe `0.2.12` → `0.2.13` recreate upgrades** defer switching the edge config until after `app-proxy` registers the live route, keeping the live container untouched if edge validation fails.
+- **Extra servers dropped from `opscrew/plan.yaml`** while still present in Terraform/OpenTofu state are now snapshotted and confirmed before teardown.
+- **Kamatera root passwords** generated at boot are always masked in plan JSON and sidecar outputs.
+- **Standalone server-agent Docker tests** no longer race between stdout ticks and stderr log stamping under load.
+
 ## [0.2.12] - 2026-11-26
 
 Every deploy workflow changes: its deploy jobs now run only on their environment's own branch, and
@@ -1183,6 +1211,7 @@ deployment on your own account:
 - `destroy`, `retarget`, `status` and `drift` after the first deploy.
 - The MCP server (`opscrew mcp`) and the Claude Code plugin.
 
+[0.2.13]: https://github.com/opscrew-hub/opscrew/compare/v0.2.12...v0.2.13
 [0.2.12]: https://github.com/opscrew-hub/opscrew/compare/v0.2.11...v0.2.12
 [0.2.11]: https://github.com/opscrew-hub/opscrew/compare/v0.2.10...v0.2.11
 [0.2.10]: https://github.com/opscrew-hub/opscrew/compare/v0.2.9...v0.2.10

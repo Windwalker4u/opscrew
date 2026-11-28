@@ -17,17 +17,25 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
   PostgreSQL never running as the superuser, and 048 changing an app's values without a full
   provision (the founder, 2026-11-25), and 050 a connection pooler for an app's PostgreSQL, and 045
   Postgres extensions, built by a contributor (the founder, 2026-11-26).
-- **0.2.13:** 040 an agent on the server, which he wanted in 0.2.12 if there was room. Its live
-  pass needs the dashboard's side merged behind an operator-only switch a few days before, which
-  would hold 046 back. With it, 049 each app's own network on a shared server (the lead's
-  hardening call, 2026-11-25).
-- **Beside them:** 035's first providers, started by a second contributor, whose agent builds the
-  dashboard's DevMem module first (the founder, 2026-11-26), then 035's Kamatera, IONOS Cloud and
-  UpCloud.
-- **After them:** 041 OpsCrew in the user's GitHub Actions, approved from the dashboard.
-- **Then:** 033 scaling across servers (his choice on 2026-11-15, before AWS), then 034 AWS, then
-  more providers in phases (035–039), then 042 GitLab and 043 Forgejo and Gitea, each once the
-  founder gives the go-ahead.
+- **0.2.13** (2026-11-28, shipped): 040 read-only server agent, 049 per-app proxy/network isolation,
+  035 Kamatera + in-place server firewall host plan (#62/#68), 036 Bunny.net / Gcore / Fastly edge
+  providers (`httpAllowedFrom: edge`), 041 non-interactive GitHub Actions runs (`--report` & sealed
+  secrets), 033 horizontal scaling across servers (Phase 1), 034 AWS + 038 Azure + 039 Google Cloud
+  managed-services targets (bundled inside `opscrew`, with the plugin contract/loader intact), 042
+  GitLab + 043 Forgejo/Gitea + self-hosted Gitea add-on (#70/#71), and non-prod-first `design --env`.
+- **0.2.14** (the founder, 2026-11-28 — queued as GitHub issues `#63`, `#67`/`#69`, `#73`–`#85`):
+  - Remaining `035` first-wave providers: IONOS Cloud (`#63`) and UpCloud (`#67`/`#69`).
+  - `037` second-wave providers: Vultr (`#73`), Akamai Cloud / Linode (`#74`), and Scaleway (`#75`).
+  - `045` Postgres extensions follow-ups: snapshot-based rebuild for existing DBs & `postgis_topology` grants (`#76`).
+  - `051` Antigravity plugin for Google Antigravity IDE / CLI (`#77`).
+  - `052` Trusted-proxy adaptation in `adapt` for Laravel, Django, uvicorn, Express (`#78`).
+  - `053` Keyless Anthropic in GitHub Actions via OIDC identity federation (`#79`).
+  - `054` Test-gated preview promotion (`#80`).
+  - `055` Environment password protection — HTTP Basic Auth & Cloudflare Access (`#81`).
+  - `056` Tailscale and Headscale private mesh network (`#82`).
+  - `057` Database replicas and standby failover (`#83`).
+  - `058` Scaling Phase 2 — managed cloud load balancers, canary rollouts, autoscaling recipes & crash-loop auto-rollback (`#84`; Wave B needs MINOR constitution amendment).
+  - `059` Azure DevOps git platform adapter (`#85`).
 
 ## 019 Rollback
 
