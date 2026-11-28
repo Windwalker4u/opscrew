@@ -46,6 +46,7 @@ import {
 } from "./enums";
 import { AbsolutePathSchema } from "./facts";
 import { GcpTargetSchema } from "./gcp";
+import { GiteaSchema, giteaOf } from "./gitea";
 import { checkHome } from "./home";
 import { MigrationsSchema } from "./migrations";
 import { isOutsideMember, monitoringOf } from "./monitoring";
@@ -1025,6 +1026,58 @@ export const ObservabilitySchema = z.strictObject({
   grafanaCloud: GrafanaCloudSchema.optional(),
   monitoring: MonitoringSchema.optional(),
 });
+
+/**
+ * Self-hosted Gitea's cross-field rules: only on a server OpsCrew deploys to (not serverless,
+ * hosting, Portainer, or localhost), never in a preview environment, with a hostname distinct from
+ * the app's domain and other add-on subdomains, and covered by Cloudflare's edge certificate when
+ * served behind Cloudflare's proxy.
+ */
+function checkGitea(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
+  const gitea = giteaOf(plan);
+  if (gitea === undefined) return;
+  const issue = (path: string[], message: string) =>
+    ctx.addIssue({ code: "custom", path: ["gitea", ...path], message });
+  if (!onOneServer(plan.target.provider)) {
+    issue(
+      ["enabled"],
+      "can be true only on a server: self-hosted Gitea runs on a cloud server or your own server; set gitea.enabled to false or choose a server target",
+    );
+    return;
+  }
+  if (plan.environment?.previews !== undefined) {
+    issue(
+      ["enabled"],
+      "must be false with previews: self-hosted Gitea runs on a persistent server, not a preview environment; set gitea.enabled to false",
+    );
+    return;
+  }
+  const { dns } = plan;
+  if (
+    dns.domain !== undefined &&
+    (gitea.hostname === dns.domain || gitea.hostname === `www.${dns.domain}`)
+  ) {
+    issue(["hostname"], `must differ from the app's domain (${dns.domain}) and its www. alias`);
+  }
+  for (const { field, hostname } of subdomains(plan)) {
+    if (hostname !== undefined && gitea.hostname === hostname) {
+      issue(["hostname"], `must differ from ${field}.hostname (${hostname})`);
+    }
+  }
+  if (dns.provider === "cloudflare" && dns.zone !== undefined) {
+    if (gitea.hostname !== dns.zone && !gitea.hostname.endsWith(`.${dns.zone}`)) {
+      issue(["hostname"], `must be inside ${dns.zone}, the app's Cloudflare zone`);
+    } else if (dns.proxied) {
+      const deep = cloudflareEdgeCoverage(gitea.hostname, dns.zone);
+      if (deep !== undefined) {
+        issue(
+          ["hostname"],
+          `must be one level below ${dns.zone}: ${deep.reason}; use a name such as ${deep.suggestion}`,
+        );
+      }
+    }
+  }
+}
 
 /**
  * The add-ons and the check where the target allows them: Beszel and Grafana Cloud run on a cloud
@@ -2475,13 +2528,23 @@ const DeployPlanFieldsSchema = z.strictObject({
       .optional(),
   }),
   cicd: z.strictObject({
-    provider: z.literal("github-actions"),
+    provider: z
+      .enum(["github-actions", "gitlab-ci", "forgejo-actions", "gitea-actions"])
+      .default("github-actions"),
     /**
-     * Defaults to the app's environment's own, `workflowPathFor(app.key, environment.name)`. A
-     * later design keeps it.
+     * Defaults to the app's environment's own, `workflowPathFor(app.key, environment.name, provider)`.
+     * A later design keeps it.
      */
     workflowPath: RepoPathSchema.optional(),
-    registry: z.literal("ghcr"),
+    /**
+     * Defaults to the provider's own registry (`ghcr` for GitHub Actions, `gitlab-registry` for
+     * GitLab CI, `forgejo-registry` for Forgejo Actions, `gitea-registry` for Gitea Actions).
+     */
+    registry: z.enum(["ghcr", "gitlab-registry", "forgejo-registry", "gitea-registry"]).optional(),
+    /** Self-managed git platform host (e.g. `gitlab.company.internal`, `forgejo.example.com`); absent uses the platform default. */
+    host: z.string().min(1).optional(),
+    /** Custom container registry host; absent uses the platform default (`ghcr.io`, `registry.gitlab.com`, `codeberg.org`, or `gitea.com`). */
+    registryHost: z.string().min(1).optional(),
     /** Deploys run on pushes to this branch. */
     branch: z.string().min(1).default("main"),
     /** A `deploy-<UTC time>` tag on the commit after each healthy deploy. */
@@ -2534,6 +2597,8 @@ const DeployPlanFieldsSchema = z.strictObject({
     .prefault({}),
   /** Portainer CE on the server; absent means off. */
   portainer: PortainerSchema.optional(),
+  /** Self-hosted Gitea on the server; absent means off (feature 043 follow-up, issue #70). */
+  gitea: GiteaSchema.optional(),
   /** The scheduled check and the Beszel and Grafana Cloud add-ons; absent (or a part absent) is off. */
   observability: ObservabilitySchema.optional(),
   /**
@@ -2701,13 +2766,49 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
     checkPreviews(environment, environment.previews, plan, ctx);
   }
   checkSubdomains(plan, ctx);
+  checkGitea(plan, ctx);
   checkObservability(plan, ctx);
   checkCloudflareEdgeNames(plan, ctx);
   checkComponents(plan, ctx);
   checkPlacement(plan, ctx);
+  checkCicd(plan, ctx);
   checkDatabaseRollback(plan, ctx);
   checkSnapshots(plan, ctx);
 });
+
+const DEFAULT_CICD_REGISTRY = {
+  "github-actions": "ghcr",
+  "gitlab-ci": "gitlab-registry",
+  "forgejo-actions": "forgejo-registry",
+  "gitea-actions": "gitea-registry",
+} as const;
+
+/**
+ * CI/CD provider rules: `cicd.registry` matches `cicd.provider`, and non-GitHub CI/CD providers
+ * (`gitlab-ci`, `forgejo-actions`, `gitea-actions`) target only cloud VPS and own-server
+ * deployments until other targets have matching pipelines.
+ */
+function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
+  const expectedRegistry = DEFAULT_CICD_REGISTRY[plan.cicd.provider];
+  if (plan.cicd.registry !== undefined && plan.cicd.registry !== expectedRegistry) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["cicd", "registry"],
+      message: `must be "${expectedRegistry}" when cicd.provider is "${plan.cicd.provider}"`,
+    });
+  }
+  if (
+    plan.cicd.provider !== "github-actions" &&
+    !isCloudTarget(plan.target) &&
+    plan.target.provider !== "own"
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["cicd", "provider"],
+      message: `is supported only for cloud server and own-server targets (not "${plan.target.provider}")`,
+    });
+  }
+}
 
 /**
  * Snapshots only where a release can take them (a cloud server, the user's own server, this
@@ -3069,7 +3170,7 @@ function withTargetDefaults(target: z.output<typeof DeployTargetSchema>) {
  */
 export const DeployPlanSchema = DeployPlanObjectSchema.transform((plan) => {
   const { engine, dir, ...infra } = plan.infra;
-  const { provider, workflowPath, ...cicd } = plan.cicd;
+  const { provider, workflowPath, registry, ...cicd } = plan.cicd;
   const key = plan.app.key;
   const environment = plan.environment?.name;
   return {
@@ -3085,7 +3186,12 @@ export const DeployPlanSchema = DeployPlanObjectSchema.transform((plan) => {
           ),
         }),
     infra: { engine, dir: dir ?? infraDirFor(key, environment), ...infra },
-    cicd: { provider, workflowPath: workflowPath ?? workflowPathFor(key, environment), ...cicd },
+    cicd: {
+      provider,
+      workflowPath: workflowPath ?? workflowPathFor(key, environment, provider),
+      registry: registry ?? DEFAULT_CICD_REGISTRY[provider],
+      ...cicd,
+    },
     ...(plan.retarget === undefined
       ? {}
       : {

@@ -52,7 +52,9 @@ import {
   renderCloudflareWorkersWorkflow,
 } from "./cloudflare-workers";
 import { edgeCheckStep } from "./edge-check";
+import { FORGE_REGISTRY_TOKEN_SECRET, renderForgejoOrGiteaWorkflow } from "./forgejo-gitea";
 import { renderGithubPagesWorkflow } from "./github-pages";
+import { renderGitLabPipeline } from "./gitlab";
 import { afterDeployJobs, deployJob, jobsBeforeDeploy } from "./jobs";
 import { inFolder, pushPaths } from "./paths";
 import {
@@ -131,7 +133,9 @@ export {
   CLOUDFLARE_DEPLOY_SECRETS_NEW,
   renderCloudflareWorkersWorkflow,
 } from "./cloudflare-workers";
+export { FORGE_REGISTRY_TOKEN_SECRET, renderForgejoOrGiteaWorkflow } from "./forgejo-gitea";
 export { PAGES_PUBLISH_JOB, renderGithubPagesWorkflow } from "./github-pages";
+export { renderGitLabPipeline } from "./gitlab";
 export { DEPLOY_PAUSED_VARIABLE } from "./pause";
 export {
   PORTAINER_DEPLOY_SECRETS,
@@ -1900,9 +1904,14 @@ export function deploySecretNamesFor(plan: DeployPlan): string[] {
   const copyEnvSecrets = appCopyServers(plan).flatMap((server) =>
     copyServerEnvFiles(plan, server).map((env) => env.secret),
   );
+  const forgeRegistry =
+    plan.cicd.provider === "forgejo-actions" || plan.cicd.provider === "gitea-actions"
+      ? [FORGE_REGISTRY_TOKEN_SECRET]
+      : [];
   return [
     ...connection,
     ...extra,
+    ...forgeRegistry,
     DEPLOY_SECRETS.appEnv,
     ...(hasReleaseDbEnv(plan) ? [RELEASE_DB_ENV.secret] : []),
     ...(hasWorkerDbEnv(plan) ? [WORKER_DB_ENV.secret] : []),
@@ -1981,6 +1990,10 @@ export async function isMoveReady(
  * at the repository root.
  */
 export function renderWorkflow(plan: DeployPlan, ctx: RuntimeContext): RenderedFile {
+  if (plan.cicd.provider === "gitlab-ci") return renderGitLabPipeline(plan, ctx);
+  if (plan.cicd.provider === "forgejo-actions" || plan.cicd.provider === "gitea-actions") {
+    return renderForgejoOrGiteaWorkflow(plan, ctx, renderVpsWorkflow);
+  }
   if (plan.target.provider === "cloudflare-workers") {
     return renderCloudflareWorkersWorkflow(plan, ctx);
   }
@@ -1991,6 +2004,10 @@ export function renderWorkflow(plan: DeployPlan, ctx: RuntimeContext): RenderedF
       : renderHostingWorkflow(plan, ctx);
   }
   if (plan.target.provider === "portainer") return renderPortainerWorkflow(plan, ctx);
+  return renderVpsWorkflow(plan, ctx);
+}
+
+function renderVpsWorkflow(plan: DeployPlan, ctx: RuntimeContext): RenderedFile {
   checkSshPort(ctx.sshPort);
   // Behind a tunnel the server has no public origin, so no origin certificate (FR-1409).
   const hosts = certbotHosts(plan, ctx);

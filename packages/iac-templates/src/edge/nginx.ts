@@ -280,6 +280,12 @@ export interface NginxSite {
         policy: LoadBalancerPolicy;
       }
     | undefined;
+  /**
+   * Optional upstream `host:port` override (for example `opscrew-gitea:3000`); when absent,
+   * proxies to the app's own `kamal-proxy` upstream group. Uses a variable so Docker DNS resolves
+   * dynamically at request time without blocking nginx startup.
+   */
+  upstream?: string | undefined;
 }
 
 /** `hosts` split into those the site serves and those that redirect, and where they redirect. */
@@ -332,14 +338,21 @@ function serve(site: NginxSite, o: { hsts: boolean; h3: boolean }): string[] {
     "\tproxy_buffering off;",
     "\tproxy_request_buffering off;",
     "\tlocation / {",
-    ...(site.loadBalance !== undefined && site.loadBalance.upstreams.length > 0
+    ...(site.upstream !== undefined
       ? [
-          "\t\tproxy_connect_timeout 3s;",
-          // `non_idempotent` stays off by default; `timeout` pairs with the 3s connect timeout for WG failover.
-          "\t\tproxy_next_upstream error timeout http_502 http_503 http_504;",
+          `\t\tset $opscrew_upstream http://${site.upstream};`,
+          "\t\tproxy_pass $opscrew_upstream;",
         ]
-      : []),
-    `\t\tproxy_pass http://${appProxyAlias(site.app)};`,
+      : [
+          ...(site.loadBalance !== undefined && site.loadBalance.upstreams.length > 0
+            ? [
+                "\t\tproxy_connect_timeout 3s;",
+                // `non_idempotent` stays off by default; `timeout` pairs with the 3s connect timeout for WG failover.
+                "\t\tproxy_next_upstream error timeout http_502 http_503 http_504;",
+              ]
+            : []),
+          `\t\tproxy_pass http://${appProxyAlias(site.app)};`,
+        ]),
     "\t}",
     ...(site.additions === undefined
       ? []
@@ -439,29 +452,33 @@ export function nginxSite(site: NginxSite): string[] {
   const lb = site.loadBalance;
   const multiCopy = lb !== undefined && lb.upstreams.length > 0;
   const policyLine = multiCopy && lb.policy !== "round_robin" ? [`\t${lb.policy};`] : [];
-  const upstreamLines = multiCopy
-    ? [
-        "# This app's local kamal-proxy and remote web copies balanced over the WireGuard private network (033).",
-        `upstream ${upstream} {`,
-        `\tzone ${upstream} 64k;`,
-        ...policyLine,
-        `\tserver ${upstream}:80 resolve max_fails=2 fail_timeout=30s;`,
-        ...lb.upstreams.map((copy) => `\tserver ${copy} max_fails=2 fail_timeout=30s;`),
-        "}",
-      ]
-    : [
-        "# This app's own kamal-proxy, resolved in Docker's DNS so another stopped app never blocks reload.",
-        `upstream ${upstream} {`,
-        `\tzone ${upstream} 64k;`,
-        `\tserver ${upstream}:80 resolve max_fails=0;`,
-        "}",
-      ];
+  const upstreamLines =
+    site.upstream !== undefined
+      ? []
+      : multiCopy
+        ? [
+            "# This app's local kamal-proxy and remote web copies balanced over the WireGuard private network (033).",
+            `upstream ${upstream} {`,
+            `\tzone ${upstream} 64k;`,
+            ...policyLine,
+            `\tserver ${upstream}:80 resolve max_fails=2 fail_timeout=30s;`,
+            ...lb.upstreams.map((copy) => `\tserver ${copy} max_fails=2 fail_timeout=30s;`),
+            "}",
+            "",
+          ]
+        : [
+            "# This app's own kamal-proxy, resolved in Docker's DNS so another stopped app never blocks reload.",
+            `upstream ${upstream} {`,
+            `\tzone ${upstream} 64k;`,
+            `\tserver ${upstream}:80 resolve max_fails=0;`,
+            "}",
+            "",
+          ];
   const lines = [
     `# Your additions can limit requests with \`limit_req zone=${nginxRequestZone(site.app)};\`.`,
     zone,
     "",
     ...upstreamLines,
-    "",
   ];
   if (site.mode === "tunnel") {
     return [

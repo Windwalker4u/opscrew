@@ -462,7 +462,9 @@ function rewriteRules(site: OpenLiteSpeedSite, how: Serving): string[] {
  *
  * `redirects` (`www`) go to the domain with 308.
  */
-export function openlitespeedSite(site: OpenLiteSpeedSite): Record<string, string[]> {
+export function openlitespeedSite(
+  site: OpenLiteSpeedSite & { upstream?: { name: string; address: string } | undefined },
+): Record<string, string[]> {
   const { app } = site;
   const how = serving(site);
   const headers = [
@@ -476,9 +478,10 @@ export function openlitespeedSite(site: OpenLiteSpeedSite): Record<string, strin
     "RequestHeader unset X-Forwarded-Proto",
   ];
   const extraUpstreams = site.loadBalance?.upstreams ?? [];
-  const multiCopy = extraUpstreams.length > 0;
-  const alias = appProxyAlias(app);
-  const allTargets = [appProxyUpstream(app), ...extraUpstreams];
+  const multiCopy = site.upstream === undefined && extraUpstreams.length > 0;
+  const alias = site.upstream?.name ?? appProxyAlias(app);
+  const primaryAddress = site.upstream?.address ?? appProxyUpstream(app);
+  const allTargets = [primaryAddress, ...extraUpstreams];
   const processorBlocks = multiCopy
     ? [
         "# This app's local kamal-proxy and remote web copies balanced over the WireGuard private network (033).",
@@ -499,10 +502,12 @@ export function openlitespeedSite(site: OpenLiteSpeedSite): Record<string, strin
         ]),
       ]
     : [
-        "# This app's own kamal-proxy, whose address OpenLiteSpeed looks up when it loads its configuration.",
+        site.upstream !== undefined
+          ? `# ${alias}, whose address OpenLiteSpeed looks up when it loads its configuration.`
+          : "# This app's own kamal-proxy, whose address OpenLiteSpeed looks up when it loads its configuration.",
         ...block(`extprocessor ${alias}`, [
           set("type", "proxy"),
-          set("address", appProxyUpstream(app)),
+          set("address", primaryAddress),
           set("maxConns", 1000),
           set("pcKeepAliveTimeout", 60),
           set("initTimeout", 60),
@@ -533,7 +538,7 @@ export function openlitespeedSite(site: OpenLiteSpeedSite): Record<string, strin
         ]
       : []),
     "# WebSockets: an Upgrade request reaches the app as one.",
-    ...block("websocket /", [set("address", appProxyUpstream(app))]),
+    ...block("websocket /", [set("address", primaryAddress)]),
     ...rewrite(rewriteRules(site, how)),
     ...(how.tls.length > 0 ? block("vhssl", [...how.tls, ...TLS_LINES]) : []),
     "# Off: an answer is kept only when the app asks for it (X-LiteSpeed-Cache-Control).",
