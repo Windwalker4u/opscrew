@@ -8,8 +8,10 @@ import { sha256Hex } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { withPooler, withServices } from "../catalog/__fixtures__/plans";
+import { renderCompose } from "../runtime";
 import { splitPlan, withMonitoring, withProcesses, withSqlite } from "./__fixtures__/plans";
 import { fakeBin, runSh, shWorks, write } from "./__fixtures__/sh";
+import { agentReload } from "./agent";
 import {
   ROTATE_APPROVAL_FILE,
   ROTATE_LOG,
@@ -141,6 +143,12 @@ const FAKE_DOCKER = [
   "    shift 2",
   "  done",
   '  set -- compose "$@"',
+  // With OpsCrew's agent (REQUIRE_IDS), Compose refuses a project whose .env lacks the ids.
+  '  if [[ -n "${REQUIRE_IDS:-}" && "$project" != opscrew-edge ]]; then',
+  "    for id in OPSCREW_DEPLOY_UID OPSCREW_DEPLOY_GID; do",
+  '      grep -q "^$id=[0-9]" .env || { echo "required variable $id is missing a value" >&2; exit 1; }',
+  "    done",
+  "  fi",
   "fi",
   'last="${*: -1}"',
   'apps="$WORK/apps"',
@@ -461,6 +469,27 @@ describe("renderRotateScript", () => {
       ups.some((line) => line.trim().startsWith("docker compose up -d --no-deps worker")),
     ).toBe(true);
   });
+
+  it("writes .env with the ids the server's .env has, never ids of its own", () => {
+    expect(script).not.toContain("id -u");
+    expect(script).not.toMatch(/printf 'APP_IMAGE=%s\\n' "\$APP_IMAGE" > \.env/);
+  });
+
+  it("creates OpsCrew's agent again after each write of env files, its undo's too", () => {
+    const all = renderRotateScript(withMonitoring(PLAN), STEPS).map((line) => line.trim());
+    const [reload] = agentReload([], ROTATE_LOG);
+    const writes = all.flatMap((line, i) =>
+      /^mv -f \S+\.env\.new \S+\.env$/.test(line) ? [i] : [],
+    );
+    // search's restart in step 3, the env files in step 4, and the undo's old ones.
+    expect(writes.length).toBe(1 + 2 * rotateEnvFiles(withMonitoring(PLAN), STEPS).length);
+    const written =
+      /^(printf '%s' "\$rot_env_\d+" \| base64 -d > |mv -f \S+\.env\.new |cp \.rotate\/|bash -c )/;
+    for (const i of writes) {
+      const next = all.slice(i + 1).find((line) => !written.test(line));
+      expect(next, all[i]).toBe(reload);
+    }
+  });
 });
 
 describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
@@ -515,6 +544,8 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
     );
     expect(callAt("c-cache sh -c drop")).toBeGreaterThan(callAt("kamal-proxy deploy shop"));
     expect(calls.some((call) => call.includes("pull"))).toBe(false);
+    // No compose.yaml with OpsCrew's agent here: it is never created again.
+    expect(calls.some((call) => call.includes("opscrew-agent"))).toBe(false);
     // The image is the one .env names, written back unchanged.
     expect(read(at(".env"))).toBe(`APP_IMAGE=${IMAGE}\n`);
     // The approval is used, and the commands' output stays on the server only.
@@ -579,6 +610,68 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
       expect(recreatedList()).not.toContain("db-pooler");
       expect(read(`${work}/docker.log`)).not.toContain("db-pooler");
     });
+  });
+
+  it("creates OpsCrew's agent again after the env files change where the server's compose.yaml runs it", () => {
+    const agentUps = () =>
+      lines(`${work}/docker.log`).filter((call) =>
+        call.includes("--force-recreate opscrew-agent-proxy opscrew-agent"),
+      );
+    write(
+      at("compose.yaml"),
+      renderCompose(PLAN, { serverAgent: "on", opscrewVersion: "0.1.0" }).content,
+    );
+    approve();
+    expect(run([HASH], { HEALTH_FAIL: "1" }).status).toBe(1);
+    // After search's new env file (step 3) and after the others (step 4), each time before the
+    // services start with them.
+    const calls = lines(`${work}/docker.log`);
+    const indexes = (text: string) => calls.flatMap((call, i) => (call.includes(text) ? [i] : []));
+    const agent = indexes("opscrew-agent");
+    const waits = indexes("--no-deps --wait ");
+    expect(agentUps()).toHaveLength(2);
+    expect(waits).toHaveLength(2);
+    expect([agent[0], waits[0], agent[1], waits[1]]).toEqual(
+      [...agent, ...waits].sort((a, b) => a - b),
+    );
+    approve("undo");
+    const undone = run(["--undo", HASH]);
+    expect(undone.status, undone.output).toBe(0);
+    expectUndone();
+    expect(agentUps()).toHaveLength(3);
+    // A failure only warns, on stderr, and the rotation goes on.
+    approve();
+    const failed = run([HASH], { UP_FAIL: "opscrew-agent-proxy" });
+    expect(failed.status, failed.output).toBe(0);
+    expectRotated();
+    expect(failed.stderr).toContain(
+      "OpsCrew's agent for the dashboard did not start again with the changed env files",
+    );
+  });
+
+  it("keeps the deploy user's ids the server's .env has (OpsCrew's agent), through an undo and a rotation", () => {
+    // Ids no `id -u` of the test's user gives: they come from the server's .env.
+    const ids = `APP_IMAGE=${IMAGE}\nOPSCREW_DEPLOY_UID=4242\nOPSCREW_DEPLOY_GID=4343\n`;
+    write(at(".env"), ids);
+    approve();
+    expect(run([HASH], { REQUIRE_IDS: "1", HEALTH_FAIL: "1" }).status).toBe(1);
+    approve("undo");
+    const undone = run(["--undo", HASH], { REQUIRE_IDS: "1" });
+    expect(undone.status, undone.output).toBe(0);
+    expectUndone();
+    expect(read(at(".env"))).toBe(ids);
+    approve();
+    const rotated = run([HASH], { REQUIRE_IDS: "1" });
+    expect(rotated.status, rotated.output).toBe(0);
+    expectRotated();
+    expect(read(at(".env"))).toBe(ids);
+    // A later Compose call in the app's folder, as the next deploy or opscrew logs makes.
+    const after = runSh([`cd ${appDir()}`, "docker compose ps -q db"], [], {
+      WORK: work,
+      REQUIRE_IDS: "1",
+    });
+    expect(after.status, after.output).toBe(0);
+    expect(after.stdout).toBe("c-db");
   });
 
   describe("refuses before any change", () => {
@@ -877,6 +970,8 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
       expect(undone.status, undone.output).toBe(0);
       expect(undone.stdout).toContain("OpsCrew put the old values back on the app's server");
       expectUndone();
+      // Without the agent's ids, the switch back writes .env as the deploy does.
+      expect(read(at(".env"))).toBe(`APP_IMAGE=${IMAGE}\n`);
       const old = envFiles("old");
       expect(read(`${work}/created/search`)).toBe(old["search.env"]);
       expect(read(`${work}/created/stream`)).toBe(old["stream.env"]);

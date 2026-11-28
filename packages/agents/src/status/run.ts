@@ -34,6 +34,7 @@ import {
 } from "../shared";
 import { connectAndInspectOwnServer, readOwnServerRecord } from "../shared/own-server";
 import { appServers, extraServers } from "../shared/servers";
+import { type AgentState, agentState, agentStatusLines } from "./agent";
 import { type CheckState, checkStateReport } from "./check-state";
 import {
   type AppContainer,
@@ -597,7 +598,7 @@ async function appServerReport(
   options: ComponentStatusOptions & { check?: () => Promise<void> },
 ): Promise<Omit<ComponentStatusReport, "check">> {
   const { check, ...read } = options;
-  let status: ComponentStatus;
+  let status: ComponentStatus & { agent?: AgentState };
   try {
     await check?.();
     status = await readComponentStatus(deps, plan, read);
@@ -610,7 +611,15 @@ async function appServerReport(
       ],
     };
   }
-  const lines = componentStatusLines(plan, status);
+  // OpsCrew's agent's line follows the components; stopped, it names the command to run.
+  const flags =
+    status.agent === "stopped"
+      ? await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app)
+      : "";
+  const lines = [
+    ...componentStatusLines(plan, status),
+    ...agentStatusLines(status.agent, `opscrew provision${flags}`),
+  ];
   try {
     const resources = await readResources(deps, plan, read);
     return { lines: joinBlocks(lines, readingLines(deps, plan, resources)), status, resources };
@@ -624,17 +633,20 @@ async function appServerReport(
 /**
  * Each of the plan's components and whether it runs (FR-1331): on a server, from its containers
  * ({@link readServerContainers}); in the user's Portainer, from the app's stack through its API;
- * on this computer, from the app's Compose project in its Docker.
+ * on this computer, from the app's Compose project in its Docker. On a server, OpsCrew's agent's
+ * containers are no component: `agent` says whether they run, absent without them.
  */
 export async function readComponentStatus(
   deps: PhaseDeps,
   plan: DeployPlan,
   options: ComponentStatusOptions = {},
-): Promise<ComponentStatus> {
+): Promise<ComponentStatus & { agent?: AgentState }> {
   if (plan.target.provider === "portainer") {
     return componentStatus(plan, await readStackContainers(deps, plan, options.services));
   }
   if (plan.target.provider === "localhost") return localComponentStatus(deps, plan);
   const containers = await readServerContainers(deps, plan, options);
-  return componentStatus(plan, serviceContainers(plan.app.name, containers));
+  const app = serviceContainers(plan.app.name, containers);
+  const agent = agentState(app);
+  return { ...componentStatus(plan, app), ...(agent !== undefined ? { agent } : {}) };
 }

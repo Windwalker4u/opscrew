@@ -77,6 +77,12 @@ importers:
       '@opscrew/detect':
         specifier: workspace:*
         version: link:../detect
+      '@opscrew/edge-providers':
+        specifier: workspace:*
+        version: link:../edge-providers/registry
+      '@opscrew/git-platforms':
+        specifier: workspace:*
+        version: link:../git-platforms/registry
       '@opscrew/iac-engine':
         specifier: workspace:*
         version: link:../iac-engine
@@ -207,15 +213,27 @@ importers:
       '@opscrew/plan-schema':
         specifier: workspace:*
         version: link:../plan-schema
+      '@opscrew/provider-aws':
+        specifier: workspace:*
+        version: link:../providers/aws
+      '@opscrew/provider-azure':
+        specifier: workspace:*
+        version: link:../providers/azure
       '@opscrew/provider-contabo':
         specifier: workspace:*
         version: link:../providers/contabo
       '@opscrew/provider-digitalocean':
         specifier: workspace:*
         version: link:../providers/digitalocean
+      '@opscrew/provider-gcp':
+        specifier: workspace:*
+        version: link:../providers/gcp
       '@opscrew/provider-hetzner':
         specifier: workspace:*
         version: link:../providers/hetzner
+      '@opscrew/provider-kamatera':
+        specifier: workspace:*
+        version: link:../providers/kamatera
       '@opscrew/provider-ovhcloud':
         specifier: workspace:*
         version: link:../providers/ovhcloud
@@ -431,11 +449,47 @@ importers:
         specifier: ^2.9.1
         version: 2.9.1
 
+  packages/edge-providers/bunny:
+    dependencies:
+      '@opscrew/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
+      '@opscrew/core':
+        specifier: workspace:*
+        version: link:../../core
+      zod:
+        specifier: ^4.6.5
+        version: 4.6.5
+
   packages/edge-providers/cloudflare:
     dependencies:
       '@opscrew/contracts':
         specifier: workspace:*
         version: link:../../contracts
+
+  packages/edge-providers/fastly:
+    dependencies:
+      '@opscrew/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
+      '@opscrew/core':
+        specifier: workspace:*
+        version: link:../../core
+      zod:
+        specifier: ^4.6.5
+        version: 4.6.5
+
+  packages/edge-providers/gcore:
+    dependencies:
+      '@opscrew/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
+      '@opscrew/core':
+        specifier: workspace:*
+        version: link:../../core
+      zod:
+        specifier: ^4.6.5
+        version: 4.6.5
 
   packages/edge-providers/registry:
     dependencies:
@@ -445,9 +499,81 @@ importers:
       '@opscrew/core':
         specifier: workspace:*
         version: link:../../core
+      '@opscrew/edge-provider-bunny':
+        specifier: workspace:*
+        version: link:../bunny
       '@opscrew/edge-provider-cloudflare':
         specifier: workspace:*
         version: link:../cloudflare
+      '@opscrew/edge-provider-fastly':
+        specifier: workspace:*
+        version: link:../fastly
+      '@opscrew/edge-provider-gcore':
+        specifier: workspace:*
+        version: link:../gcore
+      '@opscrew/plan-schema':
+        specifier: workspace:*
+        version: link:../../plan-schema
+      zod:
+        specifier: ^4.6.5
+        version: 4.6.5
+
+  packages/git-platforms/forgejo-gitea:
+    dependencies:
+      '@opscrew/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
+      '@opscrew/core':
+        specifier: workspace:*
+        version: link:../../core
+      zod:
+        specifier: ^4.6.5
+        version: 4.6.5
+
+  packages/git-platforms/github:
+    dependencies:
+      '@opscrew/connector-github':
+        specifier: workspace:*
+        version: link:../../connectors/github
+      '@opscrew/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
+      '@opscrew/core':
+        specifier: workspace:*
+        version: link:../../core
+
+  packages/git-platforms/gitlab:
+    dependencies:
+      '@opscrew/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
+      '@opscrew/core':
+        specifier: workspace:*
+        version: link:../../core
+      zod:
+        specifier: ^4.6.5
+        version: 4.6.5
+
+  packages/git-platforms/registry:
+    dependencies:
+      '@opscrew/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
+      '@opscrew/core':
+        specifier: workspace:*
+        version: link:../../core
+      '@opscrew/git-forgejo-gitea':
+        specifier: workspace:*
+        version: link:../forgejo-gitea
+      '@opscrew/git-github':
+        specifier: workspace:*
+        version: link:../github
+      '@opscrew/git-gitlab':
+        specifier: workspace:*
+        version: link:../gitlab
+      '@opscrew/plan-schema':
+        specifier: workspace:*
+        version: link:../../plan-schema
       zod:
         specifier: ^4.6.5
         version: 4.6.5
@@ -481,6 +607,9 @@ importers:
       '@opscrew/providers':
         specifier: workspace:*
         version: link:../providers/registry
+      '@opscrew/server-agent':
+        specifier: workspace:*
+        version: link:../server-agent
       yaml:
         specifier: ^2.9.1
         version: 2.9.1
@@ -537,6 +666,38 @@ importers:
         specifier: ^4.6.5
         version: 4.6.5
 
+  packages/providers/aws:
+    dependencies:
+      zod:
+        specifier: ^4.6.5
+        version: 4.6.5
+    devDependencies:
+      '@opscrew/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
+      '@opscrew/plan-schema':
+        specifier: workspace:*
+        version: link:../../plan-schema
+      tsup:
+        specifier: ^8.5.1
+        version: 8.5.1(postcss@8.5.29)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1)
+
+  packages/providers/azure:
+    dependencies:
+      zod:
+        specifier: ^4.6.5
+        version: 4.6.5
+    devDependencies:
+      '@opscrew/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
+      '@opscrew/plan-schema':
+        specifier: workspace:*
+        version: link:../../plan-schema
+      tsup:
+        specifier: ^8.5.1
+        version: 8.5.1(postcss@8.5.29)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1)
+
   packages/providers/contabo:
     dependencies:
       '@opscrew/contracts':
@@ -561,7 +722,35 @@ importers:
         specifier: ^4.6.5
         version: 4.6.5
 
+  packages/providers/gcp:
+    dependencies:
+      zod:
+        specifier: ^4.6.5
+        version: 4.6.5
+    devDependencies:
+      '@opscrew/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
+      '@opscrew/plan-schema':
+        specifier: workspace:*
+        version: link:../../plan-schema
+      tsup:
+        specifier: ^8.5.1
+        version: 8.5.1(postcss@8.5.29)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1)
+
   packages/providers/hetzner:
+    dependencies:
+      '@opscrew/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
+      '@opscrew/core':
+        specifier: workspace:*
+        version: link:../../core
+      zod:
+        specifier: ^4.6.5
+        version: 4.6.5
+
+  packages/providers/kamatera:
     dependencies:
       '@opscrew/contracts':
         specifier: workspace:*
@@ -605,6 +794,9 @@ importers:
       '@opscrew/provider-hetzner':
         specifier: workspace:*
         version: link:../hetzner
+      '@opscrew/provider-kamatera':
+        specifier: workspace:*
+        version: link:../kamatera
       '@opscrew/provider-ovhcloud':
         specifier: workspace:*
         version: link:../ovhcloud
@@ -662,6 +854,9 @@ importers:
       '@opscrew/edge-providers':
         specifier: workspace:*
         version: link:../edge-providers/registry
+      '@opscrew/git-platforms':
+        specifier: workspace:*
+        version: link:../git-platforms/registry
       '@opscrew/plan-schema':
         specifier: workspace:*
         version: link:../plan-schema
@@ -680,6 +875,19 @@ importers:
       zod:
         specifier: ^4.6.5
         version: 4.6.5
+
+  packages/server-agent:
+    dependencies:
+      '@opscrew/core':
+        specifier: workspace:*
+        version: link:../core
+      zod:
+        specifier: ^4.6.5
+        version: 4.6.5
+    devDependencies:
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
 
 packages:
 

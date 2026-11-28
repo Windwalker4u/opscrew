@@ -7,6 +7,8 @@
 export type { Currency, Money, PhaseName } from "@opscrew/contracts";
 export * from "./apps";
 export * from "./architecture";
+export * from "./aws";
+export * from "./azure";
 export {
   type CatalogueProvider,
   PlainUrlSchema,
@@ -26,6 +28,26 @@ export {
   resolveEnvironmentPaths,
 } from "./environments";
 export * from "./facts";
+export * from "./gcp";
+export {
+  GITEA_DEFAULT_SSH_PORT,
+  GITEA_DEFAULT_TOKEN_SCOPES,
+  GITEA_MEMORY_DEFAULTS,
+  GITEA_TOKEN_SCOPES,
+  type GiteaAppIntegration,
+  GiteaAppIntegrationSchema,
+  type GiteaDatabase,
+  GiteaDatabaseSchema,
+  GiteaSchema,
+  type GiteaSettings,
+  GiteaSshSchema,
+  type GiteaSshSettings,
+  type GiteaTokenScope,
+  GiteaTokenScopeSchema,
+  GiteaWebhookSchema,
+  type GiteaWebhookSettings,
+  giteaOf,
+} from "./gitea";
 export * from "./interview";
 export {
   ArtifactError,
@@ -45,8 +67,10 @@ export {
 } from "./migrations";
 export { isOutsideMember, monitoringOf, monitoringServerName } from "./monitoring";
 export {
+  appCopyServers,
   DeviceNameSchema,
   GRANTABLE_KINDS,
+  hasRemoteAppCopies,
   inPrivateNetworks,
   type Move,
   MoveSchema,
@@ -57,6 +81,8 @@ export {
   serverOfService,
   servicesOn,
   WireGuardKeySchema,
+  webServers,
+  workerServers,
 } from "./placement";
 export * from "./plan";
 export * from "./requirements";

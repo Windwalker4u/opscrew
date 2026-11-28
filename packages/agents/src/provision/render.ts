@@ -48,7 +48,9 @@ import {
   type ServerAddress,
   serverlessName,
 } from "../shared";
+import { githubClientFromToken } from "../shared/github";
 import { readOwnServerRecord } from "../shared/own-server";
+import { previewServerAgent } from "./agent";
 import { type CloudflareSetup, setupCloudflare } from "./credentials";
 import {
   deployLogin,
@@ -118,6 +120,10 @@ export async function deploymentRenderContext(
     github: { owner: string; repo: string };
     deployPublicKey: string;
     cloudflare: CloudflareSetup | undefined;
+    /** Non-Cloudflare edge/DNS zone metadata (for example Bunny DNS zone id, zone name, and Fastly CIDRs). */
+    thirdPartyEdge?:
+      | { dnsZoneId?: number; dnsZoneName?: string; edgeRanges?: readonly string[] }
+      | undefined;
     /** The server's address when known on this computer. */
     server?: ServerAddress | undefined;
     /** A server the user owns: see {@link OwnRenderInput}. */
@@ -137,6 +143,8 @@ export async function deploymentRenderContext(
      * devices.
      */
     dashboardsOnNetwork?: boolean;
+    /** OpsCrew's agent for the dashboard (`serverAgentOf`); absent: off. */
+    serverAgent?: RuntimeContext["serverAgent"];
   },
 ): Promise<RuntimeContext> {
   const { requirements, cloudflare, own, edge } = input;
@@ -159,6 +167,23 @@ export async function deploymentRenderContext(
     ...(others.length > 0 ? { otherAppDirs: others } : {}),
     ...(Object.keys(serverSshPorts).length > 0 ? { serverSshPorts } : {}),
     ...(input.dashboardsOnNetwork === true ? { dashboardsOnNetwork: true } : {}),
+    ...(input.serverAgent !== undefined ? { serverAgent: input.serverAgent } : {}),
+    ...(input.thirdPartyEdge?.dnsZoneId !== undefined ||
+    input.thirdPartyEdge?.dnsZoneName !== undefined
+      ? {
+          edge: {
+            ...(input.thirdPartyEdge.dnsZoneId === undefined
+              ? {}
+              : { dnsZoneId: input.thirdPartyEdge.dnsZoneId }),
+            ...(input.thirdPartyEdge.dnsZoneName === undefined
+              ? {}
+              : { dnsZoneName: input.thirdPartyEdge.dnsZoneName }),
+          },
+        }
+      : {}),
+    ...(input.thirdPartyEdge?.edgeRanges !== undefined
+      ? { edgeRanges: input.thirdPartyEdge.edgeRanges }
+      : {}),
     ...(cloudflare
       ? {
           cloudflare: {
@@ -342,6 +367,8 @@ export interface DeploymentPreview {
   created: string[];
   changed: string[];
   unchanged: string[];
+  /** OpsCrew's agent as the files were rendered with it (`previewServerAgent`); absent: off. */
+  serverAgent?: RuntimeContext["serverAgent"];
 }
 
 /**
@@ -413,6 +440,13 @@ export async function previewDeploymentFiles(
     `${github.owner}/${github.repo}`,
     options.createDeployKey !== false,
   );
+  // OpsCrew's agent as provision decides it, asking GitHub when this computer reaches it.
+  const serverAgent = await previewServerAgent(deps, plan, async () => {
+    const api = options.services?.github;
+    if (api === null) return undefined;
+    const client = api ?? (await githubClientFromToken(deps));
+    return client === undefined ? undefined : { api: client, ...github };
+  });
   // On another environment's server, the recipe's edge is that environment's (`previewServer`).
   const shared =
     plan.environment?.previews?.server === undefined ? undefined : await previewServer(deps, plan);
@@ -429,6 +463,7 @@ export async function previewDeploymentFiles(
       own,
       edge,
       ...(checkKeyLine !== undefined ? { checkKeyLine } : {}),
+      ...(serverAgent !== undefined ? { serverAgent } : {}),
     }),
     values,
     plan.environment?.previews === undefined
@@ -446,5 +481,6 @@ export async function previewDeploymentFiles(
     created: diff.created.map((f) => f.path),
     changed: diff.changed.map((f) => f.path),
     unchanged: diff.unchanged.map((f) => f.path),
+    ...(serverAgent !== undefined ? { serverAgent } : {}),
   };
 }

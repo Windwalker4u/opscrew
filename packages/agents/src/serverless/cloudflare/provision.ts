@@ -11,6 +11,7 @@ import { deploySetupCheck, provisionCheck, resumeCheck } from "../../check/provi
 import { provisionUptime } from "../../check/uptime";
 import type { PhaseDeps } from "../../context";
 import { builderCicd } from "../../environments/branches";
+import { reportServerAgent, serverAgentOf } from "../../provision/agent";
 import { setupCloudflare, setupGitHub } from "../../provision/credentials";
 import { deploySetupDependabot } from "../../provision/dependabot";
 import { planAndApply } from "../../provision/plan-apply";
@@ -107,6 +108,8 @@ export async function provisionCloudflareWorkers(
   // The schema gives every plan on Cloudflare's hosting a domain on Cloudflare.
   if (cloudflare === undefined) throw new Error("A Cloudflare hosting plan without a domain.");
   const github = await setupGitHub(deps, git, services);
+  // OpsCrew's agent runs on servers only: with its token, say why there is none here.
+  reportServerAgent(deps, await serverAgentOf(deps, input.plan, github));
   const client = sharedCloudflareClient(deps, services);
   const deployToken = await requireWorkersTokens(deps, {
     client,

@@ -131,6 +131,17 @@ export {
   tunnelOf,
   type UptimeReportFacts,
 } from "./facts";
+export {
+  GITEA_HOST_PROJECT,
+  GITEA_PROXY_PARAM_PREFIX,
+  type GiteaDisablePlanInput,
+  type GiteaEdgeProxy,
+  type GiteaEnablePlanInput,
+  giteaHostDir,
+  giteaStepScripts,
+  type PlanGiteaOptions,
+  planGitea,
+} from "./gitea";
 export { type GrantParams, GrantParamsSchema, MONITOR_LOGIN } from "./grant";
 export { hostPlanHash } from "./hash";
 export {
@@ -171,6 +182,7 @@ export {
   planPublicSsh,
   planRunner,
   planRunnerHost,
+  planServerFirewall,
   planTeardown,
   planTunnelToken,
   planUndo,
@@ -178,6 +190,22 @@ export {
 } from "./plan";
 export type { HostPrivilege } from "./privilege";
 export { type PublicSshParams, PublicSshParamsSchema } from "./public-ssh";
+export {
+  readServerFirewallNetworks,
+  SERVER_FIREWALL_NETWORKS_FILE,
+  SERVER_FIREWALL_RULES,
+  SERVER_FIREWALL_SERVICE,
+  SERVER_FIREWALL_TABLE,
+  type ServerFirewallNetworksRecord,
+  ServerFirewallNetworksRecordSchema,
+  type ServerFirewallParams,
+  ServerFirewallParamsSchema,
+  sameServerFirewallNetworks,
+  serverFirewallFileHashes,
+  serverFirewallListing,
+  serverFirewallNetworksJson,
+  serverFirewallRulesFile,
+} from "./server-firewall";
 export {
   type ApplyOptions,
   type ApplyResult,

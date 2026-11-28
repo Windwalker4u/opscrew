@@ -2,6 +2,8 @@ import { posix } from "node:path";
 import { ENVIRONMENT_NAME_MESSAGE, ENVIRONMENT_NAME_PATTERN, orText } from "@opscrew/core";
 import { z } from "zod";
 import { AppKeySchema, infraDirFor, workflowPathFor } from "./apps";
+import { AwsTargetSchema } from "./aws";
+import { AzureTargetSchema } from "./azure";
 import {
   ComponentNameSchema,
   PlanServiceSchema,
@@ -26,7 +28,9 @@ import {
   IsoDateTimeSchema,
   isCloudProvider,
   isHostingProvider,
+  isManagedCloudProvider,
   isServerlessProvider,
+  type ManagedCloudProvider,
   MemoryMbSchema,
   MoneySchema,
   onOneServer,
@@ -41,6 +45,8 @@ import {
   VpsProviderSchema,
 } from "./enums";
 import { AbsolutePathSchema } from "./facts";
+import { GcpTargetSchema } from "./gcp";
+import { GiteaSchema, giteaOf } from "./gitea";
 import { checkHome } from "./home";
 import { MigrationsSchema } from "./migrations";
 import { isOutsideMember, monitoringOf } from "./monitoring";
@@ -48,6 +54,27 @@ import { checkPlacement, MoveSchema, NetworkSchema } from "./placement";
 
 /** Services that conflict with a self-hosted Postgres container. */
 const POSTGRES_PROVIDERS = new Set(["postgres", "supabase"]);
+
+/**
+ * Load-balancing policy for multi-copy web servers (`scaling.loadBalancer.policy`, 033).
+ */
+export const LoadBalancerPolicySchema = z.enum(["round_robin", "least_conn", "ip_hash"]);
+export type LoadBalancerPolicy = z.output<typeof LoadBalancerPolicySchema>;
+
+/**
+ * Multi-server scaling settings (`plan.scaling`, 033 Phase 1).
+ * `loadBalancer.kind: "edge"` balances requests across `app` and `app.servers` from the front
+ * server's reverse proxy over the WireGuard private network.
+ */
+export const ScalingSchema = z.strictObject({
+  loadBalancer: z
+    .strictObject({
+      kind: z.literal("edge"),
+      policy: LoadBalancerPolicySchema.default("round_robin"),
+    })
+    .optional(),
+});
+export type Scaling = z.output<typeof ScalingSchema>;
 
 /**
  * The reverse proxy in front of every OpsCrew app on a server: Caddy (the default), nginx with
@@ -547,7 +574,38 @@ export const DeployTargetSchema = z.discriminatedUnion("provider", [
   CloudflareWorkersTargetSchema,
   GithubPagesTargetSchema,
   HostingTargetSchema,
+  AwsTargetSchema,
+  AzureTargetSchema,
+  GcpTargetSchema,
 ]);
+
+/** True for a managed-cloud target (AWS, Azure, GCP), narrowing it to one. */
+export function isManagedCloudTarget<T extends { provider: string }>(
+  target: T,
+): target is Extract<T, { provider: ManagedCloudProvider }> {
+  return isManagedCloudProvider(target.provider);
+}
+
+/** True for an AWS managed-services target, narrowing it to one. */
+export function isAwsTarget<T extends { provider: string }>(
+  target: T,
+): target is Extract<T, { provider: "aws" }> {
+  return target.provider === "aws";
+}
+
+/** True for an Azure managed-services target, narrowing it to one. */
+export function isAzureTarget<T extends { provider: string }>(
+  target: T,
+): target is Extract<T, { provider: "azure" }> {
+  return target.provider === "azure";
+}
+
+/** True for a GCP managed-services target, narrowing it to one. */
+export function isGcpTarget<T extends { provider: string }>(
+  target: T,
+): target is Extract<T, { provider: "gcp" }> {
+  return target.provider === "gcp";
+}
 
 /** True for a shared hosting account's target, narrowing it to one. */
 export function isHostingTarget<T extends { provider: string }>(
@@ -970,6 +1028,58 @@ export const ObservabilitySchema = z.strictObject({
 });
 
 /**
+ * Self-hosted Gitea's cross-field rules: only on a server OpsCrew deploys to (not serverless,
+ * hosting, Portainer, or localhost), never in a preview environment, with a hostname distinct from
+ * the app's domain and other add-on subdomains, and covered by Cloudflare's edge certificate when
+ * served behind Cloudflare's proxy.
+ */
+function checkGitea(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
+  const gitea = giteaOf(plan);
+  if (gitea === undefined) return;
+  const issue = (path: string[], message: string) =>
+    ctx.addIssue({ code: "custom", path: ["gitea", ...path], message });
+  if (!onOneServer(plan.target.provider)) {
+    issue(
+      ["enabled"],
+      "can be true only on a server: self-hosted Gitea runs on a cloud server or your own server; set gitea.enabled to false or choose a server target",
+    );
+    return;
+  }
+  if (plan.environment?.previews !== undefined) {
+    issue(
+      ["enabled"],
+      "must be false with previews: self-hosted Gitea runs on a persistent server, not a preview environment; set gitea.enabled to false",
+    );
+    return;
+  }
+  const { dns } = plan;
+  if (
+    dns.domain !== undefined &&
+    (gitea.hostname === dns.domain || gitea.hostname === `www.${dns.domain}`)
+  ) {
+    issue(["hostname"], `must differ from the app's domain (${dns.domain}) and its www. alias`);
+  }
+  for (const { field, hostname } of subdomains(plan)) {
+    if (hostname !== undefined && gitea.hostname === hostname) {
+      issue(["hostname"], `must differ from ${field}.hostname (${hostname})`);
+    }
+  }
+  if (dns.provider === "cloudflare" && dns.zone !== undefined) {
+    if (gitea.hostname !== dns.zone && !gitea.hostname.endsWith(`.${dns.zone}`)) {
+      issue(["hostname"], `must be inside ${dns.zone}, the app's Cloudflare zone`);
+    } else if (dns.proxied) {
+      const deep = cloudflareEdgeCoverage(gitea.hostname, dns.zone);
+      if (deep !== undefined) {
+        issue(
+          ["hostname"],
+          `must be one level below ${dns.zone}: ${deep.reason}; use a name such as ${deep.suggestion}`,
+        );
+      }
+    }
+  }
+}
+
+/**
  * The add-ons and the check where the target allows them: Beszel and Grafana Cloud run on a cloud
  * server or the user's own, and the check can't reach the localhost target.
  */
@@ -1180,7 +1290,7 @@ function checkCloudflareEdgeNames(plan: DeployPlanFields, ctx: z.RefinementCtx):
   if (isServerlessTarget(target)) return;
   const ownTunnel = target.provider === "own" && target.access === "tunnel";
   const portainerTunnel = target.provider === "portainer" && target.web?.mode === "tunnel";
-  const served = dns.proxied || ownTunnel || portainerTunnel;
+  const served = (dns.proxied && dns.edge === undefined) || ownTunnel || portainerTunnel;
   const instead = ownTunnel
     ? 'if the internet can reach your server, serve it directly with DNS only instead of the tunnel (target.access "public", dns.proxied false)'
     : portainerTunnel
@@ -2328,13 +2438,20 @@ const DeployPlanFieldsSchema = z.strictObject({
     ),
     /** Absent until design sets it. */
     build: AppBuildSchema.optional(),
+    /**
+     * Extra servers (`servers[].name`) that run additional copies of the web process beside `app`
+     * (033). Absent: runs on `app` only.
+     */
+    servers: z.array(ServerNameSchema).min(1).optional(),
   }),
   target: DeployTargetSchema,
   /**
-   * The app's extra servers, for services placed on them; the app's own server is `target`.
-   * Absent: none (a plan without them keeps its bytes).
+   * The app's extra servers, for services or app/worker copies placed on them; the app's own
+   * server is `target`. Absent: none (a plan without them keeps its bytes).
    */
   servers: z.array(ExtraServerSchema).optional(),
+  /** Multi-server scaling and load-balancing settings (033). Absent when single-copy. */
+  scaling: ScalingSchema.optional(),
   /** How a new version replaces the running one. */
   deploy: DeploySettingsSchema.prefault({}),
   /** Scheduled snapshots and their off-server copy; absent: neither. */
@@ -2367,16 +2484,29 @@ const DeployPlanFieldsSchema = z.strictObject({
     })
     .prefault({}),
   dns: z.strictObject({
-    provider: z.enum(["cloudflare", "none"]),
+    provider: z.enum(["cloudflare", "bunny", "gcore", "none"]),
     /**
-     * Required when `provider` is `cloudflare`, except in a preview environment's plan, which has
-     * none (its base is `environment.previews.domain`).
+     * Separate edge proxy in front of `dns.provider` (`"bunny" | "gcore" | "fastly"`; no
+     * `"cloudflare"` value: absent with `proxied: true` means `dns.provider`'s own proxy). Refused
+     * without `proxied: true`; `"fastly"` is also refused with `dns.provider: "none"`.
+     */
+    edge: z
+      .enum(["bunny", "gcore", "fastly"], {
+        error: (issue) =>
+          issue.input === "cloudflare"
+            ? 'must not be "cloudflare": leave dns.edge unset when using Cloudflare as both DNS and edge (dns.provider: "cloudflare" with dns.proxied: true)'
+            : undefined,
+      })
+      .optional(),
+    /**
+     * Required when `provider` is not `none` or when `edge` is set, except in a preview
+     * environment's plan, which has none (its base is `environment.previews.domain`).
      */
     domain: FqdnSchema.optional(),
     /** Registrable zone, for example `example.com`. */
     zone: FqdnSchema.optional(),
     /**
-     * Behind Cloudflare's proxy. Design sets it from the target and the interview; on a server
+     * Behind the active edge proxy. Design sets it from the target and the interview; on a server
      * OpsCrew creates, a later design keeps it.
      */
     proxied: z.boolean().default(true),
@@ -2398,13 +2528,23 @@ const DeployPlanFieldsSchema = z.strictObject({
       .optional(),
   }),
   cicd: z.strictObject({
-    provider: z.literal("github-actions"),
+    provider: z
+      .enum(["github-actions", "gitlab-ci", "forgejo-actions", "gitea-actions"])
+      .default("github-actions"),
     /**
-     * Defaults to the app's environment's own, `workflowPathFor(app.key, environment.name)`. A
-     * later design keeps it.
+     * Defaults to the app's environment's own, `workflowPathFor(app.key, environment.name, provider)`.
+     * A later design keeps it.
      */
     workflowPath: RepoPathSchema.optional(),
-    registry: z.literal("ghcr"),
+    /**
+     * Defaults to the provider's own registry (`ghcr` for GitHub Actions, `gitlab-registry` for
+     * GitLab CI, `forgejo-registry` for Forgejo Actions, `gitea-registry` for Gitea Actions).
+     */
+    registry: z.enum(["ghcr", "gitlab-registry", "forgejo-registry", "gitea-registry"]).optional(),
+    /** Self-managed git platform host (e.g. `gitlab.company.internal`, `forgejo.example.com`); absent uses the platform default. */
+    host: z.string().min(1).optional(),
+    /** Custom container registry host; absent uses the platform default (`ghcr.io`, `registry.gitlab.com`, `codeberg.org`, or `gitea.com`). */
+    registryHost: z.string().min(1).optional(),
     /** Deploys run on pushes to this branch. */
     branch: z.string().min(1).default("main"),
     /** A `deploy-<UTC time>` tag on the commit after each healthy deploy. */
@@ -2457,6 +2597,8 @@ const DeployPlanFieldsSchema = z.strictObject({
     .prefault({}),
   /** Portainer CE on the server; absent means off. */
   portainer: PortainerSchema.optional(),
+  /** Self-hosted Gitea on the server; absent means off (feature 043 follow-up, issue #70). */
+  gitea: GiteaSchema.optional(),
   /** The scheduled check and the Beszel and Grafana Cloud add-ons; absent (or a part absent) is off. */
   observability: ObservabilitySchema.optional(),
   /**
@@ -2515,7 +2657,7 @@ type DeployPlanFields = z.output<typeof DeployPlanFieldsSchema>;
 const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) => {
   const { environment } = plan;
   if (
-    plan.dns.provider === "cloudflare" &&
+    plan.dns.provider !== "none" &&
     plan.dns.domain === undefined &&
     environment?.previews === undefined &&
     // A hosting account has its own refusal (checkHostingTarget).
@@ -2524,7 +2666,59 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
     ctx.addIssue({
       code: "custom",
       path: ["dns", "domain"],
-      message: 'is required when dns.provider is "cloudflare"',
+      message: `is required when dns.provider is "${plan.dns.provider}"`,
+    });
+  }
+  if (plan.dns.edge !== undefined && plan.dns.edge === plan.dns.provider) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["dns", "edge"],
+      message: `repeats dns.provider ("${plan.dns.provider}"): omit dns.edge when the same provider handles both DNS and the edge`,
+    });
+  }
+  if (plan.dns.edge !== undefined && plan.dns.provider === "cloudflare") {
+    ctx.addIssue({
+      code: "custom",
+      path: ["dns", "edge"],
+      message:
+        plan.dns.edge === "fastly"
+          ? 'cannot be combined with dns.provider: "cloudflare" yet: set dns.provider to "bunny" or "gcore"'
+          : `cannot be combined with dns.provider: "cloudflare" yet: use dns.provider: "${plan.dns.edge}" or dns.provider: "none" with dns.edge: "${plan.dns.edge}"`,
+    });
+  }
+  if (plan.dns.edge !== undefined && !plan.dns.proxied) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["dns", "edge"],
+      message:
+        "is refused without dns.proxied: true: dns.edge names an edge proxy, so set dns.proxied to true or remove dns.edge",
+    });
+  }
+  if (plan.dns.edge !== undefined && plan.dns.domain === undefined) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["dns", "domain"],
+      message: `is required when dns.edge is "${plan.dns.edge}"`,
+    });
+  }
+  const thirdPartyEdgeOrDns =
+    plan.dns.edge ??
+    (plan.dns.provider !== "none" && plan.dns.provider !== "cloudflare"
+      ? plan.dns.provider
+      : undefined);
+  if (thirdPartyEdgeOrDns !== undefined && !isCloudProvider(plan.target.provider)) {
+    ctx.addIssue({
+      code: "custom",
+      path: plan.dns.edge !== undefined ? ["dns", "edge"] : ["dns", "provider"],
+      message: `"${thirdPartyEdgeOrDns}" is currently supported only on cloud VPS targets, not "${plan.target.provider}"`,
+    });
+  }
+  if (plan.dns.edge === "fastly" && plan.dns.provider === "none") {
+    ctx.addIssue({
+      code: "custom",
+      path: ["dns", "provider"],
+      message:
+        'cannot be "none" when dns.edge is "fastly": Fastly does not host DNS, so set dns.provider to "bunny" or "gcore"',
     });
   }
   if (
@@ -2572,13 +2766,49 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
     checkPreviews(environment, environment.previews, plan, ctx);
   }
   checkSubdomains(plan, ctx);
+  checkGitea(plan, ctx);
   checkObservability(plan, ctx);
   checkCloudflareEdgeNames(plan, ctx);
   checkComponents(plan, ctx);
   checkPlacement(plan, ctx);
+  checkCicd(plan, ctx);
   checkDatabaseRollback(plan, ctx);
   checkSnapshots(plan, ctx);
 });
+
+const DEFAULT_CICD_REGISTRY = {
+  "github-actions": "ghcr",
+  "gitlab-ci": "gitlab-registry",
+  "forgejo-actions": "forgejo-registry",
+  "gitea-actions": "gitea-registry",
+} as const;
+
+/**
+ * CI/CD provider rules: `cicd.registry` matches `cicd.provider`, and non-GitHub CI/CD providers
+ * (`gitlab-ci`, `forgejo-actions`, `gitea-actions`) target only cloud VPS and own-server
+ * deployments until other targets have matching pipelines.
+ */
+function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
+  const expectedRegistry = DEFAULT_CICD_REGISTRY[plan.cicd.provider];
+  if (plan.cicd.registry !== undefined && plan.cicd.registry !== expectedRegistry) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["cicd", "registry"],
+      message: `must be "${expectedRegistry}" when cicd.provider is "${plan.cicd.provider}"`,
+    });
+  }
+  if (
+    plan.cicd.provider !== "github-actions" &&
+    !isCloudTarget(plan.target) &&
+    plan.target.provider !== "own"
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["cicd", "provider"],
+      message: `is supported only for cloud server and own-server targets (not "${plan.target.provider}")`,
+    });
+  }
+}
 
 /**
  * Snapshots only where a release can take them (a cloud server, the user's own server, this
@@ -2915,6 +3145,8 @@ export const DEFAULT_IMAGES: Readonly<Record<CloudProvider, string>> = {
   contabo: "d64d5c6c-9dda-4e38-8174-0ee282474d8a",
   // OVHcloud's image ids differ per region, so its module looks the image up by this name.
   ovhcloud: "Ubuntu 24.04",
+  // Kamatera's module looks its image up by this name (os and code from its definition).
+  kamatera: "Ubuntu 24.04",
 };
 
 /**
@@ -2938,7 +3170,7 @@ function withTargetDefaults(target: z.output<typeof DeployTargetSchema>) {
  */
 export const DeployPlanSchema = DeployPlanObjectSchema.transform((plan) => {
   const { engine, dir, ...infra } = plan.infra;
-  const { provider, workflowPath, ...cicd } = plan.cicd;
+  const { provider, workflowPath, registry, ...cicd } = plan.cicd;
   const key = plan.app.key;
   const environment = plan.environment?.name;
   return {
@@ -2954,7 +3186,12 @@ export const DeployPlanSchema = DeployPlanObjectSchema.transform((plan) => {
           ),
         }),
     infra: { engine, dir: dir ?? infraDirFor(key, environment), ...infra },
-    cicd: { provider, workflowPath: workflowPath ?? workflowPathFor(key, environment), ...cicd },
+    cicd: {
+      provider,
+      workflowPath: workflowPath ?? workflowPathFor(key, environment, provider),
+      registry: registry ?? DEFAULT_CICD_REGISTRY[provider],
+      ...cicd,
+    },
     ...(plan.retarget === undefined
       ? {}
       : {
@@ -3025,3 +3262,23 @@ export type BeszelSettings = NonNullable<Observability["beszel"]>;
 export type GrafanaCloudSettings = NonNullable<Observability["grafanaCloud"]>;
 /** Self-hosted monitoring's settings with their defaults filled in. */
 export type MonitoringSettings = z.output<typeof MonitoringSchema>;
+
+/** Edge proxy provider ids supported by `opscrew/plan.yaml`. */
+export type EdgeProviderId = "cloudflare" | "bunny" | "gcore" | "fastly";
+
+/**
+ * The edge proxy provider serving the app for `plan`, or `undefined` when traffic is not proxied
+ * through an edge:
+ * - preview environments always use `"cloudflare"`;
+ * - an explicit `dns.edge` overrides the DNS host's own proxy;
+ * - otherwise, when `dns.proxied` is true and `dns.provider` is not `"none"`, the DNS host's own
+ *   proxy (`"cloudflare"` or `"bunny"`).
+ */
+export function activeEdgeProvider(
+  plan: Pick<DeployPlan, "dns" | "environment">,
+): EdgeProviderId | undefined {
+  if (plan.environment?.previews !== undefined) return "cloudflare";
+  if (plan.dns.edge !== undefined) return plan.dns.edge;
+  if (plan.dns.proxied && plan.dns.provider !== "none") return plan.dns.provider;
+  return undefined;
+}

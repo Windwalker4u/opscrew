@@ -865,6 +865,23 @@ describe.skipIf(!findExecutable("git"))("runDrift", () => {
       );
     });
 
+    it("OpsCrew's agent and its proxy running beside the components are no difference", async () => {
+      const running = server([
+        "shop-app-1|running",
+        "shop-worker-1|running",
+        "shop-db-1|running",
+        "shop-mysql-1|running",
+        "shop-opscrew-agent-1|running",
+        "shop-opscrew-agent-proxy-1|running",
+      ]);
+      const { deps, services } = await setup({
+        plan: deployedPlan(),
+        services: { remote: running.remote },
+      });
+      const report = await runDrift(deps, { services });
+      expect(report.host).toEqual({ differences: [] });
+    });
+
     it("every component running is clean; before a deploy was seen, the server is not read", async () => {
       const running = server([
         "shop-app-1|running",

@@ -1,20 +1,32 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are Compose syntax, not JavaScript templates.
 
-import type { OpsCrewError } from "@opscrew/core";
-import { APP_SERVER, type DeployPlan, isServerlessTarget } from "@opscrew/plan-schema";
+import { OpsCrewError } from "@opscrew/core";
+import { edgeProvider } from "@opscrew/edge-providers";
+import {
+  APP_SERVER,
+  activeEdgeProvider,
+  type DeployPlan,
+  isServerlessTarget,
+} from "@opscrew/plan-schema";
 import { stringify } from "yaml";
 import {
+  APP_COPY_PROXY_PORT,
   APP_KAMAL_PROXY_SERVICE,
   additionsPath,
   appDir,
   appProxyAlias,
   appProxyUpstream,
   caddyAdditionsFile,
+  copyProxyUpstreams,
   EDGE_PROJECT,
+  type EdgeProxy,
   edgeProxy,
   KAMAL_PROXY_MEMORY_MB,
   type LocalhostSite,
+  loadBalancerPolicy,
+  originTokenContainerPath,
   renderEdgeCompose,
+  type SharedOriginHeader,
 } from "../edge";
 import { localhostSite } from "../edge/localhost";
 import { type NginxSite, nginxAdditionsFile, nginxSite } from "../edge/nginx";
@@ -25,6 +37,7 @@ import {
   openlitespeedSite,
 } from "../edge/openlitespeed";
 import { IMAGES } from "../pins";
+import { trustsCompactEdgeRealIp, usesSharedOriginHeader } from "../predicates";
 import { notOnServer, wrongTarget } from "../providers";
 import { imageEnvironment } from "../railpack-laravel";
 import { runtimeDir } from "../runtime-dir";
@@ -38,6 +51,7 @@ import {
   RELEASE_DB_ENV,
   WORKER_DB_ENV,
 } from "../workflow/shared";
+import { agentFiles, agentServices, checkServerAgent } from "./agent";
 import {
   appVolumes,
   crontab,
@@ -116,7 +130,13 @@ export interface RuntimeContext extends RenderContext {
 /** What the app's site files read from the {@link RuntimeContext}. */
 export type SiteContext = Pick<
   RuntimeContext,
-  "acmeEmail" | "originTls" | "additions" | "localhost" | "cloudflareRanges" | "preview"
+  | "acmeEmail"
+  | "originTls"
+  | "additions"
+  | "localhost"
+  | "cloudflareRanges"
+  | "edgeRanges"
+  | "preview"
 >;
 
 /** A Portainer target's stack holds both files: reaching these renderers with one is a bug. */
@@ -153,10 +173,17 @@ export function siteHosts(plan: DeployPlan): string[] {
  * Throws for a Portainer target, whose stack `renderPortainerStack` renders.
  * With `o.seed` (a preview's seed command) a `seed` service like `release` runs it, also only
  * through `docker compose run seed`.
+ * With `o.serverAgent: "on"` it also runs OpsCrew's agent and its read-only Docker proxy
+ * ({@link agentServices}), which report `o.opscrewVersion`; either value refuses a target or a
+ * plan the agent can't run with ({@link checkServerAgent}).
  * @throws OpsCrewError `INVALID_INPUT` for a service OpsCrew cannot run as planned, or a SQLite
  * or kept folder in an image whose app folder OpsCrew does not know.
  */
-export function renderCompose(plan: DeployPlan, o: { seed?: string } = {}): RenderedFile {
+export function renderCompose(
+  plan: DeployPlan,
+  o: { seed?: string } & Partial<Pick<RenderContext, "serverAgent" | "opscrewVersion">> = {},
+): RenderedFile {
+  checkServerAgent(plan, o.serverAgent);
   if (plan.target.provider === "portainer") throw notForPortainer();
   if (isServerlessTarget(plan.target)) throw notOnServer(plan.target.provider, "Compose file");
   const local = plan.target.provider === "localhost";
@@ -243,12 +270,27 @@ export function renderCompose(plan: DeployPlan, o: { seed?: string } = {}): Rend
       ? { [STACK_CRONTAB.source]: { content: composeLiteral(crontab(plan)) } }
       : {}),
   };
-  const volumes = ["kamal-proxy-config", ...backing.volumes];
+  const volumes: Record<string, object> = Object.fromEntries(
+    ["kamal-proxy-config", ...backing.volumes].map((volume) => [volume, {}]),
+  );
+  const networks: Record<string, object> = { internal: {}, [EDGE_PROJECT]: { external: true } };
+  if (o.serverAgent === "on") {
+    if (o.opscrewVersion === undefined) {
+      throw new OpsCrewError(
+        "INTERNAL",
+        "OpsCrew's agent needs the version of OpsCrew that installs it.",
+      );
+    }
+    const agent = agentServices(plan, o.opscrewVersion);
+    Object.assign(services, agent.services);
+    Object.assign(networks, agent.networks);
+    Object.assign(volumes, agent.volumes);
+  }
   const document = {
     name: local ? localComposeProject(plan) : plan.app.name,
     services,
-    networks: { internal: {}, [EDGE_PROJECT]: { external: true } },
-    volumes: Object.fromEntries(volumes.map((volume) => [volume, {}])),
+    networks,
+    ...(Object.keys(volumes).length > 0 ? { volumes } : {}),
     ...(Object.keys(configs).length > 0 ? { configs } : {}),
   };
   return {
@@ -278,18 +320,73 @@ export function serverComposePath(plan: DeployPlan, name: string): string {
 export function renderServerCompose(plan: DeployPlan, name: string): RenderedFile {
   // Refuses a name that isn't one of the plan's extra servers, such as `app`.
   extraServer(plan, name);
+  const wgIp = privateAddress(plan, name);
   const rendered = renderServices(plan, { kind: "server" }, name);
+  const isWebCopy = plan.app.servers?.includes(name) ?? false;
+  const hasWorkers = plan.processes.workers.some(
+    (worker) => worker.enabled && (worker.servers?.includes(name) ?? false),
+  );
+  const image = "${APP_IMAGE:?APP_IMAGE is not set; deploy with the OpsCrew workflow}";
+  const environment = (files: readonly string[] = []) => ({
+    env_file: ["app.env", ...files],
+    environment: { PORT: String(plan.app.port), ...imageEnvironment(plan) },
+  });
+  const services: Record<string, unknown> = {};
+  const volumes = [...rendered.volumes];
+  if (isWebCopy) {
+    const healthcheck = appHealthcheck(plan);
+    services.app = {
+      image,
+      restart: "unless-stopped",
+      ...environment(),
+      ...(healthcheck === undefined ? {} : { healthcheck }),
+      stop_grace_period: `${plan.deploy.drainSeconds + 5}s`,
+      ...memoryLimit(plan.app.memoryMb),
+      ...hardened({ noCapabilities: true, internal: true }),
+      ...(Object.keys(rendered.dependsOn).length > 0 ? { depends_on: rendered.dependsOn } : {}),
+    };
+    services[APP_KAMAL_PROXY_SERVICE] = {
+      image: IMAGES.kamalProxy.ref,
+      restart: "unless-stopped",
+      ports: [`${wgIp}:${APP_COPY_PROXY_PORT}:80`],
+      volumes: ["kamal-proxy-config:/home/kamal-proxy/.config/kamal-proxy"],
+      ...memoryLimit(KAMAL_PROXY_MEMORY_MB),
+      ...hardened({ noCapabilities: true, internal: true }),
+    };
+    volumes.unshift("kamal-proxy-config");
+  }
+  if (hasWorkers) {
+    Object.assign(
+      services,
+      renderProcesses(
+        plan,
+        {
+          image,
+          environment: (process) =>
+            environment(process === "worker" && hasWorkerDbEnv(plan) ? [WORKER_DB_ENV.file] : []),
+          dependsOn: rendered.dependsOn,
+          crontab: { volumes: [SERVER_CRONTAB.mount] },
+        },
+        name,
+      ),
+    );
+  }
+  Object.assign(services, rendered.services);
+  const roleDesc =
+    isWebCopy || hasWorkers
+      ? "the app's copies and services placed there"
+      : "the app's services placed there";
   const header = [
     `# Generated by OpsCrew from ${planFilePath(plan)}; \`opscrew provision\` regenerates it.`,
-    `# The deploy workflow copies it to ${appDir(plan)} on the server ${name}: the app's services placed there,`,
-    `# each published only on the server's private address ${privateAddress(plan, name)}.`,
+    `# The deploy workflow copies it to ${appDir(plan)} on the server ${name}: ${roleDesc},`,
+    `# each published only on the server's private address ${wgIp}.`,
   ].join("\n");
   const document = {
     name: plan.app.name,
-    services: rendered.services,
+    services,
     networks: { internal: {} },
-    ...(rendered.volumes.length > 0
-      ? { volumes: Object.fromEntries(rendered.volumes.map((volume) => [volume, {}])) }
+    ...(volumes.length > 0
+      ? { volumes: Object.fromEntries(volumes.map((volume) => [volume, {}])) }
       : {}),
   };
   return {
@@ -305,15 +402,17 @@ export function renderServerCompose(plan: DeployPlan, name: string): RenderedFil
  * `rabbitmq.conf`, `nats.conf`, `garage.toml`), also of the services on extra servers, with an
  * enabled cron job `crontab`, and the shared edge's `edge/compose.yaml` ({@link renderEdgeCompose},
  * which trusts `ctx.cloudflareRanges` on Caddy). None holds a secret. On this computer only the
- * edge's: the others are inline in the app's Compose file. Throws for a Portainer target, whose
- * stack holds them inline.
- * @throws OpsCrewError `INVALID_INPUT` for a service OpsCrew cannot run as planned, or a cron
- * route the image cannot call.
+ * edge's: the others are inline in the app's Compose file. With `ctx.serverAgent: "on"`, also
+ * OpsCrew's agent's `agent/agent.mjs` and `agent/Caddyfile` ({@link agentFiles}). Throws for a
+ * Portainer target, whose stack holds them inline.
+ * @throws OpsCrewError `INVALID_INPUT` for a service OpsCrew cannot run as planned, a cron route
+ * the image cannot call, or the agent where it can't run ({@link checkServerAgent}).
  */
 export function renderRuntimeFiles(
   plan: DeployPlan,
-  ctx: Pick<RuntimeContext, "cloudflareRanges"> = {},
+  ctx: Pick<RuntimeContext, "cloudflareRanges" | "edgeRanges" | "serverAgent"> = {},
 ): RenderedFile[] {
+  checkServerAgent(plan, ctx.serverAgent);
   if (plan.target.provider === "portainer") throw notForPortainer();
   const path = `${runtimeDir(plan)}/${SERVER_CRONTAB.file}`;
   const servers = [APP_SERVER, ...(plan.servers ?? []).map((server) => server.name)];
@@ -322,7 +421,8 @@ export function renderRuntimeFiles(
     ...(hasCronJobs(plan) && plan.target.provider !== "localhost"
       ? [{ path, content: crontab(plan), kind: "runtime" as const }]
       : []),
-    renderEdgeCompose(plan, ctx.cloudflareRanges),
+    renderEdgeCompose(plan, ctx.edgeRanges ?? ctx.cloudflareRanges),
+    ...(ctx.serverAgent === "on" ? agentFiles(plan) : []),
   ];
 }
 
@@ -335,13 +435,30 @@ function redirectedHosts(plan: DeployPlan): string[] {
 }
 
 /**
- * `ctx.cloudflareRanges` when Cloudflare's proxy serves the app's hostnames and reaches the server
- * directly (not through a tunnel): the ranges whose `CF-Connecting-IP` the app's site trusts.
+ * `ctx.cloudflareRanges` when a compact-CIDR edge proxy serves the app's hostnames and reaches the
+ * server directly (not through a tunnel): the ranges whose real-IP header the app's site trusts.
+ * Returns `undefined` for `dynamic-ips` edges (Bunny.net, Gcore) so `realIpHeader` is never
+ * trusted before the shared origin-verification header check.
  */
 function realIpRanges(plan: DeployPlan, ctx: SiteContext): readonly string[] | undefined {
-  const ranges = ctx.cloudflareRanges;
-  if (!plan.dns.proxied || tunnelMode(plan) || ranges === undefined) return undefined;
+  if (!trustsCompactEdgeRealIp(plan) || tunnelMode(plan)) return undefined;
+  const ranges = ctx.edgeRanges ?? ctx.cloudflareRanges;
+  if (ranges === undefined) return undefined;
   return ranges.length > 0 ? ranges : undefined;
+}
+
+/** Shared-header origin protection metadata for `plan` on `proxy`, or `undefined` otherwise. */
+function sharedOriginHeaderFor(plan: DeployPlan, proxy: EdgeProxy): SharedOriginHeader | undefined {
+  if (!usesSharedOriginHeader(plan) || tunnelMode(plan)) return undefined;
+  const edgeId = activeEdgeProvider(plan);
+  if (edgeId === undefined) return undefined;
+  const edge = edgeProvider(edgeId);
+  if (edge.capabilities.originAuthHeader === undefined) return undefined;
+  return {
+    headerName: edge.capabilities.originAuthHeader,
+    realIpHeader: edge.capabilities.realIpHeader,
+    file: originTokenContainerPath(proxy, plan.app.name),
+  };
 }
 
 /**
@@ -378,6 +495,15 @@ export function renderCaddyfile(plan: DeployPlan, ctx: SiteContext): RenderedFil
     ? { file: caddyAdditionsFile(app), source: additionsPath(plan, "caddy") }
     : undefined;
   const upstream = appProxyUpstream(app);
+  const remoteUpstreams = copyProxyUpstreams(plan);
+  const loadBalance =
+    remoteUpstreams.length > 0
+      ? {
+          upstreams: remoteUpstreams,
+          policy: loadBalancerPolicy(plan),
+          healthPath: plan.app.healthPath,
+        }
+      : undefined;
   const site: Parameters<typeof caddySite>[0] =
     plan.target.provider === "localhost"
       ? {
@@ -397,6 +523,8 @@ export function renderCaddyfile(plan: DeployPlan, ctx: SiteContext): RenderedFil
           realIp: realIpRanges(plan, ctx) !== undefined,
           redirects: redirectedHosts(plan),
           noindex: ctx.preview !== undefined,
+          sharedOriginHeader: sharedOriginHeaderFor(plan, "caddy"),
+          loadBalance,
         };
   const lines = [
     `# Generated by OpsCrew from ${planFilePath(plan)}; \`opscrew provision\` regenerates it.`,
@@ -433,6 +561,12 @@ function nginxSiteFile(plan: DeployPlan, ctx: SiteContext, before: boolean): Ren
   const additions = ctx.additions
     ? { file: nginxAdditionsFile(app), source: additionsPath(plan, "nginx") }
     : undefined;
+  const activeEdge = activeEdgeProvider(plan);
+  const remoteUpstreams = copyProxyUpstreams(plan);
+  const loadBalance =
+    remoteUpstreams.length > 0
+      ? { upstreams: remoteUpstreams, policy: loadBalancerPolicy(plan) }
+      : undefined;
   const site: NginxSite =
     plan.target.provider === "localhost"
       ? {
@@ -452,7 +586,13 @@ function nginxSiteFile(plan: DeployPlan, ctx: SiteContext, before: boolean): Ren
           additions,
           beforeCertificate: before,
           realIpFrom: realIpRanges(plan, ctx),
+          realIpHeader:
+            activeEdge === undefined
+              ? undefined
+              : edgeProvider(activeEdge).capabilities.realIpHeader,
           redirects: redirectedHosts(plan),
+          sharedOriginHeader: sharedOriginHeaderFor(plan, "nginx"),
+          loadBalance,
         };
   const lines = [
     `# Generated by OpsCrew from ${planFilePath(plan)}; \`opscrew provision\` regenerates it.`,
@@ -484,6 +624,8 @@ function openlitespeedSiteFiles(
   const additions = ctx.additions
     ? { file: openlitespeedAdditionsFile(app), source: additionsPath(plan, "openlitespeed") }
     : undefined;
+  const remoteUpstreams = copyProxyUpstreams(plan);
+  const loadBalance = remoteUpstreams.length > 0 ? { upstreams: remoteUpstreams } : undefined;
   const site: OpenLiteSpeedSite =
     plan.target.provider === "localhost"
       ? {
@@ -501,6 +643,8 @@ function openlitespeedSiteFiles(
           additions,
           beforeCertificate: before,
           redirects: redirectedHosts(plan),
+          sharedOriginHeader: sharedOriginHeaderFor(plan, "openlitespeed"),
+          loadBalance,
         };
   const files = openlitespeedSite(site);
   const names = [

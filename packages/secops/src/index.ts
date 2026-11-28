@@ -51,7 +51,21 @@ export {
   serviceHostChecks,
   type TcpConnect,
 } from "./hardening";
-export { blockingPolicyFailures, evaluatePlanPolicies } from "./policies";
+export {
+  blockingPolicyFailures,
+  type EvaluatePlanPoliciesOptions,
+  type ExistingOwnFirewallServer,
+  evaluateAwsPlanPolicies,
+  evaluateAzurePlanPolicies,
+  evaluateGcpPlanPolicies,
+  evaluateGiteaPolicies,
+  evaluatePlanPolicies,
+  existingOwnFirewallServers,
+  type GiteaPolicyInput,
+  type PlannedServerFirewallUpdate,
+  type ServerFirewallNetworks,
+  serverFirewallUpdates,
+} from "./policies";
 export {
   type ProxyAdditionsContext,
   type ProxyRefusal,

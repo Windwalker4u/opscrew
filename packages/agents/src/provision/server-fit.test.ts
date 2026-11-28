@@ -127,6 +127,45 @@ describe("provision's memory check on a server other apps share", () => {
     await expectNoLeak(s);
   });
 
+  it("counts OpsCrew's agent's 96 MB with its token and URL: a plan that just fits without it is refused", async () => {
+    const without = await forum(534);
+    await runProvision(without.deps, { services: without.services, planOnly: true });
+    expect(without.engine.calls).toContain("plan");
+
+    const s = await forum(534);
+    s.github.secrets.set("OPSCREW_AGENT_TOKEN", "stored");
+    s.github.variables.set("OPSCREW_AGENT_URL", "wss://app.example.com/agent");
+    const error = await runProvision(s.deps, { services: s.services }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect((error as OpsCrewError).message).toBe(
+      `Your server has 3789 MB of memory. After 384 MB for the system and 128 MB for OpsCrew's edge, the other OpsCrew app on it takes 1696 MB of memory limits ("shop" 1664 MB and 32 MB for its proxy), which leaves 1581 MB, and this app's containers have 1676 MB of memory limits. Nothing was changed.`,
+    );
+    expect(s.handler.requests).toEqual([]);
+    expect(s.engine.calls).toEqual([]);
+    await expectNoLeak(s, error as OpsCrewError);
+  });
+
+  it("counts another app's agent where its containers show it: 96 MB more beside its limits", async () => {
+    const s = await forum(534);
+    const facts = structuredClone(s.host.facts);
+    facts.containers.push(
+      { name: "shop-opscrew-agent-1", project: "shop", ports: "", running: true },
+      { name: "shop-opscrew-agent-proxy-1", project: "shop", ports: "", running: true },
+      // Another project's container named like one of the agent's counts for nothing.
+      { name: "shop-opscrew-agent-1", project: "other", ports: "", running: true },
+    );
+    s.host.facts = facts;
+    const error = await runProvision(s.deps, { services: s.services }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect((error as OpsCrewError).message).toBe(
+      `Your server has 3789 MB of memory. After 384 MB for the system and 128 MB for OpsCrew's edge, the other OpsCrew app on it takes 1792 MB of memory limits ("shop" 1760 MB and 32 MB for its proxy), which leaves 1485 MB, and this app's containers have 1580 MB of memory limits. Nothing was changed.`,
+    );
+    expect(s.handler.requests).toEqual([]);
+    await expectNoLeak(s, error as OpsCrewError);
+  });
+
   it("counts the other second apps' records beside the first app, never this app's own", async () => {
     const s = await forum(256);
     // Provisioned once: this app's own record on the server holds its limits.

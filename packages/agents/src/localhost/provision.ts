@@ -11,6 +11,7 @@ import type { PhaseDeps } from "../context";
 import { requireOwnHostnames } from "../environments/hostnames";
 import { requireSharedParts } from "../environments/shared-parts";
 import { checkAdditions } from "../provision/additions";
+import { reportServerAgent, serverAgentOf } from "../provision/agent";
 import { type GitHubSetup, setupGitHub } from "../provision/credentials";
 import {
   buildAppEnvironment,
@@ -137,6 +138,8 @@ export async function provisionLocalhost(
   if (requested.environment?.runner === "local") {
     const git = await requireGitRepo(deps);
     github = { git, setup: await setupGitHub(deps, git, services) };
+    // OpsCrew's agent runs on servers only: with its token, say why there is none here.
+    reportServerAgent(deps, await serverAgentOf(deps, requested, github.setup));
   }
   const plan =
     github === undefined

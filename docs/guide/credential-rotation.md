@@ -20,7 +20,7 @@ npx opscrew rotate --json           # the same, as JSON
 The list names every credential OpsCrew made for the environment by the name the command takes.
 For each it says how it rotates, when it was made or last rotated, and what else changes. A
 credential made before OpsCrew kept dates counts from the environment's first deploy. Then come
-your own tokens (the Hetzner, DigitalOcean, Contabo, OVHcloud, Cloudflare and GitHub tokens, and the others
+your own tokens (the Hetzner, DigitalOcean, Contabo, OVHcloud, Kamatera, Cloudflare and GitHub tokens, and the others
 you gave OpsCrew) with their expiry where the provider shows it, else the date this computer first
 saw them. Listing reads only: it changes nothing and records nothing.
 
@@ -129,6 +129,13 @@ Kafka and Redpanda without their login have nothing to rotate; the list says so.
   [GitHub Pages](github-pages.md)** gets them through its GitHub secrets and a deploy, which
   OpsCrew starts and follows to its end.
 
+### Shared-header edge origin token
+
+When your app runs behind a shared-header edge proxy such as [Bunny.net](bunny.md) or [Gcore](gcore.md),
+`npx opscrew rotate edge-origin-token` rotates `X-OpsCrew-Origin-Token` without downtime: it sets
+the server's reverse proxy to accept both the new and previous tokens, switches the edge rule after
+hash-bound approval, and then narrows the server to the new token only.
+
 ### SSH keys
 
 | Name | What it opens |
@@ -212,6 +219,7 @@ has the rest, including the backup key's options.
 | `digitalocean` | `DIGITALOCEAN_TOKEN` |
 | `contabo` | `CNTB_OAUTH2_CLIENT_ID`, `CNTB_OAUTH2_CLIENT_SECRET`, `CNTB_OAUTH2_USER` and `CNTB_OAUTH2_PASS`, all four |
 | `ovhcloud` | `OVH_ENDPOINT`, `OVH_CLIENT_ID`, `OVH_CLIENT_SECRET` and `OVH_CLOUD_PROJECT_SERVICE`, all four |
+| `kamatera` | `KAMATERA_API_CLIENT_ID` and `KAMATERA_API_SECRET`, both |
 | `cloudflare` | `CLOUDFLARE_API_TOKEN` |
 | `github` | `GITHUB_TOKEN` or `GH_TOKEN` |
 | `cloudflare-deploy` | `OPSCREW_CLOUDFLARE_DEPLOY_TOKEN` |

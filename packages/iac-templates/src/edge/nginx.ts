@@ -5,9 +5,11 @@
  * user, so nginx reads the origin key the deploy writes (0600) and certbot's files.
  */
 import { edgeProvider } from "@opscrew/edge-providers";
+import type { LoadBalancerPolicy } from "@opscrew/plan-schema";
 import { BASELINE_HEADERS, HSTS, shellQuote, splitByOrigin } from "../runtime/services";
 import { appProxyAlias } from "./index";
 import { httpsPortSuffix, LOCALHOST_TLS } from "./localhost";
+import { nginxHeaderVar, type SharedOriginHeader } from "./origin-token";
 
 /**
  * The upstream group of the edge's kamal-proxy in nginx's configuration: a site, and the user's
@@ -247,8 +249,15 @@ export interface NginxSite {
    * with the webroot, and the HTTPS server for them is left out.
    */
   beforeCertificate?: boolean;
-  /** Cloudflare's IP ranges, for an app its proxy serves: the visitor's address comes from them. */
+  /** Compact-CIDR edge IP ranges, for an app its proxy serves: the visitor's address comes from them. */
   realIpFrom?: readonly string[] | undefined;
+  /** Real-IP header name when `realIpFrom` is set (defaults to Cloudflare's `CF-Connecting-IP`). */
+  realIpHeader?: string | undefined;
+  /**
+   * Shared-header edge protection (ADR 0038 D6, Bunny.net / Gcore): includes the 0600 token check
+   * file before `location /` (`proxy_pass`) and before trusting `realIpHeader`.
+   */
+  sharedOriginHeader?: SharedOriginHeader | undefined;
   /**
    * The hostnames among `hosts` that only redirect to `https://<the first other host>` with the
    * path and query (308): `www.<domain>`. They keep their certificate, and with origin TLS the
@@ -261,6 +270,22 @@ export interface NginxSite {
    * `httpsPort`.
    */
   local?: { httpsPort: number } | undefined;
+  /**
+   * Additional web copy upstreams (`<wg_ip>:18090`) balanced beside local `<app>-kamal-proxy:80`
+   * over WireGuard (033). Absent for single-copy apps.
+   */
+  loadBalance?:
+    | {
+        upstreams: readonly string[];
+        policy: LoadBalancerPolicy;
+      }
+    | undefined;
+  /**
+   * Optional upstream `host:port` override (for example `opscrew-gitea:3000`); when absent,
+   * proxies to the app's own `kamal-proxy` upstream group. Uses a variable so Docker DNS resolves
+   * dynamically at request time without blocking nginx startup.
+   */
+  upstream?: string | undefined;
 }
 
 /** `hosts` split into those the site serves and those that redirect, and where they redirect. */
@@ -285,9 +310,11 @@ function byRedirect(site: NginxSite, hosts: readonly string[]) {
  */
 function serve(site: NginxSite, o: { hsts: boolean; h3: boolean }): string[] {
   const header = (name: string, value: string) => `\tadd_header ${name} "${value}" always;`;
-  const realIp = site.realIpFrom ?? [];
-  const realIpHeader = edgeProvider("cloudflare").capabilities.realIpHeader;
+  const sharedHeader = site.sharedOriginHeader;
+  const realIp = sharedHeader === undefined ? (site.realIpFrom ?? []) : [];
+  const realIpHeader = site.realIpHeader ?? edgeProvider("cloudflare").capabilities.realIpHeader;
   return [
+    ...(sharedHeader === undefined ? [] : [`\tinclude ${sharedHeader.file};`]),
     ...realIp.map((range) => `\tset_real_ip_from ${range};`),
     ...(realIp.length > 0 ? [`\treal_ip_header ${realIpHeader};`] : []),
     ...(o.hsts ? [header("Strict-Transport-Security", HSTS)] : []),
@@ -298,7 +325,12 @@ function serve(site: NginxSite, o: { hsts: boolean; h3: boolean }): string[] {
     "\tproxy_set_header Host $host;",
     "\tproxy_set_header Upgrade $http_upgrade;",
     "\tproxy_set_header Connection $connection_upgrade;",
-    "\tproxy_set_header X-Forwarded-For $remote_addr;",
+    ...(sharedHeader === undefined
+      ? ["\tproxy_set_header X-Forwarded-For $remote_addr;"]
+      : [
+          `\tproxy_set_header ${sharedHeader.headerName} "";`,
+          `\tproxy_set_header X-Forwarded-For ${nginxHeaderVar(sharedHeader.realIpHeader)};`,
+        ]),
     "\tproxy_set_header X-Forwarded-Proto $scheme;",
     "\tproxy_set_header X-Forwarded-Host $host;",
     "\tproxy_read_timeout 300s;",
@@ -306,7 +338,18 @@ function serve(site: NginxSite, o: { hsts: boolean; h3: boolean }): string[] {
     "\tproxy_buffering off;",
     "\tproxy_request_buffering off;",
     "\tlocation / {",
-    `\t\tproxy_pass http://${appProxyAlias(site.app)};`,
+    ...(site.upstream !== undefined
+      ? [`\t\tset $opscrew_upstream http://${site.upstream};`, "\t\tproxy_pass $opscrew_upstream;"]
+      : [
+          ...(site.loadBalance !== undefined && site.loadBalance.upstreams.length > 0
+            ? [
+                "\t\tproxy_connect_timeout 3s;",
+                // `non_idempotent` stays off by default; `timeout` pairs with the 3s connect timeout for WG failover.
+                "\t\tproxy_next_upstream error timeout http_502 http_503 http_504;",
+              ]
+            : []),
+          `\t\tproxy_pass http://${appProxyAlias(site.app)};`,
+        ]),
     "\t}",
     ...(site.additions === undefined
       ? []
@@ -403,16 +446,36 @@ function tlsServer(site: NginxSite, hosts: readonly string[], tls: readonly stri
 export function nginxSite(site: NginxSite): string[] {
   const zone = `limit_req_zone $binary_remote_addr zone=${nginxRequestZone(site.app)}:1m rate=10r/s;`;
   const upstream = appProxyAlias(site.app);
+  const lb = site.loadBalance;
+  const multiCopy = lb !== undefined && lb.upstreams.length > 0;
+  const policyLine = multiCopy && lb.policy !== "round_robin" ? [`\t${lb.policy};`] : [];
+  const upstreamLines =
+    site.upstream !== undefined
+      ? []
+      : multiCopy
+        ? [
+            "# This app's local kamal-proxy and remote web copies balanced over the WireGuard private network (033).",
+            `upstream ${upstream} {`,
+            `\tzone ${upstream} 64k;`,
+            ...policyLine,
+            `\tserver ${upstream}:80 resolve max_fails=2 fail_timeout=30s;`,
+            ...lb.upstreams.map((copy) => `\tserver ${copy} max_fails=2 fail_timeout=30s;`),
+            "}",
+            "",
+          ]
+        : [
+            "# This app's own kamal-proxy, resolved in Docker's DNS so another stopped app never blocks reload.",
+            `upstream ${upstream} {`,
+            `\tzone ${upstream} 64k;`,
+            `\tserver ${upstream}:80 resolve max_fails=0;`,
+            "}",
+            "",
+          ];
   const lines = [
     `# Your additions can limit requests with \`limit_req zone=${nginxRequestZone(site.app)};\`.`,
     zone,
     "",
-    "# This app's own kamal-proxy, resolved in Docker's DNS so another stopped app never blocks reload.",
-    `upstream ${upstream} {`,
-    `\tzone ${upstream} 64k;`,
-    `\tserver ${upstream}:80 resolve max_fails=0;`,
-    "}",
-    "",
+    ...upstreamLines,
   ];
   if (site.mode === "tunnel") {
     return [

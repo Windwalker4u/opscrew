@@ -29,6 +29,7 @@ import {
   type DeepToolResult,
   defaultTcpConnect,
   evaluatePlanPolicies,
+  existingOwnFirewallServers,
   type HostCheck,
   type LocalDocker,
   localDocker,
@@ -60,6 +61,7 @@ import type { OwnServerServices, PortainerServices } from "../provision/types";
 import { type RunnerGitHubApi, runnerChecks } from "../runners";
 import { appServerShell, hidesServerAddress, serverAddress, withoutServerAddress } from "../shared";
 import { runPhase } from "../shared/phase-status";
+import { readExistingServerFirewalls } from "../shared/server-firewall";
 import { hasExtraServers } from "../shared/servers";
 import {
   proxyCertificateHosts,
@@ -98,6 +100,7 @@ import {
   securityProblems,
   UNKNOWN_SERVER_ADDRESS,
 } from "./report";
+import { plannedWebSources } from "./server-firewall";
 import {
   extraServerChecks,
   hostChecksFor,
@@ -272,11 +275,13 @@ async function checkServer(
         : await previewServiceChecks(deps, plan, remote);
     // A second app: the server's hardening is the first app's, said in one skipped check.
     const firstApp = own?.firstApp;
+    // The web ports' networks the plan applied, which a server's own firewall is held to.
+    const web = await plannedWebSources(paths.root, plan);
     hostChecks = [
       ...(firstApp === undefined ? [] : [firstAppHardeningCheck(firstApp)]),
       ...(await runHostChecks(remote, [
         ...(firstApp === undefined
-          ? hostChecksFor(plan, APP_SERVER, own?.hardening)
+          ? hostChecksFor(plan, APP_SERVER, own?.hardening, web)
           : serverServiceChecks(plan)),
         ...(previews?.checks ?? []),
         ...(await siteTlsChecks(deps, plan, remote)),
@@ -555,7 +560,41 @@ async function secure(deps: PhaseDeps, options: RunSecureOptions): Promise<Secur
     (plan.deployment.lastPlanHash === undefined
       ? undefined
       : (await findSavedPlan(paths.files.plansDir, plan.deployment.lastPlanHash))?.planJson);
-  const policies = planJson === undefined ? undefined : evaluatePlanPolicies(planJson, plan);
+  const secureRemote = options.remote;
+  const extraRemote = options.serverRemote;
+  const serverFirewalls =
+    planJson !== undefined && existingOwnFirewallServers(planJson).length > 0
+      ? await readExistingServerFirewalls(
+          deps,
+          {
+            plan,
+            ...(secureRemote !== undefined || extraRemote !== undefined
+              ? {
+                  remote: (targetHost: string, server: string) => {
+                    if (server === APP_SERVER && secureRemote !== undefined) return secureRemote;
+                    if (extraRemote !== undefined) return extraRemote(targetHost);
+                    return undefined;
+                  },
+                }
+              : {}),
+          },
+          planJson,
+          "secure",
+        )
+      : undefined;
+  const policies =
+    planJson === undefined
+      ? undefined
+      : evaluatePlanPolicies(
+          planJson,
+          plan,
+          serverFirewalls === undefined
+            ? undefined
+            : {
+                serverFirewallNetworks: serverFirewalls.networks,
+                serverFirewallReadErrors: serverFirewalls.errors,
+              },
+        );
 
   let hostChecks: CheckResult[] = [];
   let probes: CheckResult[] = [];

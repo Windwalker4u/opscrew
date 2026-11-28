@@ -77,6 +77,7 @@ import {
 import { gitClient } from "../shared/github";
 import { connectorFirst, tunnelChange } from "../shared/tunnel-connections";
 import { portainerAdditionsNote } from "./additions";
+import { reportServerAgent, serverAgentOf } from "./agent";
 import { caddyRecordNote, deletedRecordHosts, requireCaddyRecords } from "./caddy-records";
 import {
   type CloudflareSetup,
@@ -1009,6 +1010,8 @@ export async function provisionPortainer(
   }
   const token = requirePortainerToken(deps);
   const github = await setupGitHub(deps, git, services);
+  // OpsCrew's agent runs on servers only: with its token, say why there is none here.
+  reportServerAgent(deps, await serverAgentOf(deps, plan, github));
   const account = usesCloudflare ? await setupCloudflare(deps, plan, services) : undefined;
   if (hasRoot && account === undefined) {
     throw new OpsCrewError("PHASE_PRECONDITION", "This plan needs a domain on Cloudflare.", {

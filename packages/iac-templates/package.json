@@ -19,6 +19,7 @@
     "@opscrew/edge-providers": "workspace:*",
     "@opscrew/plan-schema": "workspace:*",
     "@opscrew/providers": "workspace:*",
+    "@opscrew/server-agent": "workspace:*",
     "yaml": "^2.9.1"
   },
   "devDependencies": {

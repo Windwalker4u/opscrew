@@ -205,6 +205,7 @@ export async function runDrift(deps: PhaseDeps, options: DriftOptions = {}): Pro
   } else if (ownServer) {
     host = await ownHostDrift(deps, plan, {
       ...(services.own !== undefined ? { own: services.own } : {}),
+      serverAgent: preview.serverAgent,
       ...(options.hostKey !== undefined ? { hostKey: options.hostKey } : {}),
       ...(tunnelId !== undefined ? { tunnelId } : {}),
       ...(services.cloudflare !== undefined ? { cloudflare: services.cloudflare } : {}),

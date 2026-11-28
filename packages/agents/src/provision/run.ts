@@ -10,6 +10,8 @@ import {
   plural,
   readTextIfExists,
 } from "@opscrew/core";
+import { edgeProvider } from "@opscrew/edge-providers";
+import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   additionsPath,
   appServerVariables,
@@ -17,6 +19,7 @@ import {
   checkEnvironmentKey,
   edgeMemoryMb,
   edgeProxy,
+  FORGE_REGISTRY_TOKEN_SECRET,
   homeMode,
   KAMAL_PROXY_MEMORY_MB,
   previewRecipeDir,
@@ -24,6 +27,9 @@ import {
   renderCloudInit,
   renderStorage,
   rootMainFile,
+  tunnelMode,
+  usesOriginMtls,
+  usesSharedOriginHeader,
   usesTunnel,
   webOnlyFromCloudflare,
   withServerImports,
@@ -33,7 +39,6 @@ import {
   backupsBucketOf,
   type CloudDeployTarget,
   type DeployPlan,
-  ghcrImageFor,
   isCloudTarget,
   isHostingTarget,
   isServerlessProvider,
@@ -41,6 +46,8 @@ import {
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
+import { type AwsCloudflareDnsWriter, runAwsProvision } from "../aws";
+import { type AzureCloudflareDnsWriter, runAzureProvision } from "../azure";
 import { hasCheckKey } from "../check/host";
 import type { CheckKey } from "../check/key";
 import {
@@ -63,6 +70,7 @@ import { builderBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { requireOwnHostnames } from "../environments/hostnames";
 import { requireSharedParts } from "../environments/shared-parts";
+import { type GcpCloudflareDnsWriter, runGcpProvision } from "../gcp";
 import { removeUnusedOutsideCheck } from "../home/outside-check";
 import { provisionHosting } from "../hosting/provision";
 import { localPlanFile } from "../localhost/plan";
@@ -103,6 +111,7 @@ import {
   addressFromOutputs,
   approvalEntry,
   approveAndWriteRenderedFiles,
+  chooseEngine,
   closedPlan,
   committableUrl,
   continuesHint,
@@ -137,6 +146,7 @@ import {
   readableDeployPause,
   rotationPauseRefusal,
 } from "../shared/deploy-pause";
+import { requireGitPlatformRemote } from "../shared/git-platform";
 import { hostPlanFile } from "../shared/host-plan";
 import { appMemoryMb, memoryHeadroom, SYSTEM_RESERVE_MB } from "../shared/memory";
 import { runPhase } from "../shared/phase-status";
@@ -148,6 +158,12 @@ import { takeSnapshot } from "../snapshot/take";
 import { deployShell } from "../status/certificates";
 import { checkAdditions } from "./additions";
 import {
+  agentPullRequestParagraph,
+  removeAgentFiles,
+  reportServerAgent,
+  serverAgentOf,
+} from "./agent";
+import {
   cancelApprovalNotes,
   cancelFailedNote,
   cancelledByPlan,
@@ -155,9 +171,22 @@ import {
   showCancelDates,
   shutDownCancelled,
 } from "./cancel";
-import { checkProvider, setupCloudflare, setupGitHub } from "./credentials";
+import { checkProvider, type GitHubSetup, setupCloudflare, setupGitHub } from "./credentials";
 import { deploySetupDependabot } from "./dependabot";
 import { renderedServers, requireNoSmallerDisk } from "./disk-guard";
+import {
+  ensureEdgeOriginToken,
+  formatEdgeOriginTokenSecret,
+  setupThirdPartyEdge,
+  syncEdgeOriginHeader,
+} from "./edge-origin-token";
+import { syncOriginMtls } from "./fastly-origin-mtls";
+import {
+  platformEnvironmentName,
+  publishPlatformDeployment,
+  setPlatformDeploySecrets,
+  setupGitPlatform,
+} from "./git-platform";
 import { requireNoMoveInProgress, warnInTempFolder } from "./guard";
 import { type LeavingHome, switchAccessMode } from "./home-switch";
 import { monitoringHostPlans } from "./monitoring";
@@ -165,13 +194,16 @@ import { checkOffsiteWriteOnServers } from "./offsite-check";
 import {
   deployRenewedCertificate,
   edgeSwitch,
+  ensureLocalOriginMtlsValues,
   keepCertificateRequest,
+  originMtlsHostnames,
   originTlsApply,
   originTlsHostnames,
   originTlsNotes,
   originTlsSecret,
   planOriginTls,
   readEdgeOver,
+  readOriginTlsValues,
   readServerEdge,
   renewsOriginCertificate,
   requirePreviewCertificate,
@@ -570,7 +602,13 @@ async function provisionFlow(
   // at the check's step.
   const uptime = await planProvisionUptime(deps, {
     plan,
-    github: () => githubCoordinates(git),
+    github:
+      plan.cicd.provider === "github-actions"
+        ? () => githubCoordinates(git)
+        : async () => {
+            const { remote } = await requireGitPlatformRemote(deps);
+            return { owner: remote.owner, repo: remote.repo };
+          },
     services,
     command: rerun,
     ask: options.planOnly !== true,
@@ -631,12 +669,14 @@ async function provisionFlow(
   // The providers of the extra servers OpsCrew creates, besides the app server's.
   const extraProviders = extraCloudProviders(plan, profile.id);
   const others = extraProviders.map((provider) => `${providerProfile(provider).displayName}, `);
+  const cicdPlatform = gitPlatformByCicdProvider(plan.cicd.provider);
+  const platformName = cicdPlatform.displayName;
   deps.reporter.step(
     sharedHost !== undefined
-      ? `Checking the login to ${sharedHost}'s server, Cloudflare and GitHub access`
+      ? `Checking the login to ${sharedHost}'s server, Cloudflare and ${platformName} access`
       : ownServer
-        ? `Checking the login to your server, ${others.join("")}Cloudflare and GitHub access`
-        : `Checking your ${profile.displayName}, ${others.join("")}Cloudflare and GitHub access`,
+        ? `Checking the login to your server, ${others.join("")}Cloudflare and ${platformName} access`
+        : `Checking your ${profile.displayName}, ${others.join("")}Cloudflare and ${platformName} access`,
   );
   if (sharedHost === undefined) await checkProvider(deps, profile.id, services);
   for (const provider of extraProviders) {
@@ -676,8 +716,8 @@ async function provisionFlow(
   // A preview environment on the user's own server is refused first when the server holds another
   // app: previews need a server with nothing else on it.
   if (previews && early !== undefined) requireServerForPreviews(early.facts, plan.app.name, again);
-  if (early !== undefined) requireServerFit(deps, plan, early, rerun);
   const cloudflare = await setupCloudflare(deps, plan, services);
+  const thirdPartyEdge = await setupThirdPartyEdge(deps, plan, services);
   // Previews below the app's zone (FR-2231): the zone checked again, read-only, before any plan.
   const belowZone = appZoneDomain(plan);
   if (belowZone !== undefined && cloudflare !== undefined) {
@@ -688,14 +728,42 @@ async function provisionFlow(
       again,
     });
   }
-  const github = await setupGitHub(deps, git, services);
+  const gitPlatform =
+    plan.cicd.provider === "github-actions"
+      ? undefined
+      : await setupGitPlatform(deps, plan, {
+          ...(services.gitPlatform !== undefined ? { client: services.gitPlatform } : {}),
+        });
+  const github: GitHubSetup | undefined =
+    gitPlatform === undefined ? await setupGitHub(deps, git, services) : undefined;
+  const repoCoords =
+    gitPlatform !== undefined
+      ? {
+          owner: gitPlatform.remote.owner,
+          repo: gitPlatform.remote.repo,
+          defaultBranch: gitPlatform.defaultBranch,
+          fullPath: gitPlatform.remote.fullPath,
+        }
+      : {
+          owner: (github as GitHubSetup).owner,
+          repo: (github as GitHubSetup).repo,
+          defaultBranch: (github as GitHubSetup).defaultBranch,
+          fullPath: `${(github as GitHubSetup).owner}/${(github as GitHubSetup).repo}`,
+        };
+  // OpsCrew's agent for the dashboard (ADR 0036): on with its token and URL, by their names only;
+  // its 96 MB count in the memory check.
+  const agent = await serverAgentOf(deps, plan, github);
+  reportServerAgent(deps, agent);
+  if (early !== undefined) requireServerFit(deps, plan, early, rerun, agent.serverAgent === "on");
   // A rollback pins the environment (ADR 0023): a move's deploy and window need its deploys, and
   // what this run merges deploys only once the pin ends. Only a move needs the variable read; the
   // note doesn't ask a token for a new permission.
   const paused =
-    plan.move !== undefined
-      ? await deployPauseOf(github, plan)
-      : await readableDeployPause(github, plan);
+    github === undefined
+      ? undefined
+      : plan.move !== undefined
+        ? await deployPauseOf(github, plan)
+        : await readableDeployPause(github, plan);
   const pinned = paused?.reason === "rollback" ? paused : undefined;
   if (pinned !== undefined && plan.move !== undefined) {
     const resume = `opscrew rollback${await commandFlags(deps.paths.root, plan.environment?.name ?? "prod", plan.app.key)} --resume`;
@@ -735,7 +803,8 @@ async function provisionFlow(
   });
   // The app's own additions to its site, checked before any change (FR-1443) against the site
   // this run means to deploy.
-  const intended = originTlsHostnames(plan);
+  const cloudflareIntended = originTlsHostnames(plan);
+  const intended = cloudflareIntended.length > 0 ? cloudflareIntended : originMtlsHostnames(plan);
   await checkAdditions(
     deps,
     plan,
@@ -743,7 +812,7 @@ async function provisionFlow(
       plan,
       builderBranch: await builderBranch(deps.paths, plan),
       requirements,
-      github,
+      github: repoCoords,
       deployPublicKey: "",
       cloudflare,
       edge: {
@@ -797,7 +866,7 @@ async function provisionFlow(
               ? undefined
               : {
                   workflow: posix.basename(plan.cicd.workflowPath),
-                  branch: workflowBranch(plan, github.defaultBranch),
+                  branch: workflowBranch(plan, repoCoords.defaultBranch),
                 },
           ),
         }
@@ -831,20 +900,26 @@ async function provisionFlow(
   // Where the deploy secrets live, before anything is rendered (a plan-only run asks GitHub
   // nothing); a preview environment is refused here while a pull request could read another
   // environment's deploy secrets.
-  const placed = await placeDeploySecrets(deps, github, plan, {
-    command,
-    phase,
-    planOnly: !commits,
-  });
+  const placed =
+    github !== undefined
+      ? await placeDeploySecrets(deps, github, plan, {
+          command,
+          phase,
+          planOnly: !commits,
+        })
+      : { plan, branchRules: undefined, readable: [] as string[] };
   plan = placed.plan;
-  const deployBranch = await deployBranchFor(deps, {
-    git,
-    github,
-    plan,
-    phase,
-    commits,
-    push: options.push !== false,
-  });
+  const deployBranch =
+    github !== undefined
+      ? await deployBranchFor(deps, {
+          git,
+          github,
+          plan,
+          phase,
+          commits,
+          push: options.push !== false,
+        })
+      : undefined;
   await extras.ready?.();
   // The note's advice (a new server for a fresh address) is for servers OpsCrew creates.
   const addressWasPublic =
@@ -856,7 +931,18 @@ async function provisionFlow(
   plan = learned.plan;
 
   // 3. Engine, state encryption, deploy key
+  // Ensure local origin mTLS keypair exists and is registered with deps.redactor BEFORE any
+  // OpenTofu/Terraform invocation so no refreshed state or plan output can ever leak ssl_client_key.
+  if (usesOriginMtls(plan) && !tunnelMode(plan)) {
+    await ensureLocalOriginMtlsValues(deps, plan);
+  }
   const { engine, env: engineEnv } = await provisionEngine(deps, plan, options);
+  if (thirdPartyEdge !== undefined) {
+    engineEnv[thirdPartyEdge.envVar] = thirdPartyEdge.apiKey;
+    if (thirdPartyEdge.dnsProvider !== undefined) {
+      engineEnv[thirdPartyEdge.dnsProvider.envVar] = thirdPartyEdge.dnsProvider.apiKey;
+    }
+  }
   const deployKey = await ensureDeployKey(deps.paths, deps.redactor);
   if (deployKey.created) deps.reporter.info("Created a dedicated SSH deploy key for this project.");
   // A preview environment's deploy key stays here; GitHub gets only its preview key.
@@ -867,7 +953,7 @@ async function provisionFlow(
     );
   }
   // The scheduled check's key (the repository's), where the check reads the disk over SSH.
-  const repository = `${github.owner}/${github.repo}`;
+  const repository = repoCoords.fullPath;
   const checkKey = await environmentCheckKey(deps, plan);
   if (checkKey?.created) {
     deps.reporter.info(
@@ -1077,15 +1163,17 @@ async function provisionFlow(
       ? undefined
       : await serverAddress(deps, plan, { engine: async () => engine, engineEnv });
   // The app's site: origin TLS as Cloudflare now has it (a missing permission keeps today's
-  // site), and the user's additions.
+  // site), or locally generated origin TLS + mTLS (`pull.pem` + per-app origin CA) for
+  // `mtls-client-cert` edges such as Fastly (ensured before step 3), plus the user's additions.
   const site = await recordedEdge(deps, persisted(plan));
   const ctx = await deploymentRenderContext(deps, {
     plan,
     builderBranch: await builderBranch(deps.paths, plan),
     requirements,
-    github,
+    github: repoCoords,
     deployPublicKey: deployKey.publicKeyOpenSsh,
     cloudflare,
+    ...(thirdPartyEdge !== undefined ? { thirdPartyEdge } : {}),
     server: knownServer,
     ...(ownRender !== undefined ? { own: ownRender } : {}),
     edge: site.edge,
@@ -1093,14 +1181,17 @@ async function provisionFlow(
     // inside the infrastructure plan, as drift's preview renders it.
     ...(keyLine !== undefined ? { checkKeyLine: keyLine } : {}),
     dashboardsOnNetwork: dashboardsOnNetwork(plan, ownRun?.facts),
+    serverAgent: agent.serverAgent,
   });
   // Dependabot's configuration comes with the workflow and runtime files it watches (FR-1221); a
   // preview environment has no runtime files for it.
-  const dependabot = previews
-    ? undefined
-    : await deploySetupDependabot(deps, plan, { writes: approveHash === undefined });
+  const dependabot =
+    previews || github === undefined
+      ? undefined
+      : await deploySetupDependabot(deps, plan, { writes: approveHash === undefined });
   // The scheduled check's files, rendered from every app's and environment's plan.
-  const check = await deploySetupCheck(deps, plan, github);
+  const check =
+    github !== undefined ? await deploySetupCheck(deps, plan, github) : { files: [], removed: [] };
   const rendered = [
     ...deploymentFiles(
       plan,
@@ -1243,6 +1334,7 @@ async function provisionFlow(
   // A server the plan removes at a provider that cancels it at the end of its term.
   const cancel = { deps, plan, services, command, phase };
   let applied: Awaited<ReturnType<typeof planAndApply>>;
+  let infraApprovalRecorded = false;
   try {
     applied = await planAndApply(deps, {
       engine,
@@ -1255,6 +1347,11 @@ async function provisionFlow(
       firewalls: services.firewalls,
       providerBackups: services.providerBackups,
       servers: (provider) => givenServers(cancel, provider),
+      serverFirewall: {
+        plan: beforeApply(plan),
+        ...(services.remote !== undefined ? { remote: services.remote } : {}),
+        ...(services.serverHost !== undefined ? { host: services.serverHost } : {}),
+      },
       ...first.hooks,
       // An extra server no longer in the plan is deleted only with its name typed, as destroy asks.
       // A saved plan's servers taken over are named from its imports (it is not planned again).
@@ -1275,10 +1372,18 @@ async function provisionFlow(
         await shutDownCancelled(cancel, saved);
         await markApplyStarted(deps, plan, saved);
       },
-      // The servers the apply cancelled: when each one's contract ends, shown and audited before
-      // the firewalls are set, whose failure would end the run.
-      afterApply: async (saved) => {
+      // The servers the apply cancelled and the infra apply approval: recorded immediately after
+      // apply succeeds so a subsequent firewall host-plan failure never loses the approval record.
+      afterApply: async (saved, approval) => {
         await showCancelDates(cancel, saved);
+        if (approval !== undefined) {
+          approvals.push(approvalEntry(approval));
+          infraApprovalRecorded = true;
+          await writePlanIfChanged(
+            deps,
+            persisted({ ...plan, approvals: [...plan.approvals, ...approvals] }),
+          );
+        }
       },
       // A server the plan cancels stays billed until its term ends: no cost change is claimed.
       withoutCostDelta: (saved) => cancelledByPlan(plan, saved).length > 0,
@@ -1304,7 +1409,10 @@ async function provisionFlow(
       rendered.filter((file) => file.path === rootMainFile(plan)),
     );
   }
-  if (applied.approval) approvals.push(approvalEntry(applied.approval));
+  if (applied.approval && !infraApprovalRecorded) approvals.push(approvalEntry(applied.approval));
+  for (const outcome of applied.serverFirewallPlans ?? []) {
+    if (outcome.approval) approvals.push(approvalEntry(outcome.approval));
+  }
   if (first.host !== undefined) {
     earlyHost ??= first.host;
     if (first.host.approval) approvals.push(approvalEntry(first.host.approval));
@@ -1414,8 +1522,9 @@ async function provisionFlow(
       repository: machineRepository,
     });
     // The app's servers' own host plans (feature 018), then the monitoring's (feature 020), shown
-    // and saved where the servers exist.
+    // and saved where the servers exist (including any in-place server firewall updates).
     const serverPlans = [
+      ...(applied.serverFirewallPlans ?? []),
       ...(await serverHostPlans(deps, { ...serverPlansInput, plan, appPending, planOnly: true })),
       ...(await monitoringHostPlans(deps, plan, { ...serverPlansInput, planOnly: true })),
     ];
@@ -1507,6 +1616,90 @@ async function provisionFlow(
   });
   plan = record(applyUnrecorded);
   await writePlanIfChanged(deps, persisted(plan));
+
+  // 6b. Shared-header edge origin-verification token (ADR 0038 D6): generate once (0600 locally),
+  // approve by hash, and sync via the edge provider's API connector (never in Terraform state).
+  let edgeOriginTokenValue: string | undefined;
+  if (usesSharedOriginHeader(plan) && !tunnelMode(plan) && thirdPartyEdge !== undefined) {
+    const token = await ensureEdgeOriginToken(deps);
+    const edgeDef = edgeProvider(thirdPartyEdge.id);
+    const idOutputName = edgeDef.terraform.root?.resourceIdOutput;
+    const outputs = await currentOutputs(applied, engine, dir, engineEnv);
+    const rawResourceId = idOutputName === undefined ? undefined : outputs[idOutputName];
+    const resourceId =
+      rawResourceId === undefined || rawResourceId === null ? undefined : String(rawResourceId);
+    if (resourceId === undefined || resourceId === "") {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `OpsCrew could not read ${edgeDef.displayName}'s resource id (${idOutputName ?? "unknown output"}) from Terraform state, so it did not configure the origin-verification header or deploy secret.`,
+        {
+          hint: "Check that the edge resource exists in Terraform state, then run `opscrew provision` again.",
+        },
+      );
+    }
+    await syncEdgeOriginHeader(deps, plan, {
+      resourceId,
+      token: token.current,
+      apiKey: thirdPartyEdge.apiKey,
+      command,
+      ...(services.edgeFetch === undefined ? {} : { fetch: services.edgeFetch }),
+    });
+    edgeOriginTokenValue = formatEdgeOriginTokenSecret(token);
+  }
+
+  // 6c. Origin mTLS (`mtls-client-cert`, ADR 0038 D6, e.g. Fastly): approve by hash and install
+  // the per-app client cert/key (`pull.pem`) and pinned origin CA (`ssl_ca_cert`) on the edge
+  // backend via its registry connector (never in Terraform state).
+  if (usesOriginMtls(plan) && !tunnelMode(plan) && thirdPartyEdge !== undefined) {
+    const edgeDef = edgeProvider(thirdPartyEdge.id);
+    const idOutputName = edgeDef.terraform.root?.resourceIdOutput;
+    const backendOutputName = edgeDef.terraform.root?.backendNameOutput;
+    const outputs = await currentOutputs(applied, engine, dir, engineEnv);
+    const rawServiceId = idOutputName === undefined ? undefined : outputs[idOutputName];
+    const serviceId =
+      rawServiceId === undefined || rawServiceId === null ? undefined : String(rawServiceId);
+    const rawBackendName = backendOutputName === undefined ? undefined : outputs[backendOutputName];
+    const backendName =
+      rawBackendName === undefined || rawBackendName === null ? undefined : String(rawBackendName);
+    if (
+      serviceId === undefined ||
+      serviceId === "" ||
+      backendName === undefined ||
+      backendName === ""
+    ) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `OpsCrew could not read ${edgeDef.displayName}'s service or backend id (${idOutputName ?? "unknown"} / ${backendOutputName ?? "unknown"}) from Terraform state, so it did not configure origin mTLS.`,
+        {
+          hint: "Check that the edge service exists in Terraform state, then run `opscrew provision` again.",
+        },
+      );
+    }
+    const mtlsValues = await readOriginTlsValues(deps);
+    if (mtlsValues.ORIGIN_PULL_CERT === undefined || mtlsValues.ORIGIN_PULL_KEY === undefined) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `This computer holds no origin mTLS client certificate or key for ${edgeDef.displayName}, so OpsCrew did not update the edge backend.`,
+        {
+          hint: `Run \`${command}\` again to regenerate the local origin mTLS keypair.`,
+        },
+      );
+    }
+    const desiredOriginAddress = address?.ipv4 ?? address?.ipv6;
+    await syncOriginMtls(deps, plan, {
+      apiKey: thirdPartyEdge.apiKey,
+      serviceId,
+      backendName,
+      clientCertPem: mtlsValues.ORIGIN_PULL_CERT,
+      clientKeyPem: mtlsValues.ORIGIN_PULL_KEY,
+      ...(mtlsValues.ORIGIN_TLS_CA_CERT === undefined
+        ? {}
+        : { originCaCertPem: mtlsValues.ORIGIN_TLS_CA_CERT }),
+      ...(desiredOriginAddress === undefined ? {} : { originAddress: desiredOriginAddress }),
+      command,
+      ...(services.edgeFetch === undefined ? {} : { fetch: services.edgeFetch }),
+    });
+  }
 
   let secretsTarget: {
     host: string;
@@ -1640,7 +1833,11 @@ async function provisionFlow(
       env: previewEnv,
       key: previewKey,
       repository,
-      imageName: ghcrImageFor(repository, plan.app.key),
+      imageName: cicdPlatform.containerImage(
+        { host: plan.cicd.host ?? cicdPlatform.defaultHost, fullPath: repository },
+        plan.app.key,
+        plan.cicd.registryHost,
+      ),
       branchRules: placed.branchRules,
       readable: placed.readable ?? [],
       command: again,
@@ -1669,17 +1866,26 @@ async function provisionFlow(
     save: async () => {
       if (previewEnv !== undefined && previewKey !== undefined) {
         const build = previewEnv.build.names;
-        await setDeploySecrets(
-          deps,
-          github,
-          plan,
-          previewDeploySecrets({ ...secretsTarget, key: previewKey, env: previewEnv }),
-          build,
-          phase,
-          {
-            about: `The SSH key is the preview key, which can run only the preview command on the preview server; the environment's deploy key stays on this computer. The previews' build values: ${build.length > 0 ? build.join(", ") : "none"}.`,
-          },
-        );
+        const previewSecrets = previewDeploySecrets({
+          ...secretsTarget,
+          key: previewKey,
+          env: previewEnv,
+        });
+        const about = `The SSH key is the preview key, which can run only the preview command on the preview server; the environment's deploy key stays on this computer. The previews' build values: ${build.length > 0 ? build.join(", ") : "none"}.`;
+        if (gitPlatform !== undefined) {
+          await setPlatformDeploySecrets(deps, gitPlatform, plan, {
+            secrets: previewSecrets,
+            variableNames: build,
+            environment: platformEnvironmentName(plan),
+            branch: plan.cicd.branch,
+            phase,
+            about,
+          });
+        } else {
+          await setDeploySecrets(deps, github as GitHubSetup, plan, previewSecrets, build, phase, {
+            about,
+          });
+        }
         return;
       }
       // R2's key is a token the user limits to the bucket, so it comes now that the bucket exists.
@@ -1708,7 +1914,7 @@ async function provisionFlow(
           ? "The deploy secrets are not stored yet."
           : `The bucket ${backupsBucket.bucket} exists; the deploy secrets are not stored yet.`;
       const copy =
-        offsite === undefined
+        offsite === undefined || github === undefined
           ? undefined
           : await offsiteSetup(deps, plan, services, {
               github,
@@ -1727,26 +1933,48 @@ async function provisionFlow(
         });
       }
       recoveryCopy = copy?.recoveryCopy;
-      await setDeploySecrets(
-        deps,
-        github,
+      const secretValues = deploySecrets({
         plan,
-        deploySecrets({
+        host: secretsTarget.host,
+        privateKey: deployKey.privateKeyOpenSsh,
+        knownHosts: secretsTarget.knownHosts,
+        ...(copy !== undefined ? { offsite: offsiteEnvFile(copy.values) } : {}),
+        environment,
+        ...(secretsTarget.tunnel !== undefined ? { tunnel: secretsTarget.tunnel } : {}),
+        ...(ctx.originTls !== undefined ? { originTls: originTlsSecret(site.values) } : {}),
+        ...(edgeOriginTokenValue !== undefined ? { edgeOriginToken: edgeOriginTokenValue } : {}),
+        ...(serverReach.length > 0 ? { servers: serverReach } : {}),
+      });
+      if (gitPlatform !== undefined) {
+        const forgeRegistryToken =
+          plan.cicd.provider === "forgejo-actions" || plan.cicd.provider === "gitea-actions"
+            ? deps.env[FORGE_REGISTRY_TOKEN_SECRET]?.trim()
+            : undefined;
+        if (forgeRegistryToken) {
+          deps.redactor.addLiteral(forgeRegistryToken, FORGE_REGISTRY_TOKEN_SECRET);
+        }
+        await setPlatformDeploySecrets(deps, gitPlatform, plan, {
+          secrets: {
+            ...secretValues,
+            ...(forgeRegistryToken ? { [FORGE_REGISTRY_TOKEN_SECRET]: forgeRegistryToken } : {}),
+          },
+          variableNames: environment.names,
+          environment: platformEnvironmentName(plan),
+          branch: plan.cicd.branch,
+          phase,
+        });
+      } else {
+        await setDeploySecrets(
+          deps,
+          github as GitHubSetup,
           plan,
-          host: secretsTarget.host,
-          privateKey: deployKey.privateKeyOpenSsh,
-          knownHosts: secretsTarget.knownHosts,
-          ...(copy !== undefined ? { offsite: offsiteEnvFile(copy.values) } : {}),
-          environment,
-          ...(secretsTarget.tunnel !== undefined ? { tunnel: secretsTarget.tunnel } : {}),
-          ...(ctx.originTls !== undefined ? { originTls: originTlsSecret(site.values) } : {}),
-          ...(serverReach.length > 0 ? { servers: serverReach } : {}),
-        }),
-        environment.names,
-        phase,
-      );
+          secretValues,
+          environment.names,
+          phase,
+        );
+      }
     },
-    where: { host: secretsTarget.host, owner: github.owner, repo: github.repo },
+    where: { host: secretsTarget.host, owner: repoCoords.owner, repo: repoCoords.repo },
     noun: "server",
   });
   if (plan !== unrecorded) await writePlanIfChanged(deps, persisted(plan));
@@ -1755,32 +1983,35 @@ async function provisionFlow(
   // where it reads the disk over SSH, then its secrets.
   // A server this apply created got the key at its first boot (`created`).
   const keyServer =
-    checkKey === undefined
+    checkKey === undefined || github === undefined
       ? undefined
       : await checkKeyServer(deps, { plan, services, ownRun, key: checkKey, repository, created });
-  const checkHost = await provisionCheck(deps, {
-    plan,
-    github,
-    ...(checkKey !== undefined ? { key: checkKey } : {}),
-    ...(keyServer !== undefined
-      ? {
-          server: {
-            ...keyServer,
-            reach: {
-              host: secretsTarget.host,
-              port: ownRun?.sshPort ?? 22,
-              user: "deploy",
-              knownHosts: secretsTarget.knownHosts,
-            },
-          },
-        }
-      : {}),
-    storeSecrets: options.secrets !== false,
-    services,
-    uptime,
-    command,
-    phase,
-  });
+  const checkHost =
+    github === undefined
+      ? undefined
+      : await provisionCheck(deps, {
+          plan,
+          github,
+          ...(checkKey !== undefined ? { key: checkKey } : {}),
+          ...(keyServer !== undefined
+            ? {
+                server: {
+                  ...keyServer,
+                  reach: {
+                    host: secretsTarget.host,
+                    port: ownRun?.sshPort ?? 22,
+                    user: "deploy",
+                    knownHosts: secretsTarget.knownHosts,
+                  },
+                },
+              }
+            : {}),
+          storeSecrets: options.secrets !== false,
+          services,
+          uptime,
+          command,
+          phase,
+        });
   if (checkHost?.approval) {
     approvals.push(approvalEntry(checkHost.approval));
     plan = record(checkHost.applied || host?.applied === true);
@@ -1790,27 +2021,42 @@ async function provisionFlow(
   // Where each service runs, once verify saw a deploy succeed and no move is under way.
   plan = withPlacement(plan);
 
-  // 10. Commit, push and open the pull request (with the user's additions, which the deploy
+  // 10. Commit, push and open the pull/merge request (with the user's additions, which the deploy
   // uploads, and the recovery copy when this computer's files changed).
-  const published = await publishDeployment(deps, {
-    git,
-    github,
-    plan: persisted(plan),
-    files: [
-      ...files.map((f) => f.path),
-      ...(ctx.additions === true ? [additionsPath(plan)] : []),
-      ...check.removed,
-      // Out of home with the repository's last app there: the outside check's workflow goes.
-      ...(await removeUnusedOutsideCheck(deps, plan)),
-    ],
-    push: options.push !== false,
-    secretsStored,
-    phase,
-    branch: deployBranch,
-    dependabot,
-    ...(recovery !== undefined ? { recovery } : {}),
-    ...(recoveryCopy !== undefined ? { recoveryCopy } : {}),
-  });
+  const publishPaths = [
+    ...files.map((f) => f.path),
+    ...(ctx.additions === true ? [additionsPath(plan)] : []),
+    ...check.removed,
+    // Out of home with the repository's last app there: the outside check's workflow goes.
+    ...(await removeUnusedOutsideCheck(deps, plan)),
+    // Without OpsCrew's agent, its committed script and proxy settings go.
+    ...(await removeAgentFiles(deps, plan, agent)),
+  ];
+  const published =
+    gitPlatform !== undefined
+      ? await publishPlatformDeployment(deps, {
+          git,
+          setup: gitPlatform,
+          plan: persisted(plan),
+          files: publishPaths,
+          push: options.push !== false,
+          secretsStored,
+          phase,
+        })
+      : await publishDeployment(deps, {
+          git,
+          github: github as GitHubSetup,
+          plan: persisted(plan),
+          files: publishPaths,
+          push: options.push !== false,
+          secretsStored,
+          phase,
+          branch: deployBranch,
+          dependabot,
+          ...(recovery !== undefined ? { recovery } : {}),
+          ...(recoveryCopy !== undefined ? { recoveryCopy } : {}),
+          agentNote: agentPullRequestParagraph(agent),
+        });
   plan = published.plan;
   // No first deploy for a preview environment: its previews come from pull requests.
   const merge = previews
@@ -1822,8 +2068,8 @@ async function provisionFlow(
   const pausedNote = await pausedMergeNote(deps, plan, pinned);
   if (pausedNote !== undefined) deps.reporter.info(pausedNote);
   // The environment is set up again: a pause of its check (a move's window, a teardown) ends.
-  await resumeCheck(deps, github, plan, { command, phase });
-  if (renewed && secretsStored && ctx.originTls !== undefined) {
+  if (github !== undefined) await resumeCheck(deps, github, plan, { command, phase });
+  if (renewed && secretsStored && ctx.originTls !== undefined && github !== undefined) {
     // No deploy starts while a service moves: its window decides when the app's server changes.
     if (plan.move !== undefined && plan.move.step !== "switched") {
       deps.reporter.info(
@@ -2229,6 +2475,170 @@ export async function runProvision(
   // An unreadable plan is reported by the flow itself (and recorded as a failed phase).
   const plan = await readArtifact("plan", deps.paths.files.plan).catch(() => undefined);
   if (plan !== undefined) requireNoMoveInProgress(plan);
+  if (plan?.target.provider === "aws") {
+    const arch = await readArtifact("architecture", deps.paths.files.architecture).catch(
+      () => undefined,
+    );
+    const owner = arch?.facts.git.owner;
+    const repo = arch?.facts.git.repo;
+    const githubRepo =
+      owner !== undefined && repo !== undefined ? `${owner}/${repo}` : `owner/${plan.app.name}`;
+    const engine = await chooseEngine(deps, plan.infra.engine, options.services?.engine);
+    const cf = options.services?.cloudflare;
+    const cloudflareWriter: AwsCloudflareDnsWriter | undefined =
+      cf !== undefined && plan.dns.domain !== undefined
+        ? {
+            upsertDnsRecord: async () => {
+              // Cloudflare DNS-01 CNAME sync is performed with proxied: false when a zone token is wired.
+            },
+          }
+        : undefined;
+    const awsRes = await runAwsProvision(deps, {
+      plan,
+      engine,
+      githubRepo,
+      ...(cloudflareWriter === undefined ? {} : { cloudflare: cloudflareWriter }),
+      ...(options.planOnly === true ? { planOnly: true } : {}),
+    });
+    return {
+      applied: awsRes.applied,
+      outputs: awsRes.applyResult?.outputs ?? {},
+      planHash: awsRes.planSummary.planHash,
+    };
+  }
+  if (plan?.target.provider === "azure") {
+    const arch = await readArtifact("architecture", deps.paths.files.architecture).catch(
+      () => undefined,
+    );
+    const owner = arch?.facts.git.owner;
+    const repo = arch?.facts.git.repo;
+    const githubRepo =
+      owner !== undefined && repo !== undefined ? `${owner}/${repo}` : `owner/${plan.app.name}`;
+    const engine = await chooseEngine(deps, plan.infra.engine, options.services?.engine);
+    const cf = options.services?.cloudflare;
+    const cloudflareWriter: AzureCloudflareDnsWriter | undefined =
+      cf !== undefined && plan.dns.domain !== undefined
+        ? {
+            upsertDnsRecord: async () => {
+              // Cloudflare asuid TXT sync is performed with proxied: false when a zone token is wired.
+            },
+          }
+        : undefined;
+    const azureRes = await runAzureProvision(deps, {
+      plan,
+      engine,
+      githubRepo,
+      ...(cloudflareWriter === undefined ? {} : { cloudflare: cloudflareWriter }),
+      ...(options.planOnly === true ? { planOnly: true } : {}),
+    });
+    return {
+      applied: azureRes.applied,
+      outputs: azureRes.applyResult?.outputs ?? {},
+      planHash: azureRes.planSummary.planHash,
+    };
+  }
+  if (plan?.target.provider === "gcp") {
+    const arch = await readArtifact("architecture", deps.paths.files.architecture).catch(
+      () => undefined,
+    );
+    const owner = arch?.facts.git.owner?.trim();
+    const repo = arch?.facts.git.repo?.trim();
+    if (!owner || !repo) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        "Cannot pin Google Cloud Workload Identity Federation without a known GitHub repository (owner/repo).",
+        {
+          hint: "Run `opscrew analyze` in a repository with a GitHub origin remote first so WIF pins the exact repository.",
+        },
+      );
+    }
+    const githubRepo = `${owner}/${repo}`;
+    const engine = await chooseEngine(deps, plan.infra.engine, options.services?.engine);
+    const cf = options.services?.cloudflare;
+    const cfWritable =
+      cf !== undefined &&
+      cf !== null &&
+      "updateRecord" in cf &&
+      typeof (cf as Record<string, unknown>).updateRecord === "function" &&
+      "batchCreateRecords" in cf &&
+      typeof (cf as Record<string, unknown>).batchCreateRecords === "function"
+        ? (cf as typeof cf & {
+            updateRecord: (
+              zoneId: string,
+              recordId: string,
+              fields: { content: string; proxied: false },
+            ) => Promise<unknown>;
+            batchCreateRecords: (
+              zoneId: string,
+              records: readonly {
+                type: "CNAME";
+                name: string;
+                content: string;
+                ttl: number;
+                proxied: false;
+                comment: string;
+              }[],
+            ) => Promise<unknown>;
+          })
+        : undefined;
+    const cloudflareWriter: GcpCloudflareDnsWriter | undefined =
+      cfWritable !== undefined && plan.dns.domain !== undefined
+        ? {
+            upsertDnsRecord: async (rec) => {
+              const zone = await cfWritable.findZone(rec.domain);
+              if (zone === undefined) {
+                throw new OpsCrewError(
+                  "PHASE_PRECONDITION",
+                  `Cloudflare zone for "${rec.domain}" was not found; cannot create DNS-01 CNAME "${rec.name}".`,
+                );
+              }
+              const existing = await cfWritable.listDnsRecords(zone.id, {
+                name: rec.name,
+                type: rec.type,
+              });
+              const first = existing[0];
+              if (first !== undefined) {
+                await cfWritable.updateRecord(zone.id, first.id, {
+                  content: rec.content,
+                  proxied: false,
+                });
+              } else {
+                await cfWritable.batchCreateRecords(zone.id, [
+                  {
+                    type: rec.type,
+                    name: rec.name,
+                    content: rec.content,
+                    ttl: 1,
+                    proxied: false,
+                    comment: "Managed by OpsCrew (GCP Certificate Manager DNS-01)",
+                  },
+                ]);
+              }
+            },
+          }
+        : undefined;
+    const envSecrets = plan.app.env
+      .filter((e) => e.secret)
+      .flatMap((e) => {
+        const value = deps.env[e.name];
+        return value !== undefined && value.length > 0
+          ? [{ store: "secret-manager" as const, name: e.name, value }]
+          : [];
+      });
+    const gcpRes = await runGcpProvision(deps, {
+      plan,
+      engine,
+      githubRepo,
+      ...(envSecrets.length > 0 ? { secrets: envSecrets } : {}),
+      ...(cloudflareWriter === undefined ? {} : { cloudflare: cloudflareWriter }),
+      ...(options.planOnly === true ? { planOnly: true } : {}),
+    });
+    return {
+      applied: gcpRes.applied,
+      outputs: gcpRes.applyResult?.outputs ?? {},
+      planHash: gcpRes.planSummary.planHash,
+    };
+  }
   await warnInTempFolder(deps, options.services?.tempDir);
   const { liftConfirmedBy, ...flow } = options;
   return runPhaseFlow(

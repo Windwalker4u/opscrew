@@ -53,6 +53,13 @@ export interface RenderContext {
      */
     oneTimePinIdentityProviderId?: string;
   };
+  /** Non-Cloudflare edge/DNS zone metadata (for example Bunny DNS zone id or Gcore zone name). */
+  edge?: {
+    /** Numeric DNS zone id when OpsCrew manages DNS records on a non-Cloudflare provider. */
+    dnsZoneId?: number;
+    /** DNS zone name (for example `example.com`) looked up by the provider's connector. */
+    dnsZoneName?: string;
+  };
   /**
    * Cloudflare's IP ranges (IPv4, then IPv6, from Cloudflare's API). When Cloudflare's proxy
    * serves the app's hostnames, a cloud firewall opens ports 80/443 only to them, and requests from
@@ -61,6 +68,12 @@ export interface RenderContext {
    * app's site. Every app on a server should get the same ranges, since the edge's file is shared.
    */
   cloudflareRanges?: readonly string[] | undefined;
+  /**
+   * Compact-CIDR IP ranges of the active edge provider (for example Fastly's `/public-ip-list`
+   * IPv4 + IPv6 CIDRs). When set, takes precedence over `cloudflareRanges` for cloud firewalls
+   * (`http_allowed_cidrs`) and server reverse-proxy real-IP trust lists.
+   */
+  edgeRanges?: readonly string[] | undefined;
   /**
    * The SSH port on a server the user owns: the login port in public mode (the port this computer
    * and GitHub Actions connect to, which differs from sshd's when a router forwards it), sshd's
@@ -129,6 +142,13 @@ export interface RenderContext {
    * dashboards' files stay the same from every app's plan.
    */
   dashboardsOnNetwork?: boolean | undefined;
+  /**
+   * OpsCrew's agent for the hosted dashboard (ADR 0036): `on` when the environment has its token
+   * and the repository its URL; `removed` when it had the agent before (the committed workflow has
+   * its lines), so the deploy removes it and its `agent.env`; absent renders exactly what it did
+   * before.
+   */
+  serverAgent?: "on" | "removed" | undefined;
 }
 
 /**

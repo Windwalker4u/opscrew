@@ -3,6 +3,8 @@ export * from "./addons";
 export * from "./advise";
 export * from "./analyze";
 export * from "./apps";
+export * from "./aws";
+export * from "./azure";
 export * from "./check";
 export * from "./cloudflare-move";
 export * from "./context";
@@ -12,6 +14,8 @@ export * from "./dns";
 export * from "./domain";
 export * from "./drift";
 export * from "./environments";
+export * from "./gcp";
+export * from "./gitea";
 export { hostingReach } from "./hosting/panels";
 export * from "./init";
 export * from "./interview";
@@ -26,9 +30,22 @@ export * from "./providers";
 // Not in ./providers: the catalogue reads design and init, which read ./providers.
 export { providerCatalogue } from "./providers/catalogue";
 export * from "./provision";
+// `opscrew rotate` (025): the inventory and every rotation's entry point.
+export {
+  EDGE_ORIGIN_TOKEN_CREDENTIAL,
+  type EdgeOriginTokenValue,
+  ensureEdgeOriginToken,
+  formatEdgeOriginTokenSecret,
+  generateEdgeOriginToken,
+  readEdgeOriginToken,
+  setupThirdPartyEdge,
+  syncEdgeOriginHeader,
+  type ThirdPartyEdgeSetup,
+  writeEdgeOriginToken,
+} from "./provision/edge-origin-token";
+export { syncOriginMtls } from "./provision/fastly-origin-mtls";
 export * from "./retarget";
 export * from "./rollback";
-// `opscrew rotate` (025): the inventory and every rotation's entry point.
 export { publishRotatedKey, type RotatedKeyResult } from "./rotate/addons";
 export { rotateBeszel } from "./rotate/addons-beszel";
 export {
@@ -47,6 +64,11 @@ export {
   type SiteRotationOptions,
 } from "./rotate/app-site";
 export { dropPreviousNames, isAppName } from "./rotate/app-values";
+export {
+  type EdgeOriginTokenRotationOptions,
+  type EdgeOriginTokenRotationResult,
+  rotateEdgeOriginToken,
+} from "./rotate/edge-origin-token";
 export {
   type AccessTokenServices,
   type InfraRotation,

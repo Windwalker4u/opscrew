@@ -1,13 +1,16 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell syntax, not JavaScript templates.
 import {
   APP_SERVER,
+  appCopyServers,
   type DeployPlan,
+  hasRemoteAppCopies,
   type ImageBuilder,
   poolerName,
   postgresPooler,
   servicesOn,
 } from "@opscrew/plan-schema";
 import {
+  APP_COPY_PROXY_PORT,
   APP_KAMAL_PROXY_SERVICE,
   APPS_DIR,
   additionsPath,
@@ -21,6 +24,7 @@ import {
   edgeProxy,
   type LocalhostSite,
   OPENLITESPEED_COMMAND,
+  ORIGIN_TOKEN_FILE,
   openlitespeedCachePurge,
   otherProxies,
 } from "../edge";
@@ -36,17 +40,28 @@ import {
 } from "../edge/nginx";
 import { OPENLITESPEED_SITE_FILES } from "../edge/openlitespeed";
 import { hostSettingsServices, siteHosts } from "../runtime";
+import { servicesRunningOn } from "../runtime/move";
+import { privateAddress } from "../runtime/network";
 import { shellQuote } from "../runtime/services";
 import { runtimeDir } from "../runtime-dir";
+import {
+  AGENT_PULL,
+  agentRemoval,
+  agentRestart,
+  PROGRESS_EXIT,
+  progressFunctions,
+  rollbackProgress,
+  WRITE_ENV_WITH_IDS,
+} from "./agent";
 import { migrationDown, migrationRecord } from "./migrations";
 import { portRepair } from "./servers";
 import {
   appFlag,
-  hasCronJobs,
   healthPath,
   opscrew,
   planFilePath,
   printfFormat,
+  processServices,
   RELEASE_LOG,
   runbookFilePath,
   said,
@@ -184,16 +199,18 @@ const WRITE_ENV = "printf 'APP_IMAGE=%s\\n' \"$APP_IMAGE\" > .env";
  * it again); {@link START_OUTCOME} says `waiting <image>`; the notice says why
  * ({@link MOVE_WAITING_NOTICE}); and the script ends successfully before the snapshot, the release
  * command, the switch, the workers and cron: nothing changes kamal-proxy's routes. Once the marker
- * says {@link MOVE_COPIED}, the deploy goes on, with {@link MOVE_COPIED_NOTICE}.
+ * says {@link MOVE_COPIED}, the deploy goes on, with {@link MOVE_COPIED_NOTICE}. With OpsCrew's
+ * agent (`agent`), `.env` also holds the deploy user's ids, and the current step is `done`.
  */
-function moveWaiting(beforeExit: readonly string[] = []): string[] {
+function moveWaiting(agent: boolean, beforeExit: readonly string[] = []): string[] {
   return [
     `if [ "$MODE" = deploy ] && ${MOVE_HOLDS}; then`,
     ...beforeExit.map((line) => `  ${line}`),
     "  docker compose up --no-start --no-deps app",
-    `  ${WRITE_ENV}`,
+    `  ${agent ? WRITE_ENV_WITH_IDS : WRITE_ENV}`,
     `  echo "waiting $APP_IMAGE" > ${START_OUTCOME}`,
     `  echo ${shellQuote(MOVE_WAITING_NOTICE)}`,
+    ...(agent ? ['  progress "$progress_step" done'] : []),
     "  exit 0",
     "fi",
     `if [ "$MODE" = deploy ] && [ -f ${MOVE_WAITING} ]; then echo ${shellQuote(MOVE_COPIED_NOTICE)}; fi`,
@@ -308,10 +325,11 @@ function builderHint(plan: DeployPlan): string {
  * one-shot containers that set their host kernel settings (named here, since `--no-deps` starts no
  * dependency), then each PostgreSQL's pooler (050).
  */
-function steadyServices(plan: DeployPlan): string[] {
-  const services = servicesOn(plan, APP_SERVER);
+function steadyServices(plan: DeployPlan, server: string = APP_SERVER): string[] {
+  const services =
+    server === APP_SERVER ? servicesOn(plan, APP_SERVER) : servicesRunningOn(plan, server);
   return [
-    ...hostSettingsServices(plan),
+    ...hostSettingsServices(plan, server),
     ...services.map((service) => service.name),
     ...services.filter(postgresPooler).map(poolerName),
   ];
@@ -368,14 +386,6 @@ function serviceInit(
     "  fi",
     "fi",
   ]);
-}
-
-/** The Compose services of the enabled workers, and `cron` when a cron job is enabled. */
-export function processServices(plan: DeployPlan): string[] {
-  return [
-    ...plan.processes.workers.filter((worker) => worker.enabled).map((worker) => worker.name),
-    ...(hasCronJobs(plan) ? ["cron"] : []),
-  ];
 }
 
 /** How long every worker and cron container must keep running after the deploy starts it. */
@@ -688,16 +698,27 @@ export function resumeRequests(plan: DeployPlan): string {
  * services the Compose file no longer has go with the new copy's start. When the new copy never
  * becomes healthy, the `failed` lines run (they print why), the copy is removed and the script
  * exits 1. `hosts` are kamal-proxy's for the service ({@link proxyHosts}). On OpenLiteSpeed the
- * switch ends with {@link afterSwitch}.
+ * switch ends with {@link afterSwitch}. `hooks` change how `.env` is written and add the lines once
+ * kamal-proxy sends the requests to the new copy (OpsCrew's agent's).
  */
 export function switchApp(
   plan: DeployPlan,
   hosts: string,
   failed: readonly string[],
   onExit: readonly string[] = [],
-  options: { installEdge?: boolean } = {},
+  hooks: SwitchHooks = {},
 ): string[] {
-  return [...switchLines(plan, hosts, failed, onExit, options), ...afterSwitch(plan)];
+  return [...switchLines(plan, hosts, failed, onExit, hooks), ...afterSwitch(plan)];
+}
+
+/** How {@link switchApp} installs edge config, writes `.env`, and runs post-switch hooks. */
+export interface SwitchHooks {
+  /** Install the app's edge config during the switch (true on server deploys). */
+  installEdge?: boolean;
+  /** The line that writes `$APP_IMAGE` to `.env`; by default the image alone. */
+  writeEnv?: string;
+  /** The lines once kamal-proxy sends the requests to the new copy. */
+  switched?: readonly string[];
 }
 
 /**
@@ -737,10 +758,11 @@ function switchLines(
   hosts: string,
   failed: readonly string[],
   onExit: readonly string[],
-  options: { installEdge?: boolean } = {},
+  hooks: SwitchHooks = {},
 ): string[] {
   const { strategy, drainSeconds } = plan.deploy;
   const app = plan.app.name;
+  const writeEnv = hooks.writeEnv ?? WRITE_ENV;
   const deployArgs = (target: string) =>
     `deploy ${app} --target ${target}${hosts} --health-check-path ${shellQuote(healthPath(plan))} --deploy-timeout ${DEPLOY_TIMEOUT_SECONDS}s --drain-timeout ${drainSeconds}s --target-timeout ${TARGET_TIMEOUT_SECONDS}s`;
   const kamal = [
@@ -750,11 +772,12 @@ function switchLines(
     '  docker rm -f "$new" > /dev/null',
     "  exit 1",
     "fi",
+    ...(hooks.switched ?? []),
   ];
   const rollingInstallEdge =
-    options.installEdge === true ? ["_switch_mode=rolling", "install_edge", '_switch_mode=""'] : [];
+    hooks.installEdge === true ? ["_switch_mode=rolling", "install_edge", '_switch_mode=""'] : [];
   const dropSharedRoute =
-    options.installEdge === true
+    hooks.installEdge === true
       ? [`${sharedKamalProxy(`remove ${app}`)} > /dev/null 2>&1 || true`]
       : [];
   if (strategy === "recreate") {
@@ -765,7 +788,7 @@ function switchLines(
       // container and `.env` untouched. On a first deploy or 0.2.12 -> 0.2.13 upgrade (no route
       // on `app-proxy` yet), defer `install_edge` until after `kamal-proxy deploy` so requests
       // stay held on the legacy shared proxy instead of hitting an empty per-app proxy.
-      ...(options.installEdge === true
+      ...(hooks.installEdge === true
         ? [
             '_edge_installed=""',
             `if ${kamalProxy("list")} 2> /dev/null | grep -Eq ${shellQuote(`(^|[[:space:]])${app}([[:space:]]|$)`)}; then`,
@@ -775,11 +798,11 @@ function switchLines(
           ]
         : []),
       ...holdRequests(plan, onExit),
-      WRITE_ENV,
+      writeEnv,
       "docker compose up -d --no-deps --remove-orphans app",
       'new="$(docker compose ps -aq app)"',
       ...kamal,
-      ...(options.installEdge === true
+      ...(hooks.installEdge === true
         ? ['if [ -z "$_edge_installed" ]; then', "  install_edge", "fi"]
         : []),
       kamalProxy(`resume ${app}`),
@@ -796,7 +819,7 @@ function switchLines(
     "done",
     ...kamal,
     ...rollingInstallEdge,
-    WRITE_ENV,
+    writeEnv,
     "for id in $old; do",
     '  docker stop "$id" > /dev/null',
     '  docker rm "$id" > /dev/null',
@@ -923,6 +946,11 @@ export interface EdgeFiles {
    */
   originTls: boolean;
   /**
+   * The upload left the app's shared-header origin-verification snippet in `/srv/edge/tls/<app>/`
+   * as `origin-token.<ext>.new`, swapped into place under the edge lock before reloading the proxy.
+   */
+  originToken?: boolean;
+  /**
    * The upload left the user's additions in the app's folder (`additions.caddy`, `.nginx` or
    * `.openlitespeed`).
    */
@@ -989,6 +1017,7 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
   const tls = `${EDGE}/tls/${app}`;
   const local = plan.target.provider === "localhost";
   const tlsFiles = local ? LOCAL_TLS_FILES : TLS_FILES;
+  const originTokenFile = o.originToken === true && !local ? ORIGIN_TOKEN_FILE[proxy] : undefined;
   /** The upload left new TLS files as `<file>.new`. */
   const newTls = local || o.originTls;
   const stamp = (key: string, file: string) => `sed -n 's/^${key}: //p' ${file}`;
@@ -1030,6 +1059,11 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
       `for f in ${tlsFiles}; do`,
       `  if [ -f ${tls}/$f.previous ]; then mv -f ${tls}/$f.previous ${tls}/$f; else rm -f ${tls}/$f; fi`,
       "done",
+      ...(originTokenFile === undefined
+        ? []
+        : [
+            `if [ -f ${tls}/${originTokenFile}.previous ]; then mv -f ${tls}/${originTokenFile}.previous ${tls}/${originTokenFile}; else rm -f ${tls}/${originTokenFile}; fi`,
+          ]),
     ].map((line) => `${pad}${line}`);
   /** After a switch: the server's previous edge file back, which starts its proxy again. */
   const restoreEdge = (pad: string) =>
@@ -1161,6 +1195,12 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
           ...(newTls ? [`    mv -f ${tls}/$f.new ${tls}/$f`] : []),
         ]),
     "  done",
+    ...(originTokenFile === undefined
+      ? []
+      : [
+          `  if [ -f ${tls}/${originTokenFile} ]; then mv -f ${tls}/${originTokenFile} ${tls}/${originTokenFile}.previous; else rm -f ${tls}/${originTokenFile}.previous; fi`,
+          `  mv -f ${tls}/${originTokenFile}.new ${tls}/${originTokenFile}`,
+        ]),
     ...(proxy !== "caddy" && !local
       ? [
           `  ${certbotRun(`--user 0:0 --cap-add CHOWN --entrypoint chown certbot "$(id -u):$(id -g)" ${LETSENCRYPT} ${ACME_WEBROOT} ${RELOAD_DIR}`)}`,
@@ -1194,9 +1234,11 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     `  rm -f ${replacedProxies(proxy)
       .map((p) => `${EDGE}/sites/${app}.${EDGE_PROXIES[p].site}`)
       .join(" ")}`,
-    newTls
-      ? `  rm -f ${tlsFiles
-          .split(" ")
+    newTls || originTokenFile !== undefined
+      ? `  rm -f ${[
+          ...tlsFiles.split(" "),
+          ...(originTokenFile === undefined ? [] : [originTokenFile]),
+        ]
           .map((f) => `${tls}/${f}.previous`)
           .join(" ")}`
       : `  rm -rf ${tls}`,
@@ -1208,6 +1250,16 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
 export interface ScriptOptions {
   /** A preview's scripts: no rollback changes a preview's data. */
   preview?: boolean;
+  /** OpsCrew's agent (`RenderContext.serverAgent`): its deploy lines, or its removal. */
+  serverAgent?: "on" | "removed" | undefined;
+}
+
+/**
+ * What the start script's EXIT trap runs: with OpsCrew's agent (`agent`), the progress's
+ * {@link PROGRESS_EXIT} first, then the registry logout.
+ */
+function exitCommands(agent: boolean): string[] {
+  return agent ? [PROGRESS_EXIT, LOGOUT] : [LOGOUT];
 }
 
 /**
@@ -1396,8 +1448,11 @@ function snapshotLogNote(plan: DeployPlan): string {
  * step fails, the running version doesn't start here: the workflow's rollback step puts those
  * servers' data back first, then starts it. Without a part on the app's server, the marker never
  * says `changed=1`: the extra servers' own markers cover the data the step changes.
+ *
+ * With OpsCrew's agent (`agent`), the step is the deploy's `release` in `.deploy-progress`, and
+ * the EXIT trap also writes the progress ({@link exitCommands}).
  */
-function databaseStep(plan: DeployPlan, others: boolean): string[] {
+function databaseStep(plan: DeployPlan, others: boolean, agent: boolean): string[] {
   const folder = appFolder(plan);
   const parts = snapshotParts(plan);
   const { migrations } = plan.app;
@@ -1489,6 +1544,13 @@ function databaseStep(plan: DeployPlan, others: boolean): string[] {
         ];
   return [
     'if [ "$database" != keep ]; then',
+    ...(agent ? ["  progress release running"] : []),
+    ...(hasRemoteAppCopies(plan)
+      ? [
+          `  echo ${shellQuote("::error::This environment runs copies across several servers, which would keep serving while the database changes, so OpsCrew refused the database step and changed nothing. Scale back to one server before rolling back the database, or run opscrew rollback --database keep.")}`,
+          "  exit 1",
+        ]
+      : []),
     '  if [ -z "$running" ] || [ "$running" = "$target" ]; then',
     `    echo ${shellQuote("::error::The server's .env names no other version by its image digest, so OpsCrew can't save its database before changing it, and the rollback changed nothing. Run opscrew rollback again and keep the database as it is.")}`,
     "    exit 1",
@@ -1506,7 +1568,7 @@ function databaseStep(plan: DeployPlan, others: boolean): string[] {
     '  saved=""',
     "  before=\"$(sed -n 's/^APP_IMAGE=//p' .env)\"",
     mark(0),
-    ...holdRequests(plan, [LOGOUT]).map((line) => `  ${line}`),
+    ...holdRequests(plan, exitCommands(agent)).map((line) => `  ${line}`),
     `  ${stopApp(plan)}`,
     ...save,
     ...changing,
@@ -1566,6 +1628,16 @@ function databaseStep(plan: DeployPlan, others: boolean): string[] {
  * {@link SCRIPT_ROOTS}, so the local executor runs it on this computer under its own folders, and
  * holds {@link START_LOCK} from its first lines in the app's folder to its end. While a restore or a
  * rotation holds the app ({@link RESTORE_HELD}) it changes nothing and fails, saying which.
+ *
+ * With `o.serverAgent` `on` (OpsCrew's agent, ADR 0036), it writes the deploy's progress
+ * ({@link progressFunctions}): `release running` before the release command (in mode `rollback`,
+ * before the database step), `start running` before the switch, `switch running` once kamal-proxy
+ * sends the requests to the new copy (each step before `done` as the next begins), then `switch
+ * done` at the end, the current step `done` when a move's marker holds the app, or the current
+ * step `failed` on any other exit; `.env` keeps the deploy user's ids; the pull leaves out the
+ * agent's images ({@link AGENT_PULL}); and after the switch the agent and its proxy are recreated
+ * ({@link agentRestart}). With `removed`, the agent's containers and files go first
+ * ({@link agentRemoval}).
  */
 export function switchCommands(
   plan: DeployPlan,
@@ -1574,6 +1646,7 @@ export function switchCommands(
   o: ScriptOptions = {},
 ): string[] {
   const steady = steadyServices(plan);
+  const agent = o.serverAgent === "on";
   const data = databaseRollback(plan, o);
   const others = changesOthers(plan, o);
   const record = recordProcesses(processServices(plan));
@@ -1586,6 +1659,7 @@ export function switchCommands(
             ? `  if [ "$database" = keep ]; then echo ${shellQuote(NO_RELEASE)}; else echo ${shellQuote("A rollback runs no release command.")}; fi`
             : `  echo ${shellQuote(NO_RELEASE)}`,
           "else",
+          ...(agent ? ["  progress release running"] : []),
           `  if ! (umask 077; docker compose run --rm --no-deps -T release < /dev/null > ${releaseLog(plan)} 2>&1); then`,
           `    echo ${shellMessage(releaseFailed(plan))}`,
           "    exit 1",
@@ -1601,8 +1675,11 @@ export function switchCommands(
       p,
       hosts,
       ['keep_failed app "$new" health', `echo ${shellQuote(healthFailed(p))}`],
-      [LOGOUT],
-      { installEdge: true },
+      exitCommands(agent),
+      {
+        installEdge: true,
+        ...(agent ? { writeEnv: WRITE_ENV_WITH_IDS, switched: ["progress switch running"] } : {}),
+      },
     );
   // The database step always recreates: the newer version must not write to a database being replaced.
   const switching =
@@ -1622,17 +1699,19 @@ export function switchCommands(
     `export DOCKER_CONFIG=${appFolder(plan)}/.docker`,
     `trap '${LOGOUT}' EXIT`,
     `cd ${appFolder(plan)}`,
+    ...(agent ? progressFunctions(LOGOUT) : []),
     ...startLock(plan),
     ...heldRefusal(plan, o),
     ...(o.preview === true ? [] : moveRollbackRefusal()),
     `echo started > ${START_OUTCOME}`,
+    ...(o.serverAgent === "removed" ? agentRemoval(plan.app.name) : []),
     'export APP_IMAGE="$1"',
     'RUN_IMAGE="$1"',
     'MODE="${2:-deploy}"',
     ...(data ? approvalCheck(plan, others) : []),
     ...keepFailed(plan),
     EDGE_FUNCTION,
-    "docker compose pull",
+    agent ? AGENT_PULL : "docker compose pull",
     ...(steady.length === 0 ? [] : [`docker compose up -d --no-deps --wait ${steady.join(" ")}`]),
     ...portRepair(plan, APP_SERVER),
     ...serviceInit(plan, init, initLog(plan)),
@@ -1644,7 +1723,11 @@ export function switchCommands(
     // <app>-kamal-proxy on opscrew-edge during reload without starting `app`.
     ...(o.preview === true
       ? []
-      : moveWaiting(['_switch_mode=""; old=""; new=""', ...ENSURE_APP_PROXY, "install_edge"])),
+      : moveWaiting(agent, [
+          '_switch_mode=""; old=""; new=""',
+          ...ENSURE_APP_PROXY,
+          "install_edge",
+        ])),
     ...(o.preview === true ? [] : snapshotScheduleLines(plan, APP_SERVER)),
     ...(data ? snapshotStep(plan, appFolder(plan)) : []),
     ...release,
@@ -1660,13 +1743,16 @@ export function switchCommands(
           "fi",
         ]
       : record),
-    ...(data ? databaseStep(plan, others) : []),
+    ...(data ? databaseStep(plan, others, agent) : []),
+    ...(agent ? ["progress start running"] : []),
     ...switching,
+    ...(agent ? agentRestart(appFolder(plan)) : []),
     ...startProcesses(processServices(plan), [
       `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
       'keep_failed "$service" "$id" "process $service"',
     ]),
     `echo finished > ${START_OUTCOME}`,
+    ...(agent ? ["progress switch done"] : []),
   ];
 }
 
@@ -1764,6 +1850,8 @@ export function serverCommands(
   init: readonly ServiceInitStep[],
 ): string[] {
   const release = releaseSnapshotOn(plan, server);
+  const isCopy = appCopyServers(plan).includes(server);
+  const steady = isCopy ? steadyServices(plan, server) : [];
   return [
     ...SCRIPT_ROOTS,
     "set -eu",
@@ -1779,11 +1867,24 @@ export function serverCommands(
           `  echo ${shellQuote(`::error::The deploy step of the server ${server} was given no image digests or mode it can use, so nothing changed there. Run the workflow again.`)}`,
           "  exit 1",
           "fi",
+          ...(isCopy ? ['export APP_IMAGE="$target"'] : []),
         ]
-      : []),
-    "docker compose pull",
+      : isCopy
+        ? [
+            'target="${1:-}"',
+            ...IMAGE_REF,
+            'if [ -z "$target" ] || ! image_ref "$target"; then',
+            `  echo ${shellQuote(`::error::The deploy step of the server ${server} was given no image digest it can use, so nothing changed there. Run the workflow again.`)}`,
+            "  exit 1",
+            "fi",
+            'export APP_IMAGE="$target"',
+          ]
+        : []),
+    ...(isCopy ? [`docker compose pull ${steady.join(" ")}`] : ["docker compose pull"]),
     ...(release ? serverSnapshotStep(plan, server) : []),
-    "docker compose up -d --wait --remove-orphans",
+    ...(isCopy
+      ? [`docker compose up -d --no-deps --wait ${steady.join(" ")}`]
+      : ["docker compose up -d --wait --remove-orphans"]),
     ...portRepair(plan, server),
     ...serviceInit(plan, init, initLog(plan), server),
     ...snapshotScheduleLines(plan, server),
@@ -2078,7 +2179,8 @@ export function runningCommands(plan: DeployPlan): string[] {
  * that still runs for up to 15 minutes, after which it stops with nothing changed. On this
  * computer `localhost` is the app's hostname there, as the start script had it. Once it holds the
  * lock, while the app is held ({@link RESTORE_HELD}), it prints `held` and what holds it, and
- * changes nothing.
+ * changes nothing. With `o.serverAgent` `on`, `.env` keeps the deploy user's ids, and after a
+ * start script that finished, the progress says the switch failed ({@link rollbackProgress}).
  */
 export function rollbackCommands(
   plan: DeployPlan,
@@ -2092,11 +2194,16 @@ export function rollbackCommands(
     '  for id in $(docker compose ps -aq app); do keep_failed app "$id" "$why"; done',
     "fi",
   ];
+  const agent = o.serverAgent === "on";
   /** The switch to `$APP_IMAGE` by `p`'s strategy, then the workers and cron that ran. */
   const back = (p: DeployPlan) => [
-    ...switchApp(p, proxyHosts(plan, localhost), [
-      `echo ${shellQuote("::error::The previous version did not pass its health check either.")}`,
-    ]),
+    ...switchApp(
+      p,
+      proxyHosts(plan, localhost),
+      [`echo ${shellQuote("::error::The previous version did not pass its health check either.")}`],
+      [],
+      agent ? { writeEnv: WRITE_ENV_WITH_IDS } : {},
+    ),
     ...restoreProcesses(processServices(plan)),
   ];
   const data = databaseRollback(plan, o);
@@ -2109,6 +2216,7 @@ export function rollbackCommands(
       `::error::The start script of this run is still running on the server after ${START_LOCK_WAIT_SECONDS / 60} minutes, so the rollback step changed nothing. Check the app on the server (${runbookFilePath(plan)} has the SSH command), then run the deploy or opscrew rollback again.`,
     ),
     ...heldRefusal(plan, o, "held"),
+    ...(agent ? [rollbackProgress(START_OUTCOME)] : []),
     'RUN_IMAGE="$1"',
     ...keepFailed(plan),
     EDGE_FUNCTION,
@@ -2199,5 +2307,230 @@ function databaseBack(
     '  echo "$result"',
     "  exit 0",
     "fi",
+  ];
+}
+
+/**
+ * Ensures the copy server's own `app-proxy` container is running and bound to its WireGuard
+ * address on {@link APP_COPY_PROXY_PORT}, recreating it once if Docker started before WireGuard
+ * was up (same resilience pattern as {@link portRepair}).
+ */
+function ensureCopyAppProxy(plan: DeployPlan, server: string): string[] {
+  const wgIp = privateAddress(plan, server);
+  const binding = `${wgIp}:${APP_COPY_PROXY_PORT}`;
+  const recreated = `::warning::The ${APP_KAMAL_PROXY_SERVICE} service on the server ${server} was running without its port ${binding} on the private network (Docker starts it so when the network was not up yet), so OpsCrew recreated it.`;
+  const failed = `::error::The ${APP_KAMAL_PROXY_SERVICE} service on the server ${server} is still not published on ${binding} after OpsCrew recreated it, so the deploy stopped. Check that the private network is up on that server (opscrew status), then deploy again.`;
+  return [
+    `docker compose up -d --no-deps ${APP_KAMAL_PROXY_SERVICE}`,
+    `if [ "$(docker compose port ${APP_KAMAL_PROXY_SERVICE} 80 2> /dev/null)" != ${shellQuote(binding)} ]; then`,
+    `  echo ${shellQuote(recreated)}`,
+    `  docker compose up -d --force-recreate --no-deps ${APP_KAMAL_PROXY_SERVICE}`,
+    `  if [ "$(docker compose port ${APP_KAMAL_PROXY_SERVICE} 80 2> /dev/null)" != ${shellQuote(binding)} ]; then`,
+    `    echo ${shellQuote(failed)}`,
+    "    exit 1",
+    "  fi",
+    "fi",
+  ];
+}
+
+/**
+ * Switches traffic to a copy of `$APP_IMAGE` on the copy server `server` (033), using only its
+ * own WireGuard-bound `app-proxy` (no shared edge, no `opscrew-edge` network, no OpenLiteSpeed
+ * cache purge).
+ */
+export function switchCopyApp(
+  plan: DeployPlan,
+  server: string,
+  hosts: string,
+  failed: readonly string[],
+  onExit: readonly string[] = [],
+): string[] {
+  const { strategy, drainSeconds } = plan.deploy;
+  const app = plan.app.name;
+  const deployArgs = (target: string) =>
+    `deploy ${app} --target ${target}${hosts} --health-check-path ${shellQuote(healthPath(plan))} --deploy-timeout ${DEPLOY_TIMEOUT_SECONDS}s --drain-timeout ${drainSeconds}s --target-timeout ${TARGET_TIMEOUT_SECONDS}s`;
+  const kamal = [
+    'name="$(docker inspect --format \'{{.Name}}\' "$new")"',
+    `if ! ${kamalProxy(deployArgs(`"\${name#/}:${plan.app.port}"`))}; then`,
+    ...failed.map((line) => `  ${line}`),
+    '  docker rm -f "$new" > /dev/null',
+    "  exit 1",
+    "fi",
+  ];
+  if (strategy === "recreate") {
+    const pause = `${kamalProxy(`pause ${app} --drain-timeout ${drainSeconds}s --max-pause ${MAX_PAUSE_SECONDS}s`)} > /dev/null 2>&1 || true`;
+    const resume = `${kamalProxy(`resume ${app}`)} > /dev/null 2>&1 || true`;
+    const trap = [resume, ...onExit].join("; ");
+    return [
+      ...ensureCopyAppProxy(plan, server),
+      `trap '${trap}' EXIT`,
+      pause,
+      WRITE_ENV,
+      "docker compose up -d --no-deps app",
+      'new="$(docker compose ps -aq app)"',
+      ...kamal,
+      kamalProxy(`resume ${app}`),
+    ];
+  }
+  return [
+    ...ensureCopyAppProxy(plan, server),
+    "old=\"$(docker compose ps -aq app | tr '\\n' ' ')\"",
+    'docker compose up -d --no-deps --no-recreate --scale "app=$(( $(echo $old | wc -w) + 1 ))" app',
+    'new=""',
+    "for id in $(docker compose ps -aq app); do",
+    '  case " $old " in *" $id "*) ;; *) new="$id" ;; esac',
+    "done",
+    ...kamal,
+    WRITE_ENV,
+    "for id in $old; do",
+    '  docker stop "$id" > /dev/null',
+    '  docker rm "$id" > /dev/null',
+    "done",
+  ];
+}
+
+/**
+ * The pre-pull script on the copy server `server` (033, POSIX sh): logs out of the app's own
+ * Docker settings on exit, validates `$1` as a GHCR digest ref, and pulls the app image (plus
+ * `app-proxy` on web copies) before `APP_SERVER` runs any migration or switches traffic.
+ */
+export function copyServerPrepullCommands(plan: DeployPlan, server: string): string[] {
+  const isWebCopy = plan.app.servers?.includes(server) ?? false;
+  const workers = processServices(plan, server);
+  const services = [...(isWebCopy ? ["app", APP_KAMAL_PROXY_SERVICE] : []), ...workers];
+  return [
+    ...SCRIPT_ROOTS,
+    "set -eu",
+    `export DOCKER_CONFIG=${appFolder(plan)}/.docker`,
+    `trap '${LOGOUT}' EXIT`,
+    `cd ${appFolder(plan)}`,
+    'target="${1:-}"',
+    ...IMAGE_REF,
+    'if [ -z "$target" ] || ! image_ref "$target"; then',
+    `  echo ${shellQuote(`::error::The pre-pull step of the copy server ${server} was given no image digest it can use, so nothing changed there. Run the workflow again.`)}`,
+    "  exit 1",
+    "fi",
+    'export APP_IMAGE="$target"',
+    `docker compose pull ${services.join(" ")}`,
+  ];
+}
+
+/**
+ * The serial rolling switch script on the copy server `server` (033, POSIX sh, `$1` = `$IMAGE`):
+ * saves `.env` to `.env.previous`, switches the web copy through its WireGuard-bound `app-proxy`
+ * and verifies HTTP health on `<wg_ip>:18090` (for web copies), starts and checks any workers
+ * placed on `server`, and writes `finished` to `.start.outcome`. Never runs `release` or `cron`.
+ */
+export function copyServerSwitchCommands(plan: DeployPlan, server: string): string[] {
+  const isWebCopy = plan.app.servers?.includes(server) ?? false;
+  const workers = processServices(plan, server);
+  const hosts = proxyHosts(plan, undefined);
+  const [primaryHost] = siteHosts(plan);
+  const wgIp = privateAddress(plan, server);
+  const copyUrl = `http://${wgIp}:${APP_COPY_PROXY_PORT}${healthPath(plan)}`;
+  const hostArg = primaryHost === undefined ? "" : ` -H ${shellQuote(`Host: ${primaryHost}`)}`;
+  const copyHealthCheck = isWebCopy
+    ? [
+        `proxy_port="$(docker compose port ${APP_KAMAL_PROXY_SERVICE} 80 2> /dev/null || true)"`,
+        `if [ "$proxy_port" != ${shellQuote(`${wgIp}:${APP_COPY_PROXY_PORT}`)} ] || ! ${kamalProxy("list")} | grep -Fq ${shellQuote(plan.app.name)}; then`,
+        '  for id in $(docker compose ps -aq app); do keep_failed app "$id" health; done',
+        `  echo ${shellQuote(`::error::The copy on the server ${server} switched its container, but its app-proxy is not serving ${plan.app.name} on ${wgIp}:${APP_COPY_PROXY_PORT}, so OpsCrew will roll back.`)}`,
+        "  exit 1",
+        "fi",
+        "if command -v curl > /dev/null 2>&1; then",
+        "  copy_ok=0",
+        "  for attempt in 1 2 3 4 5; do",
+        `    if curl -fsS --max-time 10${hostArg} ${shellQuote(copyUrl)} > /dev/null; then copy_ok=1; break; fi`,
+        "    sleep 2",
+        "  done",
+        '  if [ "$copy_ok" -ne 1 ]; then',
+        '    for id in $(docker compose ps -aq app); do keep_failed app "$id" health; done',
+        `    echo ${shellQuote(`::error::The copy on the server ${server} switched its container, but did not answer health checks on ${copyUrl}, so OpsCrew will roll back.`)}`,
+        "    exit 1",
+        "  fi",
+        "fi",
+      ]
+    : [];
+  return [
+    ...SCRIPT_ROOTS,
+    "set -eu",
+    `cd ${appFolder(plan)}`,
+    ...startLock(plan),
+    ...heldRefusal(plan, {}),
+    'target="${1:-}"',
+    ...IMAGE_REF,
+    'if [ -z "$target" ] || ! image_ref "$target"; then',
+    `  echo ${shellQuote(`::error::The deploy step of the copy server ${server} was given no image digest it can use, so nothing changed there. Run the workflow again.`)}`,
+    "  exit 1",
+    "fi",
+    "rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi",
+    `echo started > ${START_OUTCOME}`,
+    'export APP_IMAGE="$target"',
+    'RUN_IMAGE="$target"',
+    ...keepFailed(plan),
+    ...recordProcesses(workers),
+    ...(isWebCopy
+      ? switchCopyApp(plan, server, hosts, [
+          'keep_failed app "$new" health',
+          `echo ${shellQuote(`::error::The new version on the copy server ${server} did not pass its health check (GET ${healthPath(plan)} on port ${plan.app.port}) within ${DEPLOY_TIMEOUT_SECONDS} seconds, so OpsCrew removed it and will roll back.`)}`,
+        ])
+      : [WRITE_ENV]),
+    ...copyHealthCheck,
+    ...startProcesses(workers, [
+      `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
+      'keep_failed "$service" "$id" "process $service"',
+    ]),
+    `echo finished > ${START_OUTCOME}`,
+  ];
+}
+
+/**
+ * The rollback script on the copy server `server` (033, POSIX sh, `$1` = failed `$IMAGE`):
+ * prints `unchanged` if this copy never switched to `$1`, `no-previous` if `.env.previous` is
+ * absent or identical, or switches the copy's web container and workers back to `.env.previous`
+ * and prints `restored`.
+ */
+export function copyServerRollbackCommands(plan: DeployPlan, server: string): string[] {
+  const isWebCopy = plan.app.servers?.includes(server) ?? false;
+  const workers = processServices(plan, server);
+  const hosts = proxyHosts(plan, undefined);
+  const keepLines = isWebCopy
+    ? [
+        `outcome="$(cat ${START_OUTCOME} 2> /dev/null || true)"`,
+        'if [ "$outcome" != kept ]; then',
+        '  why=start; if [ "$outcome" = finished ]; then why=check; fi',
+        '  for id in $(docker compose ps -aq app); do keep_failed app "$id" "$why"; done',
+        "fi",
+      ]
+    : [];
+  const back = [
+    ...(isWebCopy
+      ? switchCopyApp(plan, server, hosts, [
+          `echo ${shellQuote(`::error::The previous version on the copy server ${server} did not pass its health check either.`)}`,
+        ])
+      : [WRITE_ENV]),
+    ...restoreProcesses(workers),
+  ];
+  return [
+    ...SCRIPT_ROOTS,
+    "set -eu",
+    `cd ${appFolder(plan)}`,
+    ...startLock(
+      plan,
+      `::error::The start script of this run is still running on the copy server ${server} after ${START_LOCK_WAIT_SECONDS / 60} minutes, so the rollback step changed nothing there.`,
+    ),
+    ...heldRefusal(plan, {}, "held"),
+    'RUN_IMAGE="$1"',
+    ...keepFailed(plan),
+    'if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then echo unchanged; exit 0; fi',
+    "if [ ! -f .env.previous ] || cmp -s .env .env.previous; then echo no-previous; exit 0; fi",
+    ...keepLines,
+    "APP_IMAGE=\"$(sed -n 's/^APP_IMAGE=//p' .env.previous)\"",
+    "export APP_IMAGE",
+    "{",
+    ...back.map((line) => `  ${line}`),
+    "} >&2",
+    `rm -f .env.previous ${PREVIOUS_PROCESSES}`,
+    "echo restored",
   ];
 }

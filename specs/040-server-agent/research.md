@@ -229,3 +229,38 @@ The ADR has `opscrew provision` install it "as a container in the app's Compose 
 **Rendering elsewhere:** other callers that render the deploy files (`opscrew_render`, the checks
 that compare with the committed files) use one helper. It asks GitHub the same way, and without
 GitHub it keeps what the committed Compose file has.
+
+## R10. Decided while building (the lead, 2026-11-26)
+
+For ADR 0036's acceptance (T4016) and the dashboard's side:
+- **Masking (R8's rule widened):** the agent masks every value of 8 or more characters from its env
+  files, except the host lists and `APP_URL`, not only secret-shaped names. Generated keys such as
+  Rails' `SECRET_KEY_BASE` and Laravel's `APP_KEY` have names `registerEnvSecrets` would miss. The
+  cost: a plain value like `production` is masked in log lines too.
+- **Fails closed:** the agent exits 1 when it can't read `/run/opscrew/env` or a file in it, since
+  it couldn't mask their values.
+- **The rate limit** counts by each line's own timestamp, so a tail over 200 lines isn't cut to
+  its oldest 200; a live flood is still held to 200 lines a second.
+- **Order of checks:** a duplicate `id` is refused before Docker is asked. It differs from the
+  contract's order only while Docker is down.
+- **A vanished container** (404 on inspect or stats after the listing named it) is reported as
+  `missing`, sent as `{state: "missing", restarts: 0, memoryMb: 0, image: ""}`.
+- **The bundle** stays unminified and under 512 KiB with the agent's schemas on `zod/mini`.
+- **Order across streams:** Docker stamps stdout and stderr separately, so a stderr line written
+  after some stdout lines can carry an earlier `ts`. The agent orders a tail by `ts`, as the
+  contract says; the dashboard should expect order within a stream, not across them (T4011).
+- **After the review (T4013):** a connection silent for 60 s counts as lost (the dashboard pings
+  every 20 s), so a NAT that drops it without a reset is noticed. Sending waits while the socket is
+  full, holding lines back at Docker; past 4 MiB unsent it closes with 1001 and reconnects. Tails
+  and status replies run one at a time. An env file that becomes unreadable after start gets
+  `unavailable` for requests, and the next refresh exits 1, so Compose restarts the agent and the
+  start-up check applies. Docker's 16 KiB split parts are joined (up to 128 KiB) before masking.
+  Only close codes valid on the wire are echoed, and a socket the dashboard doesn't close goes
+  after 5 s.
+- **After a rotation or a move (the lead, 2026-11-26):** they replace env files with `mv`, which a
+  single-file bind mount doesn't follow, so the agent is recreated after each such write where the
+  server's `compose.yaml` runs it. A recreated agent masks the current values only. During a
+  rotation's dual window (Valkey, MongoDB, Garage: steps 3 to 6) the old value still works, and an
+  old log line holding it would go out unmasked to a tail in that window. Accepted: the value is
+  revoked at step 6, every deploy's restart behaves the same, and closing it would need a wider
+  mount (the whole app folder) or in-place writes that give up the rotation's atomic replace.

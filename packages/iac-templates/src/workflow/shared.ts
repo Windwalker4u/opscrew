@@ -2,6 +2,7 @@
 import { posix } from "node:path";
 import { OpsCrewError } from "@opscrew/core";
 import {
+  APP_SERVER,
   type DeployPlan,
   deploySecretPrefix,
   githubEnvironmentFor,
@@ -46,6 +47,11 @@ export const DEPLOY_SECRETS = {
    * which the deploy writes to `/srv/edge/tls/<app>/origin.pem` and `origin.key`.
    */
   originTls: "OPSCREW_ORIGIN_TLS",
+  /**
+   * With a `shared-header` edge (Bunny.net, Gcore): 1 or 2 lines of 64 lower-case hex characters
+   * (current, and previous during rotation) written to `/srv/edge/tls/<app>/origin-token.<ext>`.
+   */
+  edgeOriginToken: "OPSCREW_EDGE_ORIGIN_TOKEN",
 } as const;
 
 /**
@@ -95,6 +101,23 @@ export function buildArch(plan: DeployPlan): PinArch {
 /** True when the plan has an enabled cron job, which the `cron` service runs with supercronic. */
 export function hasCronJobs(plan: DeployPlan): boolean {
   return plan.processes.cron.some((job) => job.enabled);
+}
+
+/**
+ * The Compose services of the enabled workers on `server` (all enabled workers on `APP_SERVER`,
+ * plus `cron` when a cron job is enabled; on a copy server, only workers placed there, never `cron`).
+ */
+export function processServices(plan: DeployPlan, server: string = APP_SERVER): string[] {
+  return [
+    ...plan.processes.workers
+      .filter(
+        (worker) =>
+          worker.enabled &&
+          (server === APP_SERVER ? true : (worker.servers?.includes(server) ?? false)),
+      )
+      .map((worker) => worker.name),
+    ...(server === APP_SERVER && hasCronJobs(plan) ? ["cron"] : []),
+  ];
 }
 
 /**
@@ -372,6 +395,9 @@ export const MODE_ENV = `    MODE: \${{ ${ROLLING_BACK} && 'rollback' || 'deploy
  * what the repository supports; none with prefixed secrets.
  */
 export function githubEnvironment(plan: DeployPlan): string | undefined {
+  if (plan.cicd.provider === "forgejo-actions" || plan.cicd.provider === "gitea-actions") {
+    return undefined;
+  }
   const environment = plan.environment;
   if (environment?.secrets === "prefixed") return undefined;
   if (environment?.name !== undefined && environment.secrets !== "environment") return undefined;

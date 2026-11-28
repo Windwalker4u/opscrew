@@ -9,6 +9,10 @@ an app yet.
 - [Deploy to DigitalOcean](digitalocean.md)
 - [Deploy to Contabo](contabo.md)
 - [Deploy to OVHcloud](ovhcloud.md)
+- [Deploy to Kamatera](kamatera.md)
+- [Deploy to Amazon Web Services (AWS)](aws.md)
+- [Deploy to Microsoft Azure](azure.md)
+- [Deploy to Google Cloud (GCP)](gcp.md)
 - [Deploy to a server you already have](own-server.md)
 - [Host your app at home](home-hosting.md)
 - [Deploy to a Portainer you already run](portainer-target.md)
@@ -24,10 +28,14 @@ an app yet.
 - [Several apps in one repository](several-apps.md)
 - [A second app on another app's server](shared-server.md)
 - [A server of its own for a service: split placement](split-placement.md)
+- [Scaling across servers: web and worker copies](scaling.md)
 - [Your devices on the private network](private-network.md)
 - [Portainer: a web UI for your containers](portainer.md)
 - [Buying or connecting a domain](domains.md)
 - [Your domain on Cloudflare, and several apps in one zone](cloudflare.md)
+- [Bunny.net edge proxy and DNS](bunny.md)
+- [Gcore edge proxy and DNS](gcore.md)
+- [Fastly edge proxy](fastly.md)
 
 ### The providers, for tools
 
@@ -68,6 +76,7 @@ catalogue. Its schema is
 ## Once your app runs
 
 - [Your app's logs and resource figures](logs-and-status.md)
+- [OpsCrew's agent on the server: live logs for the dashboard](server-agent.md)
 - [Advice on size, cost and upkeep](advise.md)
 - [Alerts: the scheduled check](alerts.md)
 - [When a deploy fails, and how to recover](when-a-deploy-fails.md)
@@ -76,6 +85,7 @@ catalogue. Its schema is
 - [Beszel: charts and history for your server](beszel.md)
 - [Grafana Cloud: searchable logs and metrics, free](grafana-cloud.md)
 - [Self-hosted monitoring: Prometheus, Loki and Grafana on your own server](monitoring.md)
+- [Self-hosted Gitea: provisioning and app integration](gitea-self-hosted.md)
 
 ## Using OpsCrew
 

@@ -13,6 +13,8 @@ import type { HostFacts } from "@opscrew/connector-ssh-host";
 import type {
   CredentialCheck,
   DockerTransport,
+  FetchLike,
+  GitPlatformClient,
   IacEngine,
   ObjectStorageApi,
   PolicyResult,
@@ -70,6 +72,8 @@ export type GitHubApi = Pick<
   | "deleteActionsSecret"
   | "setActionsSecret"
   | "actionsSecretExists"
+  // Whether the environment has OpsCrew's agent's token, by its name only (ADR 0036).
+  | "environmentSecretExists"
   | "findOpenPullRequest"
   | "createPullRequest"
   | "updatePullRequest"
@@ -142,8 +146,12 @@ export interface ProvisionServices {
   providerBackups?: ProviderBackupsApis;
   /** Cloudflare API (default: client from `CLOUDFLARE_API_TOKEN`); `null` means no token. */
   cloudflare?: CloudflareApi | null;
+  /** HTTP fetch override for non-Cloudflare edge/DNS providers (tests). */
+  edgeFetch?: FetchLike;
   /** GitHub REST API (default: client from `resolveGitHubToken`); `null` means no token. */
   github?: GitHubApi | null;
+  /** Git platform API for non-GitHub plans (e.g. GitLab); `null` means no token. */
+  gitPlatform?: GitPlatformClient | null;
   tcpConnect?: TcpConnect;
   /** Remote shell on the new server (default: `SshRemoteExec` with the deploy key). */
   remote?: (host: string) => RemoteExec;
@@ -324,7 +332,7 @@ export interface ProvisionOptions {
    * own age recipient, or the file to write a new key to (a prompt or `--key-out`), and a backup
    * recipient.
    */
-  recovery?: Pick<RefreshRecoveryOptions, "recipient" | "keyOut" | "backup">;
+  recovery?: Pick<RefreshRecoveryOptions, "recipient" | "keyOut" | "sealFirstKey" | "backup">;
   /**
    * GitHub Pages: `--pages-verification <value>`, the value of GitHub's domain verification record
    * from the GitHub account's Pages settings. It replaces the one an earlier run recorded.

@@ -8,11 +8,20 @@
  */
 import { sha256Hex } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
-import { type DeployPlan, isHostingTarget, isServerlessTarget } from "@opscrew/plan-schema";
+import {
+  activeEdgeProvider,
+  type DeployPlan,
+  type EdgeProviderId,
+  isHostingTarget,
+  isServerlessTarget,
+  type LoadBalancerPolicy,
+} from "@opscrew/plan-schema";
 import { stringify } from "yaml";
 import { IMAGES } from "../pins";
+import { trustsCompactEdgeRealIp, usesCloudflare } from "../predicates";
 import { notOnServer, wrongTarget } from "../providers";
 import { memoryLimit } from "../runtime/components";
+import { privateAddress } from "../runtime/network";
 import { CATCH_ALL_SITES, composeLiteral, hardened } from "../runtime/services";
 import { artefactsFolder, runtimeDir } from "../runtime-dir";
 import {
@@ -58,6 +67,14 @@ export {
   OPENLITESPEED_INPUT,
   openlitespeedCachePurge,
 } from "./openlitespeed";
+export {
+  nginxHeaderVar,
+  ORIGIN_TOKEN_FILE,
+  originTokenContainerPath,
+  originTokenServerPath,
+  originTokenSnippet,
+  type SharedOriginHeader,
+} from "./origin-token";
 
 /** The edge's Compose project, and the external network the edge and every app's web service join. */
 export const EDGE_PROJECT = "opscrew-edge";
@@ -115,6 +132,28 @@ export function appProxyUpstream(app: string): string {
 }
 
 /**
+ * Private WireGuard port on which a web copy server's `app-proxy` listens for requests from the
+ * front server's reverse proxy (033). Bound exclusively to the server's WireGuard private IP,
+ * never `0.0.0.0`, and distinct from `TUNNEL_ORIGIN_PORT` (18080) and `CADDY_METRICS_PORT` (9180).
+ */
+export const APP_COPY_PROXY_PORT = 18090;
+
+/**
+ * Private WireGuard `<ip>:<port>` upstreams for every remote web copy in `plan.app.servers` (033).
+ * Empty for single-copy plans.
+ */
+export function copyProxyUpstreams(plan: DeployPlan): string[] {
+  return (plan.app.servers ?? []).map(
+    (server) => `${privateAddress(plan, server)}:${APP_COPY_PROXY_PORT}`,
+  );
+}
+
+/** Load-balancing policy for multi-copy plans (`round_robin` by default, 033). */
+export function loadBalancerPolicy(plan: DeployPlan): LoadBalancerPolicy {
+  return plan.scaling?.loadBalancer?.policy ?? "round_robin";
+}
+
+/**
  * The upstream name an app's proxy site and user additions target for `proxy`:
  * `<app>-kamal-proxy:80` on Caddy, `<app>-kamal-proxy` (the site's own `upstream` group) on nginx,
  * and `<app>-kamal-proxy` (the virtual host's per-app `extprocessor`, pointing at
@@ -161,6 +200,15 @@ export function edgeProxy(plan: DeployPlan): EdgeProxy {
   }
   if (isHostingTarget(plan.target)) {
     throw wrongTarget("OpsCrew's reverse proxy isn't available for a hosting account.");
+  }
+  if (
+    plan.target.provider === "aws" ||
+    plan.target.provider === "azure" ||
+    plan.target.provider === "gcp"
+  ) {
+    throw wrongTarget(
+      `OpsCrew's server reverse proxy isn't available for a ${plan.target.provider.toUpperCase()} managed target.`,
+    );
   }
   return plan.target.provider === "portainer" ? "caddy" : plan.target.edge;
 }
@@ -237,7 +285,11 @@ export function originPullPem(plan: DeployPlan): string {
  * only the figures, and {@link CATCH_ALL_SITES}. The figures are on with or without monitoring, so
  * every app on a server renders the same edge.
  */
-function caddyfile(ranges: readonly string[], local: boolean): string {
+function caddyfile(
+  ranges: readonly string[],
+  local: boolean,
+  edgeId: EdgeProviderId = "cloudflare",
+): string {
   const comments: string[] = [];
   const options: string[] = [];
   const option = (comment: string, name: string, lines: readonly string[]) => {
@@ -245,7 +297,7 @@ function caddyfile(ranges: readonly string[], local: boolean): string {
     options.push(`\t${name} {`, ...lines.map((line) => `\t\t${line}`), "\t}");
   };
   if (ranges.length > 0) {
-    const edge = edgeProvider("cloudflare");
+    const edge = edgeProvider(edgeId);
     const header = edge.capabilities.realIpHeader;
     option(
       `# Requests from ${edge.displayName}'s addresses carry the visitor's in ${header}.`,
@@ -320,7 +372,10 @@ const CADDY_HEALTHCHECK = {
  */
 function caddyEdge(plan: DeployPlan, ranges: readonly string[]) {
   const local = plan.target.provider === "localhost";
-  const main = caddyfile(local ? [] : ranges, local);
+  const edgeId = trustsCompactEdgeRealIp(plan)
+    ? (activeEdgeProvider(plan) ?? "cloudflare")
+    : "cloudflare";
+  const main = caddyfile(local ? [] : ranges, local, edgeId);
   return {
     services: {
       caddy: {
@@ -431,7 +486,10 @@ function certbotService() {
 function openlitespeedEdge(plan: DeployPlan, ranges: readonly string[]) {
   const local = plan.target.provider === "localhost";
   const certbot = !local;
-  const conf = openlitespeedConf(local, local ? [] : ranges);
+  const edgeId = trustsCompactEdgeRealIp(plan)
+    ? (activeEdgeProvider(plan) ?? "cloudflare")
+    : "cloudflare";
+  const conf = openlitespeedConf(local, local ? [] : ranges, edgeId);
   const files = {
     "openlitespeed-conf": { target: OPENLITESPEED_INPUT.conf, content: conf },
     "openlitespeed-catchall": {
@@ -525,12 +583,17 @@ export function renderEdgeCompose(
   cloudflareRanges: readonly string[] = [],
 ): RenderedFile {
   const proxy = edgeProxy(plan);
+  // Dynamic-IP edges (such as Bunny.net) must never combine Cloudflare's CIDRs with their own
+  // real-IP header; keep compact-CIDR ranges only for compact-CIDR edges and Cloudflare hosts
+  // sharing a server with Cloudflare previews.
+  const trustedRanges =
+    trustsCompactEdgeRealIp(plan) || usesCloudflare(plan) ? cloudflareRanges : [];
   const front =
     proxy === "caddy"
-      ? caddyEdge(plan, cloudflareRanges)
+      ? caddyEdge(plan, trustedRanges)
       : proxy === "nginx"
         ? nginxEdge(plan)
-        : openlitespeedEdge(plan, cloudflareRanges);
+        : openlitespeedEdge(plan, trustedRanges);
   const document = {
     name: EDGE_PROJECT,
     [EDGE_VERSION_KEY]: EDGE_VERSION,

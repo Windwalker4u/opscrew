@@ -344,3 +344,13 @@ reports the same as findings:
 Self-hosted runners need Administration (Read and write) on your GitHub token, for the registration
 and removal tokens, the runner list and the fork pull request policy. See
 [The GitHub token](security.md#the-github-token).
+
+## GitLab, Forgejo, and Gitea runners
+
+- **GitLab:** OpsCrew's GitLab connector creates locked, tagged project runners (`POST /user/runners`)
+  and renders `.gitlab-ci.yml` pipelines; automated `gitlab-runner` host-plan installation on servers
+  is planned in a follow-up.
+- **Forgejo & Gitea:** OpsCrew's Forgejo/Gitea connector reads repository runner registration tokens
+  (`GET .../actions/runners/registration-token` on Forgejo; `POST` on Gitea) and renders workflows
+  that target `runs-on: opscrew-<app>-<env>` for `environment.runner: server`; automated
+  `forgejo-runner` / `act_runner` host-plan installation on servers is planned in a follow-up.

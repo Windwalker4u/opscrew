@@ -121,6 +121,7 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   sshd: "SSH settings",
   ufw: "Firewall (ufw)",
   "ssh-firewall": "SSH firewall (nftables table inet opscrew)",
+  "server-firewall": "Server's own firewall (nftables table inet opscrew-firewall)",
   "web-filter": "Web filter (only Cloudflare reaches ports 80 and 443)",
   network: "The private network (WireGuard)",
   "network-filter": "The private network's filter (only the app's servers and granted devices)",
@@ -143,6 +144,7 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   beszel: "Beszel",
   alloy: "Grafana Alloy",
   monitoring: "OpsCrew's monitoring stack",
+  gitea: "Self-hosted Gitea",
   previews: "The preview recipe, its key and its cleanup",
 };
 
@@ -586,13 +588,14 @@ export interface ExpectedRuntimeFiles {
  * `plan` now (the deploy workflow copies exactly these to the app's folder and the shared edge). The site
  * gets what provision renders it with (`siteContext`: its origin TLS, additions and Cloudflare's
  * ranges) and the contact email for certificates, so no secret and no connection is needed. The
- * Compose file keeps the newer pins of `committedCompose`, its committed copy (FR-1222).
+ * Compose file has OpsCrew's agent as provision renders it (`ctx.serverAgent`, with the version)
+ * and keeps the newer pins of `committedCompose`, its committed copy (FR-1222).
  */
 export function expectedRuntimeFiles(
   plan: DeployPlan,
   ctx: Pick<
     RuntimeContext,
-    "opscrewVersion" | "acmeEmail" | "originTls" | "additions" | "cloudflareRanges"
+    "opscrewVersion" | "acmeEmail" | "originTls" | "additions" | "cloudflareRanges" | "serverAgent"
   >,
   committedCompose = "",
 ): ExpectedRuntimeFiles {
@@ -602,7 +605,13 @@ export function expectedRuntimeFiles(
   const [site] = renderEdgeSite(plan, full);
   return {
     rendered: {
-      "compose.yaml": sha256Hex(keepNewerPins(committedCompose, renderCompose(plan).content)),
+      "compose.yaml": sha256Hex(
+        keepNewerPins(
+          committedCompose,
+          renderCompose(plan, { opscrewVersion: ctx.opscrewVersion, serverAgent: ctx.serverAgent })
+            .content,
+        ),
+      ),
       ...(site !== undefined ? { site: sha256Hex(site.content) } : {}),
     },
     sitePath: `${EDGE_DIR}/sites/${plan.app.name}.${EDGE_PROXIES[edgeProxy(plan)].site}`,
@@ -827,10 +836,11 @@ function stepDetails(facts: HostFacts, step: HostStep, app: string, applied?: Ho
       return tunnelDetails(facts, step, app);
     case "portainer":
       return portainerDetails(facts, step);
-    // Planned by planNetwork, planPublicSsh and planGrant, never in the setup plan drift compares with.
+    // Planned by planNetwork, planPublicSsh, planServerFirewall and planGrant, never in the setup plan drift compares with.
     case "network":
     case "network-filter":
     case "public-ssh":
+    case "server-firewall":
     case "grant":
       return [];
     // Planned by planAddon and planUptimeReport, never in the setup plan drift compares with.
@@ -839,6 +849,7 @@ function stepDetails(facts: HostFacts, step: HostStep, app: string, applied?: Ho
     case "beszel":
     case "alloy":
     case "monitoring":
+    case "gitea":
     case "previews":
       return [];
   }
@@ -1019,6 +1030,8 @@ export async function ownHostDrift(
     tunnelId?: string;
     /** Reads Cloudflare's current IP ranges (default: Cloudflare's public endpoint). */
     cloudflare?: Pick<CloudflareApi, "getIpRanges"> | null;
+    /** OpsCrew's agent as the deployment files are rendered (`previewServerAgent`). */
+    serverAgent?: RuntimeContext["serverAgent"];
   },
 ): Promise<HostDrift> {
   const deployPublicKey = await readDeployPublicKey(
@@ -1070,6 +1083,7 @@ export async function ownHostDrift(
     plan,
     {
       opscrewVersion: deps.version,
+      serverAgent: options.serverAgent,
       ...(contactEmail ? { acmeEmail: contactEmail } : {}),
       ...siteContext(
         (await recordedEdge(deps, plan)).edge,

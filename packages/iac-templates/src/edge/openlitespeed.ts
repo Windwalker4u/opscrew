@@ -11,10 +11,12 @@
  */
 import { escapeRegExp } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
+import type { EdgeProviderId } from "@opscrew/plan-schema";
 import { BASELINE_HEADERS, HSTS, shellQuote, splitByOrigin } from "../runtime/services";
 import { appProxyAlias, appProxyUpstream } from "./index";
 import { httpsPortSuffix, LOCALHOST_TLS } from "./localhost";
 import { ACME_WEBROOT, certbotLive, MOZILLA_CIPHERS, RELOAD_DIR } from "./nginx";
+import type { SharedOriginHeader } from "./origin-token";
 
 /** OpenLiteSpeed's folder in its image. */
 const LSWS = "/usr/local/lsws";
@@ -171,9 +173,13 @@ function listener(name: string, port: number, tls: readonly string[]): string[] 
  * uses as the client's (`useIpInProxyHeader 2`, those ranges marked trusted with `T`), as Caddy
  * and nginx do; from any other address the header is ignored.
  */
-export function openlitespeedConf(local: boolean, ranges: readonly string[] = []): string {
+export function openlitespeedConf(
+  local: boolean,
+  ranges: readonly string[] = [],
+  edgeId: EdgeProviderId = "cloudflare",
+): string {
   const trusted = ranges.length > 0;
-  const edge = edgeProvider("cloudflare");
+  const edge = edgeProvider(edgeId);
   return [
     "# OpsCrew's shared edge: each OpsCrew app on this server has its virtual host in /srv/edge/sites/<app>.vhost,",
     "# its hostnames in <app>.map and its configuration in <app>.vhconf.",
@@ -307,6 +313,16 @@ export interface OpenLiteSpeedSite {
    * `httpsPort`.
    */
   local?: { httpsPort: number } | undefined;
+  /**
+   * Shared-header edge protection (ADR 0038 D6, Bunny.net / Gcore): loads the 0600 rewriteFile
+   * inside top-level `rewrite` (before `context /` and `websocket /`) and strips the secret header.
+   */
+  sharedOriginHeader?: SharedOriginHeader | undefined;
+  /**
+   * Additional web copy upstreams (`<wg_ip>:18090`) balanced beside local `<app>-kamal-proxy:80`
+   * over WireGuard (033). Absent for single-copy apps.
+   */
+  loadBalance?: { upstreams: readonly string[] } | undefined;
 }
 
 /** How the app's virtual host serves its hostnames. */
@@ -413,6 +429,9 @@ function rewriteRules(site: OpenLiteSpeedSite, how: Serving): string[] {
       );
     }
   }
+  if (site.sharedOriginHeader !== undefined) {
+    rules.push(`rewriteFile ${site.sharedOriginHeader.file}`);
+  }
   return rules;
 }
 
@@ -443,34 +462,68 @@ function rewriteRules(site: OpenLiteSpeedSite, how: Serving): string[] {
  *
  * `redirects` (`www`) go to the domain with 308.
  */
-export function openlitespeedSite(site: OpenLiteSpeedSite): Record<string, string[]> {
+export function openlitespeedSite(
+  site: OpenLiteSpeedSite & { upstream?: { name: string; address: string } | undefined },
+): Record<string, string[]> {
   const { app } = site;
   const how = serving(site);
   const headers = [
     ...(how.hsts ? [`Header set Strict-Transport-Security "${HSTS}"`] : []),
     ...BASELINE_HEADERS.map(([name, value]) => `Header set ${name} "${value}"`),
+    ...(site.sharedOriginHeader === undefined
+      ? []
+      : [`RequestHeader unset ${site.sharedOriginHeader.headerName}`]),
     "RequestHeader unset X-Forwarded-For",
     "RequestHeader unset X-Forwarded-Host",
     "RequestHeader unset X-Forwarded-Proto",
   ];
+  const extraUpstreams = site.loadBalance?.upstreams ?? [];
+  const multiCopy = site.upstream === undefined && extraUpstreams.length > 0;
+  const alias = site.upstream?.name ?? appProxyAlias(app);
+  const primaryAddress = site.upstream?.address ?? appProxyUpstream(app);
+  const allTargets = [primaryAddress, ...extraUpstreams];
+  const processorBlocks = multiCopy
+    ? [
+        "# This app's local kamal-proxy and remote web copies balanced over the WireGuard private network (033).",
+        ...allTargets.flatMap((target, idx) =>
+          block(`extprocessor ${alias}-${idx}`, [
+            set("type", "proxy"),
+            set("address", target),
+            set("maxConns", 1000),
+            set("pcKeepAliveTimeout", 60),
+            set("initTimeout", 60),
+            set("retryTimeout", 30),
+            set("respBuffer", 0),
+          ]),
+        ),
+        ...block(`extprocessor ${alias}`, [
+          set("type", "loadbalancer"),
+          set("workers", allTargets.map((_, idx) => `proxy::${alias}-${idx}`).join(", ")),
+        ]),
+      ]
+    : [
+        site.upstream !== undefined
+          ? `# ${alias}, whose address OpenLiteSpeed looks up when it loads its configuration.`
+          : "# This app's own kamal-proxy, whose address OpenLiteSpeed looks up when it loads its configuration.",
+        ...block(`extprocessor ${alias}`, [
+          set("type", "proxy"),
+          set("address", primaryAddress),
+          set("maxConns", 1000),
+          set("pcKeepAliveTimeout", 60),
+          set("initTimeout", 60),
+          set("retryTimeout", 0),
+          set("respBuffer", 0),
+        ]),
+      ];
   const vhconf = [
     set("docRoot", `${SERVED}/`).trim(),
     set("enableGzip", 0).trim(),
     "",
     ...ERROR_PAGES,
-    "# This app's own kamal-proxy, whose address OpenLiteSpeed looks up when it loads its configuration.",
-    ...block(`extprocessor ${appProxyAlias(app)}`, [
-      set("type", "proxy"),
-      set("address", appProxyUpstream(app)),
-      set("maxConns", 1000),
-      set("pcKeepAliveTimeout", 60),
-      set("initTimeout", 60),
-      set("retryTimeout", 0),
-      set("respBuffer", 0),
-    ]),
+    ...processorBlocks,
     ...block("context /", [
-      set("type", "proxy"),
-      set("handler", appProxyAlias(app)),
+      set("type", multiCopy ? "loadbalancer" : "proxy"),
+      set("handler", alias),
       set("addDefaultCharset", "off"),
       ...heredoc("extraHeaders", headers),
     ]),
@@ -485,7 +538,7 @@ export function openlitespeedSite(site: OpenLiteSpeedSite): Record<string, strin
         ]
       : []),
     "# WebSockets: an Upgrade request reaches the app as one.",
-    ...block("websocket /", [set("address", appProxyUpstream(app))]),
+    ...block("websocket /", [set("address", primaryAddress)]),
     ...rewrite(rewriteRules(site, how)),
     ...(how.tls.length > 0 ? block("vhssl", [...how.tls, ...TLS_LINES]) : []),
     "# Off: an answer is kept only when the app asks for it (X-LiteSpeed-Cache-Control).",

@@ -40,6 +40,7 @@ import {
   setupCloudflare,
   setupGitHub,
 } from "../provision";
+import { serverAgentOf } from "../provision/agent";
 import { portainerCloudflare } from "../provision/credentials";
 import { recordedEdge, withCloudflareZone } from "../provision/render";
 import { planWhere } from "../runners/words";
@@ -455,6 +456,8 @@ export async function renderFiles(
     own,
     edge: session.site.edge,
     builderBranch: session.builderBranch,
+    // OpsCrew's agent as provision decides it, so the move keeps it (or its removal).
+    serverAgent: (await serverAgentOf(session.deps, plan, session.github)).serverAgent,
   });
   return renderDeployment(plan, {
     ...ctx,

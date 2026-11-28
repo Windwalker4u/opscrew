@@ -516,6 +516,20 @@ describe.skipIf(!findExecutable("git"))("opscrew provision for the user's Portai
     expect(s.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBe(pinned);
   });
 
+  it("says why OpsCrew's agent isn't installed when the environment has its token", async () => {
+    const s = await setup({ changes: APP_TUNNEL });
+    const token = fakeSecret("github-token", "agent");
+    s.github.secrets.set("OPSCREW_AGENT_TOKEN", token);
+    s.github.variables.set("OPSCREW_AGENT_URL", "wss://app.example.com/agent");
+    await s.run();
+    expect(s.deps.reporter.text()).toContain(
+      "so OpsCrew installs none in your existing Portainer. The dashboard keeps reading the app's logs through GitHub Actions.",
+    );
+    const published = await everythingPublished(s);
+    expect(published).not.toContain("opscrew-agent");
+    expect(published).not.toContain(token);
+  });
+
   it("builds with the plan's builder and stores the secret build values apart", async () => {
     const mapsKey = fakeSecret("google-api-key", "portainer");
     const base = portainerPlan();

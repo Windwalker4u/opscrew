@@ -1,7 +1,7 @@
 # A second app on another app's server
 
 A server OpsCrew created for one app at [Hetzner Cloud](hetzner.md),
-[DigitalOcean](digitalocean.md), [Contabo](contabo.md) or [OVHcloud](ovhcloud.md) can run more apps, from other
+[DigitalOcean](digitalocean.md), [Contabo](contabo.md), [OVHcloud](ovhcloud.md) or [Kamatera](kamatera.md) can run more apps, from other
 repositories or from the [same one](several-apps.md). The second app gets its own hostnames, its
 own containers, data and deploy key, and its own deploys and approvals. It shares the server, its
 setup and its proxy with the app OpsCrew created the server for. It adds no server to pay for.
@@ -159,7 +159,9 @@ reach `shop` or forge `X-Forwarded-For` / `X-Forwarded-Proto` / `X-Forwarded-Hos
 At the server level, however, both apps still run as the same `deploy` user, and that user can
 become root through Docker. So anyone who can change `blog`'s deploy workflow or its deploy key can
 reach `shop`'s data and secrets too. Design, and the approval of the host plan, say so plainly.
-Share a server only between apps the same people may change.
+Share a server only between apps the same people may change. Each app's
+[agent for the hosted dashboard](server-agent.md) has its own token and reads only its own app's
+containers, but the other app's deploys can read that token too, as the same user.
 
 ## What the first app can no longer do
 

@@ -1,17 +1,31 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell syntax, not JavaScript templates.
-import { APP_SERVER, type DeployPlan, poolerName, postgresPooler } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  appCopyServers,
+  type DeployPlan,
+  hasRemoteAppCopies,
+  poolerName,
+  postgresPooler,
+} from "@opscrew/plan-schema";
 import { POSTGRES_OWNER_SECRET, POSTGRES_RUNTIME_SECRET } from "../catalog";
 import type { RotationCommand, RotationMode, RotationStep } from "../catalog/types";
 import { shellQuote } from "../runtime/services";
+import { agentReload } from "./agent";
 import { maskFileScript } from "./index";
-import { hasWorkerDbEnv, opscrew, RELEASE_DB_ENV, said, WORKER_DB_ENV } from "./shared";
+import {
+  hasWorkerDbEnv,
+  opscrew,
+  processServices,
+  RELEASE_DB_ENV,
+  said,
+  WORKER_DB_ENV,
+} from "./shared";
 import { SNAPSHOT_GENERATIONS, SNAPSHOTS_DIR } from "./snapshots";
 import {
   appFolder,
   approvalExpiry,
   EDGE_FUNCTION,
   heldStop,
-  processServices,
   proxyHosts,
   RESTORE_HELD,
   ROTATION_HOLDER,
@@ -21,6 +35,7 @@ import {
   serverWords,
   startProcesses,
   switchApp,
+  switchCopyApp,
 } from "./switch";
 
 /**
@@ -37,10 +52,12 @@ export const ROTATE_DIR = ".rotate";
 export const ROTATE_APPROVAL_FILE = `${ROTATE_DIR}/approval`;
 
 /**
- * What a run of `rotate.sh` does: on the app's server `rotate` (the whole rotation) or `undo`; on
- * an extra server `begin` (up to its env files), `finish` (from its `finish` on) or `undo`.
+ * What a run of `rotate.sh` does: on the app's server `rotate` (the whole rotation, when there are
+ * no remote copy servers), `begin` / `finish` (when remote copy servers switch between steps 5 and
+ * 6), or `undo`; on an extra server `begin` (up to its env files, or through step 5 on a pure copy
+ * server), `switch` (step 5 on a hybrid copy server), `finish` (step 6) or `undo`.
  */
-export type RotateAction = "rotate" | "begin" | "finish" | "undo";
+export type RotateAction = "rotate" | "begin" | "switch" | "finish" | "undo";
 
 /**
  * The line of {@link ROTATE_APPROVAL_FILE}, without its newline: the plan's hash (64 hex digits),
@@ -109,17 +126,27 @@ export interface RotateStep {
  * `app.env` does, wherever the database runs; then each step's once.
  */
 export function rotateEnvFiles(
-  plan: Pick<DeployPlan, "services">,
+  plan: Pick<DeployPlan, "services"> & Partial<Pick<DeployPlan, "app" | "processes">>,
   steps: readonly RotateStep[],
   server: string = APP_SERVER,
 ): string[] {
   const app = server === APP_SERVER;
+  const isCopy =
+    !app &&
+    plan.app !== undefined &&
+    appCopyServers({ app: plan.app, processes: plan.processes }).includes(server);
+  const hasAppEnv = app || isCopy;
+  const hasWorkers =
+    app ||
+    (isCopy &&
+      plan.processes !== undefined &&
+      processServices(plan as DeployPlan, server).length > 0);
   const release = app && steps.some((step) => step.secrets?.includes(POSTGRES_OWNER_SECRET));
   return [
     ...new Set([
-      ...(app ? [APP_ENV] : []),
+      ...(hasAppEnv ? [APP_ENV] : []),
       ...(release ? [RELEASE_DB_ENV.file] : []),
-      ...(app && hasWorkerDbEnv(plan) ? [WORKER_DB_ENV.file] : []),
+      ...(hasWorkers && hasWorkerDbEnv(plan) ? [WORKER_DB_ENV.file] : []),
       ...steps.map((s) => s.envFile),
     ]),
   ];
@@ -132,7 +159,7 @@ export function rotateEnvFiles(
  * uses none).
  */
 export function rotateInput(
-  plan: Pick<DeployPlan, "services">,
+  plan: Pick<DeployPlan, "services"> & Partial<Pick<DeployPlan, "app" | "processes">>,
   steps: readonly RotateStep[],
   input: {
     envFiles: Readonly<Record<string, string>>;
@@ -209,29 +236,67 @@ function maskRewrite(plan: DeployPlan, server: string): string[] {
 }
 
 /**
+ * After the env files were replaced: OpsCrew's agent created again where the server's
+ * `compose.yaml` runs it ({@link agentReload}), so it masks the values they now hold. A failure
+ * only warns: the rotation goes on, and the next deploy starts the agent again.
+ */
+function reloadAgent(): string[] {
+  return agentReload(
+    [
+      `echo ${shellQuote(`OpsCrew's agent for the dashboard did not start again with the changed env files (the reason is in ${ROTATE_LOG} in the app's folder), so the dashboard can't show this app's logs and status until the next deploy starts it.`)} >&2`,
+    ],
+    ROTATE_LOG,
+  );
+}
+
+/**
+ * The switch's write of `$APP_IMAGE` to `.env` in a rotation, decided on the server: with the
+ * deploy user's ids the server's `.env` has (OpsCrew's agent's Compose service requires them),
+ * else the image alone, as the deploy writes it without the agent.
+ */
+const WRITE_ENV_KEEPING_IDS = `rot_ids="$(sed -n '/^OPSCREW_DEPLOY_[UG]ID=/p' .env)"; { printf 'APP_IMAGE=%s\\n' "$APP_IMAGE"; if [ -n "$rot_ids" ]; then printf '%s\\n' "$rot_ids"; fi; } > .env`;
+
+/**
  * The app's switch to the env files in place (`values`: which they hold) with the image that runs
  * (`.env`'s, as the deploy records it; nothing is pulled): the deploy's own switch by
  * `deploy.strategy` ({@link switchApp}, its EXIT trap also calling `rot_exit`), then the workers and
  * cron created again from the new `app.env`, each of which must keep running
- * ({@link startProcesses}). The services never move.
+ * ({@link startProcesses}). The services never move. `.env` keeps the deploy user's ids it has
+ * ({@link WRITE_ENV_KEEPING_IDS}).
  */
-function appSwitch(plan: DeployPlan, values: "new" | "old"): string[] {
+function appSwitch(plan: DeployPlan, values: "new" | "old", server: string = APP_SERVER): string[] {
   const kept =
     plan.deploy.strategy === "rolling"
       ? "so OpsCrew removed it, and the copy that ran keeps serving"
       : "so OpsCrew removed it, and the app is not serving now";
+  const isWeb = server === APP_SERVER || (plan.app.servers?.includes(server) ?? false);
+  const webSwitch =
+    server === APP_SERVER
+      ? switchApp(
+          plan,
+          proxyHosts(plan, undefined),
+          [
+            `echo ${shellQuote(`The app's new copy did not pass its health check with the ${values} values (kamal-proxy's reason is above), ${kept}.`)} >&2`,
+          ],
+          ["rot_exit"],
+          { writeEnv: WRITE_ENV_KEEPING_IDS },
+        )
+      : isWeb
+        ? switchCopyApp(
+            plan,
+            server,
+            proxyHosts(plan, undefined),
+            [
+              `echo ${shellQuote(`The app's new copy on ${serverWords(server)} did not pass its health check with the ${values} values (kamal-proxy's reason is above), ${kept}.`)} >&2`,
+            ],
+            ["rot_exit"],
+          )
+        : [];
   return [
     "APP_IMAGE=\"$(sed -n 's/^APP_IMAGE=//p' .env)\"",
     "export APP_IMAGE",
-    ...switchApp(
-      plan,
-      proxyHosts(plan, undefined),
-      [
-        `echo ${shellQuote(`The app's new copy did not pass its health check with the ${values} values (kamal-proxy's reason is above), ${kept}.`)} >&2`,
-      ],
-      ["rot_exit"],
-    ),
-    ...startProcesses(processServices(plan), [
+    ...webSwitch,
+    ...startProcesses(processServices(plan, server), [
       `${said(`The %s container did not keep running after it started with the ${values} values.`)} "$service" >&2`,
     ]),
   ];
@@ -285,23 +350,24 @@ function indent(pad: string, lines: readonly string[]): string[] {
  * 1. deploys held ({@link RESTORE_HELD}, saying `rotation <hash>`), which the deploy refuses to run
  *    with;
  * 2. the current env files kept as `.previous` in {@link ROTATE_DIR};
- * 3. per step, `begin` in the service's container; a `restart` step's env file written and its
- *    service created again instead;
+ * 3. per step, `begin` in the service's container; a `restart` step's env file written, OpsCrew's
+ *    agent created again where it runs ({@link reloadAgent}), and its service created again instead;
  * 4. the env files written (owner-only), Grafana Alloy's masking file rewritten from them where it
- *    runs ({@link maskRewrite}); the services of steps with `recreate` created again, then the
- *    pooler of each PostgreSQL whose runtime login's password changes ({@link poolers});
+ *    runs ({@link maskRewrite}), OpsCrew's agent created again where it runs; the services of steps
+ *    with `recreate` created again, then the pooler of each PostgreSQL whose runtime login's
+ *    password changes ({@link poolers});
  * 5. on the app's server, the app's switch with the image that runs ({@link appSwitch}), and its
  *    workers and cron;
  * 6. per step, `finish`; the hold released (only this rotation's), the `.previous` files removed.
  * Each `begin` and `finish` command is a unit of its own, and the state ({@link STATE}) records the
  * last unit done, so running it again goes on after it, under this rotation's hold only. A failure
  * stops it there with the step and how to go on or, before step 6 began, undo it; deploys stay
- * held. `--undo`, before step 6 began, puts the `.previous` env files back (the masking file too),
- * creates the recreated services again, runs each `begin` command that ran again with the values
- * swapped, creates the poolers again if step 4 began, switches the app back if its switch began,
- * then runs each begun step's `finish` swapped, or its own `undo`, and releases the hold; it goes on after its own last unit too. The commands'
- * output stays in {@link ROTATE_LOG}; nothing it prints holds a value, and no value is ever on a
- * command line.
+ * held. `--undo`, before step 6 began, puts the `.previous` env files back (the masking file and
+ * the agent too), creates the recreated services again, runs each `begin` command that ran again
+ * with the values swapped, creates the poolers again if step 4 began, switches the app back if its
+ * switch began, then runs each begun step's `finish` swapped, or its own `undo`, and releases the
+ * hold; it goes on after its own last unit too. The commands' output stays in {@link ROTATE_LOG};
+ * nothing it prints holds a value, and no value is ever on a command line.
  */
 export function renderRotateScript(
   plan: DeployPlan,
@@ -309,6 +375,10 @@ export function renderRotateScript(
   server: string = APP_SERVER,
 ): string[] {
   const app = server === APP_SERVER;
+  const isCopy = !app && appCopyServers(plan).includes(server);
+  const hasApp = app || isCopy;
+  const splitPhases = !app || hasRemoteAppCopies(plan);
+  const hybrid = isCopy && steps.length > 0;
   const folder = appFolder(plan);
   const files = rotateEnvFiles(plan, steps, server);
   const number = new Map(files.map((file, i) => [file, i + 1]));
@@ -321,6 +391,7 @@ export function renderRotateScript(
   const pooled = poolers(plan, steps);
   const restarts = [...services, ...pooled];
   const mask = maskRewrite(plan, server);
+  const reload = reloadAgent();
 
   const units: Unit[] = [
     {
@@ -358,7 +429,7 @@ export function renderRotateScript(
       const unit = push({
         step: 3,
         what: `restarting ${step.service} with its new value`,
-        lines: [...write(step.envFile), recreate([step.service])],
+        lines: [...write(step.envFile), ...reload, recreate([step.service])],
       });
       restarted.set(i, unit);
       firstOf(step.service, unit);
@@ -383,20 +454,23 @@ export function renderRotateScript(
     lines: [
       ...files.flatMap(write),
       ...mask,
+      ...reload,
       ...(services.length === 0 ? [] : [recreate(services)]),
       ...(pooled.length === 0 ? [] : [recreate(pooled, true)]),
     ],
   });
-  /** The last unit of `begin` on an extra server. */
+  /** The last unit of `begin` on a service-bearing extra server. */
   const envUnit = units.length;
-  if (app) {
+  if (hasApp) {
     units.push({
       step: 5,
       what: "switching the app to the new values",
-      lines: appSwitch(plan, "new"),
+      lines: appSwitch(plan, "new", server),
     });
   }
   const switchUnit = units.length;
+  const beginLast = !hasApp || hybrid ? envUnit : switchUnit;
+  const finishNeed = !hasApp ? envUnit : switchUnit;
   /**
    * Step 6's first unit, before any `finish`: once it is done, an old value may be gone, so undo is
    * refused and a failure offers only to go on.
@@ -483,6 +557,7 @@ export function renderRotateScript(
           `mv -f ${file}.new ${file}`,
         ]),
         ...mask,
+        ...reload,
         ...[...recorded.keys()]
           .filter((service) => !undone(service) && !services.includes(service))
           .flatMap(before),
@@ -509,12 +584,12 @@ export function renderRotateScript(
             lines: [recreate(pooled, true)],
           },
         ]),
-    ...(app
+    ...(hasApp
       ? [
           {
             what: "switching the app back to the old values",
             when: `[ "$rot_done" -ge ${switchUnit - 1} ]`,
-            lines: appSwitch(plan, "old"),
+            lines: appSwitch(plan, "old", server),
           },
         ]
       : []),
@@ -534,16 +609,28 @@ export function renderRotateScript(
     `${pad}${said(text)} "$rot_cmd" >&2`,
     `${pad}exit 1`,
   ];
-  const runs = app
+  const runs = !splitPhases
     ? [
         ["<hash>", "rotates, or goes on after the last step it finished"],
         ["--undo <hash>", "puts the old values back, before step 6"],
       ]
-    : [
-        ["begin <hash>", "steps 1 to 4: the services' new values, before the app's switch"],
-        ["finish <hash>", "step 6: the old values dropped, once the app switched"],
-        ["--undo <hash>", "puts the old values back, before step 6"],
-      ];
+    : hybrid
+      ? [
+          ["begin <hash>", "steps 1 to 4: the services' new values, before the app's switch"],
+          ["switch <hash>", "step 5: switches this server's app copies to the new values"],
+          ["finish <hash>", "step 6: the old values dropped, once all copies switched"],
+          ["--undo <hash>", "puts the old values back, before step 6"],
+        ]
+      : [
+          [
+            "begin <hash>",
+            hasApp
+              ? "steps 1 to 5: the new values and this server's app switch, before step 6"
+              : "steps 1 to 4: the services' new values, before the app's switch",
+          ],
+          ["finish <hash>", "step 6: the old values dropped, once the app switched"],
+          ["--undo <hash>", "puts the old values back, before step 6"],
+        ];
   const usage = `Usage: sh rotate.sh ${runs.map(([run]) => run).join(" | ")}`;
   /** The test that the hold is this rotation's ({@link RESTORE_HELD} reads `rotation <hash>`). */
   const ours = `[ "$(cat ${RESTORE_HELD} 2> /dev/null || true)" = "${ROTATION_HOLDER} $rot_hash" ]`;
@@ -560,7 +647,7 @@ export function renderRotateScript(
     `rm -f ${STATE} ${files.map(previous).join(" ")}`,
     unhold,
     'rot_what=""',
-    `echo ${shellQuote(`OpsCrew rotated the credentials on ${where}: ${app ? "the app runs on the new values, " : ""}the old values no longer work, and deploys are no longer held.`)}`,
+    `echo ${shellQuote(`OpsCrew rotated the credentials on ${where}: ${hasApp ? "the app runs on the new values, " : ""}the old values no longer work, and deploys are no longer held.`)}`,
   ];
   return [
     `# OpsCrew's credential rotation of ${plan.app.name} on ${where}, rendered for one rotation; opscrew rotate runs it.`,
@@ -608,7 +695,11 @@ export function renderRotateScript(
     "}",
     'case "${1:-}" in',
     "  --undo) rot_action=undo; shift ;;",
-    ...(app ? ["  *) rot_action=rotate ;;"] : ['  begin | finish) rot_action="$1"; shift ;;']),
+    ...(!splitPhases
+      ? ["  *) rot_action=rotate ;;"]
+      : hybrid
+        ? ['  begin | switch | finish) rot_action="$1"; shift ;;']
+        : ['  begin | finish) rot_action="$1"; shift ;;']),
     "esac",
     'rot_hash="${1:-}"',
     'if [ -z "$rot_action" ] || [ "$#" -ne 1 ]; then rot_hash=""; fi',
@@ -676,14 +767,25 @@ export function renderRotateScript(
       "    ",
     ),
     "  fi",
-    ...(app
+    ...(!splitPhases
       ? []
       : [
-          `  if [ "$rot_action" = begin ] && [ "$rot_done" -ge ${envUnit} ]; then`,
+          `  if [ "$rot_action" = begin ] && [ "$rot_done" -ge ${beginLast} ]; then`,
           `    echo ${shellQuote(`This rotation's services have their new values on ${where} already, so nothing was changed.`)} >&2`,
           "    exit 0",
           "  fi",
-          `  if [ "$rot_action" = finish ] && [ "$rot_done" -lt ${envUnit} ]; then`,
+          ...(hybrid
+            ? [
+                `  if [ "$rot_action" = switch ] && [ "$rot_done" -lt ${envUnit} ]; then`,
+                ...refuse(notBegun, "    "),
+                "  fi",
+                `  if [ "$rot_action" = switch ] && [ "$rot_done" -ge ${switchUnit} ]; then`,
+                `    echo ${shellQuote(`This rotation's app copies on ${where} already run on the new values, so nothing was changed.`)} >&2`,
+                "    exit 0",
+                "  fi",
+              ]
+            : []),
+          `  if [ "$rot_action" = finish ] && [ "$rot_done" -lt ${finishNeed} ]; then`,
           ...refuse(notBegun, "    "),
           "  fi",
         ]),
@@ -704,7 +806,12 @@ export function renderRotateScript(
     'elif [ "$rot_action" = undo ]; then',
     `  echo ${shellQuote(`No rotation of this plan is unfinished on ${where}, so there is nothing to undo.`)} >&2`,
     "  exit 0",
-    ...(app ? [] : ['elif [ "$rot_action" = finish ]; then', ...refuse(notBegun)]),
+    ...(!splitPhases
+      ? []
+      : [
+          `elif [ "$rot_action" = finish ]${hybrid ? ' || [ "$rot_action" = switch ]' : ""}; then`,
+          ...refuse(notBegun),
+        ]),
     `elif [ -f ${RESTORE_HELD} ]; then`,
     `  ${heldElsewhere}`,
     "fi",
@@ -722,7 +829,7 @@ export function renderRotateScript(
     `    ${heldElsewhere}`,
     "  fi",
     "fi",
-    ...(app
+    ...(hasApp
       ? [
           "if [ -z \"$(sed -n 's/^APP_IMAGE=//p' .env 2> /dev/null || true)\" ]; then",
           ...refuseRun(
@@ -754,9 +861,14 @@ export function renderRotateScript(
     "fi",
     'if [ "$rot_action" != undo ]; then',
     `  if [ "$rot_done" -gt 0 ]; then echo ${shellQuote("OpsCrew goes on with the rotation after the last step it finished.")} >&2; fi`,
-    // The last unit this run does: on an extra server `begin` stops after the env files.
+    // The last unit this run does: `begin` stops before step 6 (or step 5 on hybrid/backing servers).
     `  rot_last=${units.length}`,
-    ...(app ? [] : [`  if [ "$rot_action" = begin ]; then rot_last=${envUnit}; fi`]),
+    ...(!splitPhases
+      ? []
+      : [
+          `  if [ "$rot_action" = begin ]; then rot_last=${beginLast}; fi`,
+          ...(hybrid ? [`  if [ "$rot_action" = switch ]; then rot_last=${switchUnit}; fi`] : []),
+        ]),
     ...units.flatMap((unit, i) =>
       indent("  ", [
         `if [ "$rot_done" -lt ${i + 1} ] && [ "$rot_last" -ge ${i + 1} ]; then`,
@@ -766,7 +878,7 @@ export function renderRotateScript(
         "fi",
       ]),
     ),
-    ...(app
+    ...(!splitPhases
       ? indent("  ", release)
       : [
           '  if [ "$rot_action" = finish ]; then',
@@ -792,7 +904,7 @@ export function renderRotateScript(
     `  ${unhold}`,
     `  rm -f ${files.map(previous).join(" ")} ${STATE}`,
     '  rot_what=""',
-    `  echo ${shellQuote(`OpsCrew put the old values back on ${where}: ${app ? "the app runs on them again, and " : ""}deploys are no longer held.`)}`,
+    `  echo ${shellQuote(`OpsCrew put the old values back on ${where}: ${hasApp ? "the app runs on them again, and " : ""}deploys are no longer held.`)}`,
     "fi",
   ];
 }

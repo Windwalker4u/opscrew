@@ -52,6 +52,7 @@ export {
   type VercelRoutingContext,
   type VercelRoutingTranslation,
 } from "./edge/vercel-routing";
+export * from "./gitea";
 export * from "./hosting";
 export * from "./infra";
 export { CAA_ISSUERS, DNS_STATE_RENAMES } from "./infra/cloudflare";
@@ -71,7 +72,13 @@ export * from "./pins";
 export { keepNewerPins } from "./pins-carry";
 export * from "./portainer-host";
 export * from "./portainer-target";
-export { webOnlyFromCloudflare } from "./predicates";
+export {
+  thirdPartyEdgeId,
+  usesCompactEdgeCidrs,
+  usesOriginMtls,
+  usesSharedOriginHeader,
+  webOnlyFromCloudflare,
+} from "./predicates";
 export * from "./previews";
 export { PREVIOUS_VALUES, previousValueVariables } from "./previous-values";
 export * from "./prices";
@@ -80,12 +87,20 @@ export { imageDigest } from "./registry";
 export * from "./render";
 export * from "./runbook";
 export * from "./runtime";
+export {
+  AGENT_MEMORY_MB,
+  AGENT_PROXY_MEMORY_MB,
+  AGENT_PROXY_SERVICE,
+  AGENT_SERVICE,
+  agentUnavailable,
+} from "./runtime/agent";
 export { runtimeDir } from "./runtime-dir";
 export * from "./serverless";
 export * from "./tunnel";
 export * from "./types";
 export * from "./uptime";
 export * from "./workflow";
+export { AGENT_TOKEN_SECRET, AGENT_URL_VARIABLE, agentReload } from "./workflow/agent";
 export { migrationRecord, schemaRecordPath } from "./workflow/migrations";
 export {
   OUTSIDE_CHECK_JOBS,

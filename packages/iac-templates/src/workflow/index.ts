@@ -1,8 +1,11 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are bash, Compose and GitHub Actions syntax, not JavaScript templates.
 
 import { OpsCrewError } from "@opscrew/core";
+import { edgeProvider } from "@opscrew/edge-providers";
 import {
   APP_SERVER,
+  activeEdgeProvider,
+  appCopyServers,
   type DeployPlan,
   type ExtraServer,
   isHostingTarget,
@@ -13,12 +16,20 @@ import {
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
 import { enabledServices, initStepsFor } from "../catalog";
-import { additionsPath, appDir, EDGE_DIR, type LocalhostSite } from "../edge";
+import {
+  additionsPath,
+  appDir,
+  EDGE_DIR,
+  edgeProxy,
+  type LocalhostSite,
+  nginxHeaderVar,
+  ORIGIN_TOKEN_FILE,
+} from "../edge";
 import { httpsPortSuffix, localhostSite } from "../edge/localhost";
 import { renderSftpWorkflow, SFTP_DEPLOY_SECRETS } from "../hosting/sftp-workflow";
 import { RELEASE_SIGNING_KEY_SECRET, renderHostingWorkflow } from "../hosting/workflow";
 import { ACTIONS, type PinArch, TOOLS, toolDownloadUrl } from "../pins";
-import { usesCloudflare } from "../predicates";
+import { usesCloudflare, usesSharedOriginHeader } from "../predicates";
 import { previousValueVariables } from "../previous-values";
 import {
   certbotHosts,
@@ -33,6 +44,7 @@ import { runtimeDir } from "../runtime-dir";
 import { siteEnvSecret } from "../serverless/site";
 import { homeMode, sshHostname, tunnelMode } from "../tunnel";
 import type { RenderedFile } from "../types";
+import { agentUploadEnv, agentUploadLines } from "./agent";
 import { buildReads } from "./build";
 import {
   CLOUDFLARE_DEPLOY_SECRETS,
@@ -40,7 +52,9 @@ import {
   renderCloudflareWorkersWorkflow,
 } from "./cloudflare-workers";
 import { edgeCheckStep } from "./edge-check";
+import { FORGE_REGISTRY_TOKEN_SECRET, renderForgejoOrGiteaWorkflow } from "./forgejo-gitea";
 import { renderGithubPagesWorkflow } from "./github-pages";
+import { renderGitLabPipeline } from "./gitlab";
 import { afterDeployJobs, deployJob, jobsBeforeDeploy } from "./jobs";
 import { inFolder, pushPaths } from "./paths";
 import {
@@ -48,7 +62,7 @@ import {
   PORTAINER_DEPLOY_SECRETS_NEW,
   renderPortainerWorkflow,
 } from "./portainer";
-import { publicSshClosed, serverDeploySecrets } from "./servers";
+import { copyServerEnvSecrets, publicSshClosed, serverDeploySecrets } from "./servers";
 import {
   appFlag,
   block,
@@ -66,6 +80,7 @@ import {
   onRunnerMachine,
   opscrew,
   planFilePath,
+  processServices,
   promoted,
   promotedAbout,
   provisionCommand,
@@ -92,6 +107,9 @@ import {
 } from "./snapshots";
 import {
   appHoldCommands,
+  copyServerPrepullCommands,
+  copyServerRollbackCommands,
+  copyServerSwitchCommands,
   DATABASE_CHANGED,
   dockerConfig,
   type EdgeFiles,
@@ -115,14 +133,16 @@ export {
   CLOUDFLARE_DEPLOY_SECRETS_NEW,
   renderCloudflareWorkersWorkflow,
 } from "./cloudflare-workers";
+export { FORGE_REGISTRY_TOKEN_SECRET, renderForgejoOrGiteaWorkflow } from "./forgejo-gitea";
 export { PAGES_PUBLISH_JOB, renderGithubPagesWorkflow } from "./github-pages";
+export { renderGitLabPipeline } from "./gitlab";
 export { DEPLOY_PAUSED_VARIABLE } from "./pause";
 export {
   PORTAINER_DEPLOY_SECRETS,
   PORTAINER_DEPLOY_SECRETS_NEW,
   portainerHealthUrl,
 } from "./portainer";
-export { serverDeploySecrets } from "./servers";
+export { copyServerEnvSecrets, serverDeploySecrets } from "./servers";
 export {
   buildRunner,
   DEPLOY_SECRETS,
@@ -134,6 +154,7 @@ export {
   hasReleaseDbEnv,
   hasWorkerDbEnv,
   healthPath,
+  processServices,
   RELEASE_DB_ENV,
   ROLLBACK_INPUTS,
   runnerLabel,
@@ -157,10 +178,12 @@ export {
   snapshotParts,
 } from "./snapshots";
 export {
+  copyServerPrepullCommands,
+  copyServerRollbackCommands,
+  copyServerSwitchCommands,
   DATABASE_CHANGED,
   type EdgeFiles,
   OTHERS_HELD,
-  processServices,
   rollbackCommands,
   switchCommands,
 } from "./switch";
@@ -466,11 +489,11 @@ function envFileEnv(plan: DeployPlan, envFiles: readonly EnvFile[]): string[] {
  * What the upload copies next to compose.yaml, from the environment's {@link runtimeDir}: the
  * `services` folder and the crontab when {@link renderRuntimeFiles} renders them, and the `edge`
  * folder (the edge's Compose file, the app's site and, with origin TLS, `tls/pull.pem`), which the
- * start step puts in place.
+ * start step puts in place; with OpsCrew's agent (`serverAgent` `on`), its `agent` folder.
  */
-function runtimeUploads(plan: DeployPlan): string[] {
+function runtimeUploads(plan: DeployPlan, serverAgent: RuntimeContext["serverAgent"]): string[] {
   const dir = runtimeDir(plan);
-  const top = renderRuntimeFiles(plan).map(
+  const top = renderRuntimeFiles(plan, { serverAgent }).map(
     (file) => `${dir}/${file.path.slice(dir.length + 1).split("/")[0]}`,
   );
   return [...new Set(top)];
@@ -479,10 +502,15 @@ function runtimeUploads(plan: DeployPlan): string[] {
 /**
  * The push filter's patterns of the repository paths the upload copies (`files`): every file of a
  * folder {@link renderRuntimeFiles} renders into (`services`, and `edge`, which the edge check reads
- * too), or the file itself (`compose.yaml`, the crontab, the additions).
+ * too, and the agent's with `serverAgent` `on`), or the file itself (`compose.yaml`, the crontab,
+ * the additions).
  */
-function uploadReads(plan: DeployPlan, files: readonly string[]): string[] {
-  const rendered = renderRuntimeFiles(plan).map((file) => file.path);
+function uploadReads(
+  plan: DeployPlan,
+  files: readonly string[],
+  serverAgent: RuntimeContext["serverAgent"],
+): string[] {
+  const rendered = renderRuntimeFiles(plan, { serverAgent }).map((file) => file.path);
   return files.map((path) =>
     rendered.some((file) => file.startsWith(`${path}/`)) ? inFolder(path) : path,
   );
@@ -537,6 +565,49 @@ function originTlsUpload(plan: DeployPlan, dir: string, on: On): string[] {
   ];
 }
 
+/** Shown when the shared-header edge origin-verification secret is missing or malformed. */
+function originTokenMissing(plan: DeployPlan): string {
+  return `::error::The deploy secret ${deploySecretName(plan, DEPLOY_SECRETS.edgeOriginToken)} must hold 1 or 2 lines of 64 lower-case hex characters for the app's edge origin-verification header. Run \\\`${provisionCommand(plan)}\\\` again to set it, then deploy again.`;
+}
+
+/**
+ * The upload's lines for a `shared-header` edge provider (ADR 0038 D6): validates 1 or 2 lines of
+ * 64-char hex from {@link DEPLOY_SECRETS}' `edgeOriginToken` without printing any value, renders
+ * the reverse-proxy snippet, and pipes it on stdin into `dir` (`/srv/edge/tls/<app>`, 0700, file
+ * 0600) as `origin-token.<ext>.new`, which the start step swaps into place under the edge lock.
+ */
+function originTokenUpload(plan: DeployPlan, dir: string, on: On): string[] {
+  const edgeId = activeEdgeProvider(plan);
+  if (edgeId === undefined) return [];
+  const headerName = edgeProvider(edgeId).capabilities.originAuthHeader;
+  if (headerName === undefined) return [];
+  const proxy = edgeProxy(plan);
+  const file = ORIGIN_TOKEN_FILE[proxy];
+  const missing = originTokenMissing(plan);
+  const render =
+    proxy === "caddy"
+      ? `printf '@bad_origin_token {\\n\\tnot header_regexp ${headerName} ^(%s)$\\n}\\nrespond @bad_origin_token 403\\n' "$origin_pattern"`
+      : proxy === "nginx"
+        ? `printf 'if (${nginxHeaderVar(headerName)} !~ "^(%s)$") {\\n\\treturn 403;\\n}\\n' "$origin_pattern"`
+        : `printf 'RewriteCond %%{REQUEST_URI} !^/\\\\.well-known/acme-challenge/[^/]+$\\nRewriteCond %%{HTTP:${headerName}} !^(%s)$\\nRewriteRule ^ - [F]\\n' "$origin_pattern"`;
+  return [
+    '    origin_pattern=""',
+    "    origin_count=0",
+    '    while IFS= read -r _tok || [ -n "$_tok" ]; do',
+    '      [ -z "$_tok" ] && continue',
+    '      case "$_tok" in',
+    `        *[!0-9a-f]*) echo "${missing}"; exit 1 ;;`,
+    "      esac",
+    `      if [ "\${#_tok}" -ne 64 ]; then echo "${missing}"; exit 1; fi`,
+    "      origin_count=$((origin_count + 1))",
+    '      origin_pattern="${origin_pattern:+${origin_pattern}|}${_tok}"',
+    `    done <<< "\${${DEPLOY_SECRETS.edgeOriginToken}:-}"`,
+    `    if [ "$origin_count" -lt 1 ] || [ "$origin_count" -gt 2 ]; then echo "${missing}"; exit 1; fi`,
+    `    ${render} | ${on(`umask 077 && mkdir -p ${dir} && chmod 700 ${dir} && cat > ${dir}/${file}.new`)}`,
+    "    unset _tok origin_pattern origin_count",
+  ];
+}
+
 /** The env files the upload writes next to compose.yaml, each from its deploy secret. */
 interface EnvFile {
   file: string;
@@ -577,6 +648,25 @@ function appEnvFiles(plan: DeployPlan): EnvFile[] {
     ...(hasReleaseDbEnv(plan) ? [RELEASE_DB_ENV] : []),
     ...(hasWorkerDbEnv(plan) ? [WORKER_DB_ENV] : []),
   ];
+}
+
+/**
+ * The app env files a copy server `server` receives (`app.env`, plus `worker.db.env` beside a
+ * PostgreSQL pooler when workers run on `server`), each from its per-server deploy secret (033).
+ */
+function copyServerEnvFiles(plan: DeployPlan, server: string): EnvFile[] {
+  const secrets = copyServerEnvSecrets(server);
+  return [
+    { file: "app.env", secret: secrets.appEnv },
+    ...(hasWorkerDbEnv(plan) && processServices(plan, server).length > 0
+      ? [{ file: WORKER_DB_ENV.file, secret: secrets.workerDbEnv }]
+      : []),
+  ];
+}
+
+/** Valid GitHub Actions step `id` for the copy server `server`. */
+function copyStepId(server: string): string {
+  return `copy_${server.replaceAll("-", "_")}`;
 }
 
 /**
@@ -650,7 +740,12 @@ export function maskFileScript(
   dir: string = appDir(plan),
 ): string {
   const envFiles =
-    server === APP_SERVER ? appEnvFiles(plan) : serviceEnvFiles(servicesRunningOn(plan, server));
+    server === APP_SERVER
+      ? appEnvFiles(plan)
+      : [
+          ...serviceEnvFiles(servicesRunningOn(plan, server)),
+          ...(appCopyServers(plan).includes(server) ? copyServerEnvFiles(plan, server) : []),
+        ];
   const lines = maskFileWrite(plan, server, envFiles, dir, HERE);
   if (lines.length === 0) return "";
   const script = [
@@ -683,6 +778,17 @@ function snapshotUpload(plan: DeployPlan, server: string, dir: string, on: On): 
  * acts on it.
  */
 const SAVE_PREVIOUS = `rm -f .env.previous ${DATABASE_CHANGED} && if [ -f .env ]; then cp .env .env.previous && sed -n "s/^APP_IMAGE=//p" .env; fi`;
+
+/**
+ * {@link SAVE_PREVIOUS} with OpsCrew's agent, whose upload writes the deploy user's ids into `.env`
+ * first: a `.env` that names no image (a first deploy) holds no previous version.
+ */
+const SAVE_PREVIOUS_AGENT = `rm -f .env.previous ${DATABASE_CHANGED} && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous && sed -n "s/^APP_IMAGE=//p" .env; fi`;
+
+/** What the start step runs in the app's folder to save the running version ({@link Upload}). */
+function savePrevious(upload: Upload): string {
+  return upload.serverAgent === "on" ? SAVE_PREVIOUS_AGENT : SAVE_PREVIOUS;
+}
 
 /**
  * Prints the image `.env` names in the app's folder `dir`, if any, also before the folder exists
@@ -727,6 +833,7 @@ interface Reach {
  */
 function startStep(
   plan: DeployPlan,
+  ctx: RuntimeContext,
   edgeFiles: EdgeFiles,
   reach: Reach,
   others: readonly string[],
@@ -757,7 +864,9 @@ function startStep(
     "    {",
     `      ${reach.sh} -s -- "$IMAGE" "$MODE"${restored ? ' "$RESTORED"' : ""} <<'REMOTE'`,
     // The services' one-time setup steps come from the catalog; no entry has any yet.
-    ...remote(switchCommands(plan, initStepsFor(plan), edgeFiles)),
+    ...remote(
+      switchCommands(plan, initStepsFor(plan), edgeFiles, { serverAgent: ctx.serverAgent }),
+    ),
     '    } | tee "$RUNNER_TEMP/opscrew-start.out"',
     `    if grep -qxF ${shellQuote(MOVE_WAITING_NOTICE)} "$RUNNER_TEMP/opscrew-start.out"; then echo "waiting=true" >> "$GITHUB_OUTPUT"; fi`,
     `    if grep -qxF ${shellQuote(MOVE_COPIED_NOTICE)} "$RUNNER_TEMP/opscrew-start.out"; then echo "moved=true" >> "$GITHUB_OUTPUT"; fi`,
@@ -811,10 +920,45 @@ function rollbackStep(
   reach: Reach,
   localhost: LocalhostSite | undefined,
   others: readonly string[],
+  copies: readonly string[] = [],
 ): string[] {
   const hold = (command: string) => `${reach.sh} -s -- ${command} < "$RUNNER_TEMP/opscrew-hold.sh"`;
   const script = '"$RUNNER_TEMP/opscrew-rollback-$server.sh"';
   const valid = `[[ "$MODE" == rollback && "\${IMAGE:-}" =~ ${DIGEST_REF_PATTERN} && "\${RUNNING:-}" =~ ${DIGEST_REF_PATTERN} ]]`;
+  const allExtra = [...new Set([...others, ...copies])];
+  const copyRollbackSetup =
+    copies.length === 0
+      ? []
+      : [
+          "    copy_server_sh() {",
+          '      case "$1" in',
+          ...copies.map((name) => {
+            const options = `-i ${serversFile("key")} -o UserKnownHostsFile=${serversFile("known_hosts")} -F ${serversFile("config")} ${SSH_OPTS_BASE}${portOption(ctx.serverSshPorts?.[name])}`;
+            return `        ${name}) ssh ${options} "deploy@\${${serverHostVariable(name)}}" sh -s -- "\${@:2}" ;;`;
+          }),
+          "        *) return 1 ;;",
+          "      esac",
+          "    }",
+          ...copies.flatMap((name) => [
+            `    cat > "$RUNNER_TEMP/opscrew-copy-rollback-${name}.sh" <<'REMOTE'`,
+            ...remote(copyServerRollbackCommands(plan, name)),
+          ]),
+        ];
+  const copyRollbackRun = (indent: string) =>
+    copies.length === 0
+      ? []
+      : [
+          `${indent}if [[ "\${IMAGE:-}" =~ ${DIGEST_REF_PATTERN} ]]; then`,
+          `${indent}  for server in ${[...copies].reverse().join(" ")}; do`,
+          `${indent}    copy_out="$(copy_server_sh "$server" "$IMAGE" < "$RUNNER_TEMP/opscrew-copy-rollback-$server.sh")" || copy_out=failed`,
+          `${indent}    case "$copy_out" in`,
+          `${indent}      restored) echo "Restored previous version on copy server $server." ;;`,
+          `${indent}      unchanged | no-previous | held*) ;;`,
+          `${indent}      *) echo "::error::OpsCrew could not restore the previous version on the copy server $server. Connect to $server and run \\\`docker compose ps\\\` in ${appDir(plan)}." ;;`,
+          `${indent}    esac`,
+          `${indent}  done`,
+          `${indent}fi`,
+        ];
   const putBack =
     others.length === 0
       ? []
@@ -855,6 +999,7 @@ function rollbackStep(
           "        fi",
           "      fi",
           "      if (( stuck || ${#failed[@]} + ${#unknown[@]} > 0 )); then",
+          ...copyRollbackRun("        "),
           `        ${hold("requests")} || true`,
           ...stuckLines(plan, reach, others).map((line) => `        ${line}`),
           "        exit 1",
@@ -877,25 +1022,33 @@ function rollbackStep(
     others.length === 0
       ? ""
       : " || steps.others.outcome == 'failure' || steps.others.outcome == 'cancelled' || (steps.others.outcome == 'success' && steps.start.outcome == 'skipped')";
+  const copyOutcomes = copies
+    .map(
+      (server) =>
+        ` || steps.${copyStepId(server)}.outcome == 'failure' || steps.${copyStepId(server)}.outcome == 'cancelled'`,
+    )
+    .join("");
   return [
     "- name: Roll back to the previous version",
-    `  if: (failure() || cancelled()) && (steps.start.outcome == 'failure' || steps.start.outcome == 'cancelled' || steps.health.outcome == 'failure'${otherOutcomes})`,
+    `  if: (failure() || cancelled()) && (steps.start.outcome == 'failure' || steps.start.outcome == 'cancelled' || steps.health.outcome == 'failure'${otherOutcomes}${copyOutcomes})`,
     "  env:",
     ...reach.env,
-    ...(others.length === 0 ? [] : otherServersEnv(plan, others)),
+    ...(allExtra.length === 0 ? [] : otherServersEnv(plan, allExtra)),
     `    IMAGE: ${imageOutput(plan, "image")}`,
     MODE_ENV,
     ...(others.length === 0 ? [] : [RUNNING_ENV]),
     "  run: |",
     "    set -uo pipefail",
     ...reach.prelude,
+    ...copyRollbackSetup,
     ...putBack,
     "    cat > \"$RUNNER_TEMP/rollback.sh\" <<'REMOTE'",
-    ...remote(rollbackCommands(plan, localhost)),
+    ...remote(rollbackCommands(plan, localhost, { serverAgent: ctx.serverAgent })),
     "    outcome=unchanged",
     `    if [[ "\${IMAGE:-}" =~ ${DIGEST_REF_PATTERN} ]]; then`,
     `      outcome="$(${reach.sh} -s -- "$IMAGE" < "$RUNNER_TEMP/rollback.sh")"`,
     "    fi",
+    ...copyRollbackRun("    "),
     ...resume,
     '    case "$MODE:$outcome" in',
     // A restore or a rotation holds the app: the rollback script changed nothing, nor did the start
@@ -960,6 +1113,11 @@ interface Upload {
   edgeFiles: EdgeFiles;
   /** The upload is the job's first contact with the app's server: it checks the hold first. */
   held: boolean;
+  /**
+   * OpsCrew's agent (`RenderContext.serverAgent`): with `on`, the upload also writes its
+   * `agent.env`, the deploy user's ids and the progress ({@link agentUploadLines}).
+   */
+  serverAgent: RuntimeContext["serverAgent"];
 }
 
 /**
@@ -1027,11 +1185,15 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
     `    ${OVER_SSH(`mkdir -p ${dir}`)}`,
     `    scp -r "\${ssh_opts[@]}" ${upload.files.join(" ")} "deploy@\${HOST}:${dir}/"`,
     ...envFileWrites(upload.envFiles, dir, OVER_SSH),
+    ...(upload.serverAgent === "on" ? agentUploadLines(dir, OVER_SSH) : []),
     ...maskFileWrite(plan, APP_SERVER, appEnvFiles(plan), dir, OVER_SSH).map(
       (line) => `    ${line}`,
     ),
     ...(upload.edgeFiles.originTls
       ? originTlsUpload(plan, `${EDGE_DIR}/tls/${plan.app.name}`, OVER_SSH)
+      : []),
+    ...(upload.edgeFiles.originToken === true
+      ? originTokenUpload(plan, `${EDGE_DIR}/tls/${plan.app.name}`, OVER_SSH)
       : []),
     ...snapshotUpload(plan, APP_SERVER, dir, OVER_SSH),
   ];
@@ -1041,7 +1203,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
     reach: {
       env: hostEnv,
       prelude: [sshOpts],
-      savePrevious: OVER_SSH(`cd ${dir} && ${SAVE_PREVIOUS}`),
+      savePrevious: OVER_SSH(`cd ${dir} && ${savePrevious(upload)}`),
       readRunning: OVER_SSH(readRunning(dir)),
       held,
       login: [
@@ -1386,11 +1548,13 @@ function extraServerSteps(
   ctx: RuntimeContext,
   snapshotting: readonly string[],
 ): string[] {
-  const servers = (plan.servers ?? []).filter(
-    (server) => servicesRunningOn(plan, server.name).length > 0,
+  const copies = appCopyServers(plan);
+  const active = (plan.servers ?? []).filter(
+    (server) => servicesRunningOn(plan, server.name).length > 0 || copies.includes(server.name),
   );
-  if (servers.length === 0) return [];
-  const knownHosts = servers.map((server) => serverDeploySecrets(server.name).knownHosts);
+  if (active.length === 0) return [];
+  const serviceServers = active.filter((server) => servicesRunningOn(plan, server.name).length > 0);
+  const knownHosts = active.map((server) => serverDeploySecrets(server.name).knownHosts);
   const dir = appDir(plan);
   const rendered = renderRuntimeFiles(plan).map((file) => file.path);
   return [
@@ -1405,14 +1569,16 @@ function extraServerSteps(
     `    chmod 600 ${serversFile("key")}`,
     `    printf '%s\\n' ${knownHosts.map((name) => `"$${name}"`).join(" ")} > ${serversFile("known_hosts")}`,
     `    : > ${serversFile("config")}`,
-    ...servers.flatMap((server) => {
+    ...serviceServers.flatMap((server) => {
       const port = ctx.serverSshPorts?.[server.name];
       checkSshPort(port);
+      const isCopy = copies.includes(server.name);
       const services = servicesOn(plan, server.name);
       const offsite = offsiteEnvFiles(plan, server.name);
-      const envFiles = [...serviceEnvFiles(services), ...offsite];
+      const copyEnv = isCopy ? copyServerEnvFiles(plan, server.name) : [];
+      const envFiles = [...serviceEnvFiles(services), ...copyEnv, ...offsite];
       // The mask also holds a moving service's old copy's values while it still runs there.
-      const maskFiles = serviceEnvFiles(servicesRunningOn(plan, server.name));
+      const maskFiles = [...serviceEnvFiles(servicesRunningOn(plan, server.name)), ...copyEnv];
       const mask = maskFileWrite(plan, server.name, maskFiles, dir, OVER_SSH);
       const folders = services
         .map((service) => `${runtimeDir(plan)}/services/${service.name}`)
@@ -1423,7 +1589,11 @@ function extraServerSteps(
         "  env:",
         `    HOST: ${extraServerHost(plan, server)}`,
         ...envFileEnv(plan, mask.length > 0 ? [...maskFiles, ...offsite] : envFiles),
-        ...(release ? [`    IMAGE: ${imageOutput(plan, "image")}`, RUNNING_ENV, MODE_ENV] : []),
+        ...(release
+          ? [`    IMAGE: ${imageOutput(plan, "image")}`, RUNNING_ENV, MODE_ENV]
+          : isCopy
+            ? [`    IMAGE: ${imageOutput(plan, "image")}`]
+            : []),
         "  run: |",
         "    set -euo pipefail",
         // The server's shell reads the arguments again: only checked words reach it.
@@ -1438,7 +1608,9 @@ function extraServerSteps(
               ],
               4,
             )
-          : []),
+          : isCopy
+            ? block(CHECK_IMAGE, 4)
+            : []),
         `    ssh_opts=(-i ${serversFile("key")} -o UserKnownHostsFile=${serversFile("known_hosts")} -F ${serversFile("config")} ${SSH_OPTS_BASE}${portOption(port)})`,
         `    ${OVER_SSH(`mkdir -p ${folders.length === 0 ? dir : `${dir}/services`}`)}`,
         `    scp "\${ssh_opts[@]}" ${serverComposePath(plan, server.name)} "deploy@\${HOST}:${dir}/compose.yaml"`,
@@ -1453,11 +1625,92 @@ function extraServerSteps(
         release
           ? // `$RUNNING` last: ssh drops it when it is empty (a first deploy).
             `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" "$MODE" "$RUNNING" <<'REMOTE'`
-          : `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s <<'REMOTE'`,
+          : isCopy
+            ? `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" <<'REMOTE'`
+            : `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s <<'REMOTE'`,
         ...remote(serverCommands(plan, server.name, initStepsFor(plan, server.name))),
       ];
     }),
   ];
+}
+
+/**
+ * Prepares each copy server (`appCopyServers`) and pre-pulls the new `$IMAGE` before `APP_SERVER`
+ * runs migrations or switches traffic (033): if any copy server is unreachable or cannot pull the
+ * image, the deploy stops cleanly with zero changes to the database or live traffic.
+ */
+function copyPrepullSteps(
+  plan: DeployPlan,
+  ctx: RuntimeContext,
+  copies: readonly string[],
+): string[] {
+  if (copies.length === 0) return [];
+  const dir = appDir(plan);
+  return copies.flatMap((name) => {
+    const server = (plan.servers ?? []).find((s) => s.name === name);
+    if (server === undefined) return [];
+    const port = ctx.serverSshPorts?.[name];
+    checkSshPort(port);
+    const hasServices = servicesRunningOn(plan, name).length > 0;
+    const envFiles = hasServices ? [] : copyServerEnvFiles(plan, name);
+    const mask = hasServices ? [] : maskFileWrite(plan, name, envFiles, dir, OVER_SSH);
+    return [
+      `- name: Prepare and pre-pull on copy server ${name}`,
+      "  env:",
+      `    HOST: ${extraServerHost(plan, server)}`,
+      ...envFileEnv(plan, envFiles),
+      `    IMAGE: ${imageOutput(plan, "image")}`,
+      "    REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
+      "  run: |",
+      "    set -euo pipefail",
+      ...block(CHECK_IMAGE, 4),
+      `    ssh_opts=(-i ${serversFile("key")} -o UserKnownHostsFile=${serversFile("known_hosts")} -F ${serversFile("config")} ${SSH_OPTS_BASE}${portOption(port)})`,
+      ...(hasServices
+        ? []
+        : [
+            `    ${OVER_SSH(`mkdir -p ${dir}`)}`,
+            `    scp "\${ssh_opts[@]}" ${serverComposePath(plan, name)} "deploy@\${HOST}:${dir}/compose.yaml"`,
+            ...envFileWrites(envFiles, dir, OVER_SSH),
+            ...mask.map((line) => `    ${line}`),
+          ]),
+      `    printf '%s\\n' "$REGISTRY_TOKEN" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" "DOCKER_CONFIG=${dockerConfig(plan)} docker login ghcr.io -u '\${GITHUB_ACTOR}' --password-stdin"`,
+      `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" <<'REMOTE'`,
+      ...remote(copyServerPrepullCommands(plan, name)),
+    ];
+  });
+}
+
+/**
+ * Serial 1-by-1 rolling deploy steps across all copy servers (`appCopyServers`: web copies first
+ * in `plan.app.servers` order, then worker-only copies), run after `APP_SERVER`'s `start` step
+ * succeeds (033). Each server switches and passes its own health check before the next starts.
+ */
+function copySwitchSteps(
+  plan: DeployPlan,
+  ctx: RuntimeContext,
+  copies: readonly string[],
+): string[] {
+  if (copies.length === 0) return [];
+  return copies.flatMap((name) => {
+    const server = (plan.servers ?? []).find((s) => s.name === name);
+    if (server === undefined) return [];
+    const port = ctx.serverSshPorts?.[name];
+    checkSshPort(port);
+    return [
+      `- id: ${copyStepId(name)}`,
+      `  name: Deploy to copy server ${name}`,
+      "  if: steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true'",
+      "  env:",
+      `    HOST: ${extraServerHost(plan, server)}`,
+      `    IMAGE: ${imageOutput(plan, "image")}`,
+      "  run: |",
+      "    set -euo pipefail",
+      ...block(CHECK_IMAGE, 4),
+      `    ssh_opts=(-i ${serversFile("key")} -o UserKnownHostsFile=${serversFile("known_hosts")} -F ${serversFile("config")} ${SSH_OPTS_BASE}${portOption(port)})`,
+      `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" <<'REMOTE'`,
+      ...remote(copyServerSwitchCommands(plan, name)),
+    ];
+  });
 }
 
 /**
@@ -1544,10 +1797,13 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
     '    mkdir -p "$dir"',
     `    cp -r ${upload.files.join(" ")} "$dir"/`,
     ...envFileWrites(upload.envFiles, '"$dir"', HERE),
+    ...(upload.serverAgent === "on" ? agentUploadLines('"$dir"', HERE) : []),
     ...maskFileWrite(plan, APP_SERVER, appEnvFiles(plan), '"$dir"', HERE).map(
       (line) => `    ${line}`,
     ),
-    ...(upload.edgeFiles.originTls ? [tls, ...originTlsUpload(plan, '"$tls"', HERE)] : []),
+    ...(upload.edgeFiles.originTls || upload.edgeFiles.originToken === true ? [tls] : []),
+    ...(upload.edgeFiles.originTls ? originTlsUpload(plan, '"$tls"', HERE) : []),
+    ...(upload.edgeFiles.originToken === true ? originTokenUpload(plan, '"$tls"', HERE) : []),
     ...snapshotUpload(plan, APP_SERVER, '"$dir"', HERE),
   ];
   return {
@@ -1556,7 +1812,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
     reach: {
       env: [],
       prelude: local ? [...localDeployLock(plan), dir] : [dir],
-      savePrevious: `cd "$dir" && ${SAVE_PREVIOUS}`,
+      savePrevious: `cd "$dir" && ${savePrevious(upload)}`,
       readRunning: `(${readRunning('"$dir"')})`,
       held,
       // The scripts run here, so they must not inherit the job's token. On this computer the app's
@@ -1645,15 +1901,25 @@ export function deploySecretNamesFor(plan: DeployPlan): string[] {
     return publicSshClosed(plan) ? [names.knownHosts] : [names.host, names.knownHosts];
   });
   if (extra.length > 0 && deploysInPlace(plan)) extra.unshift(DEPLOY_SECRETS.sshKey);
+  const copyEnvSecrets = appCopyServers(plan).flatMap((server) =>
+    copyServerEnvFiles(plan, server).map((env) => env.secret),
+  );
+  const forgeRegistry =
+    plan.cicd.provider === "forgejo-actions" || plan.cicd.provider === "gitea-actions"
+      ? [FORGE_REGISTRY_TOKEN_SECRET]
+      : [];
   return [
     ...connection,
     ...extra,
+    ...forgeRegistry,
     DEPLOY_SECRETS.appEnv,
     ...(hasReleaseDbEnv(plan) ? [RELEASE_DB_ENV.secret] : []),
     ...(hasWorkerDbEnv(plan) ? [WORKER_DB_ENV.secret] : []),
+    ...copyEnvSecrets,
     ...enabledServices(plan).map(({ name }) => serviceEnvSecret(name)),
     ...(snapshotOffsiteOf(plan) !== undefined ? [OFFSITE_ENV_SECRET] : []),
     ...(tunnel ? [] : [DEPLOY_SECRETS.originTls]),
+    ...(usesSharedOriginHeader(plan) && !tunnel ? [DEPLOY_SECRETS.edgeOriginToken] : []),
     ...build,
   ];
 }
@@ -1724,6 +1990,10 @@ export async function isMoveReady(
  * at the repository root.
  */
 export function renderWorkflow(plan: DeployPlan, ctx: RuntimeContext): RenderedFile {
+  if (plan.cicd.provider === "gitlab-ci") return renderGitLabPipeline(plan, ctx);
+  if (plan.cicd.provider === "forgejo-actions" || plan.cicd.provider === "gitea-actions") {
+    return renderForgejoOrGiteaWorkflow(plan, ctx, renderVpsWorkflow);
+  }
   if (plan.target.provider === "cloudflare-workers") {
     return renderCloudflareWorkersWorkflow(plan, ctx);
   }
@@ -1734,11 +2004,16 @@ export function renderWorkflow(plan: DeployPlan, ctx: RuntimeContext): RenderedF
       : renderHostingWorkflow(plan, ctx);
   }
   if (plan.target.provider === "portainer") return renderPortainerWorkflow(plan, ctx);
+  return renderVpsWorkflow(plan, ctx);
+}
+
+function renderVpsWorkflow(plan: DeployPlan, ctx: RuntimeContext): RenderedFile {
   checkSshPort(ctx.sshPort);
   // Behind a tunnel the server has no public origin, so no origin certificate (FR-1409).
   const hosts = certbotHosts(plan, ctx);
   const edgeFiles: EdgeFiles = {
     originTls: ctx.originTls !== undefined && !tunnelMode(plan),
+    ...(usesSharedOriginHeader(plan) && !tunnelMode(plan) ? { originToken: true } : {}),
     additions: ctx.additions === true,
     certbot: hosts.length > 0 ? { hosts, email: ctx.acmeEmail } : undefined,
     localhost: ctx.localhost,
@@ -1761,21 +2036,27 @@ export function renderWorkflow(plan: DeployPlan, ctx: RuntimeContext): RenderedF
       ...(edgeFiles.originTls
         ? [`    ${DEPLOY_SECRETS.originTls}: ${secret(plan, DEPLOY_SECRETS.originTls)}`]
         : []),
+      ...(ctx.serverAgent === "on" ? agentUploadEnv(plan) : []),
+      ...(edgeFiles.originToken === true
+        ? [`    ${DEPLOY_SECRETS.edgeOriginToken}: ${secret(plan, DEPLOY_SECRETS.edgeOriginToken)}`]
+        : []),
     ],
     envFiles,
     files: [
       `${runtimeDir(plan)}/compose.yaml`,
-      ...runtimeUploads(plan),
+      ...runtimeUploads(plan, ctx.serverAgent),
       ...(edgeFiles.additions ? [additionsPath(plan)] : []),
     ],
     edgeFiles,
     held: !early,
+    serverAgent: ctx.serverAgent,
   };
   const own = deploysInPlace(plan);
   const { connect, setup, reach } = own ? localDeploy(plan, upload) : sshDeploy(plan, ctx, upload);
   // The extra servers whose data a rollback changes need the app's server's version first.
   const others = rollbackServers(plan);
   const running = runningServers(plan);
+  const copies = appCopyServers(plan);
   const local: LocalEdge | undefined =
     plan.target.provider === "localhost"
       ? { hostname: localhostSite(ctx.localhost).hostname, port: plan.target.ports.https }
@@ -1795,10 +2076,12 @@ export function renderWorkflow(plan: DeployPlan, ctx: RuntimeContext): RenderedF
     ...edgeCheckStep(plan, edgeFiles),
     ...(early ? [...connect, ...outgoingStep(plan, reach)] : []),
     ...extraServerSteps(plan, ctx, releaseSnapshotServers(plan)),
+    ...copyPrepullSteps(plan, ctx, copies),
     ...(early ? [] : connect),
     ...setup,
     ...(others.length > 0 ? othersStep(plan, ctx, reach, others) : []),
-    ...startStep(plan, edgeFiles, reach, others),
+    ...startStep(plan, ctx, edgeFiles, reach, others),
+    ...copySwitchSteps(plan, ctx, copies),
     "- id: health",
     "  name: Check that the app is healthy",
     // A move to the server started only the app's services: the app starts after the copy.
@@ -1812,7 +2095,7 @@ export function renderWorkflow(plan: DeployPlan, ctx: RuntimeContext): RenderedF
     // With the origin certificate a failed handshake has nothing to do with Let's Encrypt.
     ...healthScript(plan, edgeServesTls(plan, sshHostname(plan)) && !edgeFiles.originTls, local),
     ...rolledBackStep(plan),
-    ...rollbackStep(plan, ctx, reach, edgeFiles.localhost, others),
+    ...rollbackStep(plan, ctx, reach, edgeFiles.localhost, others, copies),
     ...(others.length > 0 ? forgetHoldStep(reach) : []),
     ...(running.length > 0 ? runningStep(plan, ctx, reach, running) : []),
   ];
@@ -1844,7 +2127,7 @@ export function renderWorkflow(plan: DeployPlan, ctx: RuntimeContext): RenderedF
         plan,
         [
           ...buildReads(plan),
-          ...uploadReads(plan, upload.files),
+          ...uploadReads(plan, upload.files, ctx.serverAgent),
           ...(plan.servers ?? []).map((server) => serverComposePath(plan, server.name)),
         ],
         ctx,

@@ -250,6 +250,8 @@ export async function publishDeployment(
     recovery?: ProvisionOptions["recovery"];
     /** The recovery copy this run already brought up to date (`recoveryCopyFiles`). */
     recoveryCopy?: RecoveryCopy;
+    /** The pull request's paragraph on OpsCrew's agent (`agentPullRequestParagraph`). */
+    agentNote?: string | undefined;
   },
 ): Promise<{ plan: DeployPlan; published: PublishResult }> {
   await writePlanIfChanged(deps, input.plan);
@@ -265,6 +267,7 @@ export async function publishDeployment(
     ...(input.dependabot !== undefined ? { dependabot: input.dependabot } : {}),
     ...(input.recovery !== undefined ? { recovery: input.recovery } : {}),
     ...(input.recoveryCopy !== undefined ? { recoveryCopy: input.recoveryCopy } : {}),
+    ...(input.agentNote !== undefined ? { agentNote: input.agentNote } : {}),
   });
   return { plan: input.plan, published };
 }

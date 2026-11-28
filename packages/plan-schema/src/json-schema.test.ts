@@ -88,6 +88,9 @@ describe("JSON Schema export", () => {
               required: ["provider", "mode", "site"],
             },
             { properties: { provider: { const: "hosting" } } },
+            { properties: { provider: { const: "aws" } } },
+            { properties: { provider: { const: "azure" } } },
+            { properties: { provider: { const: "gcp" } } },
           ],
         },
         environment: {

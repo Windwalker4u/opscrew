@@ -9,7 +9,9 @@ npx opscrew status    # what runs, with its CPU, memory, disk and restarts
 ```
 
 Both only read. Nothing is installed on your server to collect anything, and nothing is kept: each
-run reads what is there at that moment.
+run reads what is there at that moment. OpsCrew's hosted dashboard can show the same logs and state
+in about a second through [OpsCrew's agent on the server](server-agent.md), which runs only when
+you use the dashboard.
 
 ## `opscrew logs`
 

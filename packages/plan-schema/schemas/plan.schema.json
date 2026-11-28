@@ -302,6 +302,14 @@
           },
           "required": ["builder", "chosen", "reason", "runtime", "probe"],
           "additionalProperties": false
+        },
+        "servers": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,14}$"
+          }
         }
       },
       "required": ["name", "port", "env"],
@@ -314,7 +322,7 @@
           "properties": {
             "provider": {
               "type": "string",
-              "enum": ["hetzner", "digitalocean", "contabo", "ovhcloud"]
+              "enum": ["hetzner", "digitalocean", "contabo", "ovhcloud", "kamatera"]
             },
             "mode": {
               "type": "string",
@@ -382,7 +390,7 @@
                 },
                 "provider": {
                   "type": "string",
-                  "enum": ["hetzner", "digitalocean", "contabo", "ovhcloud"]
+                  "enum": ["hetzner", "digitalocean", "contabo", "ovhcloud", "kamatera"]
                 }
               },
               "required": ["app", "provider"],
@@ -772,6 +780,697 @@
           },
           "required": ["provider", "panel", "app", "webRoot"],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "provider": {
+              "type": "string",
+              "const": "aws"
+            },
+            "mode": {
+              "type": "string",
+              "const": "aws-managed"
+            },
+            "region": {
+              "type": "string",
+              "pattern": "^[a-z]{2}-[a-z-]+-\\d$"
+            },
+            "preset": {
+              "type": "string",
+              "enum": ["lean", "balanced", "production-ha"]
+            },
+            "compute": {
+              "type": "string",
+              "enum": [
+                "ec2-compose",
+                "lightsail-containers",
+                "ecs-fargate",
+                "ecs-ec2",
+                "lambda-web",
+                "lambda-event"
+              ]
+            },
+            "components": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "minLength": 1
+              },
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "service": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "why": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "alternatives": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "service": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "monthlyCostUsd": {
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "whyNot": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": ["service", "monthlyCostUsd", "whyNot"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "monthlyCostUsd": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "config": {
+                    "default": {},
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {
+                      "type": ["string", "number", "boolean"]
+                    }
+                  }
+                },
+                "required": ["service", "why", "monthlyCostUsd"],
+                "additionalProperties": false
+              }
+            },
+            "pins": {
+              "default": {},
+              "type": "object",
+              "properties": {
+                "region": {
+                  "type": "string",
+                  "pattern": "^[a-z]{2}-[a-z-]+-\\d$"
+                },
+                "budgetCapUsd": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "noNat": {
+                  "type": "boolean"
+                },
+                "existingVpcId": {
+                  "type": "string",
+                  "pattern": "^vpc-[0-9a-f]{8,17}$"
+                },
+                "existingDb": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "keepCloudflareDns": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            },
+            "guardrails": {
+              "default": {
+                "privateDatabase": true,
+                "encryptionAtRest": true,
+                "automatedBackups": true,
+                "s3BlockPublicAccess": true,
+                "leastPrivilegeIam": true,
+                "logRetention": true,
+                "noPrivateCa": true
+              },
+              "type": "object",
+              "properties": {
+                "privateDatabase": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "encryptionAtRest": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "automatedBackups": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "s3BlockPublicAccess": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "leastPrivilegeIam": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "logRetention": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "noPrivateCa": {
+                  "default": true,
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            },
+            "exceptions": {
+              "default": [],
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "guardrail": {
+                    "type": "string",
+                    "enum": [
+                      "privateDatabase",
+                      "encryptionAtRest",
+                      "automatedBackups",
+                      "s3BlockPublicAccess",
+                      "leastPrivilegeIam",
+                      "logRetention",
+                      "noPrivateCa"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 8
+                  }
+                },
+                "required": ["guardrail", "reason"],
+                "additionalProperties": false
+              }
+            },
+            "observability": {
+              "default": {
+                "logsRetentionDays": 30,
+                "containerInsights": false,
+                "alarms": true,
+                "managedGrafana": false,
+                "openSearch": false,
+                "tracing": "none",
+                "otelCollector": false
+              },
+              "type": "object",
+              "properties": {
+                "logsRetentionDays": {
+                  "default": 30,
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "containerInsights": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "alarms": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "managedGrafana": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "openSearch": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "tracing": {
+                  "default": "none",
+                  "type": "string",
+                  "enum": ["none", "xray", "application-signals"]
+                },
+                "otelCollector": {
+                  "default": false,
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": ["provider", "mode", "region", "preset", "compute", "components"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "provider": {
+              "type": "string",
+              "const": "azure"
+            },
+            "mode": {
+              "type": "string",
+              "const": "azure-managed"
+            },
+            "region": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9]{2,31}$"
+            },
+            "preset": {
+              "type": "string",
+              "enum": ["lean", "balanced", "production-ha"]
+            },
+            "compute": {
+              "type": "string",
+              "enum": ["container-apps", "app-service", "vm-compose"]
+            },
+            "components": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "minLength": 1
+              },
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "service": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "why": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "alternatives": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "service": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "monthlyCostUsd": {
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "whyNot": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": ["service", "monthlyCostUsd", "whyNot"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "monthlyCostUsd": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "config": {
+                    "default": {},
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {
+                      "type": ["string", "number", "boolean"]
+                    }
+                  }
+                },
+                "required": ["service", "why", "monthlyCostUsd"],
+                "additionalProperties": false
+              }
+            },
+            "pins": {
+              "default": {},
+              "type": "object",
+              "properties": {
+                "region": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9]{2,31}$"
+                },
+                "budgetCapUsd": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "noNat": {
+                  "type": "boolean"
+                },
+                "noFrontDoor": {
+                  "type": "boolean"
+                },
+                "existingVnetId": {
+                  "type": "string",
+                  "pattern": "^\\/subscriptions\\/[0-9a-fA-F-]+\\/resourceGroups\\/[^/]+\\/providers\\/Microsoft\\.Network\\/virtualNetworks\\/[^/]+$"
+                },
+                "existingDb": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "keepCloudflareDns": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            },
+            "guardrails": {
+              "default": {
+                "privateDatabase": true,
+                "encryptionAtRest": true,
+                "automatedBackups": true,
+                "privateStorage": true,
+                "leastPrivilegeRbac": true,
+                "logRetention": true,
+                "noFrontDoorOnLean": true,
+                "noRetiringRedis": true
+              },
+              "type": "object",
+              "properties": {
+                "privateDatabase": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "encryptionAtRest": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "automatedBackups": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "privateStorage": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "leastPrivilegeRbac": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "logRetention": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "noFrontDoorOnLean": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "noRetiringRedis": {
+                  "default": true,
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            },
+            "exceptions": {
+              "default": [],
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "guardrail": {
+                    "type": "string",
+                    "enum": [
+                      "privateDatabase",
+                      "encryptionAtRest",
+                      "automatedBackups",
+                      "privateStorage",
+                      "leastPrivilegeRbac",
+                      "logRetention",
+                      "noFrontDoorOnLean",
+                      "noRetiringRedis"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 8
+                  }
+                },
+                "required": ["guardrail", "reason"],
+                "additionalProperties": false
+              }
+            },
+            "observability": {
+              "default": {
+                "logsRetentionDays": 30,
+                "applicationInsights": false,
+                "alerts": true,
+                "managedGrafana": false
+              },
+              "type": "object",
+              "properties": {
+                "logsRetentionDays": {
+                  "default": 30,
+                  "type": "integer",
+                  "minimum": 30,
+                  "maximum": 730
+                },
+                "applicationInsights": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "alerts": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "managedGrafana": {
+                  "default": false,
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": ["provider", "mode", "region", "preset", "compute", "components"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "provider": {
+              "type": "string",
+              "const": "gcp"
+            },
+            "mode": {
+              "type": "string",
+              "const": "gcp-managed"
+            },
+            "region": {
+              "type": "string",
+              "pattern": "^[a-z]+-[a-z]+\\d+$"
+            },
+            "preset": {
+              "type": "string",
+              "enum": ["lean", "balanced", "production-ha"]
+            },
+            "compute": {
+              "type": "string",
+              "enum": ["cloud-run", "compute-engine"]
+            },
+            "components": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "minLength": 1
+              },
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "service": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "why": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "alternatives": {
+                    "default": [],
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "service": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "monthlyCostUsd": {
+                          "type": "number",
+                          "minimum": 0
+                        },
+                        "whyNot": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": ["service", "monthlyCostUsd", "whyNot"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "monthlyCostUsd": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "config": {
+                    "default": {},
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {
+                      "type": ["string", "number", "boolean"]
+                    }
+                  }
+                },
+                "required": ["service", "why", "monthlyCostUsd"],
+                "additionalProperties": false
+              }
+            },
+            "pins": {
+              "default": {},
+              "type": "object",
+              "properties": {
+                "region": {
+                  "type": "string",
+                  "pattern": "^[a-z]+-[a-z]+\\d+$"
+                },
+                "projectId": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9-]{4,28}[a-z0-9]$"
+                },
+                "budgetCapUsd": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "noNat": {
+                  "type": "boolean"
+                },
+                "noGlobalAlb": {
+                  "type": "boolean"
+                },
+                "existingVpcId": {
+                  "type": "string",
+                  "pattern": "^projects\\/[a-z][a-z0-9-]{4,28}[a-z0-9]\\/global\\/networks\\/[a-z][a-z0-9-]{0,62}$"
+                },
+                "existingDb": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "keepCloudflareDns": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            },
+            "guardrails": {
+              "default": {
+                "privateDatabase": true,
+                "encryptionAtRest": true,
+                "automatedBackups": true,
+                "privateStorage": true,
+                "leastPrivilegeIam": true,
+                "noStaticSaKeys": true,
+                "noLegacyVpcConnector": true,
+                "noLegacyRedis": true,
+                "noGlobalAlbOnLean": true
+              },
+              "type": "object",
+              "properties": {
+                "privateDatabase": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "encryptionAtRest": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "automatedBackups": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "privateStorage": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "leastPrivilegeIam": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "noStaticSaKeys": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "noLegacyVpcConnector": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "noLegacyRedis": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "noGlobalAlbOnLean": {
+                  "default": true,
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            },
+            "exceptions": {
+              "default": [],
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "guardrail": {
+                    "type": "string",
+                    "enum": [
+                      "privateDatabase",
+                      "encryptionAtRest",
+                      "automatedBackups",
+                      "privateStorage",
+                      "leastPrivilegeIam",
+                      "noStaticSaKeys",
+                      "noLegacyVpcConnector",
+                      "noLegacyRedis",
+                      "noGlobalAlbOnLean"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 8
+                  }
+                },
+                "required": ["guardrail", "reason"],
+                "additionalProperties": false
+              }
+            },
+            "observability": {
+              "default": {
+                "logsRetentionDays": 30,
+                "cloudTrace": false,
+                "alerts": true
+              },
+              "type": "object",
+              "properties": {
+                "logsRetentionDays": {
+                  "default": 30,
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 3650
+                },
+                "cloudTrace": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "alerts": {
+                  "default": true,
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "required": ["provider", "mode", "region", "preset", "compute", "components"],
+          "additionalProperties": false
         }
       ]
     },
@@ -791,7 +1490,7 @@
                 "properties": {
                   "provider": {
                     "type": "string",
-                    "enum": ["hetzner", "digitalocean", "contabo", "ovhcloud"]
+                    "enum": ["hetzner", "digitalocean", "contabo", "ovhcloud", "kamatera"]
                   },
                   "mode": {
                     "type": "string",
@@ -841,6 +1540,28 @@
         "required": ["name", "target"],
         "additionalProperties": false
       }
+    },
+    "scaling": {
+      "type": "object",
+      "properties": {
+        "loadBalancer": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "edge"
+            },
+            "policy": {
+              "default": "round_robin",
+              "type": "string",
+              "enum": ["round_robin", "least_conn", "ip_hash"]
+            }
+          },
+          "required": ["kind"],
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
     },
     "deploy": {
       "default": {},
@@ -1065,6 +1786,14 @@
               "enabled": {
                 "default": true,
                 "type": "boolean"
+              },
+              "servers": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9-]{0,14}$"
+                }
               }
             },
             "required": ["name", "command", "source"],
@@ -1978,7 +2707,11 @@
       "properties": {
         "provider": {
           "type": "string",
-          "enum": ["cloudflare", "none"]
+          "enum": ["cloudflare", "bunny", "gcore", "none"]
+        },
+        "edge": {
+          "type": "string",
+          "enum": ["bunny", "gcore", "fastly"]
         },
         "domain": {
           "type": "string",
@@ -2034,8 +2767,9 @@
       "type": "object",
       "properties": {
         "provider": {
+          "default": "github-actions",
           "type": "string",
-          "const": "github-actions"
+          "enum": ["github-actions", "gitlab-ci", "forgejo-actions", "gitea-actions"]
         },
         "workflowPath": {
           "type": "string",
@@ -2043,7 +2777,15 @@
         },
         "registry": {
           "type": "string",
-          "const": "ghcr"
+          "enum": ["ghcr", "gitlab-registry", "forgejo-registry", "gitea-registry"]
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1
+        },
+        "registryHost": {
+          "type": "string",
+          "minLength": 1
         },
         "branch": {
           "default": "main",
@@ -2083,7 +2825,6 @@
           "additionalProperties": false
         }
       },
-      "required": ["provider", "registry"],
       "additionalProperties": false
     },
     "security": {
@@ -2276,6 +3017,132 @@
         }
       },
       "required": ["version"],
+      "additionalProperties": false
+    },
+    "gitea": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "type": "boolean"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.]+)?$"
+        },
+        "hostname": {
+          "type": "string",
+          "pattern": "^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$"
+        },
+        "database": {
+          "default": "sqlite",
+          "type": "string",
+          "enum": ["sqlite", "postgres"]
+        },
+        "adminUser": {
+          "default": "gitea-admin",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{1,31}$"
+        },
+        "adminEmail": {
+          "type": "string",
+          "format": "email",
+          "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
+        },
+        "disableRegistration": {
+          "default": true,
+          "type": "boolean"
+        },
+        "ssh": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "default": false,
+              "type": "boolean"
+            },
+            "port": {
+              "default": 2222,
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            }
+          },
+          "additionalProperties": false
+        },
+        "appIntegration": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "default": true,
+              "type": "boolean"
+            },
+            "tokenScopes": {
+              "default": ["read:repository", "read:issue", "read:organization", "read:user"],
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "read:repository",
+                  "write:repository",
+                  "read:issue",
+                  "write:issue",
+                  "read:organization",
+                  "write:organization",
+                  "read:user",
+                  "write:user",
+                  "read:package",
+                  "write:package",
+                  "read:notification",
+                  "write:notification",
+                  "read:misc"
+                ]
+              }
+            },
+            "webhook": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "pattern": "^\\/\\S*$"
+                },
+                "allowedHosts": {
+                  "default": [],
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "memoryMb": {
+          "default": {},
+          "type": "object",
+          "properties": {
+            "gitea": {
+              "default": 512,
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "postgres": {
+              "default": 256,
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": ["version", "hostname", "adminEmail"],
       "additionalProperties": false
     },
     "observability": {
@@ -2701,7 +3568,7 @@
                   "properties": {
                     "provider": {
                       "type": "string",
-                      "enum": ["hetzner", "digitalocean", "contabo", "ovhcloud"]
+                      "enum": ["hetzner", "digitalocean", "contabo", "ovhcloud", "kamatera"]
                     },
                     "mode": {
                       "type": "string",
@@ -2769,7 +3636,7 @@
                         },
                         "provider": {
                           "type": "string",
-                          "enum": ["hetzner", "digitalocean", "contabo", "ovhcloud"]
+                          "enum": ["hetzner", "digitalocean", "contabo", "ovhcloud", "kamatera"]
                         }
                       },
                       "required": ["app", "provider"],

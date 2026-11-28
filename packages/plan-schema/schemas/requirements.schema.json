@@ -39,12 +39,16 @@
         "digitalocean",
         "contabo",
         "ovhcloud",
+        "kamatera",
         "own",
         "portainer",
         "localhost",
         "cloudflare-workers",
         "github-pages",
-        "hosting"
+        "hosting",
+        "aws",
+        "azure",
+        "gcp"
       ]
     },
     "region": {

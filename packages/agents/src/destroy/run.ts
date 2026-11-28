@@ -2,9 +2,18 @@ import { join } from "node:path";
 import type { ApprovalRecord, ResourceChange } from "@opscrew/contracts";
 import { exists, lowerFirst, OpsCrewError, plural, tfstateFile } from "@opscrew/core";
 import { cloudTarget, runnerLabel } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan, isCloudProvider, readArtifact } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  type DeployPlan,
+  giteaOf,
+  isCloudProvider,
+  readArtifact,
+} from "@opscrew/plan-schema";
+import { runAwsDestroy } from "../aws";
+import { runAzureDestroy } from "../azure";
 import { planUptimeTeardown, type UptimeStep } from "../check/uptime";
 import type { PhaseDeps } from "../context";
+import { runGcpDestroy } from "../gcp";
 import { destroyHosting } from "../hosting/destroy";
 import { destroyLocalhost } from "../localhost/destroy";
 import { acmStaysOn, appZoneDomain } from "../previews/app-zone";
@@ -97,9 +106,10 @@ import { destroySharedPreviews } from "./previews";
 import { destroyCloudflareWorkers, destroyGithubPages } from "./serverless";
 import {
   confirmExtraServers,
+  declaredExtraProtectedServers,
+  declaredExtraProtectionVars,
   earlierSnapshotsLines,
   extraOwnServers,
-  extraProtectedServers,
   extraProtectionVars,
   extraServersRemaining,
   forgetExtraCloudServers,
@@ -311,6 +321,11 @@ async function destroyInfrastructure(
         ...(ctx.earlierSnapshots ?? []),
         // The off-server copies outlive the server, wherever they are: OpsCrew never deletes them.
         ...(offsiteCopiesStay(plan) === "" ? [] : [offsiteCopiesStay(plan).trim()]),
+        ...(giteaOf(plan) === undefined
+          ? []
+          : [
+              `Self-hosted Gitea (${giteaOf(plan)?.hostname}) and all of its Git repositories and database on this server will also be permanently deleted.`,
+            ]),
         ...(tunnelChange(summary.changes, "delete") && !serverDeleted
           ? [
               "OpsCrew applies this plan once Cloudflare reports no active connections for the tunnel (Cloudflare deletes a tunnel only after its connector has stopped).",
@@ -617,6 +632,33 @@ async function destroyDeployment(
   plan: DeployPlan,
   options: DestroyOptions,
 ): Promise<DestroyResult> {
+  if (plan.target.provider === "aws") {
+    const setup = await setupEngine(deps, plan, options);
+    const res = await runAwsDestroy(deps, { plan, engine: setup.engine });
+    return {
+      destroyed: res.destroyed ? res.planSummary.changes : [],
+      secretsRemoved: [],
+      remaining: [],
+    };
+  }
+  if (plan.target.provider === "azure") {
+    const setup = await setupEngine(deps, plan, options);
+    const res = await runAzureDestroy(deps, { plan, engine: setup.engine });
+    return {
+      destroyed: res.destroyed ? res.planSummary.changes : [],
+      secretsRemoved: [],
+      remaining: [],
+    };
+  }
+  if (plan.target.provider === "gcp") {
+    const setup = await setupEngine(deps, plan, options);
+    const res = await runGcpDestroy(deps, { plan, engine: setup.engine });
+    return {
+      destroyed: res.destroyed ? res.planSummary.changes : [],
+      secretsRemoved: [],
+      remaining: [],
+    };
+  }
   const services = options.services ?? {};
   // 0. Never during a move: it has its own deletions (`opscrew retarget --finish` / `--abort`,
   // and `opscrew cloudflare move --finish` / `--abort` for a move to another Cloudflare account).
@@ -772,6 +814,12 @@ async function destroyDeployment(
   // and whether it gets a snapshot first; the app's server is the one under module.server.
   const { serverIds } = preview;
   const snapshots = serverSnapshots(plan, preview, options.snapshot);
+  const declaredExtraProtected = await declaredExtraProtectedServers(session.dir, plan, snapshots);
+  const allProtectionVars = {
+    ...protectionVars,
+    ...(await declaredExtraProtectionVars(session.dir, plan, snapshots)),
+  };
+  if (Object.keys(allProtectionVars).length > 0) ctx.vars = allProtectionVars;
   const serverInState = snapshots.some((s) => s.server === APP_SERVER && s.inState);
   // The servers whose provider cancels them at the end of their term instead of deleting them.
   const cancelling = cancelledServers(snapshots);
@@ -842,9 +890,9 @@ async function destroyDeployment(
     ...(cloudflarePlan !== undefined ? { cloudflarePlan } : {}),
     ...(servers.length > 0 ? { servers } : {}),
   };
-  // The app's name, then each extra cloud server's own name.
+  // The app's name, then each extra cloud server's own name (including any dropped from plan.yaml still in state).
   await confirmDeletion(session, confirmation, options.confirm)
-    .then(() => confirmExtraServers(session, plan, confirmation, options.confirm))
+    .then(() => confirmExtraServers(session, plan, confirmation, options.confirm, snapshots))
     .catch(async (error: unknown) => {
       if (bucket !== undefined) await discardBucketDeletion(bucket);
       throw error;
@@ -893,10 +941,10 @@ async function destroyDeployment(
 
     // 6. Lift delete protection (only where the provider has it), on every Hetzner server
     protection = await liftProtection(session, {
-      vars: protectionVars,
+      vars: allProtectionVars,
       names: [
         ...(profile.deleteProtection ? [name] : []),
-        ...extraProtectedServers(plan).map((server) => server.resource),
+        ...declaredExtraProtected.map((server) => server.resource),
       ],
       serverInState: deletesProtectedServer(preview.changes),
       ...(snapshotId !== undefined ? { snapshotId } : {}),
@@ -941,7 +989,7 @@ async function destroyDeployment(
   if ((await forgetHostKeys(deps, [address?.ipv4, address?.ipv6])) > 0) {
     deps.reporter.info(`Removed the ${texts.noun}'s SSH host key from OpsCrew's known_hosts.`);
   }
-  await forgetExtraCloudServers(deps, plan);
+  await forgetExtraCloudServers(deps, plan, snapshots);
   const approvals = [
     ...machines.map((outcome) => outcome.approval),
     ...monitoringApprovals,
@@ -957,7 +1005,11 @@ async function destroyDeployment(
     forgetAddress: true,
   });
   await removeSnapshotRecord(deps, "destroy");
-  for (const server of extras) await removeSnapshotRecord(deps, "destroy", server.resource);
+  const snapshotNames = new Set([
+    ...extras.map((server) => server.resource),
+    ...snapshots.flatMap((s) => (s.server !== APP_SERVER && s.name !== undefined ? [s.name] : [])),
+  ]);
+  for (const resource of snapshotNames) await removeSnapshotRecord(deps, "destroy", resource);
   await deps.audit.append({
     kind: "phase",
     actor: "opscrew",
@@ -980,7 +1032,7 @@ async function destroyDeployment(
     files: await deploymentFiles(deps, plan),
   });
   // The extra servers' snapshots and kept backups, each by its name at the provider.
-  remaining.push(...extraServersRemaining(plan, snapshotIds, earlier));
+  remaining.push(...extraServersRemaining(plan, snapshotIds, earlier, snapshots));
   remaining.push(...bucketStillListed(bucketDeleted));
   // The cancelled servers, billed until their contracts end.
   remaining.unshift(...(cancelled ?? []));

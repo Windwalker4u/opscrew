@@ -159,7 +159,9 @@ function destroyPlanJson(
     const stateId = STATE_SERVER_IDS[change.type];
     if (stateId === undefined) return { id: `${change.name}-1` };
     const id = serverId === undefined ? stateId : serverId;
-    return { ...(id === null ? {} : { id }), name: "shop" };
+    const extra = /^module\.server_([^.]+)\./.exec(change.address)?.[1];
+    const name = extra !== undefined && extra !== "previous" ? `shop-${extra}` : "shop";
+    return { ...(id === null ? {} : { id }), name };
   };
   return {
     format_version: "1.2",
@@ -328,6 +330,11 @@ const FAKE_SERVERS: Record<CloudProvider, { server: AppServer; snapshotId: strin
       nameOnly: true,
     },
     snapshotId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+  },
+  // Kamatera finds a server by its name, its Terraform id; a snapshot is `<server>:<id>`.
+  kamatera: {
+    server: { id: "shop", name: "shop", status: "on", nameOnly: true },
+    snapshotId: "shop:4711",
   },
 };
 
