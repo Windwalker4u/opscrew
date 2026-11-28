@@ -1,0 +1,110 @@
+# Tasks: Gemini, a plugin, and Gemini and open models for the analysis
+
+**Input**: [spec.md](spec.md), [plan.md](plan.md), [research.md](research.md).
+
+## Wave 1: Shared executors and the Gemini package
+
+- [ ] T5201 [US1] [US2] Move the tool executors and neutral tool schemas into `@opscrew/core`
+  - **Owns:** `packages/core/src/agent-tools.ts`, `packages/core/src/agent-tools.test.ts`,
+    `packages/core/src/index.ts`, `packages/runtime-openai/src/tools.ts`,
+    `packages/runtime-openai/src/tools.test.ts`, `packages/runtime-openai/src/runtime.ts`
+  - **Depends:** none
+  - **Effort:** high
+  - **Accept:** `executeBuiltinTool`, its context and result types, the Bash resolution and
+    `builtinToolSchemas(builtins)` (name, description, JSON schema) are exported from
+    `@opscrew/core`; `runtime-openai` maps them to `FunctionTool` and keeps no copy; the executor
+    tests move with the code; every existing runtime-openai test passes unchanged.
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/core --filter=@opscrew/runtime-openai`
+
+- [ ] T5202 [US1] Scaffold `packages/runtime-gemini` with its dated price table (lead adds `@google/genai`)
+  - **Owns:** `packages/runtime-gemini/{package.json,tsconfig.json,vitest.config.ts}`,
+    `packages/runtime-gemini/src/pricing.ts`, `packages/runtime-gemini/src/pricing.test.ts`
+  - **Depends:** none (the dependency and lockfile are the lead's, before the task starts)
+  - **Effort:** medium
+  - **Accept:** research R2's prices per model id, with the dated steps on 2026-12-01 and 2027-01-01
+    chosen by the run's date; cached input at its price; thinking tokens priced as output; an
+    unknown model is unpriced.
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/runtime-gemini`
+
+## Wave 2: The two runtimes
+
+- [ ] T5203 [US1] `GeminiAgentRuntime` for the Gemini API and Vertex AI (test-first)
+  - **Owns:** `packages/runtime-gemini/src/runtime.ts`, `packages/runtime-gemini/src/runtime.test.ts`,
+    `packages/runtime-gemini/src/index.ts`
+  - **Depends:** T5201, T5202
+  - **Effort:** xhigh
+  - **Accept:**
+    - `isConfigured()` accepts `GEMINI_API_KEY` / `GOOGLE_API_KEY`, or the Vertex flag with project
+      and location; plain-English reason and hint otherwise.
+    - Own loop with `generateContent`, function declarations from `builtinToolSchemas`, automatic
+      function calling off, the model's parts (thought signatures included) sent back unchanged.
+    - Every tool call through `ToolPolicy` + `ApprovalHandler`, audited, outputs redacted.
+    - JSON output with a schema, then zod; all `PhaseStopReason`s tested on a fake transport;
+      401/403 mapped to a key error; cost from usage into `costLedger`; `defaultModelFor` per plan
+      decision 9.
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/runtime-gemini`
+
+- [ ] T5204 [US2] `OpenAICompatibleAgentRuntime`, a Chat Completions loop in `runtime-openai` (test-first)
+  - **Owns:** `packages/runtime-openai/src/chat.ts`, `packages/runtime-openai/src/chat.test.ts`,
+    `packages/runtime-openai/src/local-url.ts`, `packages/runtime-openai/src/local-url.test.ts`,
+    `packages/runtime-openai/src/index.ts`
+  - **Depends:** T5201
+  - **Effort:** high
+  - **Accept:**
+    - `isConfigured()` needs `OPSCREW_COMPATIBLE_BASE_URL`; no model named fails with a
+      plain-English error.
+    - `tools` / `tool_calls` loop, `response_format` json_schema then zod, all stop reasons.
+    - Plan decision 5: local hosts cost USD 0 with `priced: "local"`; other hosts unpriced and
+      refused under `maxBudgetUsd`; `http://` to a non-private host warns.
+    - Turn limit plus a total-token limit when the server reports usage.
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/runtime-openai`
+
+## Wave 3: Wiring, plugin, docs
+
+- [ ] T5205 [US1] [US2] Select the four runtimes in the CLI and keep their variables out of child processes (test-first)
+  - **Owns:** `packages/cli/package.json`, `packages/cli/tsup.config.ts`, `packages/cli/src/deps.ts`,
+    `packages/cli/src/deps.test.ts`, `packages/cli/src/commands/{analyze,adapt}.ts`,
+    `packages/core/src/env.ts`, `packages/core/src/env.test.ts`, `packages/agents/src/init/checks.ts`,
+    `packages/agents/src/init/init.test.ts`, `packages/agents/src/adapt/run.ts`,
+    `packages/agents/src/adapt/run.test.ts`
+  - **Depends:** T5203, T5204
+  - **Effort:** high
+  - **Accept:** the order of spec US1.3; `OPSCREW_RUNTIME` accepts `claude`, `openai`, `gemini`,
+    `openai-compatible`; Gemini, Vertex and compatible variables absent from `sanitizeAgentEnv`'s
+    output; `init`'s hint names them; `adapt` warns once on `openai-compatible`;
+    `pnpm --filter opscrew build` succeeds.
+  - **Verify:** `pnpm turbo run typecheck test build --filter=opscrew --filter=@opscrew/core --filter=@opscrew/agents`
+
+- [ ] T5206 [US3] The Gemini CLI extension archive, its checks and the release step
+  - **Owns:** `scripts/gemini-extension.mjs`, `scripts/gemini-extension.test.mjs`,
+    `plugin/validate.mjs`, `packages/cli/src/mcp-clients/gemini-extension.test.ts`,
+    `.github/workflows/release.yml`, `docs/releasing.md`
+  - **Depends:** none
+  - **Effort:** high
+  - **Accept:** plan decision 7; the archive's root holds `gemini-extension.json` and `skills/`;
+    `validate.mjs` checks the generated manifest; a test fails when its version or MCP server
+    differs from the Claude plugin's; release.yml builds the archive and keeps it as an artifact;
+    `docs/releasing.md` step 5 attaches it to the GitHub release.
+  - **Verify:** `node plugin/validate.mjs && npx vitest run --root packages/cli src/mcp-clients/gemini-extension.test.ts && node --test scripts/gemini-extension.test.mjs`
+
+- [ ] T5207 [US3] Antigravity: confirm its plugin layout from its official docs, then add it or document the manual setup
+  - **Owns:** `plugin/.antigravity-plugin/**` (only if the layout fits), `specs/052-gemini/research.md` (lead appends the finding)
+  - **Depends:** T5206
+  - **Effort:** medium
+  - **Accept:** the finding and its sources recorded; either a plugin that passes `agy plugin validate`
+    or the manual MCP settings in T5208's guide page.
+  - **Verify:** `node plugin/validate.mjs`
+
+- [ ] T5208 [US4] Guide pages for Gemini, open models and Gemini CLI
+  - **Owns:** `docs/guide/ai-models.md`, `docs/guide/gemini-cli.md`, `docs/guide/index.md`, `README.md`
+  - **Depends:** T5205, T5206, T5207
+  - **Effort:** medium
+  - **Accept:** spec US4; every variable and command named matches the code.
+  - **Verify:** `pnpm lint`
+
+## Live passes (before the release)
+
+- [ ] T5209 Gemini API key: `analyze` and `adapt` on an example app, cost line checked (founder's key)
+- [ ] T5210 Vertex AI with Application Default Credentials (founder's project, if he has one)
+- [ ] T5211 Ollama on this machine with a tool-calling model: `analyze`, and `adapt` with its warning (free; the lead runs it)
+- [ ] T5212 `gemini extensions install` from the release archive in a clean Gemini CLI, `opscrew` tools listed (lead)
