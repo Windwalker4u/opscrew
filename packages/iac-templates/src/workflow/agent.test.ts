@@ -198,7 +198,12 @@ describe("the deploy with the agent", () => {
       "echo finished > .start.outcome",
       "progress switch done",
     ];
-    const at = order.map((line) => start.indexOf(line));
+    let cursor = 0;
+    const at = order.map((line) => {
+      const idx = start.indexOf(line, cursor);
+      if (idx >= 0) cursor = idx + line.length;
+      return idx;
+    });
     expect(
       at.every((i) => i >= 0),
       JSON.stringify(at),
@@ -486,7 +491,7 @@ describe.skipIf(!shWorks())("the agent's lines on the server", { timeout: 180_00
     expect(Object.keys(compose.services)).toEqual(
       expect.arrayContaining(["release", "opscrew-agent", "opscrew-agent-proxy"]),
     );
-    expect(pulls).toEqual(["docker compose pull app"]);
+    expect(pulls).toEqual(["docker compose pull app-proxy app"]);
     expect(steps().at(-1)).toBe("switch done");
   });
 

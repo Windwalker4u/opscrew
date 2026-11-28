@@ -19,7 +19,6 @@ import {
   caddyAdditionsFile,
   copyProxyUpstreams,
   EDGE_PROJECT,
-  EDGE_UPSTREAM,
   type EdgeProxy,
   edgeProxy,
   KAMAL_PROXY_MEMORY_MB,

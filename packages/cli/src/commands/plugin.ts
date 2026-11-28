@@ -1,7 +1,9 @@
 import {
+  bundledManagedProvider,
   installProviderPlugin,
   listInstalledPlugins,
   OFFICIAL_PROVIDER_PLUGINS,
+  officialPluginSpec,
   removeProviderPlugin,
 } from "@opscrew/core";
 import type { Command } from "commander";
@@ -28,12 +30,14 @@ export function register(program: Command, ctx: CliContext): void {
       const byId = new Map(installed.map((rec) => [rec.id, rec]));
       const rows = Object.values(OFFICIAL_PROVIDER_PLUGINS).map((spec) => {
         const rec = byId.get(spec.id);
+        const bundled = bundledManagedProvider(spec.id) !== undefined;
         return {
           id: spec.id,
           packageName: spec.packageName,
           version: rec?.version ?? spec.version,
           displayName: spec.displayName,
           installed: rec !== undefined,
+          bundled,
           verifiedProvenance: rec?.verifiedProvenance ?? false,
           ...(rec?.installedAt === undefined ? {} : { installedAt: rec.installedAt }),
           ...(spec.companionClaudePlugin === undefined
@@ -48,7 +52,9 @@ export function register(program: Command, ctx: CliContext): void {
       for (const row of rows) {
         const state = row.installed
           ? `installed (${row.version}, ${row.verifiedProvenance ? "provenance verified" : "UNVERIFIED"})`
-          : "not installed";
+          : row.bundled
+            ? `bundled (${row.version})`
+            : "not installed";
         ctx.stdout(`${row.id.padEnd(8)}  ${row.packageName.padEnd(24)}  ${state}\n`);
       }
     });
@@ -59,6 +65,13 @@ export function register(program: Command, ctx: CliContext): void {
       "Install an official managed-cloud provider plugin (e.g. `opscrew plugin add aws`)",
     )
     .action(async (id: string) => {
+      const spec = officialPluginSpec(id);
+      if (bundledManagedProvider(spec.id) !== undefined) {
+        ctx.stdout(
+          `${spec.displayName} (${spec.packageName}) is already bundled in this OpsCrew release — no separate install needed.\n`,
+        );
+        return;
+      }
       const deps = createPhaseDeps(ctx, { ai: false });
       const record = await installProviderPlugin(id, {
         homeDir: deps.paths.homeDir,
@@ -76,12 +89,15 @@ export function register(program: Command, ctx: CliContext): void {
     .command("remove <id>")
     .description("Remove an installed managed-cloud provider plugin")
     .action(async (id: string) => {
+      const spec = officialPluginSpec(id);
       const deps = createPhaseDeps(ctx, { ai: false });
       const removed = await removeProviderPlugin(id, deps.paths.homeDir);
       ctx.stdout(
         removed
           ? `Removed provider plugin "${id}".\n`
-          : `Provider plugin "${id}" was not installed.\n`,
+          : bundledManagedProvider(spec.id) !== undefined
+            ? `Provider plugin "${id}" is bundled in OpsCrew and was not separately installed.\n`
+            : `Provider plugin "${id}" was not installed.\n`,
       );
     });
 }

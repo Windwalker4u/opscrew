@@ -96,6 +96,27 @@ export interface ProviderPluginOptions {
    * production; still validates `package.json` name/version/contractVersion before `import()`).
    */
   readonly allowWorkspaceFallback?: boolean;
+  /**
+   * Whether to fall back to a managed-cloud provider bundled into the `opscrew` CLI package
+   * via {@link registerBundledManagedProvider} when no separate install exists under `<homeDir>/plugins`
+   * (default `true`).
+   */
+  readonly allowBundled?: boolean;
+}
+
+const bundledManagedProviders = new Map<ManagedCloudProviderId, ManagedCloudProviderDefinition>();
+
+/** Registers a managed-cloud provider definition bundled directly into the `opscrew` CLI. */
+export function registerBundledManagedProvider(definition: ManagedCloudProviderDefinition): void {
+  const validated = validateManagedProviderDefinition(definition, definition.id);
+  bundledManagedProviders.set(validated.id, validated);
+}
+
+/** Returns the bundled managed-cloud provider definition for `id`, if bundled into this CLI. */
+export function bundledManagedProvider(
+  id: ManagedCloudProviderId,
+): ManagedCloudProviderDefinition | undefined {
+  return bundledManagedProviders.get(id);
 }
 
 /** Returns the official plugin spec for `id`, or throws `INVALID_INPUT` for unknown/third-party names. */
@@ -580,6 +601,11 @@ export async function loadManagedProviderPlugin(
     const entry = createRequire(path.join(targetDir, "package.json")).resolve(spec.packageName);
     const loaded = await importModule(pathToFileURL(entry).href);
     return validateManagedProviderDefinition(loaded, spec.id);
+  }
+
+  if (options.allowBundled !== false) {
+    const bundled = bundledManagedProviders.get(spec.id);
+    if (bundled !== undefined) return bundled;
   }
 
   if (options.allowWorkspaceFallback === true) {

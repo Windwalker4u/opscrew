@@ -339,10 +339,7 @@ function serve(site: NginxSite, o: { hsts: boolean; h3: boolean }): string[] {
     "\tproxy_request_buffering off;",
     "\tlocation / {",
     ...(site.upstream !== undefined
-      ? [
-          `\t\tset $opscrew_upstream http://${site.upstream};`,
-          "\t\tproxy_pass $opscrew_upstream;",
-        ]
+      ? [`\t\tset $opscrew_upstream http://${site.upstream};`, "\t\tproxy_pass $opscrew_upstream;"]
       : [
           ...(site.loadBalance !== undefined && site.loadBalance.upstreams.length > 0
             ? [

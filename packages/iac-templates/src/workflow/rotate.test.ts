@@ -482,7 +482,7 @@ describe("renderRotateScript", () => {
       /^mv -f \S+\.env\.new \S+\.env$/.test(line) ? [i] : [],
     );
     // search's restart in step 3, the env files in step 4, and the undo's old ones.
-    expect(writes.length).toBe(1 + 2 * rotateEnvFiles(STEPS).length);
+    expect(writes.length).toBe(1 + 2 * rotateEnvFiles(withMonitoring(PLAN), STEPS).length);
     const written =
       /^(printf '%s' "\$rot_env_\d+" \| base64 -d > |mv -f \S+\.env\.new |cp \.rotate\/|bash -c )/;
     for (const i of writes) {

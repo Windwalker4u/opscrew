@@ -28,22 +28,29 @@ describe("opscrew plugin", () => {
     expect(await main(argv("plugin", "list"), ctxText)).toBe(0);
     expect(ctxText.output).toContain("aws");
     expect(ctxText.output).toContain("@opscrew/provider-aws");
-    expect(ctxText.output).toContain("not installed");
+    expect(ctxText.output).toContain("bundled");
 
     const ctxJson = createTestContext({ env: { OPSCREW_HOME: home }, cwd: home });
     expect(await main(argv("plugin", "list", "--json"), ctxJson)).toBe(0);
     const parsed = JSON.parse(ctxJson.output) as {
-      plugins: Array<{ id: string; packageName: string; installed: boolean }>;
+      plugins: Array<{ id: string; packageName: string; installed: boolean; bundled: boolean }>;
     };
-    expect(parsed.plugins.map((p) => p.id)).toContain("aws");
+    expect(parsed.plugins.map((p) => p.id)).toEqual(
+      expect.arrayContaining(["aws", "azure", "gcp"]),
+    );
+    expect(parsed.plugins.find((p) => p.id === "aws")?.bundled).toBe(true);
     expect(parsed.plugins.find((p) => p.id === "aws")?.installed).toBe(false);
   });
 
-  it("reports cleanly when removing a plugin that is not installed and rejects unknown ids", async () => {
+  it("reports cleanly for bundled plugins and rejects unknown ids", async () => {
     const home = await makeTempHome();
+    const ctxAdd = createTestContext({ env: { OPSCREW_HOME: home }, cwd: home });
+    expect(await main(argv("plugin", "add", "aws"), ctxAdd)).toBe(0);
+    expect(ctxAdd.output).toContain("already bundled");
+
     const ctxRemove = createTestContext({ env: { OPSCREW_HOME: home }, cwd: home });
     expect(await main(argv("plugin", "remove", "aws"), ctxRemove)).toBe(0);
-    expect(ctxRemove.output).toContain('Provider plugin "aws" was not installed.');
+    expect(ctxRemove.output).toContain('Provider plugin "aws" is bundled in OpsCrew');
 
     const ctxBad = createTestContext({ env: { OPSCREW_HOME: home }, cwd: home });
     expect(await main(argv("plugin", "add", "evil-third-party"), ctxBad)).not.toBe(0);

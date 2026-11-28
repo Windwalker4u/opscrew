@@ -1723,7 +1723,11 @@ export function switchCommands(
     // <app>-kamal-proxy on opscrew-edge during reload without starting `app`.
     ...(o.preview === true
       ? []
-      : moveWaiting(agent, ['_switch_mode=""; old=""; new=""', ...ENSURE_APP_PROXY, "install_edge"])),
+      : moveWaiting(agent, [
+          '_switch_mode=""; old=""; new=""',
+          ...ENSURE_APP_PROXY,
+          "install_edge",
+        ])),
     ...(o.preview === true ? [] : snapshotScheduleLines(plan, APP_SERVER)),
     ...(data ? snapshotStep(plan, appFolder(plan)) : []),
     ...release,

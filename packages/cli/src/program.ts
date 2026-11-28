@@ -2,6 +2,7 @@ import path from "node:path";
 import { OpsCrewError } from "@opscrew/core";
 import { Command, CommanderError } from "commander";
 import { description } from "../package.json";
+import { registerBundledManagedProviders } from "./bundled-providers";
 import { ALL_COMMANDS } from "./commands/index";
 import { type CliContext, createDefaultContext } from "./context";
 import { servicesOf } from "./deps";
@@ -27,6 +28,7 @@ function commandPath(cmd: Command): string {
 
 /** Builds the `opscrew` program with every command registered. Errors are thrown, not exited. */
 export function createProgram(ctx: CliContext): Command {
+  registerBundledManagedProviders();
   const program = new Command()
     .name("opscrew")
     .description(description)

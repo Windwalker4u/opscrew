@@ -213,12 +213,21 @@ importers:
       '@opscrew/plan-schema':
         specifier: workspace:*
         version: link:../plan-schema
+      '@opscrew/provider-aws':
+        specifier: workspace:*
+        version: link:../providers/aws
+      '@opscrew/provider-azure':
+        specifier: workspace:*
+        version: link:../providers/azure
       '@opscrew/provider-contabo':
         specifier: workspace:*
         version: link:../providers/contabo
       '@opscrew/provider-digitalocean':
         specifier: workspace:*
         version: link:../providers/digitalocean
+      '@opscrew/provider-gcp':
+        specifier: workspace:*
+        version: link:../providers/gcp
       '@opscrew/provider-hetzner':
         specifier: workspace:*
         version: link:../providers/hetzner

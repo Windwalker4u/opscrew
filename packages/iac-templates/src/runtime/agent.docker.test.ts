@@ -559,9 +559,14 @@ describe.skipIf(reason !== undefined)("OpsCrew's agent on Docker", { timeout: 60
     const lines = messages.flatMap((m) => (m.type === "log" ? [m] : []));
     expect(lines.length).toBe(messages.length - 1);
     // Docker stamps stdout and stderr as it reads each pipe, so the stderr line's place among the
-    // others follows its stamp, not the order the app wrote them in.
-    const first = lines.slice(0, 7);
-    expect(first.filter((m) => m.stream === "stdout").map((m) => m.line)).toEqual([
+    // others follows its stamp, not the order the app wrote them in. Filter by stream before
+    // slicing stdout so a 1-second tick arriving before stderr under load cannot displace it.
+    expect(
+      lines
+        .filter((m) => m.stream === "stdout")
+        .slice(0, 6)
+        .map((m) => m.line),
+    ).toEqual([
       "shop line 1",
       "shop line 2",
       "shop line 3",
@@ -569,7 +574,7 @@ describe.skipIf(reason !== undefined)("OpsCrew's agent on Docker", { timeout: 60
       "shop: the database password is [REDACTED:POSTGRES_PASSWORD]",
       "shop: the token is [REDACTED:OPSCREW_AGENT_TOKEN]",
     ]);
-    expect(first.filter((m) => m.stream === "stderr").map((m) => m.line)).toEqual([
+    expect(lines.filter((m) => m.stream === "stderr").map((m) => m.line)).toEqual([
       "shop: an error line",
     ]);
     for (const m of lines) {

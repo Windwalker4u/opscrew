@@ -190,7 +190,7 @@ export function registerAddonTools(
     {
       title: "Add-on status",
       description:
-        "Show which add-ons (Beszel, Grafana Cloud, self-hosted monitoring) are on, with versions, containers' state and memory, monitoring's freshness, disk and retention, and how to open them. Read-only; never a password or token.",
+        "Show active add-ons (Beszel, Grafana Cloud, monitoring, Gitea), container state/memory, and how to open them. Read-only; no secrets.",
       inputSchema: { ...projectDirInput, ...appInput, ...environmentInput },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
@@ -214,7 +214,7 @@ export function registerAddonTools(
     {
       title: "Turn an add-on on",
       description:
-        "Add Beszel, Grafana Cloud's collector or self-hosted monitoring to the app's servers. Tokens come only from the server's environment (OPSCREW_BESZEL_TOKEN, OPSCREW_GRAFANA_CLOUD_TOKEN). The USER approves each plan in a dialog; monitoring only writes the plan, for `npx opscrew provision` in a terminal.",
+        "Enable Beszel, Grafana Cloud, monitoring, or Gitea. Tokens come from env only. USER approves plans in a dialog; monitoring writes plan for `npx opscrew provision`.",
       inputSchema: {
         ...projectDirInput,
         ...appInput,
