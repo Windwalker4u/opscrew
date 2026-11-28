@@ -4,7 +4,7 @@
 
 ## Wave 1: Shared executors and the Gemini package
 
-- [ ] T5201 [US1] [US2] Move the tool executors and neutral tool schemas into `@opscrew/core`
+- [x] T5201 [US1] [US2] Move the tool executors and neutral tool schemas into `@opscrew/core`
   - **Owns:** `packages/core/src/agent-tools.ts`, `packages/core/src/agent-tools.test.ts`,
     `packages/core/src/index.ts`, `packages/runtime-openai/src/tools.ts`,
     `packages/runtime-openai/src/tools.test.ts`, `packages/runtime-openai/src/runtime.ts`
@@ -16,7 +16,7 @@
     tests move with the code; every existing runtime-openai test passes unchanged.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/core --filter=@opscrew/runtime-openai`
 
-- [ ] T5202 [US1] Scaffold `packages/runtime-gemini` with its dated price table (lead adds `@google/genai`)
+- [x] T5202 [US1] Scaffold `packages/runtime-gemini` with its dated price table (lead adds `@google/genai`)
   - **Owns:** `packages/runtime-gemini/{package.json,tsconfig.json,vitest.config.ts}`,
     `packages/runtime-gemini/src/pricing.ts`, `packages/runtime-gemini/src/pricing.test.ts`
   - **Depends:** none (the dependency and lockfile are the lead's, before the task starts)
@@ -75,7 +75,7 @@
     `pnpm --filter opscrew build` succeeds.
   - **Verify:** `pnpm turbo run typecheck test build --filter=opscrew --filter=@opscrew/core --filter=@opscrew/agents`
 
-- [ ] T5206 [US3] The Gemini CLI extension archive, its checks and the release step
+- [x] T5206 [US3] The Gemini CLI extension archive, its checks and the release step
   - **Owns:** `scripts/gemini-extension.mjs`, `scripts/gemini-extension.test.mjs`,
     `plugin/validate.mjs`, `packages/cli/src/mcp-clients/gemini-extension.test.ts`,
     `.github/workflows/release.yml`, `docs/releasing.md`
