@@ -10,6 +10,9 @@ import { edgeProvider } from "@opscrew/edge-providers";
 import { activeEdgeProvider, type DeployPlan } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { z } from "zod";
+import { evaluateAwsPlanPolicies } from "./aws";
+import { evaluateAzurePlanPolicies } from "./azure";
+import { evaluateGcpPlanPolicies } from "./gcp";
 
 const OPEN_TO_ALL = new Set(["0.0.0.0/0", "::/0"]);
 const PUBLIC_TCP_PORTS = new Set(["22", "80", "443"]);
@@ -769,6 +772,15 @@ export function evaluatePlanPolicies(
   deployPlan: DeployPlan,
   options?: EvaluatePlanPoliciesOptions,
 ): PolicyResult[] {
+  if (deployPlan.target.provider === "aws") {
+    return evaluateAwsPlanPolicies(planJson, deployPlan);
+  }
+  if (deployPlan.target.provider === "azure") {
+    return evaluateAzurePlanPolicies(planJson, deployPlan);
+  }
+  if (deployPlan.target.provider === "gcp") {
+    return evaluateGcpPlanPolicies(planJson, deployPlan);
+  }
   const resources = plannedResources(planJson);
   const activeEdge = activeEdgeProvider(deployPlan);
   const proxiedBehindCompactEdge =

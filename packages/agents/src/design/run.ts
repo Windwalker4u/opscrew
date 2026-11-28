@@ -50,6 +50,8 @@ import { cloudProvider } from "@opscrew/providers";
 import { appCandidatesText } from "../analyze/summary";
 import { appFlag } from "../apps/choice";
 import { requireOnePagesSite, requireUniqueNames } from "../apps/names";
+import { runAwsDesign } from "../aws";
+import { runAzureDesign } from "../azure";
 import { type CheckRepositoryApi, checkDesignText, readCheckRepository } from "../check/design";
 import {
   repositoryCheckSettings,
@@ -68,6 +70,7 @@ import {
   sharedStorage,
   withSharedParts,
 } from "../environments/shared-parts";
+import { runGcpDesign } from "../gcp";
 import {
   buildLocalhostOption,
   LOCALHOST_PRICE_NOTE,
@@ -215,6 +218,8 @@ export interface RunDesignOptions extends PlacementOptions {
   choose?: (options: readonly DesignOption[]) => Promise<string>;
   /** Option id chosen up front (`opscrew design --option <id>`). */
   optionId?: string;
+  /** Repeatable `--set <component>.<field>=<value>` overrides for managed-cloud targets (e.g. AWS). */
+  setFlags?: readonly string[];
   /**
    * Catalogue override (tests, MCP). Default: the requested provider's live catalogue when its
    * token works, else its dated static price list.
@@ -1031,6 +1036,60 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   const warn = warner(deps, warnings);
 
   const inputs = await readInputs(deps);
+  if (inputs.requirements.provider === "aws") {
+    const awsRes = await runAwsDesign(deps, {
+      facts: inputs.facts,
+      requirements: inputs.requirements,
+      ...(options.optionId === undefined ? {} : { optionId: options.optionId }),
+      ...(options.choose === undefined ? {} : { choose: options.choose }),
+      ...(options.setFlags === undefined ? {} : { setFlags: options.setFlags }),
+      ...(options.branch === undefined ? {} : { branch: options.branch }),
+    });
+    return {
+      options: awsRes.options,
+      chosen: awsRes.chosen,
+      plan: awsRes.plan,
+      priceSource: awsRes.priceSource,
+      warnings: awsRes.warnings,
+      lines: awsRes.lines,
+    };
+  }
+  if (inputs.requirements.provider === "azure") {
+    const azureRes = await runAzureDesign(deps, {
+      facts: inputs.facts,
+      requirements: inputs.requirements,
+      ...(options.optionId === undefined ? {} : { optionId: options.optionId }),
+      ...(options.choose === undefined ? {} : { choose: options.choose }),
+      ...(options.setFlags === undefined ? {} : { setFlags: options.setFlags }),
+      ...(options.branch === undefined ? {} : { branch: options.branch }),
+    });
+    return {
+      options: azureRes.options,
+      chosen: azureRes.chosen,
+      plan: azureRes.plan,
+      priceSource: azureRes.priceSource,
+      warnings: azureRes.warnings,
+      lines: azureRes.lines,
+    };
+  }
+  if (inputs.requirements.provider === "gcp") {
+    const gcpRes = await runGcpDesign(deps, {
+      facts: inputs.facts,
+      requirements: inputs.requirements,
+      ...(options.optionId === undefined ? {} : { optionId: options.optionId }),
+      ...(options.choose === undefined ? {} : { choose: options.choose }),
+      ...(options.setFlags === undefined ? {} : { setFlags: options.setFlags }),
+      ...(options.branch === undefined ? {} : { branch: options.branch }),
+    });
+    return {
+      options: gcpRes.options,
+      chosen: gcpRes.chosen,
+      plan: gcpRes.plan,
+      priceSource: gcpRes.priceSource,
+      warnings: gcpRes.warnings,
+      lines: gcpRes.lines,
+    };
+  }
   const name = paths.environment;
   const prodPlan = name === "prod" ? undefined : await prodPlanOf(deps);
   // The plan without its placement, which design completes from the user's edits below.
@@ -1887,6 +1946,9 @@ function providerName(id: DeployProvider): string {
   if (id === "localhost") return "this computer";
   if (isServerlessProvider(id)) return serverlessName(id);
   if (id === "hosting") return "a hosting account";
+  if (id === "aws") return "AWS";
+  if (id === "azure") return "Azure";
+  if (id === "gcp") return "Google Cloud";
   return providerProfile(id).displayName;
 }
 

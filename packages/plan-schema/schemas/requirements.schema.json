@@ -45,7 +45,10 @@
         "localhost",
         "cloudflare-workers",
         "github-pages",
-        "hosting"
+        "hosting",
+        "aws",
+        "azure",
+        "gcp"
       ]
     },
     "region": {

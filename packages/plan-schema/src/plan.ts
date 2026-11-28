@@ -2,6 +2,8 @@ import { posix } from "node:path";
 import { ENVIRONMENT_NAME_MESSAGE, ENVIRONMENT_NAME_PATTERN, orText } from "@opscrew/core";
 import { z } from "zod";
 import { AppKeySchema, infraDirFor, workflowPathFor } from "./apps";
+import { AwsTargetSchema } from "./aws";
+import { AzureTargetSchema } from "./azure";
 import {
   ComponentNameSchema,
   PlanServiceSchema,
@@ -26,7 +28,9 @@ import {
   IsoDateTimeSchema,
   isCloudProvider,
   isHostingProvider,
+  isManagedCloudProvider,
   isServerlessProvider,
+  type ManagedCloudProvider,
   MemoryMbSchema,
   MoneySchema,
   onOneServer,
@@ -41,6 +45,7 @@ import {
   VpsProviderSchema,
 } from "./enums";
 import { AbsolutePathSchema } from "./facts";
+import { GcpTargetSchema } from "./gcp";
 import { checkHome } from "./home";
 import { MigrationsSchema } from "./migrations";
 import { isOutsideMember, monitoringOf } from "./monitoring";
@@ -568,7 +573,38 @@ export const DeployTargetSchema = z.discriminatedUnion("provider", [
   CloudflareWorkersTargetSchema,
   GithubPagesTargetSchema,
   HostingTargetSchema,
+  AwsTargetSchema,
+  AzureTargetSchema,
+  GcpTargetSchema,
 ]);
+
+/** True for a managed-cloud target (AWS, Azure, GCP), narrowing it to one. */
+export function isManagedCloudTarget<T extends { provider: string }>(
+  target: T,
+): target is Extract<T, { provider: ManagedCloudProvider }> {
+  return isManagedCloudProvider(target.provider);
+}
+
+/** True for an AWS managed-services target, narrowing it to one. */
+export function isAwsTarget<T extends { provider: string }>(
+  target: T,
+): target is Extract<T, { provider: "aws" }> {
+  return target.provider === "aws";
+}
+
+/** True for an Azure managed-services target, narrowing it to one. */
+export function isAzureTarget<T extends { provider: string }>(
+  target: T,
+): target is Extract<T, { provider: "azure" }> {
+  return target.provider === "azure";
+}
+
+/** True for a GCP managed-services target, narrowing it to one. */
+export function isGcpTarget<T extends { provider: string }>(
+  target: T,
+): target is Extract<T, { provider: "gcp" }> {
+  return target.provider === "gcp";
+}
 
 /** True for a shared hosting account's target, narrowing it to one. */
 export function isHostingTarget<T extends { provider: string }>(
