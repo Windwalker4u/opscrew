@@ -1978,7 +1978,11 @@
       "properties": {
         "provider": {
           "type": "string",
-          "enum": ["cloudflare", "none"]
+          "enum": ["cloudflare", "bunny", "gcore", "none"]
+        },
+        "edge": {
+          "type": "string",
+          "enum": ["bunny", "gcore", "fastly"]
         },
         "domain": {
           "type": "string",

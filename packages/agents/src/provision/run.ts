@@ -10,6 +10,7 @@ import {
   plural,
   readTextIfExists,
 } from "@opscrew/core";
+import { edgeProvider } from "@opscrew/edge-providers";
 import {
   additionsPath,
   appServerVariables,
@@ -24,6 +25,9 @@ import {
   renderCloudInit,
   renderStorage,
   rootMainFile,
+  tunnelMode,
+  usesOriginMtls,
+  usesSharedOriginHeader,
   usesTunnel,
   webOnlyFromCloudflare,
   withServerImports,
@@ -164,6 +168,13 @@ import {
 import { checkProvider, setupCloudflare, setupGitHub } from "./credentials";
 import { deploySetupDependabot } from "./dependabot";
 import { renderedServers, requireNoSmallerDisk } from "./disk-guard";
+import {
+  ensureEdgeOriginToken,
+  formatEdgeOriginTokenSecret,
+  setupThirdPartyEdge,
+  syncEdgeOriginHeader,
+} from "./edge-origin-token";
+import { syncOriginMtls } from "./fastly-origin-mtls";
 import { requireNoMoveInProgress, warnInTempFolder } from "./guard";
 import { type LeavingHome, switchAccessMode } from "./home-switch";
 import { monitoringHostPlans } from "./monitoring";
@@ -171,13 +182,16 @@ import { checkOffsiteWriteOnServers } from "./offsite-check";
 import {
   deployRenewedCertificate,
   edgeSwitch,
+  ensureLocalOriginMtlsValues,
   keepCertificateRequest,
+  originMtlsHostnames,
   originTlsApply,
   originTlsHostnames,
   originTlsNotes,
   originTlsSecret,
   planOriginTls,
   readEdgeOver,
+  readOriginTlsValues,
   readServerEdge,
   renewsOriginCertificate,
   requirePreviewCertificate,
@@ -683,6 +697,7 @@ async function provisionFlow(
   // app: previews need a server with nothing else on it.
   if (previews && early !== undefined) requireServerForPreviews(early.facts, plan.app.name, again);
   const cloudflare = await setupCloudflare(deps, plan, services);
+  const thirdPartyEdge = await setupThirdPartyEdge(deps, plan, services);
   // Previews below the app's zone (FR-2231): the zone checked again, read-only, before any plan.
   const belowZone = appZoneDomain(plan);
   if (belowZone !== undefined && cloudflare !== undefined) {
@@ -745,7 +760,8 @@ async function provisionFlow(
   });
   // The app's own additions to its site, checked before any change (FR-1443) against the site
   // this run means to deploy.
-  const intended = originTlsHostnames(plan);
+  const cloudflareIntended = originTlsHostnames(plan);
+  const intended = cloudflareIntended.length > 0 ? cloudflareIntended : originMtlsHostnames(plan);
   await checkAdditions(
     deps,
     plan,
@@ -866,7 +882,18 @@ async function provisionFlow(
   plan = learned.plan;
 
   // 3. Engine, state encryption, deploy key
+  // Ensure local origin mTLS keypair exists and is registered with deps.redactor BEFORE any
+  // OpenTofu/Terraform invocation so no refreshed state or plan output can ever leak ssl_client_key.
+  if (usesOriginMtls(plan) && !tunnelMode(plan)) {
+    await ensureLocalOriginMtlsValues(deps, plan);
+  }
   const { engine, env: engineEnv } = await provisionEngine(deps, plan, options);
+  if (thirdPartyEdge !== undefined) {
+    engineEnv[thirdPartyEdge.envVar] = thirdPartyEdge.apiKey;
+    if (thirdPartyEdge.dnsProvider !== undefined) {
+      engineEnv[thirdPartyEdge.dnsProvider.envVar] = thirdPartyEdge.dnsProvider.apiKey;
+    }
+  }
   const deployKey = await ensureDeployKey(deps.paths, deps.redactor);
   if (deployKey.created) deps.reporter.info("Created a dedicated SSH deploy key for this project.");
   // A preview environment's deploy key stays here; GitHub gets only its preview key.
@@ -1087,7 +1114,8 @@ async function provisionFlow(
       ? undefined
       : await serverAddress(deps, plan, { engine: async () => engine, engineEnv });
   // The app's site: origin TLS as Cloudflare now has it (a missing permission keeps today's
-  // site), and the user's additions.
+  // site), or locally generated origin TLS + mTLS (`pull.pem` + per-app origin CA) for
+  // `mtls-client-cert` edges such as Fastly (ensured before step 3), plus the user's additions.
   const site = await recordedEdge(deps, persisted(plan));
   const ctx = await deploymentRenderContext(deps, {
     plan,
@@ -1096,6 +1124,7 @@ async function provisionFlow(
     github,
     deployPublicKey: deployKey.publicKeyOpenSsh,
     cloudflare,
+    ...(thirdPartyEdge !== undefined ? { thirdPartyEdge } : {}),
     server: knownServer,
     ...(ownRender !== undefined ? { own: ownRender } : {}),
     edge: site.edge,
@@ -1519,6 +1548,90 @@ async function provisionFlow(
   plan = record(applyUnrecorded);
   await writePlanIfChanged(deps, persisted(plan));
 
+  // 6b. Shared-header edge origin-verification token (ADR 0038 D6): generate once (0600 locally),
+  // approve by hash, and sync via the edge provider's API connector (never in Terraform state).
+  let edgeOriginTokenValue: string | undefined;
+  if (usesSharedOriginHeader(plan) && !tunnelMode(plan) && thirdPartyEdge !== undefined) {
+    const token = await ensureEdgeOriginToken(deps);
+    const edgeDef = edgeProvider(thirdPartyEdge.id);
+    const idOutputName = edgeDef.terraform.root?.resourceIdOutput;
+    const outputs = await currentOutputs(applied, engine, dir, engineEnv);
+    const rawResourceId = idOutputName === undefined ? undefined : outputs[idOutputName];
+    const resourceId =
+      rawResourceId === undefined || rawResourceId === null ? undefined : String(rawResourceId);
+    if (resourceId === undefined || resourceId === "") {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `OpsCrew could not read ${edgeDef.displayName}'s resource id (${idOutputName ?? "unknown output"}) from Terraform state, so it did not configure the origin-verification header or deploy secret.`,
+        {
+          hint: "Check that the edge resource exists in Terraform state, then run `opscrew provision` again.",
+        },
+      );
+    }
+    await syncEdgeOriginHeader(deps, plan, {
+      resourceId,
+      token: token.current,
+      apiKey: thirdPartyEdge.apiKey,
+      command,
+      ...(services.edgeFetch === undefined ? {} : { fetch: services.edgeFetch }),
+    });
+    edgeOriginTokenValue = formatEdgeOriginTokenSecret(token);
+  }
+
+  // 6c. Origin mTLS (`mtls-client-cert`, ADR 0038 D6, e.g. Fastly): approve by hash and install
+  // the per-app client cert/key (`pull.pem`) and pinned origin CA (`ssl_ca_cert`) on the edge
+  // backend via its registry connector (never in Terraform state).
+  if (usesOriginMtls(plan) && !tunnelMode(plan) && thirdPartyEdge !== undefined) {
+    const edgeDef = edgeProvider(thirdPartyEdge.id);
+    const idOutputName = edgeDef.terraform.root?.resourceIdOutput;
+    const backendOutputName = edgeDef.terraform.root?.backendNameOutput;
+    const outputs = await currentOutputs(applied, engine, dir, engineEnv);
+    const rawServiceId = idOutputName === undefined ? undefined : outputs[idOutputName];
+    const serviceId =
+      rawServiceId === undefined || rawServiceId === null ? undefined : String(rawServiceId);
+    const rawBackendName = backendOutputName === undefined ? undefined : outputs[backendOutputName];
+    const backendName =
+      rawBackendName === undefined || rawBackendName === null ? undefined : String(rawBackendName);
+    if (
+      serviceId === undefined ||
+      serviceId === "" ||
+      backendName === undefined ||
+      backendName === ""
+    ) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `OpsCrew could not read ${edgeDef.displayName}'s service or backend id (${idOutputName ?? "unknown"} / ${backendOutputName ?? "unknown"}) from Terraform state, so it did not configure origin mTLS.`,
+        {
+          hint: "Check that the edge service exists in Terraform state, then run `opscrew provision` again.",
+        },
+      );
+    }
+    const mtlsValues = await readOriginTlsValues(deps);
+    if (mtlsValues.ORIGIN_PULL_CERT === undefined || mtlsValues.ORIGIN_PULL_KEY === undefined) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `This computer holds no origin mTLS client certificate or key for ${edgeDef.displayName}, so OpsCrew did not update the edge backend.`,
+        {
+          hint: `Run \`${command}\` again to regenerate the local origin mTLS keypair.`,
+        },
+      );
+    }
+    const desiredOriginAddress = address?.ipv4 ?? address?.ipv6;
+    await syncOriginMtls(deps, plan, {
+      apiKey: thirdPartyEdge.apiKey,
+      serviceId,
+      backendName,
+      clientCertPem: mtlsValues.ORIGIN_PULL_CERT,
+      clientKeyPem: mtlsValues.ORIGIN_PULL_KEY,
+      ...(mtlsValues.ORIGIN_TLS_CA_CERT === undefined
+        ? {}
+        : { originCaCertPem: mtlsValues.ORIGIN_TLS_CA_CERT }),
+      ...(desiredOriginAddress === undefined ? {} : { originAddress: desiredOriginAddress }),
+      command,
+      ...(services.edgeFetch === undefined ? {} : { fetch: services.edgeFetch }),
+    });
+  }
+
   let secretsTarget: {
     host: string;
     knownHosts: string;
@@ -1751,6 +1864,7 @@ async function provisionFlow(
           environment,
           ...(secretsTarget.tunnel !== undefined ? { tunnel: secretsTarget.tunnel } : {}),
           ...(ctx.originTls !== undefined ? { originTls: originTlsSecret(site.values) } : {}),
+          ...(edgeOriginTokenValue !== undefined ? { edgeOriginToken: edgeOriginTokenValue } : {}),
           ...(serverReach.length > 0 ? { servers: serverReach } : {}),
         }),
         environment.names,
