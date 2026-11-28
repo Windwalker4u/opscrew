@@ -1118,6 +1118,31 @@ connection (TLS plays no part: OpsCrew's PostgreSQL runs without SSL on the app'
 - **In 0.2.12** (the founder, 2026-11-26). The demo app that showed the cost moves to it after the
   release.
 
+## 051 Bitbucket, Cloud and self-hosted
+
+**The decision:** Bitbucket joins GitHub, GitLab, Forgejo and Gitea as a git platform, through
+042's contract (the founder, 2026-11-28): Bitbucket Cloud, and Atlassian's self-hosted Bitbucket
+(Data Center) if research finds it workable. Placed after 050; he can move it. GitLab's own server
+needs nothing here: 042 already serves self-managed GitLab.
+
+**What it builds,** as one package like each platform before it:
+- `opscrew init` telling Bitbucket from the remote (bitbucket.org, or the user's own host);
+- secured repository and deployment variables, scoped to a deployment environment;
+- the repository's access keys as deploy keys;
+- the deploy pipeline (`bitbucket-pipelines.yml`), started and read;
+- the runner on the user's server (Bitbucket's self-hosted runners), and previews per pull request
+  (022) with CI's standing approval (ADR 0026) enforced the same way.
+
+**Research first:**
+- **Bitbucket Cloud:** the API for variables, deployment environments and access keys; which
+  token type OpsCrew asks for (API tokens, workspace or repository access tokens); Pipelines' OIDC
+  for keyless cloud logins; where images go (whether Bitbucket now has its own container registry,
+  or GHCR, Docker Hub or the cloud's registry); and what the Free plan's build minutes allow.
+- **Self-hosted:** Bitbucket Server's support has ended, and Data Center has no Pipelines, so the
+  deploy has to run elsewhere (Bamboo, a runner OpsCrew installs, or deploys started from the
+  user's computer). Check Atlassian's current dates for Data Center before building for it, and
+  leave it out if its end is near.
+
 ## Later, not yet placed
 
 - **Anthropic without a stored key in Actions** (the founder, 2026-11-26): Anthropic's Console offers
@@ -1184,7 +1209,8 @@ connection (TLS plays no part: OpsCrew's PostgreSQL runs without SSL on the app'
   provider `bpg/proxmox` to be researched). Until then, Proxmox users create a VM themselves and
   use their own server (009) or their Portainer (010).
 - **Other code hosts and CI** (founder, 2026-10-14):
-  - **Placed:** GitLab is now 042 and Forgejo and Gitea 043 (founder, 2026-11-21).
+  - **Placed:** GitLab is now 042, Forgejo and Gitea 043 (founder, 2026-11-21), Bitbucket 051
+    (founder, 2026-11-28).
   - **Azure DevOps stays here:** pull requests, variable groups, `azure-pipelines.yml` and
     workload-identity service connections. It pairs with Azure and joins 042's contract.
   - **Not planned:** Jenkins; Ansible is not used.
