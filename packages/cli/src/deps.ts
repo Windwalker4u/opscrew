@@ -49,9 +49,10 @@ import {
 } from "@opscrew/core";
 import { ClaudeAgentRuntime } from "@opscrew/runtime-claude";
 import { OpenAIAgentRuntime } from "@opscrew/runtime-openai";
-import { createApprovalHandler } from "./approval";
+import { createApprovalHandler, PlanOnlyApprovalHandler } from "./approval";
 import type { ValueInput } from "./commands/values";
 import type { CliContext } from "./context";
+import { checkActionsPlanFile } from "./report";
 import { clackPrompts, type UiPrompts } from "./ui/prompts";
 
 /**
@@ -187,6 +188,8 @@ interface PhaseDepsOptions {
   approveHashes?: readonly string[];
   /** `--yes`: approve the repository and GitHub steps of a non-interactive run (never applies). */
   assumeYes?: boolean;
+  /** `--plan-only`: print and record plans in `report.json`, then stop before any mutation. */
+  planOnly?: boolean;
   /**
    * Wraps the run's approval handler (for example `destroy`'s typed-confirmation handler); the
    * wrapper decides on the run's clock.
@@ -257,6 +260,14 @@ export function createPhaseDeps(ctx: CliContext, options: PhaseDepsOptions = {})
       },
       clock,
     );
+  const wrappedApprovals =
+    options.planOnly === true
+      ? new PlanOnlyApprovalHandler({ print: ctx.stdout, clock })
+      : options.wrapApprovals
+        ? options.wrapApprovals(base, clock)
+        : base;
+  const approvalHandler =
+    ctx.report === undefined ? wrappedApprovals : ctx.report.wrapApprovalHandler(wrappedApprovals);
   const built = buildPhaseDeps({
     root: ctx.cwd,
     env: ctx.env,
@@ -265,13 +276,19 @@ export function createPhaseDeps(ctx: CliContext, options: PhaseDepsOptions = {})
     ...(options.environment === undefined ? {} : { environment: options.environment }),
     reporter: options.reporter ?? ctx.reporter,
     redactor: ctx.redactor,
-    approvalHandler: options.wrapApprovals ? options.wrapApprovals(base, clock) : base,
+    approvalHandler,
     runner: extra.runner ?? new NodeCommandRunner(),
     fetch: extra.fetch ?? ((input, init) => globalThis.fetch(input, init)),
     clock,
     interactive: ctx.isInteractive,
     version: ctx.version,
+    ...(ctx.report?.sealedSecrets === undefined ? {} : { sealedSecrets: ctx.report.sealedSecrets }),
   });
+  if (ctx.report !== undefined) {
+    ctx.report.setTarget({ app: options.app, environment: options.environment ?? "prod" });
+    ctx.report.attachCosts(built.paths.files.costs);
+  }
+  checkActionsPlanFile(built.paths.files.plan, ctx.env);
   const streamed = extra.streams === undefined ? built : { ...built, streams: extra.streams };
   const real = extra.fetch === undefined;
   const registryDs = extra.registryDs ?? (real ? registryDsLookup() : undefined);

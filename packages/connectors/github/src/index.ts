@@ -27,3 +27,5 @@ export {
   type RunnerInfo,
   type WorkflowRunSource,
 } from "./github";
+export { sealSecret } from "./seal";
+export { createSealedSecretSink, type SealedSecretTargets } from "./sealed-sink";
