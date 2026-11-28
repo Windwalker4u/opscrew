@@ -87,6 +87,8 @@ function selectCompute(
       : "ecs-fargate");
 
   const albCost = regionalUsd(AWS_UNIT_RATES_USD.albBaseMonthly, region);
+  // A worker app serves no web port, so its ECS tasks get no load balancer (and no ALB cost).
+  const web = input.facts.appKind !== "worker";
   const ipv4 = AWS_UNIT_RATES_USD.publicIpv4Monthly;
 
   switch (chosen) {
@@ -176,7 +178,7 @@ function selectCompute(
         compute: "ecs-ec2",
         decision: {
           service: "ecs-ec2",
-          why: "Amazon ECS on EC2 capacity providers for large steady compute or GPU workloads behind an Application Load Balancer.",
+          why: `Amazon ECS on EC2 capacity providers for large steady compute or GPU workloads${web ? " behind an Application Load Balancer" : ""}.`,
           alternatives: [
             {
               service: "ecs-fargate",
@@ -187,9 +189,10 @@ function selectCompute(
             },
           ],
           monthlyCostUsd: roundUsd(
-            regionalUsd(AWS_UNIT_RATES_USD.ec2SmallComposeMonthly * 2, region) + albCost,
+            regionalUsd(AWS_UNIT_RATES_USD.ec2SmallComposeMonthly * 2, region) +
+              (web ? albCost : 0),
           ),
-          config: { instanceType: "t4g.medium", desiredCount: 2, alb: true },
+          config: { instanceType: "t4g.medium", desiredCount: 2, alb: web },
         },
       };
 
@@ -213,15 +216,12 @@ function selectCompute(
           : AWS_UNIT_RATES_USD.fargateQuarterMonthly;
       const workerTasks = hasWorkers ? 1 : 0;
       const computeUsd = regionalUsd(taskUnit * (replicas + workerTasks), region);
-      const expressMode = !hasWorkers && preset === "balanced";
-      const totalUsd = roundUsd(computeUsd + albCost + ipv4 * (replicas + 1));
+      const totalUsd = roundUsd(computeUsd + (web ? albCost : 0) + ipv4 * (replicas + 1));
       return {
         compute: "ecs-fargate",
         decision: {
-          service: expressMode ? "ecs-fargate-express" : "ecs-fargate",
-          why: expressMode
-            ? "Amazon ECS on Fargate (Express Mode — AWS's replacement for App Runner) with zero-downtime rolling deploys, private DB networking, and IAM task roles."
-            : `Amazon ECS on Fargate (${replicas} web task${replicas > 1 ? "s" : ""}${hasWorkers ? " + worker service" : ""}) behind an ALB with zero-downtime rolling deploys and least-privilege IAM task roles.`,
+          service: "ecs-fargate",
+          why: `Amazon ECS on Fargate (${replicas} ${web ? "web" : "worker"} task${replicas > 1 ? "s" : ""}${hasWorkers ? " + worker service" : ""})${web ? " behind an ALB" : ""} with zero-downtime rolling deploys and least-privilege IAM task roles.`,
           alternatives: [
             {
               service: "lightsail-containers",
@@ -241,8 +241,7 @@ function selectCompute(
             memoryMb: preset === "production-ha" ? 1024 : 512,
             desiredCount: replicas,
             architecture: "arm64",
-            expressMode,
-            alb: true,
+            alb: web,
           },
         },
       };

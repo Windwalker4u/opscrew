@@ -54,7 +54,7 @@ cheaper/higher-availability alternatives:
 | Preset | Typical compute | Best for |
 | --- | --- | --- |
 | `aws-lean` | Lambda Web Functions (for stateless Node/Python web apps) or EC2 + Compose / Lightsail Containers | Side projects, low-traffic apps, tight budgets |
-| `aws-balanced` | ECS Fargate (with optional Express Mode) + RDS Single-AZ + S3/CloudFront | Production SaaS with managed upgrades and zero server patching |
+| `aws-balanced` | ECS Fargate behind an ALB + RDS Single-AZ + S3/CloudFront | Production SaaS with managed upgrades and zero server patching |
 | `aws-production-ha` | ECS Fargate multi-task + RDS Multi-AZ / Aurora Serverless v2 + ElastiCache Valkey | High-availability workloads with strict uptime needs |
 
 Override any individual component decision with repeatable `--set` flags:
@@ -88,6 +88,24 @@ OpenTofu plan and blocks unsafe configurations:
 If your domain's DNS is on Cloudflare (`pins.keepCloudflareDns: true`), OpsCrew keeps Cloudflare as
 your DNS provider and writes ACM DNS-01 validation `CNAME` records with **`proxied: false`** (DNS
 only) so AWS Certificate Manager validates cleanly without moving your zone to Route 53.
+
+On ECS (Fargate or EC2), your web app runs behind an internet-facing Application Load Balancer in
+two Availability Zones. The load balancer takes ports 80 and 443 from the internet; your app's
+tasks take traffic on the app's port from the load balancer only. The load balancer checks the
+app's health route, and a new version takes traffic only once it is healthy, so a deploy never
+leaves the app without a running copy. The `app_endpoint` output is the load balancer's DNS name:
+your app's address, and the `CNAME` target for your domain. A worker app with no web port gets no
+load balancer.
+
+The first apply creates the ACM certificate and serves your app over HTTP while AWS validates it.
+Once ACM shows the certificate as issued, turn on HTTPS:
+
+```bash
+npx opscrew design --set edge.httpsListener=true
+```
+
+The next apply attaches the certificate to the load balancer on port 443 and redirects HTTP to
+HTTPS.
 
 ## 6. Day-2 operations and teardown
 

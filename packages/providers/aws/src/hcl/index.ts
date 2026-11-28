@@ -54,6 +54,10 @@ export interface RenderAwsHclContext {
     readonly environmentName?: string;
     readonly branch?: string;
   };
+  /** The app's container port (the plan's `app.port`); default 8080. */
+  readonly containerPort?: number;
+  /** The app's health route the load balancer checks (the plan's `app.healthPath`); default `/health`. */
+  readonly healthPath?: string;
   /** Optional `floci` / custom endpoint URL (e.g., `http://localhost:4566`) for local emulator tests. */
   readonly endpointUrl?: string;
   /**
@@ -202,6 +206,7 @@ data "aws_subnets" "public" {
 
 locals {
   vpc_id             = data.aws_vpc.main.id
+  vpc_cidr_block     = data.aws_vpc.main.cidr_block
   private_subnet_ids = data.aws_subnets.private.ids
   public_subnet_ids  = data.aws_subnets.public.ids
 }
@@ -316,6 +321,7 @@ resource "aws_vpc_endpoint" "s3" {
 
 locals {
   vpc_id             = aws_vpc.main.id
+  vpc_cidr_block     = aws_vpc.main.cidr_block
   private_subnet_ids = [aws_subnet.private_a.id, aws_subnet.private_b.id]
   public_subnet_ids  = [aws_subnet.public_a.id, aws_subnet.public_b.id]
 }
@@ -478,12 +484,13 @@ resource "aws_ecr_repository" "app" {
 `;
 }
 
-function renderAppSecurityGroupBlock(): string {
+/** Renders the app compute security group; `ingress` is its inline ingress blocks (none by default). */
+function renderAppSecurityGroupBlock(ingress = ""): string {
   return `resource "aws_security_group" "app" {
   name        = "opscrew-\${var.app_name}-\${var.environment}-app"
   description = "Least-privilege security group for app compute (strict inbound, HTTPS/VPC egress)."
   vpc_id      = local.vpc_id
-
+${ingress}
   egress {
     description = "Outbound HTTPS and AWS API access (ECR, Secrets Manager, SSM, RDS)"
     from_port   = 0
@@ -493,6 +500,152 @@ function renderAppSecurityGroupBlock(): string {
   }
 }
 `;
+}
+
+/**
+ * Whether the target's ECS compute serves web traffic behind an Application Load Balancer
+ * (ADR 0040 D7): every ECS web app does; a worker app (`compute.alb = false`) serves no port.
+ */
+function ecsWeb(ctx: RenderAwsHclContext): boolean {
+  const { compute } = ctx.target;
+  return (
+    (compute === "ecs-fargate" || compute === "ecs-ec2") &&
+    ctx.target.components.compute?.config.alb !== false
+  );
+}
+
+/** The app's container port, checked (default 8080). */
+function containerPortOf(ctx: RenderAwsHclContext): number {
+  const port = ctx.containerPort ?? 8080;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new AwsProviderError(
+      "INVALID_INPUT",
+      `The app's container port ${port} is not a port number (1-65535). Fix app.port in opscrew/plan.yaml and try again.`,
+    );
+  }
+  return port;
+}
+
+/**
+ * Whether the load balancer serves HTTPS: only with the domain's ACM certificate, and only once
+ * the user says it is issued (`--set edge.httpsListener=true`). OpsCrew writes the validation
+ * records after the first apply, so an HTTPS listener there would wait on a certificate that
+ * cannot be issued yet.
+ */
+function ecsHttps(ctx: RenderAwsHclContext): boolean {
+  const hasDomain = ctx.domain !== undefined && ctx.domain.trim() !== "";
+  return hasDomain && ctx.target.components.edge?.config.httpsListener === true;
+}
+
+/** The internet-facing Application Load Balancer in front of the ECS web tasks. */
+function renderEcsLoadBalancer(ctx: RenderAwsHclContext, port: number): string {
+  const healthPath = hclString(ctx.healthPath ?? "/health");
+  const https = ecsHttps(ctx);
+  const forward = `  default_action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.app.arn
+  }`;
+  const httpAction = https
+    ? `  default_action {
+    type = "redirect"
+
+    redirect {
+      port        = "443"
+      protocol    = "HTTPS"
+      status_code = "HTTP_301"
+    }
+  }`
+    : forward;
+  const httpsListener = https
+    ? `
+# Waits until ACM has issued the certificate (its acm_validation_records are in DNS).
+resource "aws_acm_certificate_validation" "app" {
+  certificate_arn = aws_acm_certificate.app.arn
+}
+
+resource "aws_lb_listener" "https" {
+  load_balancer_arn = aws_lb.app.arn
+  port              = 443
+  protocol          = "HTTPS"
+  ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+  certificate_arn   = aws_acm_certificate_validation.app.certificate_arn
+
+${forward}
+}
+`
+    : "";
+
+  return `# Internet-facing Application Load Balancer: the app's stable address in front of its tasks.
+locals {
+  # Load balancer names are limited to 32 characters.
+  lb_name = trimsuffix(substr("opscrew-\${var.app_name}-\${var.environment}", 0, 32), "-")
+}
+
+resource "aws_security_group" "alb" {
+  name        = "opscrew-\${var.app_name}-\${var.environment}-alb"
+  description = "Internet-facing load balancer: HTTP and HTTPS in, the app port to the VPC out."
+  vpc_id      = local.vpc_id
+
+  ingress {
+    description = "HTTP from the internet"
+    from_port   = 80
+    to_port     = 80
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  ingress {
+    description = "HTTPS from the internet"
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  egress {
+    description = "To the app tasks on the container port"
+    from_port   = ${port}
+    to_port     = ${port}
+    protocol    = "tcp"
+    cidr_blocks = [local.vpc_cidr_block]
+  }
+}
+
+resource "aws_lb" "app" {
+  name                       = local.lb_name
+  internal                   = false
+  load_balancer_type         = "application"
+  security_groups            = [aws_security_group.alb.id]
+  subnets                    = local.public_subnet_ids
+  drop_invalid_header_fields = true
+}
+
+resource "aws_lb_target_group" "app" {
+  name_prefix          = "app-"
+  port                 = ${port}
+  protocol             = "HTTP"
+  target_type          = "ip"
+  vpc_id               = local.vpc_id
+  deregistration_delay = 30
+
+  health_check {
+    path    = "${healthPath}"
+    matcher = "200-399"
+  }
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "aws_lb_listener" "http" {
+  load_balancer_arn = aws_lb.app.arn
+  port              = 80
+  protocol          = "HTTP"
+
+${httpAction}
+}
+${httpsListener}`;
 }
 
 function renderComputeTf(ctx: RenderAwsHclContext): string {
@@ -612,6 +765,52 @@ resource "aws_lambda_function_url" "app" {
     // ADR 0040 D9: lean/noNat tasks use public subnets + assign_public_ip=true + strict SG so ECR/Secrets Manager work without a $36/mo NAT Gateway.
     const subnetsExpr = useNat ? "local.private_subnet_ids" : "local.public_subnet_ids";
     const assignPublicIp = useNat ? "false" : "true";
+    const web = ecsWeb(ctx);
+    const port = web ? containerPortOf(ctx) : 0;
+    const portMappings = web
+      ? `
+      portMappings = [
+        {
+          containerPort = ${port}
+          protocol      = "tcp"
+        }
+      ]`
+      : "";
+    const appIngress = web
+      ? `
+  ingress {
+    description     = "The app port from the load balancer only"
+    from_port       = ${port}
+    to_port         = ${port}
+    protocol        = "tcp"
+    security_groups = [aws_security_group.alb.id]
+  }
+`
+      : "";
+    const attr = (key: string, value: string | number) => `  ${key.padEnd(34)} = ${value}\n`;
+    const serviceAttrs = [
+      attr("name", `"opscrew-\${var.app_name}-\${var.environment}"`),
+      attr("cluster", "aws_ecs_cluster.app.id"),
+      attr("task_definition", "aws_ecs_task_definition.app.arn"),
+      attr("desired_count", desiredCount),
+      attr("launch_type", `"${launchType}"`),
+      web ? attr("health_check_grace_period_seconds", 60) : "",
+      attr("deployment_minimum_healthy_percent", 100),
+      attr("deployment_maximum_percent", 200),
+    ].join("");
+    const loadBalancer = web
+      ? `
+  load_balancer {
+    target_group_arn = aws_lb_target_group.app.arn
+    container_name   = "app"
+    container_port   = ${port}
+  }
+`
+      : "";
+    const listeners = ecsHttps(ctx)
+      ? "aws_lb_listener.http, aws_lb_listener.https"
+      : "aws_lb_listener.http";
+    const dependsOn = web ? `\n  depends_on = [${listeners}]\n` : "";
 
     return `resource "aws_ecs_cluster" "app" {
   name = "opscrew-\${var.app_name}-\${var.environment}"
@@ -649,7 +848,7 @@ resource "aws_ecs_task_definition" "app" {
     {
       name      = "app"
       image     = var.app_image
-      essential = true
+      essential = true${portMappings}
       logConfiguration = {
         logDriver = "awslogs"
         options = {
@@ -662,20 +861,20 @@ resource "aws_ecs_task_definition" "app" {
   ])
 }
 
-${renderAppSecurityGroupBlock()}
+${web ? `${renderEcsLoadBalancer(ctx, port)}\n` : ""}${renderAppSecurityGroupBlock(appIngress)}
 resource "aws_ecs_service" "app" {
-  name            = "opscrew-\${var.app_name}-\${var.environment}"
-  cluster         = aws_ecs_cluster.app.id
-  task_definition = aws_ecs_task_definition.app.arn
-  desired_count   = ${desiredCount}
-  launch_type     = "${launchType}"
-
+${serviceAttrs}
   network_configuration {
     subnets          = ${subnetsExpr}
     security_groups  = [aws_security_group.app.id]
     assign_public_ip = ${assignPublicIp}
   }
-}
+${loadBalancer}
+  lifecycle {
+    # The deploy workflow registers each release's task definition; a later apply keeps it.
+    ignore_changes = [task_definition]
+  }
+${dependsOn}}
 `;
   }
 
@@ -854,6 +1053,14 @@ output "acm_validation_records" {
 }
 `
     : "";
+  const endpointOutput = ecsWeb(ctx)
+    ? `
+output "app_endpoint" {
+  description = "The load balancer's DNS name: the app's address, and the CNAME target for its domain."
+  value       = aws_lb.app.dns_name
+}
+`
+    : "";
 
   return `output "deploy_role_arn" {
   description = "GitHub Actions OIDC IAM role ARN for keyless deployments."
@@ -869,7 +1076,7 @@ output "log_group_name" {
   description = "CloudWatch Logs group name for opscrew logs."
   value       = aws_cloudwatch_log_group.app.name
 }
-${ctx.target.components.storage !== undefined ? `\noutput "uploads_bucket_name" {\n  value = aws_s3_bucket.uploads.bucket\n}\n` : ""}${acmOutput}`;
+${ctx.target.components.storage !== undefined ? `\noutput "uploads_bucket_name" {\n  value = aws_s3_bucket.uploads.bucket\n}\n` : ""}${endpointOutput}${acmOutput}`;
 }
 
 /** Renders the complete set of vendored, standalone AWS HCL files under `ctx.infraDir`. */
