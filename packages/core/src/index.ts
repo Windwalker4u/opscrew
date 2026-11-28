@@ -1,3 +1,12 @@
+export {
+  type BuiltinToolSchema,
+  builtinToolSchemas,
+  executeBuiltinTool,
+  resolveBashCommand,
+  resolveGitBashWindows,
+  type ToolExecResult,
+  type ToolExecutionContext,
+} from "./agent-tools";
 export * from "./approvals";
 export * from "./audit";
 export {
