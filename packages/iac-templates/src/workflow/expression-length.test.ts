@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { resolveGitBashWindows } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
@@ -224,64 +225,72 @@ describe("moveLongRuns", () => {
     ).toThrow(/checkout/);
   });
 
-  it.each([
+  const bash = process.platform === "win32" ? (resolveGitBashWindows(process.env) ?? "") : "bash";
+  const available = bash !== "" && spawnSync(bash, ["-c", "exit 0"]).status === 0;
+  const skipReason = available ? "" : " (requires Bash, or Git for Windows)";
+  it.skipIf(!available).each([
     ["hosted", undefined],
     ["self-hosted", "bash"],
-  ] as const)("runs a moved script exactly as GitHub ran it inline (%s)", (_, shell) => {
-    const script = long([
-      'echo "out=$INPUT" >> "$GITHUB_OUTPUT"',
-      'echo "to stdout"; echo "to stderr" >&2',
-      "false | true",
-      'echo "pipefail survived"',
-      'set +e; (exit 4); echo "status $?"; set -e',
-      "exit 3",
-    ]);
-    const steps = [
-      `- uses: ${ACTIONS.checkout}`,
-      "- id: long",
-      "  env:",
-      "    INPUT: value",
-      "  run: |",
-      ...script.map((line) => `    ${line}`),
-    ];
-    const moved = moveLongRuns(steps, { folder: "opscrew/deploy-steps", job: "deploy", shell });
-    expect(moved.steps.slice(0, 4)).toEqual(steps.slice(0, 4));
-    const workspace = mkdtempSync(join(tmpdir(), "opscrew-96-"));
-    try {
-      for (const file of moved.files) {
-        mkdirSync(join(workspace, dirname(file.path)), { recursive: true });
-        writeFileSync(join(workspace, file.path), file.content);
-      }
-      const flags = shell === "bash" ? ["--noprofile", "--norc", "-eo", "pipefail"] : ["-e"];
-      const runAs = (body: string, name: string) => {
-        const path = join(workspace, name);
-        writeFileSync(path, body);
-        const output = join(workspace, `${name}.out`);
-        writeFileSync(output, "");
-        const res = spawnSync("bash", [...flags, path], {
-          encoding: "utf8",
-          env: {
-            ...process.env,
-            GITHUB_WORKSPACE: workspace,
-            GITHUB_OUTPUT: output,
-            INPUT: "value",
-          },
-        });
-        return {
-          status: res.status,
-          stdout: res.stdout,
-          stderr: res.stderr,
-          out: readFileSync(output, "utf8"),
+  ] as const)(
+    `runs a moved script exactly as GitHub ran it inline (%s)${skipReason}`,
+    (_, shell) => {
+      const script = long([
+        'echo "out=$INPUT" >> "$GITHUB_OUTPUT"',
+        'echo "to stdout"; echo "to stderr" >&2',
+        "false | true",
+        'echo "pipefail survived"',
+        'set +e; (exit 4); echo "status $?"; set -e',
+        "exit 3",
+      ]);
+      const steps = [
+        `- uses: ${ACTIONS.checkout}`,
+        "- id: long",
+        "  env:",
+        "    INPUT: value",
+        "  run: |",
+        ...script.map((line) => `    ${line}`),
+      ];
+      const moved = moveLongRuns(steps, { folder: "opscrew/deploy-steps", job: "deploy", shell });
+      expect(moved.steps.slice(0, 4)).toEqual(steps.slice(0, 4));
+      const workspace = mkdtempSync(join(tmpdir(), "opscrew-96-"));
+      try {
+        for (const file of moved.files) {
+          mkdirSync(join(workspace, dirname(file.path)), { recursive: true });
+          writeFileSync(join(workspace, file.path), file.content);
+        }
+        const flags = shell === "bash" ? ["--noprofile", "--norc", "-eo", "pipefail"] : ["-e"];
+        const runAs = (body: string, name: string) => {
+          const path = join(workspace, name);
+          writeFileSync(path, body);
+          const output = join(workspace, `${name}.out`);
+          writeFileSync(output, "");
+          const res = spawnSync(bash, [...flags, path], {
+            encoding: "utf8",
+            env: {
+              ...process.env,
+              GITHUB_WORKSPACE: workspace,
+              GITHUB_OUTPUT: output,
+              INPUT: "value",
+            },
+          });
+          return {
+            status: res.status,
+            stdout: res.stdout,
+            stderr: res.stderr,
+            out: readFileSync(output, "utf8"),
+          };
         };
-      };
-      const inline = runAs(`${script.join("\n")}\n`, "inline.sh");
-      const wrapper = moved.steps.slice(moved.steps.indexOf("  run: |") + 1).map((l) => l.slice(4));
-      const viaFile = runAs(`${wrapper.join("\n")}\n`, "wrapper.sh");
-      expect(viaFile).toEqual(inline);
-      expect(inline.status).toBe(shell === "bash" ? 1 : 3);
-      expect(inline.out).toBe("out=value\n");
-    } finally {
-      rmSync(workspace, { recursive: true, force: true });
-    }
-  });
+        const inline = runAs(`${script.join("\n")}\n`, "inline.sh");
+        const wrapper = moved.steps
+          .slice(moved.steps.indexOf("  run: |") + 1)
+          .map((l) => l.slice(4));
+        const viaFile = runAs(`${wrapper.join("\n")}\n`, "wrapper.sh");
+        expect(viaFile).toEqual(inline);
+        expect(inline.status).toBe(shell === "bash" ? 1 : 3);
+        expect(inline.out).toBe("out=value\n");
+      } finally {
+        rmSync(workspace, { recursive: true, force: true });
+      }
+    },
+  );
 });
