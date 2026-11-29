@@ -303,8 +303,13 @@ If the deploy login cannot write beside the original PostgreSQL directory, the o
 can use a private folder directly under the provisioned data root. The data root must belong to
 that login, share the source filesystem, and exclude group and other writes. The plan shows and
 binds the exact archive path. OpsCrew verifies any existing rehearsal before selecting its next step.
-On this layout, staging stops before pausing deployments because the login cannot fence the source.
-Retain the verified receipt and archive for a release supporting the administrator's cutover.
+When the default stock PostgreSQL command uses its own regular
+`postgresql.conf` inside the data directory, the verified receipt also supports staging and cutover.
+The downtime plan binds the original config file's identity and checksum and the supporting configuration. During the window OpsCrew writes a synchronized mode-0600 `pristine.tar` and its SHA-256 receipt under the private per-window folder. The deploy login owns these backup files. An isolated Docker volume holds the working copy and is removed after use or on recovery. Keep the pristine archive and its checksum together according to your backup retention policy. The database's own operating-system account then moves its
+configuration aside on the stopped original. An old release cannot start that database. Recovery
+before the replacement accepts traffic returns the same file to its original name. The protected
+parent and other applications keep their existing permissions. The separate copy requires space
+for five times the physical source size plus 1 GiB before the window starts.
 
 Alpine and Debian can order the same text differently. A unique index can consequently fail to
 rebuild. An interruption before the replacement accepts traffic can recover the original cluster.

@@ -8,16 +8,24 @@ import {
 } from "@opscrew/iac-templates";
 import { postgresExtensions, postgresGenerationFolder } from "@opscrew/plan-schema";
 import { type RebuildInput, rebuildPaths } from "./postgres-rebuild";
+import { privateConfigFence, type StockConfig } from "./postgres-rebuild-config";
+import { privateColdCopy, privateWorkingCopy } from "./postgres-rebuild-copy";
 import { databaseFingerprint } from "./postgres-rebuild-data";
 import { sourceFence } from "./postgres-rebuild-fence";
 import { approvedCatalog, PG17_DATA_DIR, rebuildCatalogQueries } from "./postgres-rebuild-host";
+import { generationRecord } from "./postgres-rebuild-layout";
 
 /**
  * Build the final generation from the stopped source. The original is mounted read-only into a
  * copy helper. Only the isolated working copy ever runs PostgreSQL. This function leaves both
  * working containers stopped. The caller holds the deployment lock throughout the cutover.
  */
-export function finalCopyScript(input: RebuildInput, rehearsal: string, approved: string): string {
+export function finalCopyScript(
+  input: RebuildInput,
+  rehearsal: string,
+  approved: string,
+  config?: StockConfig,
+): string {
   const { plan, change, facts } = input;
   if (
     ![rehearsal, approved].every((value) => /^[0-9a-f]{64}$/.test(value)) ||
@@ -26,9 +34,17 @@ export function finalCopyScript(input: RebuildInput, rehearsal: string, approved
     throw new Error("Invalid final or rehearsal approval hash.");
   }
   const name = change.service.name;
-  const paths = rebuildPaths(plan, change.service);
-  const freeze = sourceFence(plan.app.name, name, facts.container, approved, "retire");
-  const finalFolder = postgresGenerationFolder(plan.app.name, name, rehearsal);
+  const paths = rebuildPaths(plan, change.service, facts.layout);
+  if ((facts.layout === "private") !== Boolean(config))
+    throw new Error("Unbound PostgreSQL source configuration.");
+  const freeze = config
+    ? privateConfigFence(paths.source, approved, config, "retire")
+    : sourceFence(plan.app.name, name, facts.container, approved, "retire");
+  const finalFolder = postgresGenerationFolder(
+    plan.app.name,
+    name,
+    generationRecord(rehearsal, facts.layout),
+  );
   const old = `${paths.source}.original-${approved}`;
   const env = shellQuote(`${name}.env`);
   const archive = "/opscrew-archive/final.dump";
@@ -49,7 +65,7 @@ export function finalCopyScript(input: RebuildInput, rehearsal: string, approved
     `test -f ${env} && test ! -L ${env}`,
     'test ! -e "$work" && test ! -L "$work" && test ! -e "$result" && test ! -L "$result" || exit 1',
     // A stopped, restart-disabled source and an intact rehearsal are prerequisites.
-    freeze,
+    ...(config ? [] : [freeze]),
     'mkdir -m 700 "$work" "$work/frozen" "$work/new-generation"',
     'stat -c "%d:%i" "$work/new-generation" > "$work/result.identity"; sync -f "$work"',
     'mv -T "$work/new-generation" "$result"; sync -f "$work"',
@@ -60,8 +76,20 @@ export function finalCopyScript(input: RebuildInput, rehearsal: string, approved
     "trap 'exit 130' INT",
     "trap 'exit 143' TERM",
     // The original cluster never starts here. Refuse out-of-tree WAL or tablespace links.
-    `docker run --rm --network none --read-only --mount ${shellQuote(`type=bind,source=${old},target=/original,readonly`)} --mount "type=bind,source=$work/frozen,target=/copy" --entrypoint sh ${shellQuote(IMAGES.postgres.ref)} -ec 'test -z "$(find /original -type l -print -quit)" && cp -a /original/. /copy/'`,
-    `frozen="$(docker create --network none --restart no --name ${shellQuote(`opscrew-frozen-${approved.slice(0, 20)}`)} --label ${shellQuote(`dev.opscrew.postgres-cutover=${approved}`)} --env-file ${env} --mount "type=bind,source=$work/frozen,target=${PG17_DATA_DIR}" ${shellQuote(IMAGES.postgres.ref)})"`,
+    ...(config
+      ? privateColdCopy({
+          app: plan.app.name,
+          service: name,
+          source: paths.source,
+          id: facts.container,
+          window: approved,
+          config,
+          freeze,
+        })
+      : [
+          `docker run --rm --network none --read-only --mount ${shellQuote(`type=bind,source=${old},target=/original,readonly`)} --mount "type=bind,source=$work/frozen,target=/copy" --entrypoint sh ${shellQuote(IMAGES.postgres.ref)} -ec 'test -z "$(find /original -type l -print -quit)" && cp -a /original/. /copy/'`,
+        ]),
+    `frozen="$(docker create --network none --restart no --name ${shellQuote(`opscrew-frozen-${approved.slice(0, 20)}`)} --label ${shellQuote(`dev.opscrew.postgres-cutover=${approved}`)} --env-file ${env} --mount "${config ? `type=volume,source=${privateWorkingCopy(approved).volume}` : "type=bind,source=$work/frozen"},target=${PG17_DATA_DIR}" ${shellQuote(IMAGES.postgres.ref)})"`,
     'printf "%s\\n" "$frozen" > "$work/source-container"',
     'ready() { tries=0; until docker exec "$1" pg_isready -q -h 127.0.0.1 -U app -d app; do tries=$((tries + 1)); test "$tries" -lt 120 || return 1; sleep 1; done; }',
     'docker start "$frozen" > /dev/null; ready "$frozen"',
@@ -75,6 +103,7 @@ export function finalCopyScript(input: RebuildInput, rehearsal: string, approved
     'archive_digest="$(sha256sum "$work/final.dump" | cut -d " " -f 1)"',
     `source_digest="$(${databaseFingerprint('"$frozen"')}\n)"`,
     'docker stop -t 30 "$frozen" > /dev/null; frozen=""',
+    ...(config ? [privateWorkingCopy(approved).cleanup, "cleanup_clone"] : []),
     `final="$(docker create --network none --restart no --name ${shellQuote(`opscrew-final-${approved.slice(0, 20)}`)} --label ${shellQuote(`dev.opscrew.postgres-cutover=${approved}`)} --env-file ${env} --mount "type=bind,source=$result,target=${PG17_DATA_DIR}" --mount "type=bind,source=$work/final.dump,target=${archive},readonly" ${shellQuote(IMAGES.pgvector.ref)})"`,
     'printf "%s\\n" "$final" > "$work/target-container"',
     'docker start "$final" > /dev/null; ready "$final"',

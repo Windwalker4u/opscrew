@@ -2,11 +2,19 @@ import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { appDir, IMAGES, shellQuote } from "@opscrew/iac-templates";
 import { postgresGenerationFolder } from "@opscrew/plan-schema";
 import { type RebuildInput, rebuildPaths } from "./postgres-rebuild";
+import { inspectStockConfig, privateConfigFence } from "./postgres-rebuild-config";
+import { privateWorkingCopy } from "./postgres-rebuild-copy";
 import { sourceFence } from "./postgres-rebuild-fence";
 import { finalCopyScript } from "./postgres-rebuild-final";
+import { generationRecord } from "./postgres-rebuild-layout";
 import { postgresSnapshotScripts } from "./postgres-rebuild-release";
 import type { PendingPostgresRelease } from "./postgres-rebuild-stage";
-import { type PostgresWindow, Window, windowCapacity } from "./postgres-rebuild-window";
+import {
+  type PostgresWindow,
+  Window,
+  windowCapacity,
+  writerInventory,
+} from "./postgres-rebuild-window";
 
 /** Durable phases. The forward marker is written and flushed before the first networked database start. */
 export function cutoverScript(
@@ -21,7 +29,10 @@ export function cutoverScript(
     throw new Error("Invalid PostgreSQL checkpoint digest.");
   const { plan, change, facts } = input;
   const service = change.service.name;
-  const paths = rebuildPaths(plan, change.service);
+  const paths = rebuildPaths(plan, change.service, facts.layout);
+  const config = window.config;
+  if ((facts.layout === "private") !== Boolean(config))
+    throw new Error("Unbound PostgreSQL source configuration.");
   const snapshot = postgresSnapshotScripts(plan, service, change.recorded);
   const sourceSnapshot = sha256Hex(snapshot.source),
     targetSnapshot = sha256Hex(snapshot.target);
@@ -30,7 +41,11 @@ export function cutoverScript(
       "PHASE_PRECONDITION",
       "The snapshot program differs from the approved staging release. Resume with the same OpsCrew version and plan that prepared the cutover.",
     );
-  const generation = postgresGenerationFolder(plan.app.name, service, pending.rehearsal);
+  const generation = postgresGenerationFolder(
+    plan.app.name,
+    service,
+    generationRecord(pending.rehearsal, facts.layout),
+  );
   const journal = `${paths.candidate}/window-${window.hash}`;
   const work = `${paths.candidate}/cutover-${window.hash}`;
   const policy = (w: PostgresWindow["writers"][number]) =>
@@ -47,8 +62,10 @@ export function cutoverScript(
       `docker update --restart ${shellQuote(policy(w))} ${w.id} >/dev/null && docker start ${w.id} >/dev/null || return 1`,
   );
   const active = { ...input, facts: { ...facts, container: db.id } };
-  const freeze = finalCopyScript(active, pending.rehearsal, window.hash);
-  const undo = sourceFence(plan.app.name, service, db.id, window.hash, "restore");
+  const freeze = finalCopyScript(active, pending.rehearsal, window.hash, config);
+  const undo = config
+    ? privateConfigFence(paths.source, window.hash, config, "restore")
+    : sourceFence(plan.app.name, service, db.id, window.hash, "restore");
   return [
     "set -eu",
     "umask 077",
@@ -57,7 +74,11 @@ export function cutoverScript(
     "flock -n 7 || { echo 'Another operation owns the application lock.' >&2; exit 1; }",
     `test "$(sha256sum .opscrew-postgres-release.json | cut -d ' ' -f 1)" = ${shellQuote(checkpoint.record)}`,
     `journal=${shellQuote(journal)}; work=${shellQuote(work)}; result=${shellQuote(generation)}; original=${shellQuote(paths.source)}`,
-    'parent="$(dirname "$original")"; test "$(readlink -f "$parent")" = "$parent" && test -x "$parent" && test -w "$parent" || exit 74',
+    ...(config
+      ? []
+      : [
+          'parent="$(dirname "$original")"; test "$(readlink -f "$parent")" = "$parent" && test -x "$parent" && test -w "$parent" || exit 74',
+        ]),
     `test "$(readlink -f ${shellQuote(paths.candidate)})" = ${shellQuote(paths.candidate)}`,
     '[ ! -L "$journal" ] && [ ! -L compose.yaml ] || exit 1',
     wait,
@@ -69,6 +90,7 @@ export function cutoverScript(
     " return 0;",
     "}",
     // Before this marker no new networked PostgreSQL has started. Restoring the old one loses no writes.
+    ...(config ? [privateWorkingCopy(window.hash).cleanup] : []),
     "recover() {",
     '  test "$(state)" = working || return 1',
     `  retained="$original"; if [ -f "$original" ]; then retained="${paths.source}.original-${window.hash}"; fi`,
@@ -80,16 +102,36 @@ export function cutoverScript(
     `  cur="$(sha256sum compose.yaml | cut -d ' ' -f 1)"; case "$cur" in ${pending.sourceCompose}|${pending.targetCompose}) ;; *) return 1;; esac`,
     `  test "$(sha256sum "$journal/source" | cut -d ' ' -f 1)" = ${shellQuote(pending.sourceCompose)} || return 1`,
     '  tmp="$(mktemp .opscrew-pg-compose.XXXXXXXX)" && cat "$journal/source" > "$tmp" && sync -f "$tmp" && mv -T "$tmp" compose.yaml && sync -f . || return 1',
-    '  if [ -f "$original" ]; then (',
-    undo,
-    "  ) >/dev/null || return 1; fi",
-    '  if [ -e "$result" ]; then',
-    '    test -d "$result" && test ! -L "$result" && test -f "$work/result.identity" && test "$(stat -c "%d:%i" "$result")" = "$(cat "$work/result.identity")" || return 1',
-    '    test ! -e "$work/returned-generation" && mv -T "$result" "$work/returned-generation" || return 1',
+    ...(config
+      ? [
+          // An interruption before the source stopped leaves it online. Verify its original file.
+          `  if [ "$(docker inspect -f '{{.State.Running}}' ${db.id} 2>/dev/null || true)" = true ]; then`,
+          `    observed="$( ( ${inspectStockConfig(db.id).join("\n")} ) )" || return 1`,
+          `    test "$observed" = ${shellQuote(`config ${config.uid} ${config.gid} ${config.inode} ${config.digest} ${config.support}`)} || return 1`,
+          "  else (",
+          undo,
+          "  ) >/dev/null || return 1; fi",
+        ]
+      : ['  if [ -f "$original" ]; then (', undo, "  ) >/dev/null || return 1; fi"]),
+    // PostgreSQL owns the private generation. Keep its original parent so rename never
+    // needs write permission on the database directory itself to update its ".." entry.
+    config
+      ? `  returned="$(dirname "$result")/returned-${window.hash}"`
+      : '  returned="$work/returned-generation"',
+    '  same_result() { test -d "$1" && test ! -L "$1" && test -f "$work/result.identity" && test ! -L "$work/result.identity" && test "$(stat -c "%d:%i" "$1")" = "$(cat "$work/result.identity")"; }',
+    '  if [ -e "$result" ] || [ -L "$result" ]; then',
+    '    same_result "$result" && test ! -e "$returned" && test ! -L "$returned" || return 1',
+    '    mv -nT -- "$result" "$returned" && test ! -e "$result" && test ! -L "$result" || return 1',
+    "  fi",
+    '  if [ -e "$returned" ] || [ -L "$returned" ]; then',
+    '    same_result "$returned" && sync -f "$(dirname "$returned")" || return 1',
+    '  elif [ -f "$work/result.identity" ]; then',
+    '    same_result "$work/new-generation" || return 1',
     "  fi",
     '  ids="$(docker ps -aq --no-trunc)" || return 1',
     `  if printf '%s\\n' "$ids" | grep -Fxq ${db.id}; then docker update --restart ${shellQuote(policy(db))} ${db.id} >/dev/null && docker start ${db.id} >/dev/null || return 1; else docker compose up -d --no-deps --pull never ${shellQuote(service)} >/dev/null 2>&1 || return 1; fi`,
     `  old="$(docker compose ps -q ${shellQuote(service)})"; test -n "$old" && test "$(docker inspect -f '{{.Config.Image}}' "$old")" = ${shellQuote(IMAGES.postgres.ref)} && test "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Source}}{{end}}{{end}}' "$old")" = "$original" && wait_db "$old" || return 1`,
+    ...(config ? ["  cleanup_clone || return 1"] : []),
     '  printf "%s\\n" "$old" > "$journal/recovered-source"; sync -f "$journal"; resume_writers || return 1; advance recovered',
     "}",
     "install_target() {",
@@ -131,11 +173,21 @@ export function cutoverScript(
     "fi",
     ...(checkpoint.recoveryOnly ? ["exit 1"] : []),
     `test "$(sha256sum compose.yaml | cut -d ' ' -f 1)" = ${shellQuote(pending.sourceCompose)}`,
-    ...window.writers.map(
-      (w) =>
-        `test "$(docker inspect -f '{{.Id}} {{.State.Running}} {{.HostConfig.RestartPolicy.Name}} {{.HostConfig.RestartPolicy.MaximumRetryCount}}' ${w.id})" = ${shellQuote(`${w.id} true ${w.policy} ${w.retries}`)}`,
-    ),
+    // The process can stop after saving the approved window and before creating a journal.
+    // Recheck all writer IDs and restart policies under the lock before starting a new journal.
+    `inventory="$( ( ${writerInventory(plan, service).join("\n")} ) )" || exit 1`,
+    `test "$(printf '%s\\n' "$inventory" | LC_ALL=C sort)" = ${shellQuote(
+      window.writers
+        .map((w) => [w.service, w.id, w.policy, w.retries].join(" "))
+        .sort()
+        .join("\n"),
+    )} || { echo "The approved database writers changed. Generate a fresh window before stopping any writer." >&2; exit 1; }`,
     'test ! -e "$work" && test ! -L "$work" && test ! -e "$result" && test ! -L "$result" || exit 1',
+    ...(config
+      ? [
+          `observed="$( ( ${inspectStockConfig(db.id).join("\n")} ) )" && test "$observed" = ${shellQuote(`config ${config.uid} ${config.gid} ${config.inode} ${config.digest} ${config.support}`)} || exit 75`,
+        ]
+      : []),
     ...windowCapacity(active),
     'init="$(mktemp -d "$journal.init.XXXXXXXX")"',
     'cp compose.yaml "$init/source"',
