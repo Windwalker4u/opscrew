@@ -7,6 +7,7 @@ import { definition as hetzner } from "@opscrew/provider-hetzner";
 import { definition as kamatera } from "@opscrew/provider-kamatera";
 import { definition as linode } from "@opscrew/provider-linode";
 import { definition as ovhcloud } from "@opscrew/provider-ovhcloud";
+import { definition as vultr } from "@opscrew/provider-vultr";
 import { describe, expect, it } from "vitest";
 import { CLOUD_CREDENTIALS, CLOUD_PROVIDERS, cloudProvider } from "./index";
 import { validateCloudProvider } from "./validate";
@@ -20,6 +21,7 @@ describe("the registry", () => {
     expect(CLOUD_PROVIDERS[3]).toBe(ovhcloud);
     expect(CLOUD_PROVIDERS[4]).toBe(kamatera);
     expect(CLOUD_PROVIDERS[5]).toBe(linode);
+    expect(CLOUD_PROVIDERS[6]).toBe(vultr);
   });
 
   it("has the ids of plan-schema's cloud providers, in order", () => {
@@ -33,11 +35,12 @@ describe("the registry", () => {
     expect(cloudProvider("ovhcloud")).toBe(ovhcloud);
     expect(cloudProvider("kamatera")).toBe(kamatera);
     expect(cloudProvider("linode")).toBe(linode);
+    expect(cloudProvider("vultr")).toBe(vultr);
   });
 
   it("names each provider's credentials: every one of a set, else the first", () => {
     expect(CLOUD_CREDENTIALS).toBe(
-      "HCLOUD_TOKEN for Hetzner Cloud, DIGITALOCEAN_TOKEN for DigitalOcean, CNTB_OAUTH2_CLIENT_ID, CNTB_OAUTH2_CLIENT_SECRET, CNTB_OAUTH2_USER and CNTB_OAUTH2_PASS for Contabo, OVH_ENDPOINT, OVH_CLIENT_ID, OVH_CLIENT_SECRET and OVH_CLOUD_PROJECT_SERVICE for OVHcloud, KAMATERA_API_CLIENT_ID and KAMATERA_API_SECRET for Kamatera, LINODE_TOKEN for Akamai Cloud (Linode)",
+      "HCLOUD_TOKEN for Hetzner Cloud, DIGITALOCEAN_TOKEN for DigitalOcean, CNTB_OAUTH2_CLIENT_ID, CNTB_OAUTH2_CLIENT_SECRET, CNTB_OAUTH2_USER and CNTB_OAUTH2_PASS for Contabo, OVH_ENDPOINT, OVH_CLIENT_ID, OVH_CLIENT_SECRET and OVH_CLOUD_PROJECT_SERVICE for OVHcloud, KAMATERA_API_CLIENT_ID and KAMATERA_API_SECRET for Kamatera, LINODE_TOKEN for Akamai Cloud (Linode), VULTR_API_KEY for Vultr",
     );
   });
 
@@ -52,7 +55,7 @@ describe("the registry", () => {
     expect(error).toMatchObject({
       code: "INVALID_INPUT",
       message: 'OpsCrew does not create servers on "scaleway".',
-      hint: "Choose one of its cloud providers: hetzner, digitalocean, contabo, ovhcloud, kamatera and linode.",
+      hint: "Choose one of its cloud providers: hetzner, digitalocean, contabo, ovhcloud, kamatera, linode and vultr.",
     });
   });
 });

@@ -146,6 +146,7 @@ export const VpsProviderSchema = z.enum([
   "ovhcloud",
   "kamatera",
   "linode",
+  "vultr",
   "own",
 ]);
 export type VpsProvider = z.infer<typeof VpsProviderSchema>;

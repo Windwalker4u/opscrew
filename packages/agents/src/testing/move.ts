@@ -101,6 +101,11 @@ export const NEW_SERVERS: Record<CloudProvider, { id: string; ipv4: string; ipv6
   },
   kamatera: { id: "shop", ipv4: "198.51.100.60", ipv6: "2001:db8:60::1" },
   linode: { id: "123457", ipv4: "198.51.100.70", ipv6: "2001:db8:70::1" },
+  vultr: {
+    id: "22222222-3333-4444-8555-777777777777",
+    ipv4: "198.51.100.70",
+    ipv6: "2001:db8:70::1",
+  },
 };
 export const OLD_IDS: Record<CloudProvider, string> = {
   hetzner: "4711",
@@ -109,6 +114,7 @@ export const OLD_IDS: Record<CloudProvider, string> = {
   ovhcloud: "11111111-2222-4333-8444-555555555555",
   kamatera: "shop",
   linode: "123456",
+  vultr: "22222222-3333-4444-8555-666666666666",
 };
 
 /** Everything the fakes saw, in order: the trail SC-502 is checked on. */
@@ -165,6 +171,7 @@ const MODULE_PROVIDER: Record<string, CloudProvider> = {
   "ovhcloud-instance": "ovhcloud",
   "kamatera-instance": "kamatera",
   "linode-instance": "linode",
+  "vultr-instance": "vultr",
 };
 
 const RESOURCES: Record<CloudProvider, readonly (readonly [string, string])[]> = {
@@ -199,6 +206,13 @@ const RESOURCES: Record<CloudProvider, readonly (readonly [string, string])[]> =
     ["linode_firewall", "this"],
     ["linode_instance", "this"],
   ],
+  vultr: [
+    ["vultr_ssh_key", "deploy"],
+    ["vultr_firewall_group", "this"],
+    ["vultr_instance", "this"],
+    // The firewall Vultr's connector reconciles after the apply (ADR 0029, D8).
+    ["terraform_data", "firewall"],
+  ],
 };
 const SERVER_TYPE: Record<CloudProvider, string> = {
   hetzner: "hcloud_server",
@@ -207,6 +221,7 @@ const SERVER_TYPE: Record<CloudProvider, string> = {
   ovhcloud: "ovh_cloud_instance",
   kamatera: "kamatera_server",
   linode: "linode_instance",
+  vultr: "vultr_instance",
 };
 const REGISTRY: Record<CloudProvider, string> = {
   hetzner: "registry.opentofu.org/hetznercloud/hcloud",
@@ -215,6 +230,7 @@ const REGISTRY: Record<CloudProvider, string> = {
   ovhcloud: "registry.opentofu.org/ovh/ovh",
   kamatera: "registry.opentofu.org/kamatera/kamatera",
   linode: "registry.opentofu.org/linode/linode",
+  vultr: "registry.opentofu.org/vultr/vultr",
 };
 
 interface FakeConfig {
@@ -1670,6 +1686,7 @@ export function targetOf(kind: MoveSideKind, records = true): DeployPlan["target
     case "ovhcloud":
     case "kamatera":
     case "linode":
+    case "vultr":
       return movePlan({ from: kind }).target;
     case "own":
       return {

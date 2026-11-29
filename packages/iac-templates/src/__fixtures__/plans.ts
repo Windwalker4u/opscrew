@@ -104,6 +104,14 @@ const TARGETS = {
     currency: "USD",
     pricesIncludeVat: false,
   },
+  vultr: {
+    location: "fra",
+    serverType: "vc2-1c-2gb",
+    image: DEFAULT_IMAGES.vultr,
+    amount: 10,
+    currency: "USD",
+    pricesIncludeVat: false,
+  },
 } as const satisfies Record<CloudProvider, unknown>;
 
 /** The services design writes for an app on PostgreSQL (`db`) and one on Redis (`cache`). */

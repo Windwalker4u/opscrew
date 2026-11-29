@@ -558,6 +558,71 @@ describe("evaluatePlanPolicies on a firewall the connector applies (`<type>.<nam
     ]);
     expect(open.some((r) => r.resource === "module.server.terraform_data.other")).toBe(false);
   });
+
+  it("checks a Vultr terraform_data.firewall once without colliding with Contabo", () => {
+    const base = deployPlan({ backups: false, proxied: false });
+    const plan = {
+      ...base,
+      target: {
+        ...base.target,
+        provider: "vultr",
+        location: "fra",
+        serverType: "vc2-1c-2gb",
+        image: "2284",
+        backups: false,
+      },
+    } as typeof base;
+    const vultrPlanJson = {
+      format_version: "1.2",
+      planned_values: {
+        root_module: {
+          child_modules: [
+            {
+              address: "module.server",
+              resources: [
+                {
+                  address: "module.server.vultr_instance.this",
+                  mode: "managed",
+                  type: "vultr_instance",
+                  name: "this",
+                  values: {
+                    id: "11111111-2222-4333-8444-555555555555",
+                    ssh_key_ids: ["key-1"],
+                    backups: "disabled",
+                  },
+                },
+                {
+                  address: "module.server.terraform_data.firewall",
+                  mode: "managed",
+                  type: "terraform_data",
+                  name: "firewall",
+                  values: {
+                    input: {
+                      name: "shop-firewall",
+                      description: "shop-firewall",
+                      server_ids: ["11111111-2222-4333-8444-555555555555"],
+                      rules: [
+                        { protocol: "tcp", ports: ["22"], ipv4: ["0.0.0.0/0"], ipv6: ["::/0"] },
+                        { protocol: "tcp", ports: ["443"], ipv4: ["0.0.0.0/0"], ipv6: ["::/0"] },
+                      ],
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+      resource_changes: [],
+    };
+    const passing = evaluatePlanPolicies(vultrPlanJson, plan);
+    expect(failed(passing)).toEqual([]);
+    expect(
+      passing
+        .filter((r) => r.policyId === "no-open-admin-ports")
+        .map((r) => [r.resource, r.passed]),
+    ).toEqual([["module.server.terraform_data.firewall", true]]);
+  });
 });
 
 describe("evaluatePlanPolicies on backups the connector turns on (Contabo's Auto Backup)", () => {

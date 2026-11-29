@@ -31,6 +31,7 @@ describe("the server modules after a rebuild from a snapshot", () => {
     const sources: Record<string, string> = {
       ovh_cloud_instance: "local\\.image_id",
       kamatera_server: "data\\.kamatera_image\\.this\\.id",
+      vultr_instance: "tonumber\\(var\\.image\\)",
     };
     const source = sources[type] ?? "var\\.image";
     const image = new RegExp(`^ {2}(\\w+) += ${source}$`, "m").exec(body)?.[1];

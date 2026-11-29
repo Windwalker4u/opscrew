@@ -221,6 +221,7 @@ has the rest, including the backup key's options.
 | `ovhcloud` | `OVH_ENDPOINT`, `OVH_CLIENT_ID`, `OVH_CLIENT_SECRET` and `OVH_CLOUD_PROJECT_SERVICE`, all four |
 | `kamatera` | `KAMATERA_API_CLIENT_ID` and `KAMATERA_API_SECRET`, both |
 | `linode` | `LINODE_TOKEN` |
+| `vultr` | `VULTR_API_KEY` |
 | `cloudflare` | `CLOUDFLARE_API_TOKEN` |
 | `github` | `GITHUB_TOKEN` or `GH_TOKEN` |
 | `cloudflare-deploy` | `OPSCREW_CLOUDFLARE_DEPLOY_TOKEN` |

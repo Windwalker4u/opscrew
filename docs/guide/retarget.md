@@ -1,7 +1,7 @@
 # Moving your app somewhere else: `opscrew retarget`
 
 `opscrew retarget` moves a live app, with its data, to another place: [Hetzner Cloud](hetzner.md), [DigitalOcean](digitalocean.md), [Contabo](contabo.md),
-[OVHcloud](ovhcloud.md), [Kamatera](kamatera.md), [Akamai Cloud (Linode)](linode.md), [a server you already have](own-server.md) or [a Portainer you already run](portainer-target.md),
+[OVHcloud](ovhcloud.md), [Kamatera](kamatera.md), [Akamai Cloud (Linode)](linode.md), [Vultr](vultr.md), [a server you already have](own-server.md) or [a Portainer you already run](portainer-target.md),
 in any direction. That includes moving from one server of yours to another. A site moves between
 [Cloudflare's hosting](cloudflare-hosting.md) and [GitHub Pages](github-pages.md).
 
@@ -17,7 +17,7 @@ npx opscrew retarget --abort             # before the switch: back to the old si
 
 | `--to` | Moves the app to |
 |---|---|
-| `hetzner`, `digitalocean`, `contabo`, `ovhcloud`, `kamatera`, `linode` | A new server at that cloud provider |
+| `hetzner`, `digitalocean`, `contabo`, `ovhcloud`, `kamatera`, `linode`, `vultr` | A new server at that cloud provider |
 | `own` | A server you already have (OpsCrew asks how to reach it), or [another app's server](#moving-onto-another-apps-server) |
 | `portainer` | An environment in the Portainer you run (OpsCrew asks for it) |
 | `cloudflare-workers`, `github-pages` | The other site host, for a site |
@@ -39,6 +39,7 @@ Cloudflare setup to another Cloudflare account instead, see
   first (see [Before you start](ovhcloud.md#before-you-start)), `KAMATERA_API_CLIENT_ID` and
   `KAMATERA_API_SECRET` for Kamatera (see [The API key](kamatera.md#the-api-key)),
   `LINODE_TOKEN` for Akamai Cloud (Linode),
+  `VULTR_API_KEY` for Vultr,
   `PORTAINER_API_KEY` for Portainer, plus your GitHub token, and `CLOUDFLARE_API_TOKEN` when your
   domain's DNS is on Cloudflare. A missing or rejected token stops the move before anything
   changes. In Portainer, use the token of the user who deployed the app's stacks (OpsCrew's own

@@ -316,6 +316,11 @@ describe("provider question", () => {
           hint: "use your Akamai Cloud (Linode) account; data centres across Europe, the US and Asia-Pacific; prices in USD",
         },
         {
+          value: "vultr",
+          label: "Vultr",
+          hint: "use your Vultr account; data centres across Europe, the US and Asia-Pacific; prices in USD",
+        },
+        {
           value: "own",
           label: "A server you already have",
           hint: "an Ubuntu or Debian server you reach over SSH with a key, rented anywhere, also a computer at home; you already pay for it",

@@ -105,6 +105,7 @@ steps you run:
   and snapshots, and live prices.
 - **Akamai Cloud (Linode)** (api.linode.com): instances, Cloud Firewalls, SSH keys, custom images
   (snapshots) and live prices.
+- **Vultr** (api.vultr.com): instances, Cloud Firewall groups, SSH keys, snapshots and live prices.
 - **Cloudflare:** DNS records, TLS settings, rules and Workers; DNS-over-HTTPS lookups
   (cloudflare-dns.com) when it checks a site.
 - **Porkbun, Namecheap and GoDaddy**, only in the `domain` steps: availability, prices, purchases

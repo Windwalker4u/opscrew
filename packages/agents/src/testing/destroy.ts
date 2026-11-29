@@ -340,6 +340,14 @@ const FAKE_SERVERS: Record<CloudProvider, { server: AppServer; snapshotId: strin
     server: { id: "123456", name: "shop", status: "running" },
     snapshotId: "private/77777",
   },
+  vultr: {
+    server: {
+      id: "22222222-3333-4444-8555-666666666666",
+      name: "shop",
+      status: "active",
+    },
+    snapshotId: "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff",
+  },
 };
 
 /**
