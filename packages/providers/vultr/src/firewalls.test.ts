@@ -185,7 +185,7 @@ describe("vultrFirewallApi", () => {
     expect((err as OpsCrewError).code).toBe("INVALID_INPUT");
     expect((err as OpsCrewError).message).toContain("55 rules");
     expect((err as OpsCrewError).message).toContain("50 rules");
-    expect((err as OpsCrewError).hint).toContain("Cloudflare Tunnel");
+    expect((err as OpsCrewError).hint).toContain("approved addresses");
     expect((err as OpsCrewError).hint).not.toContain("httpAllowedFrom: any");
     expect(writes).toEqual([]);
   });

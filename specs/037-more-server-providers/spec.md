@@ -33,7 +33,7 @@ Add **Vultr** (`vultr`) as the first second-wave cloud server provider in OpsCre
 
 ### US4 — Registry Conformance & User Documentation
 - `@opscrew/providers` validates `vultr` at load and runs the full ADR 0029 conformance test suite over it.
-- `docs/guide/vultr.md` documents API key creation (including IP Access Control), pricing/stopped-instance billing, firewall behavior (exact CIDRs, 50-rule planning precondition, and restricted-origin alternatives such as Cloudflare Tunnel mode), automated backups & snapshots, resizing, and standalone OpenTofu/Terraform usage.
+- `docs/guide/vultr.md` documents API key creation (including IP Access Control), pricing/stopped-instance billing, firewall behavior (exact CIDRs, 50-rule planning precondition, and restricted-origin options such as an exact allowlist within 50 rules or a provider that holds the full list), automated backups & snapshots, resizing, and standalone OpenTofu/Terraform usage.
 
 ## Non-Goals / Constraints
 - No live Vultr API calls in unit tests (all tests use injected fake `fetch` and deterministic fixtures).

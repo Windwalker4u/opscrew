@@ -57,7 +57,7 @@ describe("vultr rendered Terraform firewall quota precondition", () => {
     const main = files.find((f) => f.path.endsWith("/modules/vultr-instance/main.tf"))?.content;
     expect(main).toBeDefined();
     expect(main).toContain("local.firewall_rule_count <= 50");
-    expect(main).toContain("Cloudflare Tunnel");
+    expect(main).toContain("approved addresses");
     expect(main).not.toContain("httpAllowedFrom: any");
   });
 
@@ -115,7 +115,7 @@ run "plans_full_cloudflare_origin" {
       expect(overRun.exitCode, overOutput).not.toBe(0);
       expect(overOutput).toContain("69 inbound rules");
       expect(overOutput).toContain("exceeding Vultr's limit of 50 rules");
-      expect(overOutput).toContain("Cloudflare Tunnel");
+      expect(overOutput).toContain("approved addresses");
       expect(overOutput).not.toContain("httpAllowedFrom: any");
 
       // 2. Under-quota exact CIDR list (3 CIDRs * 3 web ports + 1 SSH + 2 ICMP = 12 <= 50)

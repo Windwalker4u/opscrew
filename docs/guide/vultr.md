@@ -38,11 +38,12 @@ redactor so it never appears in logs, plans, or audit files.
 - Vultr caps each firewall group at **50 rules**. OpsCrew preserves the exact CIDRs approved in
   your plan (never substituting a dynamic provider source behind the scenes) and blocks over-quota
   rule sets **during Terraform planning** (before any billable instance or firewall group can be
-  created), as well as inside the connector during reconciliation and drift checks. Because a full
-  restricted Cloudflare origin CIDR list (15 IPv4 + 7 IPv6 across TCP 80, TCP 443 and UDP 443 = 66
-  web rules) exceeds Vultr's 50-rule group cap, keep your origin restricted by using **Cloudflare
-  Tunnel mode** (no public origin web ports), using a consolidated allowed CIDR set that stays
-  within 50 rules, or choosing a provider whose native firewall holds the full edge CIDR list.
+  created), as well as inside the connector during reconciliation and drift checks.
+  Because a full restricted Cloudflare origin CIDR list (15 IPv4 + 7 IPv6 across TCP 80, TCP 443
+  and UDP 443 = 66 web rules) exceeds Vultr's 50-rule group cap, keep your origin restricted by
+  combining only equivalent CIDRs into an exact allowlist that fits within 50 rules, or by
+  choosing a provider whose native firewall holds the full edge CIDR list. For Cloudflare Tunnel,
+  use OpsCrew's existing-server target.
 
 ## Backups, Snapshots, Resizing & Teardown
 

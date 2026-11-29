@@ -46,7 +46,7 @@ resource "vultr_firewall_group" "this" {
   lifecycle {
     precondition {
       condition     = local.firewall_rule_count <= 50
-      error_message = "Vultr firewall group requires ${local.firewall_rule_count} inbound rules to preserve the exact CIDRs approved in the plan, exceeding Vultr's limit of 50 rules per firewall group. Keep your origin restricted by using Cloudflare Tunnel mode, consolidating the allowed CIDR list so the total stays within 50 rules, or choosing a provider with a higher firewall rule limit."
+      error_message = "Vultr firewall group requires ${local.firewall_rule_count} inbound rules to preserve the exact CIDRs approved in the plan, exceeding Vultr's limit of 50 rules per firewall group. Keep your origin restricted by combining CIDRs only where they cover exactly the same approved addresses and fit within the group quota, or by choosing a provider whose firewall can hold the entire original allowlist."
     }
   }
 }
