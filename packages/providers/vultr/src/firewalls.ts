@@ -104,7 +104,7 @@ export function buildVultrFirewallRules(
     "INVALID_INPUT",
     `Vultr firewall "${wanted.name}" needs ${direct.length} rules to preserve the exact sources approved in the plan, which exceeds Vultr's limit of ${maxRules} rules per firewall group.`,
     {
-      hint: "Reduce the number of SSH or HTTP CIDR entries in your plan (for example use fewer allowed CIDRs or httpAllowedFrom: any), then try again.",
+      hint: "Keep your origin restricted by using Cloudflare Tunnel mode, consolidating the allowed CIDR list so the total stays within Vultr's 50-rule group limit, or choosing a provider with a higher firewall rule limit.",
     },
   );
 }

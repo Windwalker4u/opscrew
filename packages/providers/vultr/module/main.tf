@@ -3,15 +3,29 @@ locals {
   # known when it gets this id.
   ssh_key_id = coalesce(var.ssh_key_id, one(vultr_ssh_key.deploy[*].id))
 
-  ssh_ipv4  = coalescelist([for cidr in var.ssh_allowed_cidrs : cidr if !strcontains(cidr, ":")], ["127.0.0.1/32"])
-  ssh_ipv6  = coalescelist([for cidr in var.ssh_allowed_cidrs : cidr if strcontains(cidr, ":")], ["::1/128"])
-  http_ipv4 = coalescelist([for cidr in var.http_allowed_cidrs : cidr if !strcontains(cidr, ":")], ["127.0.0.1/32"])
-  http_ipv6 = coalescelist([for cidr in var.http_allowed_cidrs : cidr if strcontains(cidr, ":")], ["::1/128"])
+  ssh_ipv4_actual  = distinct([for cidr in var.ssh_allowed_cidrs : cidr if !strcontains(cidr, ":") && cidr != "127.0.0.1/32"])
+  ssh_ipv6_actual  = distinct([for cidr in var.ssh_allowed_cidrs : cidr if strcontains(cidr, ":") && cidr != "::1/128"])
+  http_ipv4_actual = distinct([for cidr in var.http_allowed_cidrs : cidr if !strcontains(cidr, ":") && cidr != "127.0.0.1/32"])
+  http_ipv6_actual = distinct([for cidr in var.http_allowed_cidrs : cidr if strcontains(cidr, ":") && cidr != "::1/128"])
+
+  ssh_ipv4  = coalescelist(local.ssh_ipv4_actual, ["127.0.0.1/32"])
+  ssh_ipv6  = coalescelist(local.ssh_ipv6_actual, ["::1/128"])
+  http_ipv4 = coalescelist(local.http_ipv4_actual, ["127.0.0.1/32"])
+  http_ipv6 = coalescelist(local.http_ipv6_actual, ["::1/128"])
   web_rules = [
     { protocol = "tcp", port = "80" },
     { protocol = "tcp", port = "443" },
     { protocol = "udp", port = "443" },
   ]
+
+  # Exact count of Vultr firewall rules required to preserve every approved CIDR verbatim (matching
+  # vultrFirewallApi): SSH + web ports (TCP 80/443, UDP 443) + ICMP (IPv4+IPv6) + optional WireGuard.
+  firewall_rule_count = (
+    (length(var.ssh_allowed_cidrs) == 0 ? 0 : length(local.ssh_ipv4_actual) + length(local.ssh_ipv6_actual))
+    + (var.web ? length(local.web_rules) * (length(local.http_ipv4_actual) + length(local.http_ipv6_actual)) : 0)
+    + 2
+    + (var.wireguard_port == null ? 0 : 2)
+  )
 }
 
 # One deploy key serves all the app's servers, so another server of the app passes the app
@@ -24,9 +38,17 @@ resource "vultr_ssh_key" "deploy" {
 
 # Created and attached to the instance at birth so Vultr's stateful default-deny inbound firewall
 # protects the server immediately. Rules are reconciled by OpsCrew's Vultr connector (ADR 0029 D8)
-# preserving the exact approved CIDRs within Vultr's 50-rule group limit.
+# preserving the exact approved CIDRs within Vultr's 50-rule group limit. The precondition rejects
+# over-quota plans during planning, before Terraform can create a billable instance.
 resource "vultr_firewall_group" "this" {
   description = "${var.name}-firewall"
+
+  lifecycle {
+    precondition {
+      condition     = local.firewall_rule_count <= 50
+      error_message = "Vultr firewall group requires ${local.firewall_rule_count} inbound rules to preserve the exact CIDRs approved in the plan, exceeding Vultr's limit of 50 rules per firewall group. Keep your origin restricted by using Cloudflare Tunnel mode, consolidating the allowed CIDR list so the total stays within 50 rules, or choosing a provider with a higher firewall rule limit."
+    }
+  }
 }
 
 resource "vultr_instance" "this" {

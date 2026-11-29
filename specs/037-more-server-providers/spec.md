@@ -20,7 +20,8 @@ Add **Vultr** (`vultr`) as the first second-wave cloud server provider in OpsCre
   - `vultr_instance` (Ubuntu 24.04 LTS `os_id = 2284`, IPv6 enabled, `backups = "enabled" | "disabled"`, app & OpsCrew tags, shared `cloud-init.yaml.tftpl`, `lifecycle.ignore_changes = [user_data, os_id, ssh_key_ids]`),
   - `terraform_data.firewall` outputting `wanted_firewall` for SecOps and `vultrFirewallApi` (ADR 0029 D8).
 - SecOps (`evaluatePlanPolicies`) enforces `firewall-attached`, `ssh-keys-set`, `no-open-admin-ports`, `ssh-not-public`, `origin-cloudflare-only`, and `backups-for-critical-data` (reading `backups === "enabled"`).
-- `vultrFirewallApi` reconciles Vultr firewall group rules via API v2, collapsing Cloudflare proxy web ranges into Vultr's built-in `source: "cloudflare"` rules to stay safely below Vultr's 50-rule group limit, reports drift accurately, and cleans up on destroy.
+- `vultr_firewall_group.this` enforces Vultr's 50-rule group quota with a blocking Terraform precondition evaluated from known plan inputs so over-quota plans (such as a full 22-CIDR Cloudflare origin list producing 66+ web rules) fail during planning before any billable instance can be created.
+- `vultrFirewallApi` reconciles the exact approved CIDRs verbatim via API v2 (never substituting Vultr's dynamic `source: "cloudflare"`), re-enforces the group quota with zero writes during reconciliation and drift checks, reports any drift accurately, and cleans up on destroy.
 
 ### US3 — Whole-Server Snapshots, Restore, Shutdown & Destroy
 - `vultrServerApi` implements `ServerSnapshotApi`:
@@ -32,7 +33,7 @@ Add **Vultr** (`vultr`) as the first second-wave cloud server provider in OpsCre
 
 ### US4 — Registry Conformance & User Documentation
 - `@opscrew/providers` validates `vultr` at load and runs the full ADR 0029 conformance test suite over it.
-- `docs/guide/vultr.md` documents API key creation (including IP Access Control), pricing/stopped-instance billing, firewall behavior (50-rule limit + Cloudflare source), automated backups & snapshots, resizing, and standalone OpenTofu/Terraform usage.
+- `docs/guide/vultr.md` documents API key creation (including IP Access Control), pricing/stopped-instance billing, firewall behavior (exact CIDRs, 50-rule planning precondition, and restricted-origin alternatives such as Cloudflare Tunnel mode), automated backups & snapshots, resizing, and standalone OpenTofu/Terraform usage.
 
 ## Non-Goals / Constraints
 - No live Vultr API calls in unit tests (all tests use injected fake `fetch` and deterministic fixtures).

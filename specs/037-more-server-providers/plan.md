@@ -13,7 +13,7 @@
   - `src/client.ts` — typed Vultr API v2 HTTP client (`Authorization: Bearer`, Zod-validated responses, cursor pagination, 429/503 retry with backoff, redaction, plain-English error messages including 403 IP allowlist guidance)
   - `src/catalog.ts` — `VultrCatalog` (live `GET /v2/plans` mapping `vc2-*` shared & `voc-c-*` dedicated) and `StaticVultrCatalog`
   - `src/servers.ts` — `vultrServerApi` (`listServers`, `takeSnapshot`, `listSnapshots`, `deleteSnapshot`, `restoreSnapshot`, `shutdownServer`)
-  - `src/firewalls.ts` — `vultrFirewallApi` (`sync`, `differences`, `remove`) reconciling `vultr_firewall_group` rules with automatic `source: "cloudflare"` collapsing when Cloudflare web ranges would exceed Vultr's 50-rule group limit
+  - `src/firewalls.ts` — `vultrFirewallApi` (`sync`, `differences`, `remove`) reconciling exact approved CIDRs into `vultr_firewall_group` rules and enforcing Vultr's 50-rule group quota before any writes (paired with a blocking Terraform precondition in `module/main.tf` that rejects over-quota plans before apply)
   - `src/connector.ts` — `vultrConnector` (`VpsConnector` + `verifyCredentials` via `GET /v2/account`)
   - `src/definition.ts` — `CloudProviderDefinition` (`contractVersion: 1`, `id: "vultr"`, `connectorFirewall: true`, `SECOPS` rules/attached/backups/sshKeyAttribute=`"ssh_key_ids"`)
   - `src/index.ts` — root exports
@@ -29,7 +29,7 @@
 - `plugin/.codex-plugin/plugin.json`, `docs/guide/mcp-clients.md`, `docs/guide/index.md` — add `VULTR_API_KEY` and guide link
 
 ## Key Technical Decisions
-1. **Firewall (`connectorFirewall: true` + Terraform-owned `vultr_firewall_group`):** Instance attaches to `vultr_firewall_group.this` at creation (zero exposed boot window), `terraform_data.firewall` gives SecOps full rule visibility without contract changes, and `vultrFirewallApi` reconciles rules while collapsing Cloudflare ranges to `source: "cloudflare"` so groups never hit Vultr's 50-rule ceiling.
+1. **Firewall (`connectorFirewall: true` + Terraform-owned `vultr_firewall_group`):** Instance attaches to `vultr_firewall_group.this` at creation (zero exposed boot window), `vultr_firewall_group.this` carries a blocking `lifecycle.precondition` that rejects plans requiring more than 50 rules during planning before Terraform can create a billable instance, `terraform_data.firewall` gives SecOps full rule visibility without contract changes, and `vultrFirewallApi` reconciles the exact approved CIDRs verbatim without substituting `source: "cloudflare"`.
 2. **SecOps `sshKeyAttribute` & `backups`:** `vultr_instance` uses `ssh_key_ids` (list) and `backups = "enabled" | "disabled"` (string), so `SECOPS` sets `sshKeyAttribute: "ssh_key_ids"` and `backups: (server) => server.values.backups === "enabled"`.
 3. **Ubuntu 24.04 LTS `os_id`:** `DEFAULT_IMAGES.vultr = "2284"`, converted via `tonumber(var.image)` in HCL.
 4. **No secret-format false positives:** Vultr keys are raw 36-char uppercase alphanumeric strings without a prefix; keep `tokenRules: []` and scrub `VULTR_` in `packages/core/src/env.ts` + register with `Redactor`.
