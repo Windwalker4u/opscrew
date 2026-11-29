@@ -12,7 +12,7 @@ function json(body: unknown, status = 200, headers?: Record<string, string>): Re
 }
 
 describe("LinodeClient", () => {
-  it("reads LINODE_TOKEN, paginates /linode/types, and retries HTTP 429 cleanly", async () => {
+  it("reads LINODE_TOKEN, paginates /linode/types, and retries safe GET reads on network error and HTTP 429", async () => {
     expect(readLinodeToken({ LINODE_TOKEN: `  ${TEST_TOKEN}  ` })).toBe(TEST_TOKEN);
     expect(readLinodeToken({ LINODE_TOKEN: "   " })).toBeUndefined();
 
@@ -24,7 +24,8 @@ describe("LinodeClient", () => {
       expect(new Headers(init?.headers).get("Authorization")).toBe(`Bearer ${TEST_TOKEN}`);
       if (url.includes("page=1")) {
         attempts += 1;
-        if (attempts === 1) return json({ errors: [{ reason: "Rate limit exceeded" }] }, 429);
+        if (attempts === 1) throw new Error("socket hang up");
+        if (attempts === 2) return json({ errors: [{ reason: "Rate limit exceeded" }] }, 429);
         return json({
           data: [
             {
@@ -68,11 +69,68 @@ describe("LinodeClient", () => {
     expect(seenUrls).toEqual([
       `${LINODE_API_URL}/linode/types?page=1&page_size=100`,
       `${LINODE_API_URL}/linode/types?page=1&page_size=100`,
+      `${LINODE_API_URL}/linode/types?page=1&page_size=100`,
       `${LINODE_API_URL}/linode/types?page=2&page_size=100`,
     ]);
   });
 
-  it("maps HTTP 401/403 to AUTH_FAILED and redacts the token from error messages", async () => {
+  it("never retries mutating POST requests after a lost response or HTTP 5xx (unknown outcome)", async () => {
+    let networkCalls = 0;
+    const lostResponseClient = new LinodeClient({
+      token: TEST_TOKEN,
+      fetch: async () => {
+        networkCalls += 1;
+        throw new Error("connection reset after write");
+      },
+      sleep: async () => {},
+    });
+    const netErr = await lostResponseClient
+      .createImage({ disk_id: 11, label: "opscrew-shop" })
+      .catch((e: unknown) => e);
+    expect(netErr).toBeInstanceOf(OpsCrewError);
+    expect((netErr as OpsCrewError).code).toBe("PROVIDER_ERROR");
+    expect((netErr as OpsCrewError).message).toContain("outcome on Linode is unknown");
+    expect(networkCalls).toBe(1);
+
+    let serverErrorCalls = 0;
+    const serverErrorClient = new LinodeClient({
+      token: TEST_TOKEN,
+      fetch: async () => {
+        serverErrorCalls += 1;
+        return json({ errors: [{ reason: "Upstream timeout" }] }, 504);
+      },
+      sleep: async () => {},
+    });
+    const httpErr = await serverErrorClient
+      .createImage({ disk_id: 11, label: "opscrew-shop" })
+      .catch((e: unknown) => e);
+    expect(httpErr).toBeInstanceOf(OpsCrewError);
+    expect((httpErr as OpsCrewError).code).toBe("PROVIDER_ERROR");
+    expect((httpErr as OpsCrewError).message).toContain("outcome on Linode is unknown");
+    expect(serverErrorCalls).toBe(1);
+  });
+
+  it("refuses to return a truncated inventory when pagination exceeds maxPages", async () => {
+    let pagesFetched = 0;
+    const client = new LinodeClient({
+      token: TEST_TOKEN,
+      maxPages: 2,
+      fetch: async () => {
+        pagesFetched += 1;
+        return json({
+          data: [{ id: pagesFetched, label: `srv-${pagesFetched}`, status: "running" }],
+          page: pagesFetched,
+          pages: 5,
+          results: 5,
+        });
+      },
+      sleep: async () => {},
+    });
+    await expect(client.listInstances()).rejects.toThrow(/incomplete inventory/);
+    expect(pagesFetched).toBe(2);
+  });
+
+  it("maps HTTP 401/403 to CREDENTIALS_INVALID and redacts the token from error messages", async () => {
     const redactor = new Redactor();
     const fetchStub: typeof fetch = async () =>
       json({ errors: [{ reason: `Invalid token ${TEST_TOKEN}` }] }, 401);

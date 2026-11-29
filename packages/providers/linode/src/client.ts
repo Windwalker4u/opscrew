@@ -111,11 +111,13 @@ export interface LinodeClientOptions {
   sleep?: (ms: number) => Promise<void>;
   timeoutMs?: number;
   maxRetries?: number;
+  maxPages?: number;
   userAgent?: string;
 }
 
 const DEFAULT_TIMEOUT_MS = 20_000;
 const DEFAULT_MAX_RETRIES = 2;
+const DEFAULT_MAX_PAGES = 50;
 const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
 
 function backoffMs(attempt: number): number {
@@ -137,6 +139,7 @@ export class LinodeClient {
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly timeoutMs: number;
   private readonly maxRetries: number;
+  private readonly maxPages: number;
   private readonly userAgent: string;
 
   constructor(options: LinodeClientOptions = {}) {
@@ -149,6 +152,7 @@ export class LinodeClient {
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
+    this.maxPages = options.maxPages ?? DEFAULT_MAX_PAGES;
     this.userAgent = options.userAgent ?? "opscrew";
   }
 
@@ -248,15 +252,22 @@ export class LinodeClient {
     const schema = pagedSchema(itemSchema);
     let page = 1;
     let totalPages = 1;
-    do {
+    for (;;) {
       const separator = path.includes("?") ? "&" : "?";
       const pagePath = `${path}${separator}page=${page}&page_size=100`;
       const result = await this.requestJson("GET", pagePath, schema, undefined, filter);
       out.push(...result.data);
       totalPages = result.pages ?? 1;
+      if (page >= totalPages) return out;
+      if (page >= this.maxPages) {
+        throw new OpsCrewError(
+          "PROVIDER_ERROR",
+          `Linode pagination reached the limit of ${this.maxPages} pages (of ${totalPages}) for GET ${path}; refusing to return an incomplete inventory.`,
+          { hint: "Check your Linode account inventory or narrow the query." },
+        );
+      }
       page += 1;
-    } while (page <= totalPages && page <= 50);
-    return out;
+    }
   }
 
   private async requestJson<T extends z.ZodTypeAny>(
@@ -312,7 +323,10 @@ export class LinodeClient {
     if (body !== undefined) headers["Content-Type"] = "application/json";
     if (filter !== undefined) headers["X-Filter"] = JSON.stringify(filter);
 
-    for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
+    const safeToRetry = method === "GET" || method === "HEAD";
+    const maxRetries = safeToRetry ? this.maxRetries : 0;
+
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
       let response: Response;
       try {
         response = await this.fetchImpl(url, {
@@ -322,9 +336,19 @@ export class LinodeClient {
           signal: AbortSignal.timeout(this.timeoutMs),
         });
       } catch (err) {
-        if (attempt < this.maxRetries) {
+        if (safeToRetry && attempt < maxRetries) {
           await this.sleep(backoffMs(attempt));
           continue;
+        }
+        if (!safeToRetry) {
+          throw new OpsCrewError(
+            "PROVIDER_ERROR",
+            `Linode ${method} ${path} failed before a response was received; the outcome on Linode is unknown and the request was not retried.`,
+            {
+              hint: "Check existing resources in Akamai Cloud Manager before retrying to avoid duplicate billable resources or repeated actions.",
+              cause: err,
+            },
+          );
         }
         throw new OpsCrewError(
           "PROVIDER_ERROR",
@@ -338,7 +362,7 @@ export class LinodeClient {
       if (response.ok) return response;
       if (response.status === 404 && options?.ignoreNotFound) return response;
 
-      if (RETRYABLE_STATUSES.has(response.status) && attempt < this.maxRetries) {
+      if (safeToRetry && RETRYABLE_STATUSES.has(response.status) && attempt < maxRetries) {
         const retryAfterSec = Number(response.headers.get("retry-after"));
         const delayMs =
           Number.isFinite(retryAfterSec) && retryAfterSec > 0
@@ -346,6 +370,16 @@ export class LinodeClient {
             : backoffMs(attempt);
         await this.sleep(delayMs);
         continue;
+      }
+
+      if (!safeToRetry && response.status >= 500) {
+        throw new OpsCrewError(
+          "PROVIDER_ERROR",
+          `Linode returned HTTP ${response.status} for ${method} ${path}; the outcome on Linode is unknown and the request was not retried.`,
+          {
+            hint: "Check existing resources in Akamai Cloud Manager before retrying to avoid duplicate billable resources or repeated actions.",
+          },
+        );
       }
 
       const raw = await response.text().catch(() => "");

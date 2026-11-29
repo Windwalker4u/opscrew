@@ -1,6 +1,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { orText } from "@opscrew/core";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
+import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { testPlan } from "./__fixtures__/plans";
 import * as templates from "./index";
@@ -48,11 +50,11 @@ describe("target guards and move layouts (package root)", () => {
   });
 
   it("stop with one plain bug-in-OpsCrew error for any other target", () => {
+    const cloudNames = orText(CLOUD_PROVIDERS.map((p) => p.displayName));
     expect(() => templates.cloudTarget(own)).toThrow(
       expect.objectContaining({
         code: "PHASE_PRECONDITION",
-        message:
-          "This step only applies to servers OpsCrew creates on Hetzner Cloud, DigitalOcean, Contabo, OVHcloud or Kamatera, not to a server you already own.",
+        message: `This step only applies to servers OpsCrew creates on ${cloudNames}, not to a server you already own.`,
         hint: BUG,
       }),
     );
