@@ -24,7 +24,7 @@ resource "vultr_ssh_key" "deploy" {
 
 # Created and attached to the instance at birth so Vultr's stateful default-deny inbound firewall
 # protects the server immediately. Rules are reconciled by OpsCrew's Vultr connector (ADR 0029 D8)
-# so Cloudflare ranges use Vultr's built-in `source: "cloudflare"` shortcut under the 50-rule limit.
+# preserving the exact approved CIDRs within Vultr's 50-rule group limit.
 resource "vultr_firewall_group" "this" {
   description = "${var.name}-firewall"
 }
@@ -57,8 +57,8 @@ resource "vultr_instance" "this" {
 # The firewall rules OpsCrew's Vultr connector reconciles into vultr_firewall_group.this after
 # every apply (ADR 0029, D8): Vultr's Terraform resource splits rules into separate resources and
 # caps each group at 50 rules. Keeping the desired rule set here lets the plan hash, human approval
-# and SecOps inspect every rule while the connector collapses Cloudflare web ranges to Vultr's
-# built-in `source: "cloudflare"` rule.
+# and SecOps inspect every rule while the connector enforces the exact approved CIDRs and fails
+# before any write if the rule count exceeds the group quota.
 resource "terraform_data" "firewall" {
   input = {
     name        = "${var.name}-firewall"

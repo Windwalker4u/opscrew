@@ -1,4 +1,5 @@
 import type { FetchLike, WantedFirewall } from "@opscrew/contracts";
+import { OpsCrewError } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import { VultrClient, type VultrFirewallRule } from "./client";
 import { buildVultrFirewallRules, vultrFirewallApi } from "./firewalls";
@@ -6,12 +7,7 @@ import { buildVultrFirewallRules, vultrFirewallApi } from "./firewalls";
 const INSTANCE_ID = "11111111-2222-4333-8444-555555555555";
 const GROUP_ID = "fw-group-001";
 
-const CLOUDFLARE_V4 = Array.from({ length: 15 }, (_, i) => `173.245.${48 + i}.0/20`);
-const CLOUDFLARE_V6 = Array.from({ length: 7 }, (_, i) => `2400:cb00:${i}::/32`);
-
-function sampleWanted(cloudflare = false): WantedFirewall {
-  const httpV4 = cloudflare ? CLOUDFLARE_V4 : ["0.0.0.0/0"];
-  const httpV6 = cloudflare ? CLOUDFLARE_V6 : ["::/0"];
+function wantedWithHttp(httpV4: string[], httpV6: string[]): WantedFirewall {
   return {
     name: "shop-firewall",
     description: "shop-firewall",
@@ -20,23 +16,30 @@ function sampleWanted(cloudflare = false): WantedFirewall {
       { protocol: "tcp", ports: ["22"], ipv4: ["203.0.113.10/32"], ipv6: ["::1/128"] },
       { protocol: "tcp", ports: ["80"], ipv4: httpV4, ipv6: httpV6 },
       { protocol: "tcp", ports: ["443"], ipv4: httpV4, ipv6: httpV6 },
-      { protocol: "udp", ports: ["443"], ipv4: httpV4, ipv6: httpV6 },
       { protocol: "icmp", ports: [], ipv4: ["0.0.0.0/0"], ipv6: ["::/0"] },
     ],
   };
 }
 
 describe("vultrFirewallApi", () => {
-  it("collapses Cloudflare web rules to Vultr source='cloudflare' to stay under the 50-rule group limit", () => {
-    const rules = buildVultrFirewallRules(sampleWanted(true));
-    expect(rules.length).toBeLessThanOrEqual(50);
-    // 1 SSH + 6 Cloudflare web (tcp/80, tcp/443, udp/443 x v4/v6) + 2 ICMP = 9 rules
-    expect(rules).toHaveLength(9);
-    const cfRules = rules.filter((r) => r.source === "cloudflare");
-    expect(cfRules).toHaveLength(6);
+  it("preserves a custom edge CIDR list verbatim without substituting a provider source", () => {
+    const customV4 = Array.from({ length: 8 }, (_, i) => `198.51.100.${i * 16}/28`);
+    const customV6 = ["2001:db8:1::/48", "2001:db8:2::/48"];
+    const rules = buildVultrFirewallRules(wantedWithHttp(customV4, customV6));
+
+    // 1 SSH + 2 ports * (8 v4 + 2 v6) + 2 ICMP = 23 exact rules
+    expect(rules).toHaveLength(23);
+    expect(rules.every((r) => r.source === "")).toBe(true);
+    const tcp443V4 = rules
+      .filter((r) => r.protocol === "tcp" && r.port === "443" && r.ip_type === "v4")
+      .map((r) => `${r.subnet}/${r.subnet_size}`);
+    expect(tcp443V4).toEqual(customV4);
   });
 
-  it("syncs rules, detects zero drift when matched, reports extra rules, and removes groups cleanly", async () => {
+  it("preserves a strict subset of CIDRs verbatim and reports drift on any source mismatch", async () => {
+    const subsetV4 = ["198.51.100.0/24", "203.0.113.0/24"];
+    const wanted = wantedWithHttp(subsetV4, ["::1/128"]);
+
     let nextRuleId = 1;
     let storedRules: VultrFirewallRule[] = [];
     let attachedGroupId = "";
@@ -123,29 +126,65 @@ describe("vultrFirewallApi", () => {
       }),
     );
 
-    const wanted = sampleWanted(true);
     const changes = await api.sync(wanted);
     expect(changes.length).toBeGreaterThan(0);
-    expect(storedRules).toHaveLength(9);
+    // 1 SSH + 2 ports * 2 v4 CIDRs + 2 ICMP = 7 exact rules, zero cloudflare substitutions
+    expect(storedRules).toHaveLength(7);
+    expect(storedRules.every((r) => r.source === "")).toBe(true);
     expect(attachedGroupId).toBe(GROUP_ID);
     expect(await api.differences(wanted)).toEqual([]);
 
-    // Inject an unexpected open database rule and confirm drift reports it.
+    // Replacing an approved CIDR with Vultr's dynamic cloudflare source must be flagged as drift.
     storedRules.push({
       id: 999,
       ip_type: "v4",
       action: "accept",
       protocol: "tcp",
-      port: "5432",
+      port: "443",
       subnet: "0.0.0.0",
       subnet_size: 0,
-      source: "",
+      source: "cloudflare",
       notes: "",
     });
     const diffs = await api.differences(wanted);
-    expect(diffs.some((d) => d.includes("TCP 5432"))).toBe(true);
+    expect(diffs.some((d) => d.includes("cloudflare"))).toBe(true);
 
     expect(await api.remove("shop-firewall")).toBe(true);
     expect(await api.remove("shop-firewall")).toBe(false);
+  });
+
+  it("rejects a rule set exceeding the 50-rule quota before creating a group or writing any rules", async () => {
+    // 26 documentation-only IPv4 CIDRs on TCP 80 and TCP 443 = 52 web rules + SSH + ICMP = 55 > 50.
+    const docCidrs = Array.from({ length: 26 }, (_, i) => `198.51.100.${i}/32`);
+    const oversized = wantedWithHttp(docCidrs, ["::1/128"]);
+
+    const writes: string[] = [];
+    const fetchStub: FetchLike = async (input, init) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? "GET";
+      if (method !== "GET") {
+        writes.push(`${method} ${url.pathname}`);
+      }
+      if (method === "GET" && url.pathname === "/v2/firewalls") {
+        // Group does not exist yet — sync must NOT create it when rules exceed quota.
+        return new Response(JSON.stringify({ firewall_groups: [], meta: { links: { next: "" } } }));
+      }
+      throw new Error(`Unexpected request: ${method} ${url.pathname}`);
+    };
+
+    const api = vultrFirewallApi(
+      new VultrClient({
+        apiKey: "SYNTHETICVULTRKEY0000000000000000006",
+        fetch: fetchStub,
+        sleep: async () => {},
+      }),
+    );
+
+    const err = await api.sync(oversized).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(OpsCrewError);
+    expect((err as OpsCrewError).code).toBe("INVALID_INPUT");
+    expect((err as OpsCrewError).message).toContain("55 rules");
+    expect((err as OpsCrewError).message).toContain("50 rules");
+    expect(writes).toEqual([]);
   });
 });

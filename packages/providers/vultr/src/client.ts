@@ -144,6 +144,7 @@ export interface VultrClientOptions {
   baseUrl?: string;
   version?: string;
   timeoutMs?: number;
+  maxPages?: number;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
 }
@@ -151,7 +152,8 @@ export interface VultrClientOptions {
 /**
  * Typed HTTP client for Vultr API v2 (`https://api.vultr.com/v2`):
  * Bearer authentication, Zod response validation, cursor pagination, and bounded retry/backoff
- * for HTTP 429/503 rate limits. Never logs or prints the API key.
+ * for safe reads (`GET`/`HEAD`). Never retries mutating requests after network errors or 5xx
+ * where the server-side outcome is unknown, and never logs or prints the API key.
  */
 export class VultrClient {
   private readonly apiKey: string;
@@ -159,6 +161,7 @@ export class VultrClient {
   private readonly baseUrl: string;
   private readonly userAgent: string;
   private readonly timeoutMs: number;
+  private readonly maxPages: number;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly now: () => number;
 
@@ -168,6 +171,7 @@ export class VultrClient {
     this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
     this.userAgent = `opscrew/${options.version ?? "0.0.0"}`;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.maxPages = options.maxPages ?? MAX_PAGES;
     this.sleep = options.sleep ?? realSleep;
     this.now = options.now ?? (() => Date.now());
   }
@@ -354,8 +358,9 @@ export class VultrClient {
     R extends { meta?: { links?: { next?: string } | undefined } | undefined },
   >(initialPath: string, schema: z.ZodType<R>, extract: (res: R) => T[]): Promise<T[]> {
     const out: T[] = [];
+    const seenCursors = new Set<string>();
     let cursor: string | undefined;
-    for (let page = 0; page < MAX_PAGES; page++) {
+    for (let page = 0; page < this.maxPages; page++) {
       const path =
         cursor === undefined
           ? initialPath
@@ -363,10 +368,22 @@ export class VultrClient {
       const res = await this.request("GET", path, schema);
       out.push(...extract(res));
       const next = res.meta?.links?.next;
-      if (!next) break;
+      if (!next) return out;
+      if (seenCursors.has(next)) {
+        throw new OpsCrewError(
+          "PROVIDER_ERROR",
+          `Vultr pagination returned a repeated cursor ("${next}") for GET ${initialPath}; refusing to return an incomplete inventory.`,
+          { hint: "Try again or inspect your Vultr account in the control panel." },
+        );
+      }
+      seenCursors.add(next);
       cursor = next;
     }
-    return out;
+    throw new OpsCrewError(
+      "PROVIDER_ERROR",
+      `Vultr pagination reached the limit of ${this.maxPages} pages for GET ${initialPath} with more records remaining; refusing to return an incomplete inventory.`,
+      { hint: "Check your Vultr account inventory or narrow the query." },
+    );
   }
 
   private async request<T>(
@@ -402,7 +419,9 @@ export class VultrClient {
 
   private async send(method: string, path: string, body?: unknown): Promise<string> {
     const url = `${this.baseUrl}${path}`;
-    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    const safeToRetry = method === "GET" || method === "HEAD";
+    const maxAttempts = safeToRetry ? MAX_ATTEMPTS : 1;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), this.timeoutMs);
       let response: Awaited<ReturnType<FetchLike>>;
@@ -419,9 +438,19 @@ export class VultrClient {
         });
       } catch (error) {
         clearTimeout(timer);
-        if (attempt + 1 < MAX_ATTEMPTS) {
+        if (safeToRetry && attempt + 1 < maxAttempts) {
           await this.sleep(retryBackoffMs(attempt));
           continue;
+        }
+        if (!safeToRetry) {
+          throw new OpsCrewError(
+            "PROVIDER_ERROR",
+            `Vultr ${method} ${path} failed before a response was received; the outcome on Vultr is unknown and the request was not retried.`,
+            {
+              hint: "Check existing resources in the Vultr control panel before retrying to avoid duplicate billable resources or repeated actions.",
+              cause: error,
+            },
+          );
         }
         throw new OpsCrewError(
           "PROVIDER_ERROR",
@@ -436,10 +465,21 @@ export class VultrClient {
       if (response.ok) return text;
 
       const retryable =
-        response.status === 429 || response.status === 503 || response.status >= 500;
-      if (retryable && attempt + 1 < MAX_ATTEMPTS) {
+        safeToRetry &&
+        (response.status === 429 || response.status === 503 || response.status >= 500);
+      if (retryable && attempt + 1 < maxAttempts) {
         await this.sleep(retryBackoffMs(attempt));
         continue;
+      }
+
+      if (!safeToRetry && response.status >= 500) {
+        throw new OpsCrewError(
+          "PROVIDER_ERROR",
+          `Vultr returned HTTP ${response.status} for ${method} ${path}; the outcome on Vultr is unknown and the request was not retried.`,
+          {
+            hint: "Check existing resources in the Vultr control panel before retrying to avoid duplicate billable resources or repeated actions.",
+          },
+        );
       }
 
       throw mapVultrError(response.status, text, method, path);

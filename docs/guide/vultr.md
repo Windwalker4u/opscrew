@@ -35,10 +35,11 @@ redactor so it never appears in logs, plans, or audit files.
 
 - Vultr provides a **stateful, default-deny inbound** Cloud Firewall (`vultr_firewall_group`),
   attached to the instance at creation so the server is locked down from boot.
-- Vultr caps each firewall group at **50 rules**. When your app is proxied behind Cloudflare, OpsCrew
-  automatically collapses Cloudflare's ~22 IPv4/IPv6 web ranges into Vultr's built-in
-  `source: "cloudflare"` rules (6 rules for TCP 80, TCP 443, and UDP 443 instead of 66), keeping
-  the group safely below the 50-rule ceiling.
+- Vultr caps each firewall group at **50 rules**. OpsCrew preserves the exact CIDRs approved in
+  your plan (never substituting a dynamic provider source behind the scenes) and fails cleanly
+  before creating a group or modifying rules if the approved rule set exceeds 50 rules. If your
+  edge CIDR list multiplied by web ports exceeds 50 rules, reduce the allowed CIDR entries or keep
+  `httpAllowedFrom: any` with Caddy/firewall hardening.
 
 ## Backups, Snapshots, Resizing & Teardown
 

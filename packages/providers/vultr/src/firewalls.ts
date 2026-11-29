@@ -14,9 +14,6 @@ export const VULTR_MAX_FIREWALL_RULES = 50;
 /** Sentinel loopback CIDRs emitted by module HCL when an IP family has no allowed ranges. */
 const SENTINEL_CIDRS = new Set(["127.0.0.1/32", "::1/128"]);
 
-/** Web ports eligible for Vultr's built-in `source: "cloudflare"` shortcut when behind Cloudflare. */
-const WEB_PORTS = new Set(["80", "443"]);
-
 interface CanonicalRule {
   ip_type: "v4" | "v6";
   protocol: "tcp" | "udp" | "icmp";
@@ -45,8 +42,8 @@ function normalizePort(protocol: string, port: string): string {
 }
 
 function ruleKey(rule: CanonicalRule): string {
-  if (rule.source === "cloudflare") {
-    return `${rule.ip_type}|${rule.protocol}|${rule.port}|source:cloudflare`;
+  if (rule.source !== "") {
+    return `${rule.ip_type}|${rule.protocol}|${rule.port}|source:${rule.source}`;
   }
   return `${rule.ip_type}|${rule.protocol}|${rule.port}|${rule.subnet}/${rule.subnet_size}`;
 }
@@ -57,26 +54,11 @@ function ruleText(rule: CanonicalRule): string {
       ? `ICMP (${rule.ip_type})`
       : `${rule.protocol.toUpperCase()} ${rule.port}`;
   const from =
-    rule.source === "cloudflare"
-      ? `Cloudflare (${rule.ip_type})`
-      : `${rule.subnet}/${rule.subnet_size}`;
+    rule.source !== "" ? `${rule.source} (${rule.ip_type})` : `${rule.subnet}/${rule.subnet_size}`;
   return `${target} from ${from}`;
 }
 
-function isRestrictedMultiCidrWebRule(rule: WantedFirewallRule): boolean {
-  if (rule.protocol !== "tcp" && rule.protocol !== "udp") return false;
-  if (rule.ports.length === 0 || !rule.ports.every((p) => WEB_PORTS.has(p))) return false;
-  const v4 = rule.ipv4.filter((c) => !SENTINEL_CIDRS.has(c));
-  const v6 = rule.ipv6.filter((c) => !SENTINEL_CIDRS.has(c));
-  const open = v4.includes("0.0.0.0/0") || v6.includes("::/0");
-  // Multiple specific CIDRs (e.g. Cloudflare's ~22 published ranges) exceed Vultr's 50-rule cap.
-  return !open && v4.length + v6.length > 4;
-}
-
-function expandWanted(
-  rules: readonly WantedFirewallRule[],
-  useCloudflareSource: boolean,
-): CanonicalRule[] {
+function expandWanted(rules: readonly WantedFirewallRule[]): CanonicalRule[] {
   const out: CanonicalRule[] = [];
   const seen = new Set<string>();
   const push = (r: CanonicalRule) => {
@@ -90,33 +72,6 @@ function expandWanted(
     const ports = rule.protocol === "icmp" || rule.ports.length === 0 ? [""] : rule.ports;
     const v4 = rule.ipv4.filter((c) => !SENTINEL_CIDRS.has(c));
     const v6 = rule.ipv6.filter((c) => !SENTINEL_CIDRS.has(c));
-
-    if (useCloudflareSource && isRestrictedMultiCidrWebRule(rule)) {
-      for (const rawPort of ports) {
-        const port = normalizePort(rule.protocol, rawPort);
-        if (v4.length > 0) {
-          push({
-            ip_type: "v4",
-            protocol: rule.protocol,
-            port,
-            subnet: "0.0.0.0",
-            subnet_size: 0,
-            source: "cloudflare",
-          });
-        }
-        if (v6.length > 0) {
-          push({
-            ip_type: "v6",
-            protocol: rule.protocol,
-            port,
-            subnet: "::",
-            subnet_size: 0,
-            source: "cloudflare",
-          });
-        }
-      }
-      continue;
-    }
 
     for (const rawPort of ports) {
       const port = normalizePort(rule.protocol, rawPort);
@@ -134,25 +89,23 @@ function expandWanted(
 }
 
 /**
- * Expands `wanted.rules` into Vultr firewall rules. If explicit CIDRs exceed Vultr's 50-rule group
- * cap and the rule set includes multi-CIDR web proxy rules (such as Cloudflare's ~22 ranges),
- * collapses those web rules to Vultr's built-in `source: "cloudflare"` shortcut so the group fits
- * comfortably under 50 rules.
+ * Expands `wanted.rules` into the exact Vultr firewall rules approved in the plan. Never rewrites
+ * or substitutes approved CIDRs with a dynamic provider source: if the exact rule count exceeds
+ * Vultr's per-group quota (`maxRules`, default 50), throws `INVALID_INPUT` before any write occurs.
  */
 export function buildVultrFirewallRules(
   wanted: WantedFirewall,
   maxRules = VULTR_MAX_FIREWALL_RULES,
 ): CanonicalRule[] {
-  const direct = expandWanted(wanted.rules, false);
+  const direct = expandWanted(wanted.rules);
   if (direct.length <= maxRules) return direct;
-
-  const collapsed = expandWanted(wanted.rules, true);
-  if (collapsed.length <= maxRules) return collapsed;
 
   throw new OpsCrewError(
     "INVALID_INPUT",
-    `Vultr firewall "${wanted.name}" needs ${collapsed.length} rules, which exceeds Vultr's limit of ${maxRules} rules per firewall group.`,
-    { hint: "Reduce the number of SSH or HTTP CIDR entries in your plan, then try again." },
+    `Vultr firewall "${wanted.name}" needs ${direct.length} rules to preserve the exact sources approved in the plan, which exceeds Vultr's limit of ${maxRules} rules per firewall group.`,
+    {
+      hint: "Reduce the number of SSH or HTTP CIDR entries in your plan (for example use fewer allowed CIDRs or httpAllowedFrom: any), then try again.",
+    },
   );
 }
 
@@ -186,9 +139,9 @@ function toRuleInput(rule: CanonicalRule): VultrFirewallRuleInput {
 
 /**
  * Vultr Cloud Firewall adapter (ADR 0029, D8): locates the Terraform-created firewall group by its
- * exact description (`wanted.name`), reconciles inbound rules against Vultr API v2 (respecting the
- * 50-rule limit via `source: "cloudflare"` when behind Cloudflare), verifies server attachment,
- * reports drift, and cleans up removed groups on teardown.
+ * exact description (`wanted.name`), validates the approved rules against the group's quota before
+ * making any API writes, reconciles the exact inbound CIDR rules against Vultr API v2, verifies
+ * server attachment, reports drift, and cleans up removed groups on teardown.
  */
 export function vultrFirewallApi(client: VultrClient): FirewallApi {
   async function findGroup(name: string): Promise<VultrFirewallGroup | undefined> {
@@ -211,14 +164,16 @@ export function vultrFirewallApi(client: VultrClient): FirewallApi {
       const label = `Vultr firewall ${wanted.name}`;
       const changes: string[] = [];
 
+      // Validate exact rule count before creating a firewall group or changing any rules.
       let group = await findGroup(wanted.name);
+      const maxRules = group?.max_rule_count ?? VULTR_MAX_FIREWALL_RULES;
+      const wantRules = buildVultrFirewallRules(wanted, maxRules);
+
       if (group === undefined) {
         group = await client.createFirewallGroup(wanted.name);
         changes.push(`Created ${label}.`);
       }
 
-      const maxRules = group.max_rule_count ?? VULTR_MAX_FIREWALL_RULES;
-      const wantRules = buildVultrFirewallRules(wanted, maxRules);
       const existing = await client.listFirewallRules(group.id);
 
       const wantByKey = new Map(wantRules.map((r) => [ruleKey(r), r]));
@@ -285,7 +240,6 @@ export function vultrFirewallApi(client: VultrClient): FirewallApi {
       if (group === undefined) return false;
       const rules = await client.listFirewallRules(group.id);
       if (rules.length > 0) {
-        // Delete group directly (Vultr removes child rules with the group once detached).
         for (const rule of rules) {
           await client.deleteFirewallRule(group.id, rule.id);
         }
