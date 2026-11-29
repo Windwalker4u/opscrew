@@ -110,11 +110,89 @@ describe("GitLab CI pipeline rendering (042)", () => {
     const deployScript = ((parsed.deploy?.script as string[] | undefined) ?? []).join("\n");
     expect(deployScript).toContain("OPSCREW_RELEASE_DB_ENV");
     expect(deployScript).toContain("cat > /srv/apps/shop/release.db.env");
+    expect(deployScript).toContain("Missing or empty OPSCREW_RELEASE_DB_ENV");
+    expect(deployScript).toContain("opscrew provision");
+    expect(deployScript.indexOf("Missing or empty OPSCREW_RELEASE_DB_ENV")).toBeLessThan(
+      deployScript.indexOf("cat > /srv/apps/shop/app.env"),
+    );
     expect(deployScript).toContain("OPSCREW_WORKER_DB_ENV");
     expect(deployScript).toContain("cat > /srv/apps/shop/worker.db.env");
     expect(deployScript).toContain("OPSCREW_SERVICE_DB_ENV");
     expect(deployScript).toContain("cat > /srv/apps/shop/db.env");
   });
+
+  it.skipIf(!SH_BIN)(
+    "refuses a separate-login GitLab deploy when OPSCREW_RELEASE_DB_ENV is absent or empty",
+    () => {
+      const sh = SH_BIN as string;
+      const [db] = testServices({ postgres: true });
+      const plan = gitlabPlan({
+        services: [{ ...db, options: { logins: "separate" } }],
+      });
+      const file = renderWorkflow(plan, testContext());
+      const parsed = parse(file.content) as Record<string, Record<string, unknown>>;
+      const deployLines = (parsed.deploy?.script as string[] | undefined) ?? [];
+      const checkItems = deployLines.filter(
+        (line) =>
+          line.startsWith("RELEASE_DB_ENV_CONTENT=") &&
+          line.includes("\nunset RELEASE_DB_ENV_CONTENT"),
+      );
+      expect(checkItems).toHaveLength(1);
+      const checkSnippet = ["set -eu", checkItems[0] as string].join("\n");
+
+      const dir = mkdtempSync(join(tmpdir(), "opscrew-gitlab-release-db-"));
+      try {
+        for (const value of [undefined, "", "  \n\t "]) {
+          const env: NodeJS.ProcessEnv = { ...process.env };
+          delete env.OPSCREW_RELEASE_DB_ENV;
+          if (value !== undefined) env.OPSCREW_RELEASE_DB_ENV = value;
+          const bad = spawnSync(sh, ["-c", checkSnippet], { cwd: dir, env, encoding: "utf8" });
+          expect(bad.status).not.toBe(0);
+          expect(bad.stderr).toContain("OPSCREW_RELEASE_DB_ENV");
+          expect(bad.stderr).toContain("opscrew provision");
+        }
+
+        // Inline value succeeds without printing secret.
+        const inlineOk = spawnSync(sh, ["-c", checkSnippet], {
+          cwd: dir,
+          env: {
+            ...process.env,
+            OPSCREW_RELEASE_DB_ENV: "DATABASE_URL=postgres://app_owner:gl-secret@db:5432/app",
+          },
+          encoding: "utf8",
+        });
+        expect(inlineOk.status, inlineOk.stderr).toBe(0);
+        expect(`${inlineOk.stdout}\n${inlineOk.stderr}`).not.toContain("gl-secret");
+
+        // File-type GitLab CI variable: empty file fails, populated file succeeds.
+        const emptyFile = join(dir, "empty.env");
+        const validFile = join(dir, "valid.env");
+        writeFileSync(emptyFile, "   \n", "utf8");
+        writeFileSync(
+          validFile,
+          "DATABASE_URL=postgres://app_owner:gl-file-secret@db:5432/app\n",
+          "utf8",
+        );
+
+        const fileFail = spawnSync(sh, ["-c", checkSnippet], {
+          cwd: dir,
+          env: { ...process.env, OPSCREW_RELEASE_DB_ENV: emptyFile.replace(/\\/g, "/") },
+          encoding: "utf8",
+        });
+        expect(fileFail.status).not.toBe(0);
+
+        const fileOk = spawnSync(sh, ["-c", checkSnippet], {
+          cwd: dir,
+          env: { ...process.env, OPSCREW_RELEASE_DB_ENV: validFile.replace(/\\/g, "/") },
+          encoding: "utf8",
+        });
+        expect(fileOk.status, fileOk.stderr).toBe(0);
+        expect(`${fileOk.stdout}\n${fileOk.stderr}`).not.toContain("gl-file-secret");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("respects custom cicd.registryHost and multi-app key in build and deploy", () => {
     const base = testPlan({ domain: "api.example.com" });
@@ -232,13 +310,31 @@ describe("GitLab CI pipeline rendering (042)", () => {
 
       // Both full scripts must pass POSIX sh syntax check without nested-quote errors.
       const sh = SH_BIN as string;
-      const buildSyntax = spawnSync(sh, ["-n"], { input: buildLines.join("\n"), encoding: "utf8" });
+      // GitLab runs a trace command before each YAML item, so every item must be self-contained.
+      const runnerTraced = (items: string[]) =>
+        items.map((item) => `: trace\n${item.trim()}`).join("\n");
+      const buildSyntax = spawnSync(sh, ["-n"], {
+        input: runnerTraced(buildLines),
+        encoding: "utf8",
+      });
       expect(buildSyntax.status, buildSyntax.stderr).toBe(0);
       const deploySyntax = spawnSync(sh, ["-n"], {
-        input: deployLines.join("\n"),
+        input: runnerTraced(deployLines),
         encoding: "utf8",
       });
       expect(deploySyntax.status, deploySyntax.stderr).toBe(0);
+      const [db] = testServices({ postgres: true });
+      const separateFile = renderWorkflow(
+        gitlabPlan({ services: [{ ...db, options: { logins: "separate" } }] }),
+        testContext(),
+      );
+      const separateParsed = parse(separateFile.content) as Record<string, Record<string, unknown>>;
+      const separateDeploy = (separateParsed.deploy?.script as string[] | undefined) ?? [];
+      const separateSyntax = spawnSync(sh, ["-n"], {
+        input: runnerTraced(separateDeploy),
+        encoding: "utf8",
+      });
+      expect(separateSyntax.status, separateSyntax.stderr).toBe(0);
 
       // Run the rendered build script with a stubbed `docker` that captures build-args and reads
       // secret files before cleanup_build_secrets deletes them on EXIT.

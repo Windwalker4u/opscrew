@@ -614,6 +614,43 @@ function originTokenUpload(plan: DeployPlan, dir: string, on: On): string[] {
 interface EnvFile {
   file: string;
   secret: string;
+  /** When true, never fall back to an empty default (verified before writing any files). */
+  required?: boolean;
+}
+
+/** Shown when the release command's migration login deploy secret is absent or empty. */
+function releaseDbEnvMissing(plan: DeployPlan): string {
+  return `The deploy secret ${deploySecretName(plan, RELEASE_DB_ENV.secret)} is missing or empty, so OpsCrew stopped before replacing any credential files. Run \\\`${provisionCommand(plan)}\\\` again to restore it, then deploy again.`;
+}
+
+/**
+ * When PostgreSQL uses separate logins ({@link hasReleaseDbEnv}), verifies that
+ * {@link RELEASE_DB_ENV}'s secret is present and non-empty (not whitespace-only) before replacing
+ * any credential files, so `release.db.env` is never written empty and migrations never inherit
+ * the restricted runtime login from `app.env`.
+ */
+function releaseDbEnvCheck(plan: DeployPlan): string[] {
+  if (!hasReleaseDbEnv(plan)) return [];
+  return block(
+    refuse(`[[ "\${${RELEASE_DB_ENV.secret}:-}" != *[![:space:]]* ]]`, releaseDbEnvMissing(plan)),
+    4,
+  );
+}
+
+/**
+ * Preflight check for multi-server deploys with separate PostgreSQL logins, so extra servers'
+ * credential files are not replaced either when {@link RELEASE_DB_ENV}'s secret is absent or empty.
+ */
+function releaseDbEnvPreflightStep(plan: DeployPlan): string[] {
+  if (!hasReleaseDbEnv(plan)) return [];
+  return [
+    "- name: Check that the release migration login secret is set",
+    "  env:",
+    `    ${RELEASE_DB_ENV.secret}: ${secret(plan, RELEASE_DB_ENV.secret)}`,
+    "  run: |",
+    "    set -euo pipefail",
+    ...releaseDbEnvCheck(plan),
+  ];
 }
 
 /**
@@ -621,10 +658,10 @@ interface EnvFile {
  * variable of the same name), never in a command line or the log; `dir` is the app's folder.
  */
 function envFileWrites(envFiles: readonly EnvFile[], dir: string, on: On): string[] {
-  return envFiles.map(
-    (env) =>
-      `    printf '%s\\n' "\${${env.secret}:-}" | ${on(`umask 077 && cat > ${dir}/${env.file}`)}`,
-  );
+  return envFiles.map((env) => {
+    const value = env.required ? `"\${${env.secret}}"` : `"\${${env.secret}:-}"`;
+    return `    printf '%s\\n' ${value} | ${on(`umask 077 && cat > ${dir}/${env.file}`)}`;
+  });
 }
 
 /**
@@ -647,7 +684,7 @@ const APP_ENV_FILE: EnvFile = { file: "app.env", secret: DEPLOY_SECRETS.appEnv }
 function appEnvFiles(plan: DeployPlan): EnvFile[] {
   return [
     APP_ENV_FILE,
-    ...(hasReleaseDbEnv(plan) ? [RELEASE_DB_ENV] : []),
+    ...(hasReleaseDbEnv(plan) ? [{ ...RELEASE_DB_ENV, required: true }] : []),
     ...(hasWorkerDbEnv(plan) ? [WORKER_DB_ENV] : []),
   ];
 }
@@ -1192,6 +1229,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
     ...upload.env,
     "  run: |",
     "    set -euo pipefail",
+    ...releaseDbEnvCheck(plan),
     sshOpts,
     ...(upload.held ? heldCheck(plan, held) : []),
     `    ${OVER_SSH(`mkdir -p ${dir}`)}`,
@@ -1805,6 +1843,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
           "    fi",
         ]
       : []),
+    ...releaseDbEnvCheck(plan),
     dir,
     ...(upload.held ? heldCheck(plan, held) : []),
     '    mkdir -p "$dir"',
@@ -2107,7 +2146,9 @@ function renderVpsFiles(
     // A self-hosted runner keeps its workspace: the job's token stays out of its git settings.
     ...(selfHosted(plan) ? ["  with:", "    persist-credentials: false"] : []),
     ...edgeCheckStep(plan, edgeFiles),
-    ...(early ? [...connect, ...outgoingStep(plan, reach)] : []),
+    ...(early
+      ? [...releaseDbEnvPreflightStep(plan), ...connect, ...outgoingStep(plan, reach)]
+      : []),
     ...extraServerSteps(plan, ctx, releaseSnapshotServers(plan)),
     ...copyPrepullSteps(plan, ctx, copies),
     ...(early ? [] : connect),
