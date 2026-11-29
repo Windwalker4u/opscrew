@@ -147,7 +147,7 @@ your-app/
     └── RUNBOOK.md                      # How to reach, back up & remove the deployment
 ```
 
-## OpsCrew in Claude Code, OpenAI Codex, Cursor and VS Code
+## OpsCrew in Claude Code, OpenAI Codex, Google Antigravity, Cursor and VS Code
 
 The same workflow, with the same approvals, runs inside your AI coding assistant.
 
@@ -165,7 +165,13 @@ codex plugin marketplace add opscrew-hub/opscrew
 codex plugin add opscrew@opscrew
 ```
 
-The MCP server, for Claude Code, Claude Desktop, Codex, Cursor and VS Code in one step ([OpsCrew in other AI apps](https://docs.opscrew.dev/mcp-clients/)):
+Google Antigravity plugin, for the Antigravity App, CLI, IDE and VS Code extension ([guide](https://docs.opscrew.dev/antigravity-plugin/)):
+
+```bash
+agy plugin install ./opscrew/plugin
+```
+
+The MCP server, for Claude Code, Claude Desktop, Codex, Cursor, VS Code and Google Antigravity in one step ([OpsCrew in other AI apps](https://docs.opscrew.dev/mcp-clients/)):
 
 ```bash
 npx opscrew mcp install

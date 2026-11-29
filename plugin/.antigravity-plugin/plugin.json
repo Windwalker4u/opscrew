@@ -1,0 +1,37 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "opscrew",
+  "displayName": "OpsCrew",
+  "version": "0.2.13",
+  "description": "OpsCrew: the ops crew you didn't hire. Scan your app for security problems, plan a deployment that fits your budget, prepare the code and deploy to your own cloud with Terraform or OpenTofu, with your approval at every step.",
+  "logo": "assets/logo.png",
+  "skills": "./skills/",
+  "suggestedPrompts": [
+    "Scan this repository for security issues before deploying",
+    "Plan and compare cloud deployment options with live monthly costs",
+    "Deploy this app to my own cloud server with Terraform and CI/CD"
+  ],
+  "author": {
+    "name": "Mihailo Popović"
+  },
+  "homepage": "https://opscrew.dev",
+  "repository": "https://github.com/opscrew-hub/opscrew",
+  "license": "Apache-2.0",
+  "keywords": [
+    "devops",
+    "secops",
+    "deploy",
+    "terraform",
+    "opentofu",
+    "hetzner",
+    "digitalocean",
+    "contabo",
+    "ovhcloud",
+    "kamatera",
+    "linode",
+    "vultr",
+    "cloudflare",
+    "security",
+    "supabase"
+  ]
+}

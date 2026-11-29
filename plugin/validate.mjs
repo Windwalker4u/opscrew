@@ -193,10 +193,98 @@ if (codexMarketplace) {
   }
 }
 
+// .antigravity-plugin/plugin.json and mcp_config.json, Google Antigravity's manifest and MCP
+// server config (051): the same shared skills folder, strict schema fields, a bundled logo asset,
+// and the pinned `npx -y opscrew@<version> mcp` server with a 30-minute timeout and no secrets.
+const antigravity = readJson(join(pluginDir, ".antigravity-plugin", "plugin.json"));
+if (antigravity) {
+  const where = ".antigravity-plugin/plugin.json";
+  const allowed = [
+    "$schema",
+    "name",
+    "displayName",
+    "description",
+    "version",
+    "disabled",
+    "logo",
+    "suggestedPrompts",
+    "skills",
+    "author",
+    "homepage",
+    "repository",
+    "license",
+    "keywords",
+    "extensions",
+  ];
+  for (const key of Object.keys(antigravity)) {
+    if (!allowed.includes(key)) {
+      errors.push(`${where}: Antigravity schema rejects unknown field \`${key}\``);
+    }
+  }
+  if (antigravity.name !== manifest?.name || antigravity.version !== version) {
+    errors.push(`${where}: \`name\` and \`version\` must equal the Claude manifest's`);
+  }
+  if (antigravity.description !== manifest?.description) {
+    errors.push(`${where}: \`description\` must equal the Claude manifest's`);
+  }
+  if (antigravity.skills !== "./skills/") {
+    errors.push(`${where}: \`skills\` must be "./skills/", the shared skills folder`);
+  }
+  if (
+    typeof antigravity.logo !== "string" ||
+    antigravity.logo.startsWith("/") ||
+    /^[a-z]+:\/\//i.test(antigravity.logo) ||
+    antigravity.logo.split(/[\\/]/).includes("..") ||
+    !/\.(png|svg|jpe?g|webp)$/i.test(antigravity.logo) ||
+    !existsSync(join(pluginDir, antigravity.logo))
+  ) {
+    errors.push(
+      `${where}: \`logo\` must be a relative path to an existing bundled image inside plugin/`,
+    );
+  }
+  if (
+    !Array.isArray(antigravity.suggestedPrompts) ||
+    antigravity.suggestedPrompts.length === 0 ||
+    antigravity.suggestedPrompts.length > 3 ||
+    !antigravity.suggestedPrompts.every((p) => typeof p === "string" && p.trim().length > 0)
+  ) {
+    errors.push(`${where}: \`suggestedPrompts\` must contain 1 to 3 non-empty starter prompts`);
+  }
+}
+
+const antigravityMcp = readJson(join(pluginDir, "mcp_config.json"));
+if (antigravityMcp) {
+  const where = "mcp_config.json";
+  const agyServers = Object.keys(antigravityMcp.mcpServers ?? {});
+  const agyServer = antigravityMcp.mcpServers?.opscrew;
+  const args = ["-y", `opscrew@${version}`, "mcp"];
+  if (
+    JSON.stringify(agyServers) !== JSON.stringify(["opscrew"]) ||
+    agyServer?.command !== "npx" ||
+    JSON.stringify(agyServer?.args) !== JSON.stringify(args)
+  ) {
+    errors.push(`${where}: only mcpServers.opscrew, running npx ${args.join(" ")}`);
+  }
+  if (
+    typeof agyServer?.timeoutSeconds !== "number" ||
+    !Number.isInteger(agyServer.timeoutSeconds) ||
+    agyServer.timeoutSeconds < 300
+  ) {
+    errors.push(`${where}: mcpServers.opscrew.timeoutSeconds must be an integer >= 300`);
+  }
+  if (agyServer && "env" in agyServer && Object.keys(agyServer.env ?? {}).length > 0) {
+    errors.push(`${where}: mcpServers.opscrew must not hardcode env values (tokens come from env)`);
+  }
+  if (agyServer && "variables" in agyServer) {
+    errors.push(
+      `${where}: mcpServers.opscrew must not declare mandatory \`variables\` (read-only tools need no tokens)`,
+    );
+  }
+}
 if (errors.length > 0) {
   for (const error of errors) console.error(`error: ${error}`);
   process.exit(1);
 }
 console.log(
-  `OpsCrew plugin OK for Claude Code and Codex: ${skills.length} skills, ${Object.keys(servers ?? {}).length} MCP server(s).`,
+  `OpsCrew plugin OK for Claude Code, Codex and Antigravity: ${skills.length} skills, ${Object.keys(servers ?? {}).length} MCP server(s).`,
 );
