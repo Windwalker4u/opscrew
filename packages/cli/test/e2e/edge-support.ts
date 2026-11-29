@@ -23,8 +23,10 @@ import {
   type EdgeProxy,
   edgeProxy,
   IMAGES,
+  type RenderedFile,
   type RuntimeContext,
   siteHosts,
+  workflowStepPaths,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { parse, stringify } from "yaml";
@@ -390,8 +392,17 @@ export interface EdgeDeploy {
  * The deploy's commands for the shared edge, taken from the deploy workflow OpsCrew renders for
  * the plan (its server script, `switchCommands`). certbot's are there only on nginx.
  */
-export function deployCommands(workflow: string) {
-  const find = (pattern: RegExp) => pattern.exec(workflow)?.[1];
+export function deployCommands(plan: DeployPlan, files: readonly RenderedFile[]) {
+  const byPath = new Map(files.map((file) => [file.path, file.content]));
+  const read = (path: string) => {
+    const content = byPath.get(path);
+    if (content === undefined) throw new Error(`The generated deploy is missing ${path}.`);
+    return content;
+  };
+  const workflow = read(plan.cicd.workflowPath);
+  const helpers = workflowStepPaths(plan, workflow).filter((path) => path.endsWith(".sh"));
+  const scripts = [workflow, ...helpers.map(read)].join("\n");
+  const find = (pattern: RegExp) => pattern.exec(scripts)?.[1];
   const up = find(/if ! (edge up -d --wait --remove-orphans) \|\| ! /);
   const reload = find(/--remove-orphans \|\| ! (edge exec -T [^\n]*? < \/dev\/null); then/);
   if (up === undefined || reload === undefined) {
@@ -561,17 +572,18 @@ export class LocalEdge {
       ...(app.origin !== undefined ? { originTls: { hostnames: siteHosts(plan) } } : {}),
       ...(app.additions !== undefined ? { additions: true } : {}),
     });
-    const files = new Map(
-      deploymentFiles(plan, ctx, app.origin ? { ORIGIN_PULL_CERT: app.origin.pull } : {}).map(
-        (file) => [file.path, file.content],
-      ),
+    const generated = deploymentFiles(
+      plan,
+      ctx,
+      app.origin ? { ORIGIN_PULL_CERT: app.origin.pull } : {},
     );
+    const files = new Map(generated.map((file) => [file.path, file.content]));
     const rendered = (file: string) => {
       const content = files.get(file);
       if (content === undefined) throw new Error(`OpsCrew rendered no ${file}.`);
       return content;
     };
-    const commands = deployCommands(rendered(plan.cicd.workflowPath));
+    const commands = deployCommands(plan, generated);
     const name = plan.app.name;
     const { site: ext } = EDGE_PROXIES[proxy];
     await mkdir(path.join(this.dir, "sites"), { recursive: true });
@@ -635,8 +647,7 @@ export class LocalEdge {
   /** The deploy's reload of the plan's proxy, which keeps the running configuration on an error. */
   reload(plan: DeployPlan) {
     const files = deploymentFiles(plan, renderContext());
-    const workflow = files.find((file) => file.path === plan.cicd.workflowPath)?.content ?? "";
-    return this.edgeShell(deployCommands(workflow).reload);
+    return this.edgeShell(deployCommands(plan, files).reload);
   }
 
   /**
