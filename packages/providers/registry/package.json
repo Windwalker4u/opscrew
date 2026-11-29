@@ -20,6 +20,7 @@
     "@opscrew/provider-digitalocean": "workspace:*",
     "@opscrew/provider-hetzner": "workspace:*",
     "@opscrew/provider-kamatera": "workspace:*",
+    "@opscrew/provider-linode": "workspace:*",
     "@opscrew/provider-ovhcloud": "workspace:*",
     "zod": "^4.6.5"
   }

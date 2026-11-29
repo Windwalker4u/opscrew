@@ -336,6 +336,10 @@ const FAKE_SERVERS: Record<CloudProvider, { server: AppServer; snapshotId: strin
     server: { id: "shop", name: "shop", status: "on", nameOnly: true },
     snapshotId: "shop:4711",
   },
+  linode: {
+    server: { id: "123456", name: "shop", status: "running" },
+    snapshotId: "private/77777",
+  },
 };
 
 /**

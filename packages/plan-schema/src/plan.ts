@@ -3147,6 +3147,8 @@ export const DEFAULT_IMAGES: Readonly<Record<CloudProvider, string>> = {
   ovhcloud: "Ubuntu 24.04",
   // Kamatera's module looks its image up by this name (os and code from its definition).
   kamatera: "Ubuntu 24.04",
+  // Linode public Ubuntu 24.04 LTS image id (verified on GET /v4/images).
+  linode: "linode/ubuntu24.04",
 };
 
 /**

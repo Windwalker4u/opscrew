@@ -96,6 +96,14 @@ const TARGETS = {
     currency: "USD",
     pricesIncludeVat: false,
   },
+  linode: {
+    location: "eu-central",
+    serverType: "g6-standard-1",
+    image: DEFAULT_IMAGES.linode,
+    amount: 12,
+    currency: "USD",
+    pricesIncludeVat: false,
+  },
 } as const satisfies Record<CloudProvider, unknown>;
 
 /** The services design writes for an app on PostgreSQL (`db`) and one on Redis (`cache`). */

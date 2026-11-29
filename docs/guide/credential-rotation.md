@@ -220,6 +220,7 @@ has the rest, including the backup key's options.
 | `contabo` | `CNTB_OAUTH2_CLIENT_ID`, `CNTB_OAUTH2_CLIENT_SECRET`, `CNTB_OAUTH2_USER` and `CNTB_OAUTH2_PASS`, all four |
 | `ovhcloud` | `OVH_ENDPOINT`, `OVH_CLIENT_ID`, `OVH_CLIENT_SECRET` and `OVH_CLOUD_PROJECT_SERVICE`, all four |
 | `kamatera` | `KAMATERA_API_CLIENT_ID` and `KAMATERA_API_SECRET`, both |
+| `linode` | `LINODE_TOKEN` |
 | `cloudflare` | `CLOUDFLARE_API_TOKEN` |
 | `github` | `GITHUB_TOKEN` or `GH_TOKEN` |
 | `cloudflare-deploy` | `OPSCREW_CLOUDFLARE_DEPLOY_TOKEN` |

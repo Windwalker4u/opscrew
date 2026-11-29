@@ -74,6 +74,9 @@ describe("sanitizeAgentEnv", () => {
     // Kamatera's client id and its API address, and its CLI's variables.
     "KAMATERA_API_CLIENT_ID",
     "KAMATERA_API_URL",
+    // Akamai Cloud (Linode) API token and CLI variables.
+    "LINODE_TOKEN",
+    "LINODE_CLI_TOKEN",
     "CLOUDCLI_APICLIENTID",
     "ARM_CLIENT_ID",
     "ARM_SUBSCRIPTION_ID",

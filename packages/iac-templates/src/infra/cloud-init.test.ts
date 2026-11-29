@@ -436,8 +436,12 @@ describe.each(
       [
         terraform.module.name,
         id as CloudProvider,
-        // The first boot as user data, or as a startup script (Kamatera's).
-        terraform.firstBoot === "script" ? "startup_script" : "user_data",
+        // The first boot as user data, as a startup script (Kamatera's), or in metadata (Linode's).
+        terraform.firstBoot === "script"
+          ? "startup_script"
+          : id === "linode"
+            ? "metadata"
+            : "user_data",
       ] as const,
   ),
 )("%s module", (module, provider, firstBoot) => {
