@@ -90,6 +90,7 @@ const TARGETS = {
   ovhcloud: { location: "GRA11", serverType: "d2-4", image: DEFAULT_IMAGES.ovhcloud },
   kamatera: { location: "EU-FR", serverType: "A-2-4", image: DEFAULT_IMAGES.kamatera },
   linode: { location: "eu-central", serverType: "g6-standard-1", image: DEFAULT_IMAGES.linode },
+  vultr: { location: "fra", serverType: "vc2-1c-2gb", image: DEFAULT_IMAGES.vultr },
 } as const;
 
 /** A valid `opscrew/plan.yaml` input (parsed with the schema so defaults are filled). */

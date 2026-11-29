@@ -757,6 +757,7 @@ describe("onServer: the runners that deploy on or to a server", () => {
       "ovhcloud",
       "kamatera",
       "linode",
+      "vultr",
       "own",
       "portainer",
       "localhost",
@@ -774,6 +775,7 @@ describe("onServer: the runners that deploy on or to a server", () => {
       "ovhcloud",
       "kamatera",
       "linode",
+      "vultr",
       "own",
     ]);
     const runnerHost = { name: "home-box", arch: "amd64" };
@@ -790,7 +792,7 @@ describe("onServer: the runners that deploy on or to a server", () => {
           ).toEqual(["environment.runner"]);
           expect(result.error?.issues[0]?.message, what).toMatch(
             new RegExp(
-              `^can be "${environment.runner}" only on a server OpsCrew creates or your own server \\(target.provider hetzner, digitalocean, contabo, ovhcloud, kamatera, linode or own\\)`,
+              `^can be "${environment.runner}" only on a server OpsCrew creates or your own server \\(target.provider hetzner, digitalocean, contabo, ovhcloud, kamatera, linode, vultr or own\\)`,
             ),
           );
         }
@@ -816,8 +818,25 @@ describe("onServer: the runners that deploy on or to a server", () => {
 
 describe("the unions", () => {
   it("have one predicate each: a server, a cloud server, and server-less", async () => {
-    const servers = ["hetzner", "digitalocean", "contabo", "ovhcloud", "kamatera", "linode", "own"];
-    const clouds = ["hetzner", "digitalocean", "contabo", "ovhcloud", "kamatera", "linode"];
+    const servers = [
+      "hetzner",
+      "digitalocean",
+      "contabo",
+      "ovhcloud",
+      "kamatera",
+      "linode",
+      "vultr",
+      "own",
+    ];
+    const clouds = [
+      "hetzner",
+      "digitalocean",
+      "contabo",
+      "ovhcloud",
+      "kamatera",
+      "linode",
+      "vultr",
+    ];
     const serverless = ["cloudflare-workers", "github-pages"];
     for (const provider of DeployProviderSchema.options) {
       expect(onOneServer(provider), provider).toBe(servers.includes(provider));

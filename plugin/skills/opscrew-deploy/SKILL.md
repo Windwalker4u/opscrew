@@ -12,7 +12,7 @@ infrastructure. Follow these steps in order and keep the user informed in plain 
 ## Rules (always)
 
 - Never run `tofu`, `terraform`, `hcloud`, `doctl`, `cntb`, `ovhcloud`, `openstack`, `cloudcli`,
-  `linode-cli`, `aws`, `gcloud`, `az`, `ssh` or `curl` yourself for this flow. Infrastructure
+  `linode-cli`, `vultr-cli`, `aws`, `gcloud`, `az`, `ssh` or `curl` yourself for this flow. Infrastructure
   changes happen only through OpsCrew, after the user approves a plan.
 - Never ask the user to paste tokens, passwords or `.env` values into this chat, and never print
   them. Secrets are entered in the user's own terminal by `opscrew provision`.
@@ -31,13 +31,13 @@ infrastructure. Follow these steps in order and keep the user informed in plain 
 3. **Interview.** Call `opscrew_interview_questions`. Ask the user every returned question (use the
    question's options when it has them), then call `opscrew_save_requirements` with the answers.
    One question is where to run the app: Hetzner Cloud, DigitalOcean (Droplets), Contabo,
-   OVHcloud, Kamatera, Akamai Cloud (Linode) or a server the user already has (`own`: a rented server elsewhere, a company machine
+   OVHcloud, Kamatera, Akamai Cloud (Linode), Vultr or a server the user already has (`own`: a rented server elsewhere, a company machine
    or a home server). Its default is the provider whose credentials are already set
    (`HCLOUD_TOKEN`, `DIGITALOCEAN_TOKEN`, all four of Contabo's `CNTB_OAUTH2_CLIENT_ID`,
    `CNTB_OAUTH2_CLIENT_SECRET`, `CNTB_OAUTH2_USER` and `CNTB_OAUTH2_PASS`, or all four of
    OVHcloud's `OVH_ENDPOINT`, `OVH_CLIENT_ID`, `OVH_CLIENT_SECRET` and
    `OVH_CLOUD_PROJECT_SERVICE`, or both of Kamatera's `KAMATERA_API_CLIENT_ID` and
-   `KAMATERA_API_SECRET`, or Linode's `LINODE_TOKEN`), otherwise Hetzner Cloud; let the user choose. For a site that
+   `KAMATERA_API_SECRET`, Linode's `LINODE_TOKEN`, or Vultr's `VULTR_API_KEY`), otherwise Hetzner Cloud; let the user choose. For a site that
    needs no
    server, the question also offers `cloudflare-workers` (Cloudflare's hosting: static files free,
    and server-side rendering for Astro, Next.js, Nuxt and SvelteKit) and `github-pages` (GitHub
@@ -732,7 +732,7 @@ infrastructure. Follow these steps in order and keep the user informed in plain 
 - **Moving the app somewhere else.** Moving a live app to another cloud provider, to a server
   the user owns or into their Portainer (and from any of these to another) is terminal-only on
   purpose; there is no tool for it, and you must not try to perform its steps yourself. Tell the
-  user to run `npx opscrew retarget --to <hetzner|digitalocean|contabo|ovhcloud|kamatera|linode|own|portainer>` in
+  user to run `npx opscrew retarget --to <hetzner|digitalocean|contabo|ovhcloud|kamatera|linode|vultr|own|portainer>` in
   their own terminal (`npx opscrew retarget --help` explains the flags). For their own server or Portainer
   it asks the same questions as the interview (how to reach the server; Portainer's address,
   certificate and environment, and its host's public address). It prepares the new side next to

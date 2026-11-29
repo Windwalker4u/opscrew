@@ -107,6 +107,7 @@ describe("the provider catalogue", () => {
       // Kamatera's A-2-4 has 40 GB of disk, so an app with PostgreSQL (60 GB) gets A-4-8.
       { provider: "kamatera", size: "A-4-8", location: "EU-FR" },
       { provider: "linode", size: "g6-standard-2", location: "eu-central" },
+      { provider: "vultr", size: "vc2-2c-4gb", location: "fra" },
     ]);
     expect(suggestions.staticSite).toMatchObject({
       target: "cloudflare-workers",
@@ -280,6 +281,7 @@ describe("the provider catalogue", () => {
       "cloud-server ovhcloud": "https://www.ovhcloud.com/en-ie/public-cloud/prices/",
       "cloud-server kamatera": "https://www.kamatera.com/pricing/",
       "cloud-server linode": "https://www.linode.com/pricing/",
+      "cloud-server vultr": "https://www.vultr.com/pricing/",
       "cloudflare cloudflare": "https://www.cloudflare.com/plans/",
       "cloudflare cloudflare-workers":
         "https://developers.cloudflare.com/workers/platform/pricing/",

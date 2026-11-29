@@ -322,7 +322,15 @@
           "properties": {
             "provider": {
               "type": "string",
-              "enum": ["hetzner", "digitalocean", "contabo", "ovhcloud", "kamatera", "linode"]
+              "enum": [
+                "hetzner",
+                "digitalocean",
+                "contabo",
+                "ovhcloud",
+                "kamatera",
+                "linode",
+                "vultr"
+              ]
             },
             "mode": {
               "type": "string",
@@ -390,7 +398,15 @@
                 },
                 "provider": {
                   "type": "string",
-                  "enum": ["hetzner", "digitalocean", "contabo", "ovhcloud", "kamatera", "linode"]
+                  "enum": [
+                    "hetzner",
+                    "digitalocean",
+                    "contabo",
+                    "ovhcloud",
+                    "kamatera",
+                    "linode",
+                    "vultr"
+                  ]
                 }
               },
               "required": ["app", "provider"],
@@ -1490,7 +1506,15 @@
                 "properties": {
                   "provider": {
                     "type": "string",
-                    "enum": ["hetzner", "digitalocean", "contabo", "ovhcloud", "kamatera", "linode"]
+                    "enum": [
+                      "hetzner",
+                      "digitalocean",
+                      "contabo",
+                      "ovhcloud",
+                      "kamatera",
+                      "linode",
+                      "vultr"
+                    ]
                   },
                   "mode": {
                     "type": "string",
@@ -3585,7 +3609,8 @@
                         "contabo",
                         "ovhcloud",
                         "kamatera",
-                        "linode"
+                        "linode",
+                        "vultr"
                       ]
                     },
                     "mode": {
@@ -3660,7 +3685,8 @@
                             "contabo",
                             "ovhcloud",
                             "kamatera",
-                            "linode"
+                            "linode",
+                            "vultr"
                           ]
                         }
                       },

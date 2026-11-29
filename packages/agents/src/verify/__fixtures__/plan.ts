@@ -31,6 +31,7 @@ const TARGETS = {
   ovhcloud: { provider: "ovhcloud", location: "GRA11", serverType: "d2-4" },
   kamatera: { provider: "kamatera", location: "EU-FR", serverType: "A-2-4" },
   linode: { provider: "linode", location: "eu-central", serverType: "g6-standard-1" },
+  vultr: { provider: "vultr", location: "fra", serverType: "vc2-1c-2gb" },
 } as const;
 
 /** A deploy plan for the `shop` app, with a domain by default and the server provisioned. */

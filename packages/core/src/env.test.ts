@@ -77,6 +77,9 @@ describe("sanitizeAgentEnv", () => {
     // Akamai Cloud (Linode) API token and CLI variables.
     "LINODE_TOKEN",
     "LINODE_CLI_TOKEN",
+    // Vultr's API key and CLI/region variables.
+    "VULTR_API_KEY",
+    "VULTR_REGION",
     "CLOUDCLI_APICLIENTID",
     "ARM_CLIENT_ID",
     "ARM_SUBSCRIPTION_ID",

@@ -11,6 +11,7 @@ an app yet.
 - [Deploy to OVHcloud](ovhcloud.md)
 - [Deploy to Kamatera](kamatera.md)
 - [Deploy to Akamai Cloud (Linode)](linode.md)
+- [Deploy to Vultr](vultr.md)
 - [Deploy to Amazon Web Services (AWS)](aws.md)
 - [Deploy to Microsoft Azure](azure.md)
 - [Deploy to Google Cloud (GCP)](gcp.md)

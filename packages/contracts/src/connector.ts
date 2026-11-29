@@ -13,6 +13,8 @@ export type ProviderId =
   | "kamatera"
   /** Akamai Cloud / Linode (037): a cloud server provider billed hourly with native Cloud Firewalls. */
   | "linode"
+  /** Vultr (037): a cloud server provider billed hourly with stateful Cloud Firewall groups. */
+  | "vultr"
   /** A server the user already owns, reached over SSH (no provider API). */
   | "own"
   /**
@@ -120,7 +122,7 @@ export interface ComputeCatalog {
  */
 export type VpsProviderId = Extract<
   ProviderId,
-  "hetzner" | "digitalocean" | "contabo" | "ovhcloud" | "kamatera" | "linode" | "own"
+  "hetzner" | "digitalocean" | "contabo" | "ovhcloud" | "kamatera" | "linode" | "vultr" | "own"
 >;
 
 /** A server OpsCrew created for an app, as the provider reports it. */

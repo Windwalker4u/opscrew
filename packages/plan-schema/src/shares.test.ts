@@ -98,7 +98,7 @@ describe("target.shares", () => {
       required: ["app", "provider"],
       properties: {
         provider: {
-          enum: ["hetzner", "digitalocean", "contabo", "ovhcloud", "kamatera", "linode"],
+          enum: ["hetzner", "digitalocean", "contabo", "ovhcloud", "kamatera", "linode", "vultr"],
         },
       },
     });

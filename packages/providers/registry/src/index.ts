@@ -10,9 +10,10 @@ import { definition as hetzner } from "@opscrew/provider-hetzner";
 import { definition as kamatera } from "@opscrew/provider-kamatera";
 import { definition as linode } from "@opscrew/provider-linode";
 import { definition as ovhcloud } from "@opscrew/provider-ovhcloud";
+import { definition as vultr } from "@opscrew/provider-vultr";
 import { validateCloudProvider } from "./validate";
 
-/** The built-in cloud server providers, in order: Hetzner, DigitalOcean, Contabo, OVHcloud, Kamatera, Linode. */
+/** The built-in cloud server providers, in order: Hetzner, DigitalOcean, Contabo, OVHcloud, Kamatera, Linode, Vultr. */
 export const CLOUD_PROVIDERS: readonly CloudProviderDefinition[] = [
   hetzner,
   digitalocean,
@@ -20,6 +21,7 @@ export const CLOUD_PROVIDERS: readonly CloudProviderDefinition[] = [
   ovhcloud,
   kamatera,
   linode,
+  vultr,
 ].map(validateCloudProvider);
 
 /**

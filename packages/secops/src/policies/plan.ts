@@ -625,13 +625,25 @@ function storedFirewallResult(
   };
 }
 
+/** Module prefix of a resource address (e.g. `"module.server."`), or `""` at root. */
+function modulePrefix(address: string): string {
+  return /^(module\.[^.]+\.)/.exec(address)?.[1] ?? "";
+}
+
 /**
  * Whether `resource` is a provider's firewall: of its `firewallResourceType`, or for `<type>.<name>`
- * (a general type, such as `terraform_data.firewall`) of that type and that name.
+ * (a general type shared by every `connectorFirewall` provider, such as `terraform_data.firewall`)
+ * of that type and that name in a module that also holds one of this provider's servers.
  */
-function isFirewall(resource: PlannedResourceJson, firewallType: string): boolean {
+function isFirewall(
+  resource: PlannedResourceJson,
+  firewallType: string,
+  serverModules: ReadonlySet<string>,
+): boolean {
   const [type, name] = firewallType.split(".");
-  return resource.type === type && (name === undefined || resource.name === name);
+  if (resource.type !== type) return false;
+  if (name === undefined) return true;
+  return resource.name === name && serverModules.has(modulePrefix(resource.address));
 }
 
 /**
@@ -652,8 +664,11 @@ function providerPolicies(
 ): PolicyResult[] {
   const results: PolicyResult[] = [];
   const servers = resources.filter((r) => r.type === provider.server);
+  const serverModules = new Set(servers.map((server) => modulePrefix(server.address)));
   const onServer = provider.firewallCheck === "server";
-  const firewalls = onServer ? [] : resources.filter((r) => isFirewall(r, provider.firewall));
+  const firewalls = onServer
+    ? []
+    : resources.filter((r) => isFirewall(r, provider.firewall, serverModules));
   const { noun } = provider;
 
   for (const server of servers) {
