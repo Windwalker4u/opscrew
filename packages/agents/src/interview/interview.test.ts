@@ -311,6 +311,11 @@ describe("provider question", () => {
           hint: "servers in Frankfurt, Amsterdam, Stockholm, New York, Santa Clara and Singapore; billed by the hour, counted by the minute, until terminated (a stopped server still bills); prices in USD; cloud firewall: none; server firewall: on, from a few seconds after the server starts",
         },
         {
+          value: "linode",
+          label: "Akamai Cloud (Linode)",
+          hint: "use your Akamai Cloud (Linode) account; data centres across Europe, the US and Asia-Pacific; prices in USD",
+        },
+        {
           value: "own",
           label: "A server you already have",
           hint: "an Ubuntu or Debian server you reach over SSH with a key, rented anywhere, also a computer at home; you already pay for it",

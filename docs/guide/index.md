@@ -10,6 +10,7 @@ an app yet.
 - [Deploy to Contabo](contabo.md)
 - [Deploy to OVHcloud](ovhcloud.md)
 - [Deploy to Kamatera](kamatera.md)
+- [Deploy to Akamai Cloud (Linode)](linode.md)
 - [Deploy to Amazon Web Services (AWS)](aws.md)
 - [Deploy to Microsoft Azure](azure.md)
 - [Deploy to Google Cloud (GCP)](gcp.md)

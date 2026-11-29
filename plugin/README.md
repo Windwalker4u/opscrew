@@ -103,6 +103,8 @@ steps you run:
   groups, SSH keys and snapshots in your Public Cloud project, and live prices.
 - **Kamatera** (cloudcli.cloudwm.com, and console.kamatera.com for its public price list): servers
   and snapshots, and live prices.
+- **Akamai Cloud (Linode)** (api.linode.com): instances, Cloud Firewalls, SSH keys, custom images
+  (snapshots) and live prices.
 - **Cloudflare:** DNS records, TLS settings, rules and Workers; DNS-over-HTTPS lookups
   (cloudflare-dns.com) when it checks a site.
 - **Porkbun, Namecheap and GoDaddy**, only in the `domain` steps: availability, prices, purchases

@@ -322,7 +322,7 @@
           "properties": {
             "provider": {
               "type": "string",
-              "enum": ["hetzner", "digitalocean", "contabo", "ovhcloud", "kamatera"]
+              "enum": ["hetzner", "digitalocean", "contabo", "ovhcloud", "kamatera", "linode"]
             },
             "mode": {
               "type": "string",
@@ -390,7 +390,7 @@
                 },
                 "provider": {
                   "type": "string",
-                  "enum": ["hetzner", "digitalocean", "contabo", "ovhcloud", "kamatera"]
+                  "enum": ["hetzner", "digitalocean", "contabo", "ovhcloud", "kamatera", "linode"]
                 }
               },
               "required": ["app", "provider"],
@@ -1490,7 +1490,7 @@
                 "properties": {
                   "provider": {
                     "type": "string",
-                    "enum": ["hetzner", "digitalocean", "contabo", "ovhcloud", "kamatera"]
+                    "enum": ["hetzner", "digitalocean", "contabo", "ovhcloud", "kamatera", "linode"]
                   },
                   "mode": {
                     "type": "string",
@@ -3568,7 +3568,14 @@
                   "properties": {
                     "provider": {
                       "type": "string",
-                      "enum": ["hetzner", "digitalocean", "contabo", "ovhcloud", "kamatera"]
+                      "enum": [
+                        "hetzner",
+                        "digitalocean",
+                        "contabo",
+                        "ovhcloud",
+                        "kamatera",
+                        "linode"
+                      ]
                     },
                     "mode": {
                       "type": "string",
@@ -3636,7 +3643,14 @@
                         },
                         "provider": {
                           "type": "string",
-                          "enum": ["hetzner", "digitalocean", "contabo", "ovhcloud", "kamatera"]
+                          "enum": [
+                            "hetzner",
+                            "digitalocean",
+                            "contabo",
+                            "ovhcloud",
+                            "kamatera",
+                            "linode"
+                          ]
                         }
                       },
                       "required": ["app", "provider"],

@@ -60,6 +60,7 @@ const ALWAYS_PREFIXES = [
   "CNTB_",
   "OVH_",
   "KAMATERA_",
+  "LINODE_",
   "CLOUDCLI_",
   "ARM_",
   "VSCODE_GIT_ASKPASS_",

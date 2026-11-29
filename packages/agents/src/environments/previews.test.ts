@@ -246,6 +246,7 @@ describe("addEnvironment with previews", () => {
       "contabo",
       "ovhcloud",
       "kamatera",
+      "linode",
       "own",
     ]);
     const plan = await readArtifact("plan", preview.paths.files.plan);
@@ -752,6 +753,7 @@ describe("addEnvironment with previews on another environment's server (US9)", (
       "contabo",
       "ovhcloud",
       "kamatera",
+      "linode",
       "own",
       "share:dev",
     ]);
