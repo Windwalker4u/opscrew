@@ -60,7 +60,7 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
   - `037` second-wave providers: Vultr (`#73`), Akamai Cloud / Linode (`#74`), and Scaleway (`#75`).
   - `045` Postgres extensions follow-ups: snapshot-based rebuild for existing DBs & `postgis_topology` grants (`#76`).
   - `052` Trusted-proxy adaptation in `adapt` for Laravel, Django, uvicorn, Express (`#78`).
-  - `053` Keyless Anthropic in GitHub Actions via OIDC identity federation (`#79`).
+  - `053` Keyless model API authentication in GitHub Actions via OIDC federation (`#79`).
   - `054` Test-gated preview promotion (`#80`).
   - `055` Environment password protection — HTTP Basic Auth & Cloudflare Access (`#81`).
   - `056` Tailscale and Headscale private mesh network (`#82`).
@@ -1207,13 +1207,23 @@ prices; which servers implement Chat Completions' tool calls and JSON output ful
 open models handle OpsCrew's tool loop well enough to recommend, with design refusing or warning
 for a model too weak for the Code-change agent.
 
+## 053 Keyless model API authentication in GitHub Actions
+
+- For direct API calls in the user's Actions runs (041), offer opt-in exchanges of a GitHub
+  OIDC identity for short-lived Claude API and OpenAI API credentials. Scope trust to the repository
+  and intended environment or workflow and ref. Redact both credentials and refuse a mismatched
+  identity. Keep the existing API-key login available as a separate choice.
+- Document and verify that the adapters can use federated AWS IAM
+  credentials for Bedrock, Google Application Default Credentials for Vertex AI, and Microsoft Entra
+  credentials for Foundry. Vertex AI is also the cloud identity route for Gemini in 052.
+- Confirm the provider's prerequisites and the installed SDK's credential support,
+  then exercise each exchange and the Actions integration with fakes. The dashboard tracks
+  federation for its own managed runs.
+- [Issue #79](https://github.com/opscrew-hub/opscrew/issues/79) and
+  [Actions runs research](041-actions-runs/research.md#r4-ai-keys-without-storing-them).
+
 ## Later, not yet placed
 
-- **Anthropic without a stored key in Actions** (the founder, 2026-11-26): Anthropic's Console offers
-  identity federation, where a GitHub Actions run authenticates with its own short-lived OIDC token.
-  It could replace the `ANTHROPIC_API_KEY` secret for OpsCrew's runs in the user's Actions (041), if
-  the trust can be scoped to the user's repository. Research first; the dashboard tracks the same
-  idea for its managed runs.
 - **Previews checked by a test run before promoting** (the dashboard's lead, 2026-11-25, for a
   module that writes end-to-end tests and runs them in the user's Actions): `promote` reads a named
   check's result for the preview's commit and refuses a failed one unless the user overrides it,

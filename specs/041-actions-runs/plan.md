@@ -6,6 +6,10 @@
 
 Adds a versioned, redacted `report.json` contract (`schemaVersion: 1`) across all OpsCrew CLI commands, libsodium sealed-box secret handoff (`secrets[]`) for runs whose `GITHUB_TOKEN` cannot write GitHub Secrets, non-interactive `secrets restore --from-env` hydration, per-run AI cost totals in `report.json`, and `--plan-only` parity across mutating commands so the hosted dashboard can orchestrate every OpsCrew operation via GitHub Actions `workflow_dispatch` with zero local CLI installation.
 
+[Feature 053](../roadmap.md#053-keyless-model-api-authentication-in-github-actions) extends these
+runs with direct Claude and OpenAI API workload federation and verifies the credential paths for
+Bedrock, Vertex AI, and Foundry. [Issue #79](https://github.com/opscrew-hub/opscrew/issues/79)
+
 ## Technical Context
 
 - **Language:** TypeScript strict ESM. **New dependencies:** none (`libsodium-wrappers` is already in `@opscrew/connector-github`; `zod` is already in `@opscrew/core`).

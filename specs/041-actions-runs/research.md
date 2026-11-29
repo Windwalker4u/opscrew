@@ -96,7 +96,7 @@ GitHub's runner automatically registers secret values (and dynamic `::add-mask::
 
 ---
 
-## R4. AI Keys Without Storing Them: Anthropic & OpenAI Workload Identity Federation
+## R4. AI Keys Without Storing Them
 
 ### 1. Anthropic Console Workload Identity Federation (OIDC for GitHub Actions)
 - **Status:** **Supported natively** on the Claude Platform (Console) — eliminates storing static `ANTHROPIC_API_KEY` secrets in GitHub Actions!
@@ -114,17 +114,34 @@ GitHub's runner automatically registers secret values (and dynamic `::add-mask::
 - **Critical precedence gotcha:** If a static `ANTHROPIC_API_KEY` environment variable is also present in the job, **the static key silently takes precedence over WIF**. Workflows using WIF must unset / omit `ANTHROPIC_API_KEY`.
 - **Note for OpsCrew 041:** Because OpsCrew 041 also supports routing through the dashboard's gateway (`ANTHROPIC_BASE_URL`), Anthropic WIF is ideal for **direct user-owned Actions runs** (no static key stored in the repo) AND for **managed dashboard runs** where the user wants billing directly in their own Anthropic workspace.
 
-### 2. Does OpenAI offer the same?
-- **Yes — OpenAI also supports Workload Identity Federation (WIF)!**
-  - **Setup:** Registering `https://token.actions.githubusercontent.com` with claim mappings & trust rules scoped by repository, branch, or environment (the exact console path `Organization Settings > Security > Workload Identity Provider` is **unverified**).
-  - **Exchange flow:** The job (`id-token: write`) fetches a GitHub OIDC token and exchanges it for a short-lived OpenAI access token mapped to a project service account (the exact exchange endpoint `https://auth.openai.com/oauth/token` and audience `https://api.openai.com/v1` are **unverified**).
-  - **Token lifetime:** Reported `60–3,600 seconds` (1 hour maximum) is **unverified**.
-  - **Cost & plan availability:** Any `$0` federation surcharge claim and whether self-serve WIF configuration is enabled on every basic pay-as-you-go organization or gated to Enterprise / specific usage tiers are **unverified** — verify on a standard developer org before exposing as default for solo users.
-  - *(Fallback keyless paths also exist via cloud OIDC: AWS Bedrock / GCP Vertex AI for Claude, and Azure OpenAI via Entra WIF for OpenAI.)*
+### 2. OpenAI API workload identity federation
+
+- In OpenAI Platform, an administrator sets up a Workload Identity Provider and maps GitHub OIDC
+  claims to a project service account. Match the repository and the intended environment or
+  workflow and ref, and give the mapped account only the permissions the run needs.
+- The job requests a GitHub token with the provider's configured audience. OpenAI exchanges it
+  for a short-lived access token. Use the returned expiry because it can depend on the lifetime of
+  the GitHub token. Check that the runtime's installed SDK supports the credential flow before
+  wiring it into feature 053.
+- Availability for all organization tiers and any separate federation charges still need
+  verification before OpsCrew makes recommendations about eligibility or cost.
+
+### 3. Cloud identities for model endpoints
+
+- For Bedrock, GitHub OIDC can obtain temporary AWS credentials for a role allowed to invoke
+  Bedrock models. The runtime uses those credentials through the AWS credential chain.
+- For Vertex AI, Google Cloud Workload Identity Federation can provide Application Default
+  Credentials to the configured Vertex AI client. This covers the Vertex AI route for Claude
+  or Gemini. The Gemini Developer API has its own authentication.
+- For Foundry, GitHub OIDC can authenticate to Microsoft Entra through a federated workload
+  identity. Foundry then uses an Entra access token with model inference permissions.
 
 ### Citations (R4)
 - Anthropic Platform Docs — Workload Identity Federation: https://platform.claude.com/docs/en/manage-claude/workload-identity-federation (checked 2026-11-26)
-- OpenAI Developer Docs — Workload Identity Federation: https://developers.openai.com/api/docs/guides/workload-identity-federation (checked 2026-11-26)
+- [OpenAI's GitHub Actions federation guide](https://developers.openai.com/api/docs/guides/workload-identity-federation/github-actions) and [token exchange reference](https://developers.openai.com/api/reference/workload-identity-federation) (checked 2026-11-29).
+- [AWS's GitHub Actions OIDC example for Bedrock](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Service-Application-Observability-for-AWS-GitHub-Action.html) (checked 2026-11-29).
+- [Google Cloud's federation guide for deployment pipelines](https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines) and [Application Default Credentials](https://docs.cloud.google.com/docs/authentication/application-default-credentials) (checked 2026-11-29).
+- [Microsoft Entra workload identity federation](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation) and [Foundry inference authorization](https://learn.microsoft.com/en-us/azure/foundry/concepts/authentication-authorization-foundry) (checked 2026-11-29).
 
 ---
 
