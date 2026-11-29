@@ -14,7 +14,7 @@ import { validateCloudProvider } from "./validate";
 
 describe("the registry", () => {
   it("lists the built-in definitions in order, as their packages export them", () => {
-    expect(CLOUD_PROVIDERS).toHaveLength(6);
+    expect(CLOUD_PROVIDERS).toHaveLength(7);
     expect(CLOUD_PROVIDERS[0]).toBe(hetzner);
     expect(CLOUD_PROVIDERS[1]).toBe(digitalocean);
     expect(CLOUD_PROVIDERS[2]).toBe(contabo);

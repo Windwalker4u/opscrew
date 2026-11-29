@@ -818,8 +818,25 @@ describe("onServer: the runners that deploy on or to a server", () => {
 
 describe("the unions", () => {
   it("have one predicate each: a server, a cloud server, and server-less", async () => {
-    const servers = ["hetzner", "digitalocean", "contabo", "ovhcloud", "kamatera", "linode", "vultr", "own"];
-    const clouds = ["hetzner", "digitalocean", "contabo", "ovhcloud", "kamatera", "linode", "vultr"];
+    const servers = [
+      "hetzner",
+      "digitalocean",
+      "contabo",
+      "ovhcloud",
+      "kamatera",
+      "linode",
+      "vultr",
+      "own",
+    ];
+    const clouds = [
+      "hetzner",
+      "digitalocean",
+      "contabo",
+      "ovhcloud",
+      "kamatera",
+      "linode",
+      "vultr",
+    ];
     const serverless = ["cloudflare-workers", "github-pages"];
     for (const provider of DeployProviderSchema.options) {
       expect(onOneServer(provider), provider).toBe(servers.includes(provider));

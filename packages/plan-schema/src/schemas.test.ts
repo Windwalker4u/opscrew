@@ -618,7 +618,14 @@ describe("DeployPlan target on a server the user owns", () => {
       shares?:
         | {
             app: string;
-            provider: "hetzner" | "digitalocean" | "contabo" | "ovhcloud" | "kamatera" | "linode" | "vultr";
+            provider:
+              | "hetzner"
+              | "digitalocean"
+              | "contabo"
+              | "ovhcloud"
+              | "kamatera"
+              | "linode"
+              | "vultr";
           }
         | undefined;
       edge: "caddy" | "nginx" | "openlitespeed";

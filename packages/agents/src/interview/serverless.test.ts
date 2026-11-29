@@ -57,12 +57,12 @@ describe("the interview's server-less targets", () => {
       "portainer",
       "localhost",
     ]);
-    expect(provider?.options?.[6]).toEqual({
+    expect(provider?.options?.[7]).toEqual({
       value: "cloudflare-workers",
       label: "Cloudflare (no server)",
       hint: expect.stringContaining("free for static files"),
     });
-    expect(provider?.options?.[7]).toEqual({
+    expect(provider?.options?.[8]).toEqual({
       value: "github-pages",
       label: "GitHub Pages (no server)",
       hint: expect.stringContaining("no commercial use"),
