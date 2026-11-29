@@ -6,7 +6,8 @@ import { testServices } from "../__fixtures__/plans";
 import { withServices } from "../catalog/__fixtures__/plans";
 import { ACTIONS, IMAGES } from "../pins";
 import type { RenderContext } from "../types";
-import { DEPLOY_SECRETS, healthUrl, renderWorkflow, serviceEnvSecret } from "./index";
+import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
+import { DEPLOY_SECRETS, healthUrl, serviceEnvSecret } from "./index";
 
 function plan(
   o: {
@@ -83,14 +84,14 @@ type Step = {
 
 /** The server script the start step sends over SSH (the heredoc after `sh -s`). */
 function serverScript(p: DeployPlan): string {
-  const deploy = parse(renderWorkflow(p, ctx).content).jobs.deploy.steps as Step[];
+  const deploy = parse(workflowWithScripts(p, ctx).content).jobs.deploy.steps as Step[];
   const start = deploy.find((s) => s.id === "start")?.run ?? "";
   const from = start.indexOf("<<'REMOTE'\n");
   return start.slice(from, start.indexOf("\nREMOTE\n", from) + "\nREMOTE\n".length);
 }
 
 describe("renderWorkflow", () => {
-  const withDomain = renderWorkflow(plan({ domain: "shop.example.com" }), ctx);
+  const withDomain = workflowWithScripts(plan({ domain: "shop.example.com" }), ctx);
   const doc = parse(withDomain.content);
   const steps = (job: string): Step[] => doc.jobs[job].steps;
 
@@ -145,7 +146,10 @@ describe("renderWorkflow", () => {
     ]) {
       expect(withDomain.content).toContain(`secrets.${name}`);
     }
-    const noDb = renderWorkflow(plan({ domain: "shop.example.com", postgres: false }), ctx).content;
+    const noDb = workflowWithScripts(
+      plan({ domain: "shop.example.com", postgres: false }),
+      ctx,
+    ).content;
     expect(noDb).not.toContain(DEPLOY_SECRETS.dbEnv);
     expect(noDb).not.toContain("db.env");
   });
@@ -159,7 +163,7 @@ describe("renderWorkflow", () => {
       { kind: "kafka" },
       { kind: "nats", enabled: false },
     ]);
-    const deploy = parse(renderWorkflow(services, ctx).content).jobs.deploy.steps as Step[];
+    const deploy = parse(workflowWithScripts(services, ctx).content).jobs.deploy.steps as Step[];
     const upload = deploy.find((s) => s.name === "Upload runtime files and environment");
     // Kafka has its password with the login off too, so it has an env file either way.
     expect(Object.keys(upload?.env ?? {})).toEqual([
@@ -243,7 +247,7 @@ describe("renderWorkflow", () => {
 
   it("scans the image only when enabled", () => {
     expect(withDomain.content).toContain("aquasec/trivy:");
-    expect(renderWorkflow(plan({ imageScan: false }), ctx).content).not.toContain("trivy");
+    expect(workflowWithScripts(plan({ imageScan: false }), ctx).content).not.toContain("trivy");
   });
 
   it("runs Trivy pinned by digest, after logging out of the registry", () => {
@@ -305,7 +309,7 @@ describe("renderWorkflow", () => {
     });
 
     it("matches the snapshot", () => {
-      const content = renderWorkflow(
+      const content = workflowWithScripts(
         plan({ domain: "shop.example.com", release: "python manage.py migrate --noinput" }),
         ctx,
       ).content;

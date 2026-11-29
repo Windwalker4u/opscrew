@@ -4,7 +4,7 @@ import { renderPortainerDeployment } from "./portainer-target";
 import { type RuntimeContext, renderCompose, renderEdgeSite, renderRuntimeFiles } from "./runtime";
 import { renderHeadersEntry, renderWranglerConfig } from "./serverless";
 import type { RenderedFile } from "./types";
-import { renderWorkflow } from "./workflow";
+import { renderWorkflow, renderWorkflowFiles } from "./workflow";
 
 /**
  * Everything `opscrew provision` writes into the repository for a plan: infrastructure (root module,
@@ -35,6 +35,7 @@ export function renderDeployment(plan: DeployPlan, ctx: RuntimeContext): Rendere
     renderCompose(plan, { serverAgent: ctx.serverAgent, opscrewVersion: ctx.opscrewVersion }),
     ...renderRuntimeFiles(plan, ctx),
     ...renderEdgeSite(plan, ctx),
-    renderWorkflow(plan, ctx),
+    // The workflow and the files of its deploy steps too long for a `run:` (issue #96).
+    ...renderWorkflowFiles(plan, ctx),
   ];
 }

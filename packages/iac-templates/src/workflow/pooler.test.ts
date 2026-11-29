@@ -5,14 +5,15 @@ import { testContext, testPlan } from "../__fixtures__/plans";
 import { GRAFANA_CLOUD, observabilityPlan } from "../addons/__fixtures__/plans";
 import { renderContext, serviceRotation } from "../catalog";
 import { withLogins, withPooler } from "../catalog/__fixtures__/plans";
+import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
 import { inEnvironment, localhostPlan, serverPlan, splitPlan } from "./__fixtures__/plans";
-import { DEPLOY_SECRETS, deploySecretNamesFor, maskFileScript, renderWorkflow } from "./index";
+import { DEPLOY_SECRETS, deploySecretNamesFor, maskFileScript } from "./index";
 import { type RotateStep, renderRotateScript, rotateEnvFiles } from "./rotate";
 import { WORKER_DB_ENV } from "./shared";
 import { switchCommands } from "./switch";
 
 const ctx = { ...testContext(), localhost: { hostname: "shop.localhost" } };
-const workflow = (plan: DeployPlan) => renderWorkflow(plan, ctx).content;
+const workflow = (plan: DeployPlan) => workflowWithScripts(plan, ctx).content;
 
 describe("the workers' env file, worker.db.env (050)", () => {
   it("is a deploy secret beside the pooler only, after the release's", () => {

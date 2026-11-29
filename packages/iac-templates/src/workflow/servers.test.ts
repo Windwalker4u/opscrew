@@ -10,14 +10,15 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { testContext } from "../__fixtures__/plans";
+import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
 import { inEnvironment, jobYaml, serverPlan, splitPlan } from "./__fixtures__/plans";
-import { DEPLOY_SECRETS, deploySecretNamesFor, renderWorkflow, serverDeploySecrets } from "./index";
+import { DEPLOY_SECRETS, deploySecretNamesFor, serverDeploySecrets } from "./index";
 import { portRepair } from "./servers";
 
 type Step = { id?: string; name?: string; run?: string; env?: Record<string, string> };
 
 const ctx = testContext();
-const content = (plan: DeployPlan) => renderWorkflow(plan, ctx).content;
+const content = (plan: DeployPlan) => workflowWithScripts(plan, ctx).content;
 const steps = (plan: DeployPlan): Step[] =>
   (parse(content(plan)) as { jobs: { deploy: { steps: Step[] } } }).jobs.deploy.steps;
 const stepOf = (plan: DeployPlan, name: string) => {
@@ -156,7 +157,7 @@ describe("the deploy job with extra servers", () => {
   it("connects to an extra own server on its SSH port, and refuses a port that isn't one", () => {
     const plan = splitPlan();
     const withPorts = (serverSshPorts: Record<string, number>) => {
-      const rendered = parse(renderWorkflow(plan, { ...ctx, serverSshPorts }).content) as {
+      const rendered = parse(workflowWithScripts(plan, { ...ctx, serverSshPorts }).content) as {
         jobs: { deploy: { steps: Step[] } };
       };
       const run = (name: string) =>

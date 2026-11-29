@@ -10,8 +10,9 @@ import { loginsCheck, loginsLoad } from "../catalog/postgres-logins";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
 import { previewPlan } from "../previews/__fixtures__/plans";
 import { shellQuote } from "../runtime/services";
+import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
 import { inEnvironment, localhostPlan, serverPlan, splitPlan } from "./__fixtures__/plans";
-import { DEPLOY_SECRETS, deploySecretNamesFor, maskFileScript, renderWorkflow } from "./index";
+import { DEPLOY_SECRETS, deploySecretNamesFor, maskFileScript } from "./index";
 import { renderPreviewWorkflow } from "./preview";
 import { type RotateStep, renderRotateScript, rotateEnvFiles } from "./rotate";
 import { RELEASE_DB_ENV } from "./shared";
@@ -19,7 +20,7 @@ import { snapshotScript } from "./snapshot-script";
 import { databaseCount, partRestore, snapshotParts } from "./snapshots";
 
 const ctx = { ...testContext(), localhost: { hostname: "shop.localhost" } };
-const workflow = (plan: DeployPlan) => renderWorkflow(plan, ctx).content;
+const workflow = (plan: DeployPlan) => workflowWithScripts(plan, ctx).content;
 
 describe("the release's env file, release.db.env (047)", () => {
   it("is a deploy secret for a plan with a PostgreSQL's own logins only", () => {

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { testContext, testPlan } from "../__fixtures__/plans";
 import type { RuntimeContext } from "../runtime";
-import { renderWorkflow } from "./index";
+import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
 
 type Step = { id?: string; name?: string; run?: string; env?: Record<string, string> };
 
@@ -24,7 +24,7 @@ const proxied = on("nginx", false);
 const origin: RuntimeContext = { ...ctx, originTls: { hostnames: ["shop.example.com"] } };
 
 const steps = (plan: DeployPlan, c: RuntimeContext): Step[] =>
-  parse(renderWorkflow(plan, c).content).jobs.deploy.steps;
+  parse(workflowWithScripts(plan, c).content).jobs.deploy.steps;
 const step = (plan: DeployPlan, c: RuntimeContext, name: string) =>
   steps(plan, c).find((s) => s.id === name || s.name === name) as Step;
 const start = (plan: DeployPlan, c: RuntimeContext) => step(plan, c, "start").run ?? "";

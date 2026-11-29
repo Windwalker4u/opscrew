@@ -6,6 +6,7 @@ import { APP_SERVER, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { testContext, testPlan } from "../__fixtures__/plans";
+import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
 import { withMonitoring } from "./__fixtures__/plans";
 import { shWorks } from "./__fixtures__/sh";
 import {
@@ -15,7 +16,6 @@ import {
   copyServerSwitchCommands,
   deploySecretNamesFor,
   maskFileScript,
-  renderWorkflow,
 } from "./index";
 import { type RotateStep, renderRotateScript, rotateEnvFiles } from "./rotate";
 
@@ -124,7 +124,7 @@ function monitoredScaledPlan(options: Parameters<typeof scaledPlan>[0] = {}) {
 }
 
 function deploySteps(plan: ReturnType<typeof scaledPlan>): Step[] {
-  const wf = parse(renderWorkflow(plan, testContext()).content) as {
+  const wf = parse(workflowWithScripts(plan, testContext()).content) as {
     jobs: { deploy: { steps: Step[] } };
   };
   return wf.jobs.deploy.steps;

@@ -101,6 +101,7 @@ export * from "./types";
 export * from "./uptime";
 export * from "./workflow";
 export { AGENT_TOKEN_SECRET, AGENT_URL_VARIABLE, agentReload } from "./workflow/agent";
+export { workflowStepPaths } from "./workflow/long-runs";
 export { migrationRecord, schemaRecordPath } from "./workflow/migrations";
 export {
   OUTSIDE_CHECK_JOBS,

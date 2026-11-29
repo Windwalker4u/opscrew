@@ -17,7 +17,8 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { testContext, testPlan } from "../__fixtures__/plans";
 import { TOOLS, toolDownloadUrl } from "../pins";
-import { DEPLOY_SECRETS, renderWorkflow, TUNNEL_DEPLOY_SECRETS } from "./index";
+import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
+import { DEPLOY_SECRETS, TUNNEL_DEPLOY_SECRETS } from "./index";
 
 type Step = {
   id?: string;
@@ -29,7 +30,7 @@ type Step = {
 
 const ctx = testContext();
 const tunnelPlan = testPlan({ provider: "own", access: "tunnel", domain: "shop.example.com" });
-const tunnel = renderWorkflow(tunnelPlan, ctx).content;
+const tunnel = workflowWithScripts(tunnelPlan, ctx).content;
 const tunnelDoc = parse(tunnel);
 const deploySteps: Step[] = tunnelDoc.jobs.deploy.steps;
 const install = deploySteps.find((s) => s.name?.startsWith("Install cloudflared"));
@@ -111,8 +112,8 @@ describe("renderWorkflow for an own server in tunnel mode", () => {
 
 describe("renderWorkflow for an own server in public mode", () => {
   it("is the workflow OpsCrew-created servers get", () => {
-    const own = renderWorkflow(testPlan({ provider: "own", domain: "shop.example.com" }), ctx);
-    const hetzner = renderWorkflow(testPlan({ domain: "shop.example.com" }), ctx);
+    const own = workflowWithScripts(testPlan({ provider: "own", domain: "shop.example.com" }), ctx);
+    const hetzner = workflowWithScripts(testPlan({ domain: "shop.example.com" }), ctx);
     expect(own).toEqual(hetzner);
     expect(own.content).not.toMatch(/cloudflared|TUNNEL_/);
   });
@@ -121,7 +122,7 @@ describe("renderWorkflow for an own server in public mode", () => {
 describe("renderWorkflow build runner", () => {
   it("builds arm64 images on GitHub's arm64 runner and everything else on ubuntu-latest", () => {
     const runner = (plan: ReturnType<typeof testPlan>) =>
-      parse(renderWorkflow(plan, ctx).content).jobs as Record<string, { "runs-on": string }>;
+      parse(workflowWithScripts(plan, ctx).content).jobs as Record<string, { "runs-on": string }>;
     const arm = runner(testPlan({ provider: "own", arch: "arm64" }));
     expect(arm.build?.["runs-on"]).toBe("ubuntu-24.04-arm");
     expect(arm.deploy?.["runs-on"]).toBe("ubuntu-latest");

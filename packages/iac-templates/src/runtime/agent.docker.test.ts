@@ -348,13 +348,16 @@ const env: NodeJS.ProcessEnv = {
 };
 const compose = (args: string[]) => docker(["compose", ...args], { cwd: dir, env });
 
-/** Runs the deploy's `lines` with `sh -s` in the app's folder, the run id put in. */
+/**
+ * Runs the deploy's `lines` with `sh -s` in the app's folder, with the run id as the runner has it
+ * (`GITHUB_RUN_ID`) and as the deploy passes it to the start script (`OPSCREW_RUN_ID`).
+ */
 function deployLines(lines: readonly string[], extra: Record<string, string> = {}) {
-  const script = lines.map((line) => line.trim().replaceAll("${{ github.run_id }}", DEPLOY));
+  const script = lines.map((line) => line.trim());
   for (const line of script) expect(line).not.toContain("${{");
   return spawnSync("sh", ["-s"], {
     input: `${["set -eu", `cd '${dir}'`, ...script].join("\n")}\n`,
-    env: { ...process.env, ...extra },
+    env: { ...process.env, GITHUB_RUN_ID: DEPLOY, OPSCREW_RUN_ID: DEPLOY, ...extra },
     encoding: "utf8",
   });
 }

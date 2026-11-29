@@ -11,7 +11,7 @@ import { IMAGES } from "../pins";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
 import { previewPlan } from "../previews/__fixtures__/plans";
 import { cloudflarePlan, pagesPlan } from "../serverless/__fixtures__/plans";
-import { renderWorkflow } from "../workflow";
+import { workflowWithScripts } from "../workflow/__fixtures__/deploy-scripts";
 import { inEnvironment, splitPlan, withProcesses } from "../workflow/__fixtures__/plans";
 import { agentFiles, agentUnavailable, offeredServices } from "./agent";
 import { renderCompose, renderRuntimeFiles } from "./index";
@@ -221,7 +221,7 @@ describe("offeredServices", () => {
 describe("the agent's env file mounts", () => {
   /** The env files the deploy workflow writes on a server, by name. */
   function deployEnvFiles(plan: DeployPlan): Set<string> {
-    const workflow = renderWorkflow(plan, testContext()).content;
+    const workflow = workflowWithScripts(plan, testContext()).content;
     return new Set(
       [...workflow.matchAll(/cat > (?:\S*\/)?([a-z0-9_.-]+\.env)\b/g)].map((m) => m[1] ?? ""),
     );

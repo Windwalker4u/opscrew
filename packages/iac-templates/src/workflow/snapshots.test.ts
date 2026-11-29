@@ -23,6 +23,7 @@ import { localhostPlan } from "../edge/__fixtures__/localhost";
 import { IMAGES } from "../pins";
 import { renderCompose, renderEdgeSite, renderRuntimeFiles } from "../runtime";
 import { runtimeDir } from "../runtime-dir";
+import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
 import {
   inEnvironment,
   NIGHTLY,
@@ -43,7 +44,6 @@ import {
   shWorks,
   write,
 } from "./__fixtures__/sh";
-import { renderWorkflow } from "./index";
 import { snapshotScript } from "./snapshot-script";
 import {
   partRestore,
@@ -1317,7 +1317,7 @@ describe.skipIf(!shWorks() || !BASH_WORKS)(
 
     type Step = { id?: string; name?: string; run?: string };
     const stepsOf = (p: DeployPlan) => {
-      const steps: Step[] = parse(renderWorkflow(p, testContext()).content).jobs.deploy.steps;
+      const steps: Step[] = parse(workflowWithScripts(p, testContext()).content).jobs.deploy.steps;
       const script = (find: (step: Step) => boolean) => {
         const found = steps.find(find)?.run;
         if (found === undefined) throw new Error("The workflow has no such step.");

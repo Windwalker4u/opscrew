@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { join, posix } from "node:path";
 import { type GitHubClient, githubConnector } from "@opscrew/connector-github";
 import { listText, OpsCrewError, type ProjectPaths, upperFirst } from "@opscrew/core";
+import { workflowStepPaths } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { type DriftReport, runDrift } from "../drift";
@@ -131,6 +132,8 @@ interface WorkflowCheck {
    * repository's copy, which only drift can tell is the plan's.
    */
   workflow?: string;
+  /** Repository scripts whose exact content the generated local workflow runs. */
+  workflowHelpers?: readonly { path: string; content: string }[];
   what?: CheckedFor;
 }
 
@@ -198,6 +201,28 @@ export async function requireWorkflowApplied(
             : `Merge the deploy-setup pull request \`opscrew provision --env ${target}\` opened (or run it, if none is open), then run \`${command}\` again.`,
       },
     );
+  }
+  // Local rollback supplies freshly rendered files. For server targets drift already verified the
+  // local generated copies; verify each one on the branch that will execute the workflow.
+  const helpers =
+    input.workflowHelpers ??
+    (await Promise.all(
+      workflowStepPaths(plan, rendered).map(async (path) => ({
+        path,
+        content: await readFile(join(deps.paths.root, path), "utf8"),
+      })),
+    ));
+  for (const helper of helpers) {
+    const remote = await github.api.fileSha(github.owner, github.repo, helper.path, branch);
+    if (remote !== gitBlobSha(helper.content.replace(/\r\n/g, "\n"))) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `The deploy helper ${helper.path} on ${where} differs from ${target}'s generated workflow. ${nothing}`,
+        {
+          hint: `Run \`opscrew provision --env ${target}\`, merge its setup pull request, then run \`${command}\` again.`,
+        },
+      );
+    }
   }
   return posix.basename(workflowPath);
 }

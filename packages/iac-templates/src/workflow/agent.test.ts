@@ -11,6 +11,7 @@ import * as root from "../index";
 import { renderCompose, renderEdgeSite, renderRuntimeFiles } from "../runtime";
 import { runtimeDir } from "../runtime-dir";
 import type { RenderContext } from "../types";
+import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
 import { inEnvironment, NIGHTLY, ofApp, withPlan, withProcesses } from "./__fixtures__/plans";
 import { COMPOSE_PROLOGUE, fakeBin, runSh, shWorks, write } from "./__fixtures__/sh";
 import {
@@ -23,7 +24,6 @@ import {
   progressFunctions,
   rollbackProgress,
 } from "./agent";
-import { renderWorkflow } from "./index";
 import { snapshotRunning } from "./snapshots";
 import { rollbackCommands, START_OUTCOME, switchCommands } from "./switch";
 
@@ -37,7 +37,7 @@ type Step = { id?: string; name?: string; run?: string; env?: Record<string, str
 
 const ctx = (serverAgent?: RenderContext["serverAgent"]) => testContext({ serverAgent });
 const content = (plan: DeployPlan, serverAgent?: RenderContext["serverAgent"]) =>
-  renderWorkflow(plan, ctx(serverAgent)).content;
+  workflowWithScripts(plan, ctx(serverAgent)).content;
 const steps = (plan: DeployPlan, serverAgent?: RenderContext["serverAgent"]): Step[] =>
   parse(content(plan, serverAgent)).jobs.deploy.steps;
 const stepOf = (plan: DeployPlan, serverAgent: RenderContext["serverAgent"], name: string) => {
@@ -96,7 +96,7 @@ describe("the deploy without OpsCrew's agent", () => {
       inEnvironment(server, { name: "staging" }),
     ]) {
       const plain = content(plan);
-      expect(content(plan, undefined)).toBe(renderWorkflow(plan, testContext()).content);
+      expect(content(plan, undefined)).toBe(workflowWithScripts(plan, testContext()).content);
       for (const word of AGENT_WORDS) expect(plain).not.toContain(word);
     }
   });
@@ -212,10 +212,34 @@ describe("the deploy with the agent", () => {
     // Only with a release command.
     const noData = testPlan({ domain: "shop.example.com", postgres: false });
     expect(stepOf(noData, "on", "start").run).not.toContain("progress release running");
-    // The run's id, written in by GitHub, and the server's UTC time.
+    // The run's id, passed in by the step (no GitHub expression), and the server's UTC time.
     expect(start).toContain(
-      'printf \'%s\\t%s\\t%s\\t%s\\n\' \'${{ github.run_id }}\' "$1" "$2" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> .deploy-progress',
+      'printf \'%s\\t%s\\t%s\\t%s\\n\' "$OPSCREW_RUN_ID" "$1" "$2" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> .deploy-progress',
     );
+    expect(start).toContain(
+      'ssh "${ssh_opts[@]}" "deploy@${HOST}" env OPSCREW_RUN_ID="$GITHUB_RUN_ID" sh -s -- "$IMAGE" "$MODE" <<\'REMOTE\'',
+    );
+  });
+
+  it("passes the run's id to every script that writes progress, with no GitHub expression", () => {
+    for (const [, plan] of RUNNERS) {
+      for (const name of ["Upload", "Copy the runtime", "start", "Roll back"]) {
+        const found = steps(plan, "on").find(
+          (s) => s.id === name || s.name?.startsWith(name) === true,
+        );
+        if (found === undefined) continue;
+        expect(found.run).not.toContain("${{");
+      }
+      const start = stepOf(plan, "on", "start").run ?? "";
+      const rollback = stepOf(plan, "on", "Roll back").run ?? "";
+      expect(start).toMatch(/env OPSCREW_RUN_ID="\$GITHUB_RUN_ID" sh -s -- "\$IMAGE" "\$MODE"/);
+      expect(rollback).toContain(
+        'env OPSCREW_RUN_ID="$GITHUB_RUN_ID" sh -s -- "$IMAGE" < "$RUNNER_TEMP/rollback.sh"',
+      );
+      expect(uploadOf(plan, "on").run).toContain(`printf '%s\\n' "$GITHUB_RUN_ID" | `);
+    }
+    // Without the agent, the scripts' shell is as before.
+    expect(stepOf(server, undefined, "start").run).not.toContain("OPSCREW_RUN_ID");
   });
 
   it("keeps the progress and the ids in a recreate's hold and a rollback's database step", () => {
@@ -253,9 +277,14 @@ const RUN_ID = "4242";
 const LINE =
   /^4242\t(upload|release|start|switch)\t(running|done|failed)\t\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/;
 const IMAGE = `ghcr.io/acme/shop@sha256:${"b".repeat(64)}`;
-/** GitHub writes the run's id into the script before it runs. */
-const asRun = (lines: readonly string[]) =>
-  lines.map((line) => line.replaceAll("${{ github.run_id }}", RUN_ID));
+/**
+ * The run's id as the runner has it (`GITHUB_RUN_ID`) and as the deploy step passes it to the
+ * start and rollback scripts (`OPSCREW_RUN_ID`).
+ */
+const asRun = (lines: readonly string[]) => [
+  `GITHUB_RUN_ID=${RUN_ID} OPSCREW_RUN_ID=${RUN_ID}; export GITHUB_RUN_ID OPSCREW_RUN_ID`,
+  ...lines,
+];
 
 /**
  * The fake `docker`: logs every call; an app project's containers live in $WORK/containers-<folder>;
@@ -340,7 +369,8 @@ describe.skipIf(!shWorks())("the agent's lines on the server", { timeout: 180_00
     const dir = app("").replace(/\/$/, "");
     const ssh = (command: string) => `fake_ssh '${command}'`;
     const script = [
-      'fake_ssh() { printf "%s\\n" "$*" >> "$WORK/ssh-args.log"; sh -c "$1"; }',
+      // As over SSH, the runner's environment stays on the runner: the run's id comes on stdin.
+      'fake_ssh() { printf "%s\\n" "$*" >> "$WORK/ssh-args.log"; env -u GITHUB_RUN_ID -u OPSCREW_RUN_ID sh -c "$1"; }',
       ...asRun(agentUploadLines(dir, ssh)),
     ];
     return runSh(script, [], {

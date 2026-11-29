@@ -11,6 +11,11 @@ account](028-cloudflare-account-move/) as 0.2.10. [029 hosting at home](029-home
 several apps on a server OpsCrew created](030-shared-created-server/) and [031 a move's maintenance
 window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 2026-11-21.
 **Next:**
+
+- **First release priority (founder, 2026-11-29).** Fix [#96](https://github.com/opscrew-hub/opscrew/issues/96)
+  before shipping further feature work. GitHub rejects affected deploy workflows before starting
+  a job. Verify that generated steps fit GitHub's limit and that deploy, promotion and rollback
+  still use the scripts from the intended commit.
 - **0.2.12** (the founder, 2026-11-25): 046 an uptime check that doesn't use GitHub Actions, the
   agent tool policy's security fixes (#16 to #24), the fixes in #26, [032 a Codex
   plugin](032-codex-plugin/) (built; its live pass in the Codex CLI is left), and 047 an app's
