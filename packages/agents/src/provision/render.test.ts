@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type HostPlan, hostPlanHash } from "@opscrew/connector-ssh-host";
+import { workflowStepPaths } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -64,12 +65,22 @@ describe("deploymentRenderContext and an extra server the user owns", () => {
     /** The deploy's step for server data, as provision renders it. */
     const dataStep = async (plan: DeployPlan) => {
       const ctx = await deploymentRenderContext(deps, inputFor(plan));
-      const flow = deploymentFiles(plan, ctx).find((f) => f.path === plan.cicd.workflowPath);
-      const content = flow?.content ?? "";
-      const start = content.indexOf("name: Update the services on the server data");
+      const files = new Map(deploymentFiles(plan, ctx).map((file) => [file.path, file.content]));
+      const workflow = parse(files.get(plan.cicd.workflowPath) ?? "") as {
+        jobs: { deploy: { steps: { name?: string; run?: string; env?: { HOST?: string } }[] } };
+      };
+      const step = workflow.jobs.deploy.steps.find(
+        (step) => step.name === "Update the services on the server data",
+      );
+      const run = step?.run;
+      if (!run) throw new Error("The deploy workflow has no update step for the data server.");
+      const helper = workflowStepPaths(plan, run).find((path) => path.endsWith(".sh"));
+      const script = helper === undefined ? run : files.get(helper);
+      if (!script?.includes("scp")) throw new Error("The data server's update step has no upload.");
       return {
         ports: ctx.serverSshPorts,
-        step: content.slice(start, content.indexOf("scp", start)),
+        host: step?.env?.HOST,
+        command: script.slice(0, script.indexOf("scp")),
       };
     };
 
@@ -82,13 +93,13 @@ describe("deploymentRenderContext and an extra server the user owns", () => {
       }),
     );
     expect(closed.ports).toEqual({ data: 22 });
-    expect(closed.step).toContain(`HOST: ${prefix}.2`);
-    expect(closed.step).not.toContain("Port=");
+    expect(closed.host).toBe(`${prefix}.2`);
+    expect(closed.command).not.toContain("Port=");
 
     // With public SSH open, the deploy keeps the login's port.
     const open = await dataStep(withNetwork(base, network));
     expect(open.ports).toEqual({ data: 2222 });
-    expect(open.step).toContain("-o Port=2222");
+    expect(open.command).toContain("-o Port=2222");
   });
 });
 
