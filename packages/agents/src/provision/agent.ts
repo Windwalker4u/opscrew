@@ -19,6 +19,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import { parse } from "yaml";
 import type { PhaseDeps } from "../context";
 import { trackedFiles } from "../shared/github";
+import { readWorkflowScripts } from "../shared/workflow-scripts";
 
 /** The memory OpsCrew's agent and its proxy take on the app's server, in MB (FR-4020). */
 export const AGENT_TOTAL_MEMORY_MB = AGENT_MEMORY_MB + AGENT_PROXY_MEMORY_MB;
@@ -106,7 +107,7 @@ async function composeHasAgent(root: string, plan: DeployPlan): Promise<boolean>
  * agent's proxy), so a deploy without the agent must remove it and its `agent.env` (FR-4018).
  */
 async function workflowHasAgent(root: string, plan: DeployPlan): Promise<boolean> {
-  const text = await readTextIfExists(join(root, plan.cicd.workflowPath));
+  const text = await readWorkflowScripts(plan, (path) => readTextIfExists(join(root, path)));
   return text?.includes(AGENT_PROXY_SERVICE) === true;
 }
 
@@ -156,7 +157,7 @@ export async function serverAgentOf(
   const off = async (
     more: Pick<ServerAgentState, "reason" | "token" | "warning"> = {},
   ): Promise<ServerAgentState> => ({
-    serverAgent: (await workflowHasAgent(root, plan)) ? "removed" : undefined,
+    serverAgent: committed || (await workflowHasAgent(root, plan)) ? "removed" : undefined,
     committed,
     ...more,
   });

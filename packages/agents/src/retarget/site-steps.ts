@@ -77,7 +77,7 @@ import {
   siteContext,
   useSiteRoot,
 } from "./site-session";
-import { appliesNow, fileOnGitHub, normalised, pendingStop } from "./steps";
+import { appliesNow, deploymentBranchFiles, normalised, pendingStop } from "./steps";
 import { ABORT_COMMAND, FINISH_COMMAND, RUN_COMMAND } from "./texts";
 import type { RetargetGitHubApi, RetargetOptions, RetargetResult } from "./types";
 
@@ -345,9 +345,10 @@ export async function proposeSiteSetup(
   const { deps, github } = session;
   const files = (await renderSiteFiles(session, plan)).filter((file) => file.kind !== "infra");
   const branch = workflowBranch(plan, github.defaultBranch);
+  const read = await deploymentBranchFiles(session, branch);
   let merged = true;
   for (const file of files) {
-    const committed = await fileOnGitHub(session, branch, file.path);
+    const committed = await read(file.path);
     if (committed === undefined || normalised(committed) !== normalised(file.content)) {
       merged = false;
       break;
@@ -355,7 +356,7 @@ export async function proposeSiteSetup(
   }
   for (const path of removed) {
     if (!merged) break;
-    if ((await fileOnGitHub(session, branch, path)) !== undefined) merged = false;
+    if ((await read(path)) !== undefined) merged = false;
   }
   if (merged) return { kind: "merged" };
   deps.reporter.step(`Proposing the deploy setup for ${hostWords(newSite(plan))} on GitHub`);

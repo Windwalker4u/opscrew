@@ -34,6 +34,7 @@ import {
 import { generatedValuesFile, recordGeneratedEntries } from "../shared/app-secrets";
 import { hasDeployment } from "../shared/server-address";
 import { updateServerAddresses } from "../shared/server-record";
+import { readWorkflowScripts } from "../shared/workflow-scripts";
 import {
   createProject,
   createTestPhaseDeps,
@@ -424,8 +425,10 @@ describe.skipIf(skipNoGit)("provision with self-hosted monitoring", () => {
       "Run `opscrew addon open monitoring` to open it (through an SSH tunnel when this computer is not one of those devices).",
     );
     // The deploy-setup pull request carries the masking file on every server that runs the app.
-    const workflow = await s.git(s.root, "show", "HEAD:.github/workflows/opscrew-deploy.yml");
-    expect(workflow.match(/mask\.re/g)?.length).toBeGreaterThanOrEqual(2);
+    const scripts = await readWorkflowScripts(plan, (path) =>
+      s.git(s.root, "show", `HEAD:${path}`),
+    );
+    expect(scripts?.match(/mask\.re/g)?.length).toBeGreaterThanOrEqual(2);
 
     // No password, key or token leaves this computer's private files, nor a public address the
     // approvals, the audit log, the commit or what is said about the monitoring.
