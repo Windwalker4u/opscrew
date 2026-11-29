@@ -24,6 +24,7 @@ import {
   hasWorkerDbEnv,
   healthPath,
   imageSubpath,
+  provisionCommand,
   RELEASE_DB_ENV,
   runnerLabel,
   serviceEnvSecret,
@@ -167,6 +168,19 @@ function dockerBuildLines(plan: DeployPlan, imageTag: string): string[] {
   ];
 }
 
+function releaseDbEnvCheckLines(plan: DeployPlan): string[] {
+  if (!hasReleaseDbEnv(plan)) return [];
+  const variable = deploySecretName(plan, RELEASE_DB_ENV.secret);
+  return [
+    `RELEASE_DB_ENV_CONTENT="$(${readVar(variable)})"`,
+    'case "$RELEASE_DB_ENV_CONTENT" in',
+    "  *[![:space:]]*) ;;",
+    `  *) echo "Missing or empty ${variable}: stopped before replacing any credential files. Run \\\`${provisionCommand(plan)}\\\` again to restore it, then deploy again." >&2; exit 1 ;;`,
+    "esac",
+    "unset RELEASE_DB_ENV_CONTENT",
+  ];
+}
+
 function originTlsWriteLines(plan: DeployPlan, on: (cmd: string) => string): string[] {
   const originVar = deploySecretName(plan, DEPLOY_SECRETS.originTls);
   const tlsDir = `${EDGE_DIR}/tls/${plan.app.name}`;
@@ -283,9 +297,11 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
     ? `cleanup_logout() { DOCKER_CONFIG=${targetDockerConfig} docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; }`
     : `cleanup_logout() { ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=${targetDockerConfig} docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; }`;
 
+  const releaseDbCheckLines = releaseDbEnvCheckLines(plan);
   const deployScript = onServer
     ? [
         "set -eu",
+        ...releaseDbCheckLines,
         ...registrySetup(plan),
         `mkdir -p ${shellQuote(targetDir)}`,
         `cp -r ${uploadPaths.map(shellQuote).join(" ")} ${shellQuote(`${targetDir}/`)}`,
@@ -299,6 +315,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
       ]
     : [
         ...sshPreamble(plan, sshPort),
+        ...releaseDbCheckLines,
         ...registrySetup(plan),
         onSsh(`mkdir -p ${targetDir}`),
         `scp -P ${sshPort} -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -r ${uploadPaths.map(shellQuote).join(" ")} "deploy@$DEPLOY_HOST:${targetDir}/"`,

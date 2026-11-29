@@ -110,11 +110,87 @@ describe("GitLab CI pipeline rendering (042)", () => {
     const deployScript = ((parsed.deploy?.script as string[] | undefined) ?? []).join("\n");
     expect(deployScript).toContain("OPSCREW_RELEASE_DB_ENV");
     expect(deployScript).toContain("cat > /srv/apps/shop/release.db.env");
+    expect(deployScript).toContain("Missing or empty OPSCREW_RELEASE_DB_ENV");
+    expect(deployScript).toContain("opscrew provision");
+    expect(deployScript.indexOf("Missing or empty OPSCREW_RELEASE_DB_ENV")).toBeLessThan(
+      deployScript.indexOf("cat > /srv/apps/shop/app.env"),
+    );
     expect(deployScript).toContain("OPSCREW_WORKER_DB_ENV");
     expect(deployScript).toContain("cat > /srv/apps/shop/worker.db.env");
     expect(deployScript).toContain("OPSCREW_SERVICE_DB_ENV");
     expect(deployScript).toContain("cat > /srv/apps/shop/db.env");
   });
+
+  it.skipIf(!SH_BIN)(
+    "refuses a separate-login GitLab deploy when OPSCREW_RELEASE_DB_ENV is absent or empty",
+    () => {
+      const sh = SH_BIN as string;
+      const [db] = testServices({ postgres: true });
+      const plan = gitlabPlan({
+        services: [{ ...db, options: { logins: "separate" } }],
+      });
+      const file = renderWorkflow(plan, testContext());
+      const parsed = parse(file.content) as Record<string, Record<string, unknown>>;
+      const deployLines = (parsed.deploy?.script as string[] | undefined) ?? [];
+      const start = deployLines.findIndex((line) => line.startsWith("RELEASE_DB_ENV_CONTENT="));
+      const end = deployLines.indexOf("unset RELEASE_DB_ENV_CONTENT");
+      expect(start).toBeGreaterThan(-1);
+      expect(end).toBeGreaterThan(start);
+      const checkSnippet = ["set -eu", ...deployLines.slice(start, end + 1)].join("\n");
+
+      const dir = mkdtempSync(join(tmpdir(), "opscrew-gitlab-release-db-"));
+      try {
+        for (const value of [undefined, "", "  \n\t "]) {
+          const env: NodeJS.ProcessEnv = { ...process.env };
+          delete env.OPSCREW_RELEASE_DB_ENV;
+          if (value !== undefined) env.OPSCREW_RELEASE_DB_ENV = value;
+          const bad = spawnSync(sh, ["-c", checkSnippet], { cwd: dir, env, encoding: "utf8" });
+          expect(bad.status).not.toBe(0);
+          expect(bad.stderr).toContain("OPSCREW_RELEASE_DB_ENV");
+          expect(bad.stderr).toContain("opscrew provision");
+        }
+
+        // Inline value succeeds without printing secret.
+        const inlineOk = spawnSync(sh, ["-c", checkSnippet], {
+          cwd: dir,
+          env: {
+            ...process.env,
+            OPSCREW_RELEASE_DB_ENV: "DATABASE_URL=postgres://app_owner:gl-secret@db:5432/app",
+          },
+          encoding: "utf8",
+        });
+        expect(inlineOk.status, inlineOk.stderr).toBe(0);
+        expect(`${inlineOk.stdout}\n${inlineOk.stderr}`).not.toContain("gl-secret");
+
+        // File-type GitLab CI variable: empty file fails, populated file succeeds.
+        const emptyFile = join(dir, "empty.env");
+        const validFile = join(dir, "valid.env");
+        writeFileSync(emptyFile, "   \n", "utf8");
+        writeFileSync(
+          validFile,
+          "DATABASE_URL=postgres://app_owner:gl-file-secret@db:5432/app\n",
+          "utf8",
+        );
+
+        const fileFail = spawnSync(sh, ["-c", checkSnippet], {
+          cwd: dir,
+          env: { ...process.env, OPSCREW_RELEASE_DB_ENV: emptyFile.replace(/\\/g, "/") },
+          encoding: "utf8",
+        });
+        expect(fileFail.status).not.toBe(0);
+
+        const fileOk = spawnSync(sh, ["-c", checkSnippet], {
+          cwd: dir,
+          env: { ...process.env, OPSCREW_RELEASE_DB_ENV: validFile.replace(/\\/g, "/") },
+          encoding: "utf8",
+        });
+        expect(fileOk.status, fileOk.stderr).toBe(0);
+        expect(`${fileOk.stdout}\n${fileOk.stderr}`).not.toContain("gl-file-secret");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("respects custom cicd.registryHost and multi-app key in build and deploy", () => {
     const base = testPlan({ domain: "api.example.com" });
