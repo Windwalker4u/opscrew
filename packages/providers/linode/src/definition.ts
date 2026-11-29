@@ -209,19 +209,10 @@ export const definition: CloudProviderDefinition = {
       ...httpArguments(call),
       COMMON_ARGUMENTS.appTag,
     ],
-    extraShared: {
-      resources: [
-        "# Shared deploy SSH key for the app's extra Linodes so removing one never deletes",
-        "# the key while another Linode still uses it.",
-        'resource "linode_sshkey" "deploy" {',
-        // biome-ignore lint/suspicious/noTemplateCurlyInString: HCL interpolation, not JavaScript.
-        '  label   = "${var.app_name}-deploy"',
-        "  ssh_key = trimspace(var.deploy_ssh_public_key)",
-        "}",
-        "",
-      ],
-      sshKeyId: "coalesce(linode_sshkey.deploy.id)",
-    },
+    // Linode instances accept the public key text directly in `authorized_keys`: no profile SSH
+    // key resource is created (so Account Read Only suffices), and extra servers receive the key
+    // text directly through `ssh_key_id`.
+    extraShared: { resources: [], sshKeyId: "var.deploy_ssh_public_key" },
   },
   texts: {
     resizeOffline:
@@ -248,8 +239,7 @@ export const definition: CloudProviderDefinition = {
       backupsOn:
         "Linode takes automated daily and weekly backups of the whole instance (control panel at https://cloud.linode.com/ → your Linode → Backups). Automated backups are deleted when the Linode is deleted.",
       cloudFirewall: "the Linode Cloud Firewall",
-      deletes: (app) =>
-        `the Linode, its Linode Cloud Firewall, SSH key and tags (\`opscrew-app:${app}\`)`,
+      deletes: (app) => `the Linode, its Linode Cloud Firewall and tags (\`opscrew-app:${app}\`)`,
       connectNote: [
         "Root SSH login is disabled; connect as `deploy` with the OpsCrew deploy key. If you use LISH in Cloud Manager,",
         "use `deploy` or recovery mode rather than root SSH.",

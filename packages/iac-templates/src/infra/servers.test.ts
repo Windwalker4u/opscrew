@@ -422,10 +422,15 @@ describe("the server modules", () => {
       expect(MODULE_FILES[`${module}/outputs.tf`]).toMatch(
         new RegExp(`output "ssh_key_id" \\{[^}]*value {7}= local\\.${locals.key}`),
       );
-      // The deploy key only without ssh_key_id.
-      expect(main).toMatch(
-        /resource "\w+" "deploy" \{\n {2}count += var\.ssh_key_id == null \? 1 : 0/,
-      );
+      // Providers that store a deploy key resource create it only when ssh_key_id is not passed;
+      // keyless providers (extraShared.resources empty, e.g. Linode) inject the key text directly.
+      if (terraform.extraShared.resources.length > 0) {
+        expect(main).toMatch(
+          /resource "\w+" "deploy" \{\n {2}count += var\.ssh_key_id == null \? 1 : 0/,
+        );
+      } else {
+        expect(main).not.toMatch(/resource "\w+" "deploy"/);
+      }
       // A firewall's dynamic rule blocks, or the rules of the firewall the connector applies (ADR
       // 0029, D8), which a `for` expression lists.
       expect(main).toMatch(

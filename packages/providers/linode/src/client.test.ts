@@ -108,6 +108,38 @@ describe("LinodeClient", () => {
     expect((httpErr as OpsCrewError).code).toBe("PROVIDER_ERROR");
     expect((httpErr as OpsCrewError).message).toContain("outcome on Linode is unknown");
     expect(serverErrorCalls).toBe(1);
+
+    let rebuildNetCalls = 0;
+    const rebuildNetClient = new LinodeClient({
+      token: TEST_TOKEN,
+      fetch: async () => {
+        rebuildNetCalls += 1;
+        throw new Error("socket closed after rebuild accepted");
+      },
+      sleep: async () => {},
+    });
+    const rebuildNetErr = await rebuildNetClient
+      .rebuildInstance(123456, { image: "private/77777", root_pass: "ephemeral-secret" })
+      .catch((e: unknown) => e);
+    expect(rebuildNetErr).toBeInstanceOf(OpsCrewError);
+    expect((rebuildNetErr as OpsCrewError).message).toContain("outcome on Linode is unknown");
+    expect(rebuildNetCalls).toBe(1);
+
+    let rebuildHttpCalls = 0;
+    const rebuildHttpClient = new LinodeClient({
+      token: TEST_TOKEN,
+      fetch: async () => {
+        rebuildHttpCalls += 1;
+        return json({ errors: [{ reason: "Service Unavailable" }] }, 503);
+      },
+      sleep: async () => {},
+    });
+    const rebuildHttpErr = await rebuildHttpClient
+      .rebuildInstance(123456, { image: "private/77777", root_pass: "ephemeral-secret" })
+      .catch((e: unknown) => e);
+    expect(rebuildHttpErr).toBeInstanceOf(OpsCrewError);
+    expect((rebuildHttpErr as OpsCrewError).message).toContain("outcome on Linode is unknown");
+    expect(rebuildHttpCalls).toBe(1);
   });
 
   it("refuses to return a truncated inventory when pagination exceeds maxPages", async () => {

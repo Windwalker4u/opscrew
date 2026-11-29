@@ -1,7 +1,8 @@
 locals {
-  # coalesce's result is known not to be null before apply, so another server's count (below) is
-  # known when it gets this id.
-  ssh_key_id = coalesce(var.ssh_key_id, one(linode_sshkey.deploy[*].id))
+  # Linode instances accept the public key text directly in authorized_keys (no profile SSH key
+  # resource is written, so Account Read Only suffices). Passing var.ssh_key_id preserves the
+  # shared-key reuse contract for extra servers.
+  ssh_key_id = trimspace(coalesce(var.ssh_key_id, var.ssh_public_key))
 
   ssh_ipv4  = [for cidr in var.ssh_allowed_cidrs : cidr if !strcontains(cidr, ":")]
   ssh_ipv6  = [for cidr in var.ssh_allowed_cidrs : cidr if strcontains(cidr, ":")]
@@ -20,14 +21,6 @@ locals {
     check_key_entry = var.check_key_line == "" ? "" : "\n      - ${jsonencode(var.check_key_line)}"
     web             = var.web
   }))
-}
-
-# One deploy key serves all the app's servers, so another server of the app passes the app
-# server's key (ssh_key_id) and none is created here.
-resource "linode_sshkey" "deploy" {
-  count   = var.ssh_key_id == null ? 1 : 0
-  label   = "${var.name}-deploy"
-  ssh_key = trimspace(var.ssh_public_key)
 }
 
 resource "linode_firewall" "this" {
@@ -96,7 +89,7 @@ resource "linode_instance" "this" {
   type            = var.server_type
   image           = var.image
   backups_enabled = var.backups
-  authorized_keys = [trimspace(var.ssh_public_key)]
+  authorized_keys = [local.ssh_key_id]
   firewall_id     = linode_firewall.this.id
   tags            = concat([var.app_tag], var.shared_tags)
   resize_disk     = true

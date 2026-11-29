@@ -12,6 +12,11 @@ describe("linode provider definition", () => {
     expect(definition.terraform.firewallResourceType).toBe("linode_firewall");
     expect(definition.terraform.module.files["main.tf"]).toContain('resource "linode_instance"');
     expect(definition.terraform.module.files["main.tf"]).toContain('resource "linode_firewall"');
+    expect(definition.terraform.module.files["main.tf"]).not.toContain('resource "linode_sshkey"');
+    expect(definition.terraform.extraShared).toEqual({
+      resources: [],
+      sshKeyId: "var.deploy_ssh_public_key",
+    });
 
     const firewall: PlannedResourceJson = {
       address: "module.server.linode_firewall.this",

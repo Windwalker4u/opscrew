@@ -1,5 +1,5 @@
 variable "name" {
-  description = "Instance label; also prefixes the Cloud Firewall and SSH key labels."
+  description = "Instance label; also prefixes the Cloud Firewall label."
   type        = string
 }
 
@@ -71,7 +71,7 @@ variable "wireguard_port" {
 }
 
 variable "ssh_key_id" {
-  description = "Id of the deploy key when another server of the app already holds it (one key serves all of them); null creates the key here."
+  description = "Public half of the deploy key when another server of the app already passes it; null uses ssh_public_key directly."
   type        = string
   default     = null
 }

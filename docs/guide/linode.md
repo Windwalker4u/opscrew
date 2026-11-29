@@ -14,7 +14,7 @@ server, native Linode Cloud Firewall, automatic TLS, zero-downtime GitHub Action
    - **Linodes:** Read/Write
    - **Firewalls:** Read/Write
    - **Images:** Read/Write
-   - **Account / Profile:** Read Only
+   - **Account / Profile:** Read Only (OpsCrew passes the deploy public key directly via `authorized_keys` on the Linode and does not create profile SSH keys)
 4. Export the token in your terminal:
 
 ```bash
@@ -51,11 +51,12 @@ reconciliation.
 
 - **Automatic backups:** Enabled on the Linode (`backups_enabled = true`) when your plan requests
   backups (~21% of the Linode price). Automated backups are removed when the Linode is deleted.
-- **Whole-server snapshots (Custom Images):** `npx opscrew snapshot --server` captures the root
-  disk as a private Linode Image (`POST /v4/images`, billed at $0.10/GB/month uncompressed) and
-  `npx opscrew restore --server <id>` rebuilds the Linode in place from it. Private Images outlive
-  Linode deletion and keep billing until you delete them in Cloud Manager or with
-  `opscrew snapshot delete`.
+- **Whole-server snapshots (Custom Images):** `npx opscrew snapshot --server` captures the single
+  boot disk as a private Linode Image (`POST /v4/images`, billed at $0.10/GB/month uncompressed) and
+  `npx opscrew restore --server <id>` rebuilds the Linode in place from it. Before capturing or
+  rebuilding, OpsCrew verifies the instance's configuration profile and disks and refuses multi-disk
+  layouts so extra local disks are never missed or wiped. Private Images outlive Linode deletion and
+  keep billing until you delete them in Cloud Manager or with `opscrew snapshot delete`.
 
 ## Resizing and moving
 

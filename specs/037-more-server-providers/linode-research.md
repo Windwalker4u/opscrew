@@ -20,8 +20,8 @@
 ## 2. Authentication & Credentials
 
 - **Environment variable:** `LINODE_TOKEN` (Personal Access Token created at `https://cloud.linode.com/profile/tokens`, sent as `Authorization: Bearer <token>`).
-- **Required OAuth scopes:** `linodes:read_write`, `firewall:read_write`, `images:read_write`, `account:read_only` (or `profile:read_only`).
-- **Verification:** `GET /v4/profile` (identity: `username` / `email`), plus read checks against `GET /v4/linode/instances?page_size=1` and `GET /v4/firewalls?page_size=1`.
+- **Required OAuth scopes:** `linodes:read_write`, `firewall:read_write`, `images:read_write`, `account:read_only` (the module passes `authorized_keys` directly on `linode_instance` and does not create `linode_sshkey` profile keys).
+- **Verification:** `GET /v4/profile` (identity: `username` / `email`), plus read checks against `GET /v4/linode/instances?page_size=25` and `GET /v4/networking/firewalls?page_size=25` (Akamai enforces a minimum `page_size` of 25).
 - **Rate limits:** Akamai Linode API v4 enforces per-token request rate limits and returns HTTP `429` with `Retry-After` / `X-RateLimit-Reset` headers.
 
 ## 3. Regions & Capabilities
@@ -40,7 +40,7 @@ All 5 OpsCrew regions have native coverage with no cross-region fallback notes r
 
 ## 4. Compute Plans, Pricing & Billing
 
-- **Live pricing API:** `GET https://api.linode.com/v4/linode/types` — **public and unauthenticated**! Returns `id`, `class` (`nanode`, `standard`, `dedicated`, ...), `vcpus`, `memory` (MB), `disk` (MB, divide by 1024 for GB), `price: { hourly, monthly }`, `region_prices` overrides (e.g. `id-cgk`, `br-gru`), and `addons.backups.price`.
+- **Live pricing & availability APIs:** `GET https://api.linode.com/v4/linode/types` joined with `GET https://api.linode.com/v4/regions/{region}/availability` (or paginated `GET https://api.linode.com/v4/regions/availability`) — both **public and unauthenticated**! Returns `id`, `class` (`nanode`, `standard`, `dedicated`, ...), `vcpus`, `memory` (MB), `disk` (MB, divide by 1024 for GB), nullable `price: { hourly, monthly }`, `region_prices` overrides (e.g. `id-cgk`, `br-gru`), and `addons.backups.price`. Hourly-only plans (e.g. `g8-dedicated-*`) omit `monthly` (`null`) and are priced from `hourly * 730`.
 - **Billing model:** USD (excl. tax), billed hourly (`started-hour`) up to the monthly cap (730h). **Stopped (offline) Linodes continue billing** until deleted (`DELETE /v4/linode/instances/{id}`).
 - **Static fallback offers (verified 2026-11-29):**
   - `g6-nanode-1`: 1 vCPU (shared), 1 GB RAM, 25 GB disk — $5/mo ($0.0075/hr)
@@ -67,7 +67,7 @@ All 5 OpsCrew regions have native coverage with no cross-region fallback notes r
 
 - **Automated Backups:** `backups_enabled = var.backups` on `linode_instance` (~21% of instance price; e.g., $2.50/mo on $12 `g6-standard-1`, $5/mo on $24 `g6-standard-2`). Deleted when the instance is deleted (`backupsOutliveServer: false`).
 - **Whole-server snapshots (Private Images):**
-  - Captured via `POST /v4/images` with `{ disk_id, label, description, cloud_init: true, tags }` using the instance's primary ext4 root disk from `GET /v4/linode/instances/{id}/disks`.
+  - Captured via `POST /v4/images` with `{ disk_id, label, description, cloud_init: true, tags }` using the boot disk resolved from `GET /v4/linode/instances/{id}/configs` and `GET /v4/linode/instances/{id}/disks` (multi-disk or multi-profile layouts and unready boot disks are rejected before capture and before rebuild because rebuild deletes every local disk and configuration profile).
   - Polled via `GET /v4/images/{imageId}` until `status === "available"`.
   - Billed at **$0.10/GB/month** uncompressed; **outlive instance deletion** (`serverSnapshotsOutliveServer: true`).
   - Restored in place via `POST /v4/linode/instances/{id}/rebuild` (`image: snapshotId`).

@@ -18,9 +18,9 @@ export const LinodeProfileSchema = z.object({
 });
 export type LinodeProfile = z.infer<typeof LinodeProfileSchema>;
 
-const PricePairSchema = z.object({
-  hourly: z.number(),
-  monthly: z.number(),
+const NullablePricePairSchema = z.object({
+  hourly: z.number().nullable().optional(),
+  monthly: z.number().nullable().optional(),
 });
 
 export const LinodeTypeSchema = z.object({
@@ -30,13 +30,13 @@ export const LinodeTypeSchema = z.object({
   vcpus: z.number(),
   memory: z.number(),
   disk: z.number(),
-  price: PricePairSchema,
+  price: NullablePricePairSchema,
   region_prices: z
     .array(
       z.object({
         id: z.string(),
-        hourly: z.number(),
-        monthly: z.number(),
+        hourly: z.number().nullable().optional(),
+        monthly: z.number().nullable().optional(),
       }),
     )
     .optional(),
@@ -44,7 +44,7 @@ export const LinodeTypeSchema = z.object({
     .object({
       backups: z
         .object({
-          price: PricePairSchema.optional(),
+          price: NullablePricePairSchema.optional(),
         })
         .optional(),
     })
@@ -61,6 +61,13 @@ export const LinodeRegionSchema = z.object({
   capabilities: z.array(z.string()).optional(),
 });
 export type LinodeRegion = z.infer<typeof LinodeRegionSchema>;
+
+export const LinodeRegionAvailabilitySchema = z.object({
+  region: z.string(),
+  plan: z.string(),
+  available: z.boolean(),
+});
+export type LinodeRegionAvailability = z.infer<typeof LinodeRegionAvailabilitySchema>;
 
 export const LinodeInstanceSchema = z.object({
   id: z.number(),
@@ -80,6 +87,22 @@ export const LinodeDiskSchema = z.object({
   filesystem: z.string(),
 });
 export type LinodeDisk = z.infer<typeof LinodeDiskSchema>;
+
+const LinodeDeviceSlotSchema = z
+  .object({
+    disk_id: z.number().nullable().optional(),
+    volume_id: z.number().nullable().optional(),
+  })
+  .nullable()
+  .optional();
+
+export const LinodeConfigSchema = z.object({
+  id: z.number(),
+  label: z.string().optional(),
+  root_device: z.string().nullable().optional(),
+  devices: z.record(z.string(), LinodeDeviceSlotSchema).nullable().optional(),
+});
+export type LinodeConfig = z.infer<typeof LinodeConfigSchema>;
 
 export const LinodeImageSchema = z.object({
   id: z.string(),
@@ -161,11 +184,11 @@ export class LinodeClient {
   }
 
   async checkFirewallsAccess(): Promise<void> {
-    await this.requestJson("GET", "/firewalls?page_size=1", pagedSchema(z.unknown()));
+    await this.requestJson("GET", "/networking/firewalls?page_size=25", pagedSchema(z.unknown()));
   }
 
   async checkInstancesAccess(): Promise<void> {
-    await this.requestJson("GET", "/linode/instances?page_size=1", pagedSchema(z.unknown()));
+    await this.requestJson("GET", "/linode/instances?page_size=25", pagedSchema(z.unknown()));
   }
 
   async listTypes(): Promise<LinodeType[]> {
@@ -174,6 +197,16 @@ export class LinodeClient {
 
   async listRegions(): Promise<LinodeRegion[]> {
     return this.paginate("/regions", LinodeRegionSchema);
+  }
+
+  async listRegionAvailability(region?: string): Promise<LinodeRegionAvailability[]> {
+    if (region !== undefined) {
+      const path = `/regions/${encodeURIComponent(region)}/availability`;
+      const response = await this.send("GET", path, undefined, undefined, { ignoreNotFound: true });
+      if (response.status === 404) return [];
+      return this.parseResponseJson("GET", path, response, z.array(LinodeRegionAvailabilitySchema));
+    }
+    return this.paginate("/regions/availability", LinodeRegionAvailabilitySchema);
   }
 
   async listInstances(filter?: Record<string, unknown>): Promise<LinodeInstance[]> {
@@ -192,6 +225,13 @@ export class LinodeClient {
     return this.paginate(
       `/linode/instances/${encodeURIComponent(String(id))}/disks`,
       LinodeDiskSchema,
+    );
+  }
+
+  async listInstanceConfigs(id: string | number): Promise<LinodeConfig[]> {
+    return this.paginate(
+      `/linode/instances/${encodeURIComponent(String(id))}/configs`,
+      LinodeConfigSchema,
     );
   }
 
@@ -278,6 +318,15 @@ export class LinodeClient {
     filter?: Record<string, unknown>,
   ): Promise<z.infer<T>> {
     const response = await this.send(method, path, body, filter);
+    return this.parseResponseJson(method, path, response, schema);
+  }
+
+  private async parseResponseJson<T extends z.ZodTypeAny>(
+    method: string,
+    path: string,
+    response: Response,
+    schema: T,
+  ): Promise<z.infer<T>> {
     const text = await response.text();
     let parsed: unknown;
     try {

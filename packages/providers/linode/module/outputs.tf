@@ -19,6 +19,6 @@ output "server_name" {
 }
 
 output "ssh_key_id" {
-  description = "Id of the deploy key, for the app's other servers on Linode."
+  description = "Public half of the deploy key, for the app's other servers on Linode."
   value       = local.ssh_key_id
 }
