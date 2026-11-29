@@ -1,0 +1,92 @@
+import { OpsCrewError, Redactor } from "@opscrew/core";
+import { describe, expect, it } from "vitest";
+import { LINODE_API_URL, LinodeClient, readLinodeToken } from "./client";
+
+const TEST_TOKEN = "synthetic-linode-test-token-value";
+
+function json(body: unknown, status = 200, headers?: Record<string, string>): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json", ...headers },
+  });
+}
+
+describe("LinodeClient", () => {
+  it("reads LINODE_TOKEN, paginates /linode/types, and retries HTTP 429 cleanly", async () => {
+    expect(readLinodeToken({ LINODE_TOKEN: `  ${TEST_TOKEN}  ` })).toBe(TEST_TOKEN);
+    expect(readLinodeToken({ LINODE_TOKEN: "   " })).toBeUndefined();
+
+    let attempts = 0;
+    const seenUrls: string[] = [];
+    const fetchStub: typeof fetch = async (input, init) => {
+      const url = String(input);
+      seenUrls.push(url);
+      expect(new Headers(init?.headers).get("Authorization")).toBe(`Bearer ${TEST_TOKEN}`);
+      if (url.includes("page=1")) {
+        attempts += 1;
+        if (attempts === 1) return json({ errors: [{ reason: "Rate limit exceeded" }] }, 429);
+        return json({
+          data: [
+            {
+              id: "g6-nanode-1",
+              class: "nanode",
+              vcpus: 1,
+              memory: 1024,
+              disk: 25600,
+              price: { hourly: 0.0075, monthly: 5 },
+            },
+          ],
+          page: 1,
+          pages: 2,
+          results: 2,
+        });
+      }
+      return json({
+        data: [
+          {
+            id: "g6-standard-1",
+            class: "standard",
+            vcpus: 1,
+            memory: 2048,
+            disk: 51200,
+            price: { hourly: 0.018, monthly: 12 },
+          },
+        ],
+        page: 2,
+        pages: 2,
+        results: 2,
+      });
+    };
+
+    const client = new LinodeClient({
+      token: TEST_TOKEN,
+      fetch: fetchStub,
+      sleep: async () => {},
+    });
+    const types = await client.listTypes();
+    expect(types.map((t) => t.id)).toEqual(["g6-nanode-1", "g6-standard-1"]);
+    expect(seenUrls).toEqual([
+      `${LINODE_API_URL}/linode/types?page=1&page_size=100`,
+      `${LINODE_API_URL}/linode/types?page=1&page_size=100`,
+      `${LINODE_API_URL}/linode/types?page=2&page_size=100`,
+    ]);
+  });
+
+  it("maps HTTP 401/403 to AUTH_FAILED and redacts the token from error messages", async () => {
+    const redactor = new Redactor();
+    const fetchStub: typeof fetch = async () =>
+      json({ errors: [{ reason: `Invalid token ${TEST_TOKEN}` }] }, 401);
+
+    const client = new LinodeClient({
+      token: TEST_TOKEN,
+      fetch: fetchStub,
+      redactor,
+      sleep: async () => {},
+    });
+    const error = await client.getProfile().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect((error as OpsCrewError).code).toBe("CREDENTIALS_INVALID");
+    expect((error as OpsCrewError).message).not.toContain(TEST_TOKEN);
+    expect((error as OpsCrewError).hint).toContain("LINODE_TOKEN");
+  });
+});

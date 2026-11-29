@@ -1,0 +1,389 @@
+import type { FetchLike, ProviderRedactor } from "@opscrew/contracts";
+import { OpsCrewError, Redactor } from "@opscrew/core";
+import { z } from "zod";
+
+export const LINODE_API_URL = "https://api.linode.com/v4";
+export const LINODE_TOKEN_ENV = "LINODE_TOKEN";
+export const LINODE_TOKEN_URL = "https://cloud.linode.com/profile/tokens";
+
+export const LINODE_TOKEN_HINT = `Create a Personal Access Token at ${LINODE_TOKEN_URL} with Linodes (Read/Write), Firewalls (Read/Write), Images (Read/Write) and Account (Read Only), then export ${LINODE_TOKEN_ENV}.`;
+
+const LinodeErrorEnvelopeSchema = z.object({
+  errors: z.array(z.object({ reason: z.string(), field: z.string().optional() })).optional(),
+});
+
+export const LinodeProfileSchema = z.object({
+  username: z.string(),
+  email: z.string().optional(),
+});
+export type LinodeProfile = z.infer<typeof LinodeProfileSchema>;
+
+const PricePairSchema = z.object({
+  hourly: z.number(),
+  monthly: z.number(),
+});
+
+export const LinodeTypeSchema = z.object({
+  id: z.string(),
+  label: z.string().optional(),
+  class: z.string(),
+  vcpus: z.number(),
+  memory: z.number(),
+  disk: z.number(),
+  price: PricePairSchema,
+  region_prices: z
+    .array(
+      z.object({
+        id: z.string(),
+        hourly: z.number(),
+        monthly: z.number(),
+      }),
+    )
+    .optional(),
+  addons: z
+    .object({
+      backups: z
+        .object({
+          price: PricePairSchema.optional(),
+        })
+        .optional(),
+    })
+    .optional(),
+});
+export type LinodeType = z.infer<typeof LinodeTypeSchema>;
+
+export const LinodeRegionSchema = z.object({
+  id: z.string(),
+  label: z.string().optional(),
+  country: z.string().optional(),
+  status: z.string().optional(),
+  site_type: z.string().optional(),
+  capabilities: z.array(z.string()).optional(),
+});
+export type LinodeRegion = z.infer<typeof LinodeRegionSchema>;
+
+export const LinodeInstanceSchema = z.object({
+  id: z.number(),
+  label: z.string(),
+  status: z.string(),
+  region: z.string().optional(),
+  type: z.string().optional(),
+  tags: z.array(z.string()).optional(),
+});
+export type LinodeInstance = z.infer<typeof LinodeInstanceSchema>;
+
+export const LinodeDiskSchema = z.object({
+  id: z.number(),
+  label: z.string(),
+  status: z.string(),
+  size: z.number(),
+  filesystem: z.string(),
+});
+export type LinodeDisk = z.infer<typeof LinodeDiskSchema>;
+
+export const LinodeImageSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  description: z.string().nullable().optional(),
+  status: z.string(),
+  size: z.number(),
+  created: z.string().optional(),
+  is_public: z.boolean().optional(),
+  tags: z.array(z.string()).optional(),
+});
+export type LinodeImage = z.infer<typeof LinodeImageSchema>;
+
+function pagedSchema<T extends z.ZodTypeAny>(item: T) {
+  return z.object({
+    data: z.array(item),
+    page: z.number().optional(),
+    pages: z.number().optional(),
+    results: z.number().optional(),
+  });
+}
+
+export interface LinodeClientOptions {
+  /** Personal Access Token (`LINODE_TOKEN`); omitted for unauthenticated public endpoints. */
+  token?: string;
+  baseUrl?: string;
+  fetch?: FetchLike;
+  redactor?: ProviderRedactor;
+  sleep?: (ms: number) => Promise<void>;
+  timeoutMs?: number;
+  maxRetries?: number;
+  userAgent?: string;
+}
+
+const DEFAULT_TIMEOUT_MS = 20_000;
+const DEFAULT_MAX_RETRIES = 2;
+const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
+
+function backoffMs(attempt: number): number {
+  return 500 * 2 ** attempt;
+}
+
+/** Reads `LINODE_TOKEN` from `env`, trimming whitespace; returns undefined when unset. */
+export function readLinodeToken(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const value = env[LINODE_TOKEN_ENV]?.trim();
+  return value && value.length > 0 ? value : undefined;
+}
+
+/** Typed HTTP client for the Akamai Cloud (Linode) API v4 (`https://api.linode.com/v4`). */
+export class LinodeClient {
+  private readonly token: string | undefined;
+  private readonly baseUrl: string;
+  private readonly fetchImpl: FetchLike;
+  private readonly redactor: ProviderRedactor;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly timeoutMs: number;
+  private readonly maxRetries: number;
+  private readonly userAgent: string;
+
+  constructor(options: LinodeClientOptions = {}) {
+    this.token = options.token?.trim() || undefined;
+    this.baseUrl = (options.baseUrl ?? LINODE_API_URL).replace(/\/+$/, "");
+    this.fetchImpl = options.fetch ?? fetch;
+    const redactor = options.redactor ?? new Redactor();
+    if (this.token !== undefined) redactor.addLiteral(this.token, LINODE_TOKEN_ENV);
+    this.redactor = redactor;
+    this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
+    this.userAgent = options.userAgent ?? "opscrew";
+  }
+
+  async getProfile(): Promise<LinodeProfile> {
+    return this.requestJson("GET", "/profile", LinodeProfileSchema);
+  }
+
+  async checkFirewallsAccess(): Promise<void> {
+    await this.requestJson("GET", "/firewalls?page_size=1", pagedSchema(z.unknown()));
+  }
+
+  async checkInstancesAccess(): Promise<void> {
+    await this.requestJson("GET", "/linode/instances?page_size=1", pagedSchema(z.unknown()));
+  }
+
+  async listTypes(): Promise<LinodeType[]> {
+    return this.paginate("/linode/types", LinodeTypeSchema);
+  }
+
+  async listRegions(): Promise<LinodeRegion[]> {
+    return this.paginate("/regions", LinodeRegionSchema);
+  }
+
+  async listInstances(filter?: Record<string, unknown>): Promise<LinodeInstance[]> {
+    return this.paginate("/linode/instances", LinodeInstanceSchema, filter);
+  }
+
+  async getInstance(id: string | number): Promise<LinodeInstance> {
+    return this.requestJson(
+      "GET",
+      `/linode/instances/${encodeURIComponent(String(id))}`,
+      LinodeInstanceSchema,
+    );
+  }
+
+  async listInstanceDisks(id: string | number): Promise<LinodeDisk[]> {
+    return this.paginate(
+      `/linode/instances/${encodeURIComponent(String(id))}/disks`,
+      LinodeDiskSchema,
+    );
+  }
+
+  async shutdownInstance(id: string | number): Promise<void> {
+    await this.requestVoid("POST", `/linode/instances/${encodeURIComponent(String(id))}/shutdown`);
+  }
+
+  async bootInstance(id: string | number): Promise<void> {
+    await this.requestVoid("POST", `/linode/instances/${encodeURIComponent(String(id))}/boot`);
+  }
+
+  async rebootInstance(id: string | number): Promise<void> {
+    await this.requestVoid("POST", `/linode/instances/${encodeURIComponent(String(id))}/reboot`);
+  }
+
+  async rebuildInstance(
+    id: string | number,
+    input: { image: string; root_pass: string },
+  ): Promise<LinodeInstance> {
+    return this.requestJson(
+      "POST",
+      `/linode/instances/${encodeURIComponent(String(id))}/rebuild`,
+      LinodeInstanceSchema,
+      input,
+    );
+  }
+
+  async createImage(input: {
+    disk_id: number;
+    label: string;
+    description?: string;
+    cloud_init?: boolean;
+    tags?: string[];
+  }): Promise<LinodeImage> {
+    return this.requestJson("POST", "/images", LinodeImageSchema, input);
+  }
+
+  async getImage(id: string): Promise<LinodeImage> {
+    return this.requestJson("GET", `/images/${encodeURIComponent(id)}`, LinodeImageSchema);
+  }
+
+  async listPrivateImages(): Promise<LinodeImage[]> {
+    return this.paginate("/images", LinodeImageSchema, { is_public: false });
+  }
+
+  async deleteImage(id: string): Promise<void> {
+    await this.requestVoid("DELETE", `/images/${encodeURIComponent(id)}`, undefined, {
+      ignoreNotFound: true,
+    });
+  }
+
+  private async paginate<T extends z.ZodTypeAny>(
+    path: string,
+    itemSchema: T,
+    filter?: Record<string, unknown>,
+  ): Promise<z.infer<T>[]> {
+    const out: z.infer<T>[] = [];
+    const schema = pagedSchema(itemSchema);
+    let page = 1;
+    let totalPages = 1;
+    do {
+      const separator = path.includes("?") ? "&" : "?";
+      const pagePath = `${path}${separator}page=${page}&page_size=100`;
+      const result = await this.requestJson("GET", pagePath, schema, undefined, filter);
+      out.push(...result.data);
+      totalPages = result.pages ?? 1;
+      page += 1;
+    } while (page <= totalPages && page <= 50);
+    return out;
+  }
+
+  private async requestJson<T extends z.ZodTypeAny>(
+    method: string,
+    path: string,
+    schema: T,
+    body?: unknown,
+    filter?: Record<string, unknown>,
+  ): Promise<z.infer<T>> {
+    const response = await this.send(method, path, body, filter);
+    const text = await response.text();
+    let parsed: unknown;
+    try {
+      parsed = text.length > 0 ? JSON.parse(text) : {};
+    } catch {
+      throw new OpsCrewError(
+        "PROVIDER_ERROR",
+        `Linode API returned invalid JSON for ${method} ${path}.`,
+      );
+    }
+    const checked = schema.safeParse(parsed);
+    if (!checked.success) {
+      throw new OpsCrewError(
+        "PROVIDER_ERROR",
+        `Unexpected Linode API response for ${method} ${path}: ${checked.error.issues.map((i) => i.message).join("; ")}`,
+      );
+    }
+    return checked.data;
+  }
+
+  private async requestVoid(
+    method: string,
+    path: string,
+    body?: unknown,
+    options?: { ignoreNotFound?: boolean },
+  ): Promise<void> {
+    await this.send(method, path, body, undefined, options);
+  }
+
+  private async send(
+    method: string,
+    path: string,
+    body?: unknown,
+    filter?: Record<string, unknown>,
+    options?: { ignoreNotFound?: boolean },
+  ): Promise<Response> {
+    const url = `${this.baseUrl}${path}`;
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+      "User-Agent": this.userAgent,
+    };
+    if (this.token) headers.Authorization = `Bearer ${this.token}`;
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    if (filter !== undefined) headers["X-Filter"] = JSON.stringify(filter);
+
+    for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
+      let response: Response;
+      try {
+        response = await this.fetchImpl(url, {
+          method,
+          headers,
+          body: body === undefined ? undefined : JSON.stringify(body),
+          signal: AbortSignal.timeout(this.timeoutMs),
+        });
+      } catch (err) {
+        if (attempt < this.maxRetries) {
+          await this.sleep(backoffMs(attempt));
+          continue;
+        }
+        throw new OpsCrewError(
+          "PROVIDER_ERROR",
+          `Could not reach the Linode API (${method} ${path}).`,
+          {
+            cause: err,
+          },
+        );
+      }
+
+      if (response.ok) return response;
+      if (response.status === 404 && options?.ignoreNotFound) return response;
+
+      if (RETRYABLE_STATUSES.has(response.status) && attempt < this.maxRetries) {
+        const retryAfterSec = Number(response.headers.get("retry-after"));
+        const delayMs =
+          Number.isFinite(retryAfterSec) && retryAfterSec > 0
+            ? Math.min(retryAfterSec * 1000, 10_000)
+            : backoffMs(attempt);
+        await this.sleep(delayMs);
+        continue;
+      }
+
+      const raw = await response.text().catch(() => "");
+      let detail = `HTTP ${response.status}`;
+      try {
+        const parsed = LinodeErrorEnvelopeSchema.safeParse(JSON.parse(raw));
+        if (parsed.success && parsed.data.errors && parsed.data.errors.length > 0) {
+          detail = parsed.data.errors.map((e) => e.reason).join("; ");
+        }
+      } catch {
+        if (raw.trim().length > 0) detail = raw.trim().slice(0, 200);
+      }
+      const safeDetail = this.token
+        ? this.redactor.redact(detail).replaceAll(this.token, "[REDACTED]")
+        : this.redactor.redact(detail);
+
+      if (response.status === 401) {
+        throw new OpsCrewError(
+          "CREDENTIALS_INVALID",
+          `Linode rejected ${LINODE_TOKEN_ENV}: ${safeDetail}`,
+          { hint: LINODE_TOKEN_HINT },
+        );
+      }
+      if (response.status === 403) {
+        throw new OpsCrewError(
+          "CREDENTIALS_INVALID",
+          `Linode denied access (${method} ${path}): ${safeDetail}`,
+          {
+            hint: `Ensure ${LINODE_TOKEN_ENV} has Linodes (Read/Write), Firewalls (Read/Write), Images (Read/Write) and Account (Read Only) scopes at ${LINODE_TOKEN_URL}.`,
+          },
+        );
+      }
+      throw new OpsCrewError(
+        "PROVIDER_ERROR",
+        `Linode API error (${method} ${path}, HTTP ${response.status}): ${safeDetail}`,
+      );
+    }
+
+    throw new OpsCrewError("PROVIDER_ERROR", `Linode API request failed (${method} ${path}).`);
+  }
+}
