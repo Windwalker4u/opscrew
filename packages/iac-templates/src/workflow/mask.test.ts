@@ -10,13 +10,14 @@ import { parse } from "yaml";
 import { testContext, testPlan } from "../__fixtures__/plans";
 import { GRAFANA_CLOUD, observabilityPlan } from "../addons/__fixtures__/plans";
 import { renderRuntimeFiles } from "../runtime";
+import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
 import { inEnvironment, splitPlan, withMonitoring } from "./__fixtures__/plans";
-import { DEPLOY_SECRETS, maskFileScript, renderWorkflow } from "./index";
+import { DEPLOY_SECRETS, maskFileScript } from "./index";
 
 const grafana = (o: Parameters<typeof testPlan>[0] = {}) =>
   observabilityPlan({ grafanaCloud: GRAFANA_CLOUD }, o);
-const lines = (plan: Parameters<typeof renderWorkflow>[0]) =>
-  renderWorkflow(plan, testContext()).content.split("\n");
+const lines = (plan: Parameters<typeof workflowWithScripts>[0]) =>
+  workflowWithScripts(plan, testContext()).content.split("\n");
 
 /** The masking script of a rendered workflow: from `mask=` to the line that sets the pattern. */
 function maskScript(content: string): string {
@@ -31,7 +32,7 @@ function maskScript(content: string): string {
 
 /** Runs the masking script with `appEnv` as the app's env file, and returns the pattern it built. */
 async function maskFor(appEnv: string): Promise<string> {
-  const script = maskScript(renderWorkflow(grafana(), testContext()).content);
+  const script = maskScript(workflowWithScripts(grafana(), testContext()).content);
   // On standard input: Git Bash on Windows splits a multi-line `-c` argument with quotes wrongly.
   const run = await new NodeCommandRunner().run("bash", ["-s"], {
     env: { ...process.env, OPSCREW_APP_ENV: appEnv },
@@ -44,14 +45,14 @@ async function maskFor(appEnv: string): Promise<string> {
 describe("the masking file in the deploy job (Grafana Cloud)", () => {
   it("leaves server workflows without Grafana Cloud byte-identical", () => {
     for (const options of [{}, { provider: "own", domain: "shop.example.com" }] as const) {
-      const without = renderWorkflow(testPlan(options), testContext());
+      const without = workflowWithScripts(testPlan(options), testContext());
       for (const observability of [
         { beszel: { enabled: true, version: "0.21.1" } },
         { grafanaCloud: { ...GRAFANA_CLOUD, enabled: false } },
       ]) {
-        expect(renderWorkflow(observabilityPlan(observability, options), testContext())).toEqual(
-          without,
-        );
+        expect(
+          workflowWithScripts(observabilityPlan(observability, options), testContext()),
+        ).toEqual(without);
       }
     }
   });
@@ -69,7 +70,7 @@ describe("the masking file in the deploy job (Grafana Cloud)", () => {
   });
 
   it("writes it on the server's own runner too", () => {
-    const content = renderWorkflow(
+    const content = workflowWithScripts(
       inEnvironment(grafana(), { runner: "server" }),
       testContext(),
     ).content;
@@ -178,7 +179,7 @@ describe("the masking script outside the deploy (a service's move, T1811)", () =
 describe("the masking file on every server (monitoring on)", () => {
   type Step = { name?: string; run?: string };
   const stepRun = (plan: DeployPlan, name: string): string => {
-    const doc = parse(renderWorkflow(plan, testContext()).content) as {
+    const doc = parse(workflowWithScripts(plan, testContext()).content) as {
       jobs: { deploy: { steps: Step[] } };
     };
     const step = doc.jobs.deploy.steps.find((s) => s.name === name);
@@ -206,7 +207,7 @@ describe("the masking file on every server (monitoring on)", () => {
   it("writes mask.re on the app's server without Grafana Cloud, from app.env as 017 does", () => {
     const plan = withMonitoring(testPlan());
     const run = stepRun(plan, UPLOAD);
-    expect(maskScript(run)).toBe(maskScript(renderWorkflow(grafana(), testContext()).content));
+    expect(maskScript(run)).toBe(maskScript(workflowWithScripts(grafana(), testContext()).content));
     expect(run).toContain(
       `printf '%s' "$mask" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/mask.re'`,
     );
@@ -256,12 +257,12 @@ describe("the masking file on every server (monitoring on)", () => {
       expect(stepRun(split(), step)).not.toContain(DEPLOY_SECRETS.appEnv);
     }
     // The workflow names the secrets only; their values reach the server at run time.
-    const content = renderWorkflow(split(), testContext()).content;
+    const content = workflowWithScripts(split(), testContext()).content;
     for (const name of names) expect(content).not.toContain(value(name));
   });
 
   it("writes it on the app's server from the server's own runner, and on the extra servers over SSH", () => {
-    const content = renderWorkflow(
+    const content = workflowWithScripts(
       inEnvironment(split(), { runner: "server" }),
       testContext(),
     ).content;
@@ -280,7 +281,7 @@ describe("the masking file on every server (monitoring on)", () => {
         move: { service: "orders", from: "box-2", to: "app", step: "deployed", copy: "dump" },
       }),
     );
-    const doc = parse(renderWorkflow(moving, testContext()).content) as {
+    const doc = parse(workflowWithScripts(moving, testContext()).content) as {
       jobs: { deploy: { steps: (Step & { env?: Record<string, string> })[] } };
     };
     const step = doc.jobs.deploy.steps.find((s) => s.name === BOX);
@@ -297,7 +298,7 @@ describe("the masking file on every server (monitoring on)", () => {
   it("is never a file in the repository", () => {
     const paths = [
       ...renderRuntimeFiles(split(), testContext()).map((file) => file.path),
-      renderWorkflow(split(), testContext()).path,
+      workflowWithScripts(split(), testContext()).path,
     ];
     expect(paths.length).toBeGreaterThan(1);
     expect(paths.filter((path) => path.endsWith("mask.re"))).toEqual([]);
@@ -311,8 +312,8 @@ describe("the masking file on every server (monitoring on)", () => {
       splitGrafana(),
       inEnvironment(splitPlan(), { runner: "server" }),
     ]) {
-      expect(renderWorkflow(withMonitoring(plan, { enabled: false }), testContext())).toEqual(
-        renderWorkflow(plan, testContext()),
+      expect(workflowWithScripts(withMonitoring(plan, { enabled: false }), testContext())).toEqual(
+        workflowWithScripts(plan, testContext()),
       );
     }
     for (const name of [DATA, BOX]) {

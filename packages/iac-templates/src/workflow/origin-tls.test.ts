@@ -4,7 +4,8 @@ import { parse } from "yaml";
 import { testContext, testPlan } from "../__fixtures__/plans";
 import { originPullPem } from "../edge";
 import type { RuntimeContext } from "../runtime";
-import { DEPLOY_SECRETS, renderWorkflow } from "./index";
+import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
+import { DEPLOY_SECRETS } from "./index";
 
 type Step = { id?: string; name?: string; run?: string; env?: Record<string, string> };
 
@@ -14,7 +15,7 @@ const ctx: RuntimeContext = testContext({ acmeEmail: "ops@example.com" });
 const origin: RuntimeContext = { ...ctx, originTls: { hostnames: ["shop.example.com"] } };
 
 function steps(p: typeof plan, c: RuntimeContext): Step[] {
-  return parse(renderWorkflow(p, c).content).jobs.deploy.steps;
+  return parse(workflowWithScripts(p, c).content).jobs.deploy.steps;
 }
 const upload = (p: typeof plan, c: RuntimeContext) =>
   steps(p, c).find((s) => s.name === "Upload runtime files and environment") as Step;
@@ -27,7 +28,7 @@ describe("the deploy with origin TLS", () => {
     expect(upload(plan, origin).env?.OPSCREW_ORIGIN_TLS).toBe("${{ secrets.OPSCREW_ORIGIN_TLS }}");
     const others = steps(plan, origin).filter((s) => s.name !== upload(plan, origin).name);
     expect(others.some((s) => JSON.stringify(s).includes("OPSCREW_ORIGIN_TLS"))).toBe(false);
-    expect(renderWorkflow(plan, ctx).content).not.toContain("OPSCREW_ORIGIN_TLS");
+    expect(workflowWithScripts(plan, ctx).content).not.toContain("OPSCREW_ORIGIN_TLS");
   });
 
   it("writes the certificate and the key through ssh's stdin, under umask 077 in a 0700 folder", () => {
@@ -115,7 +116,7 @@ describe("the deploy with origin TLS", () => {
   });
 
   it("does nothing of it behind a Cloudflare Tunnel (FR-1409)", () => {
-    expect(renderWorkflow(tunnelled, origin)).toEqual(renderWorkflow(tunnelled, ctx));
+    expect(workflowWithScripts(tunnelled, origin)).toEqual(workflowWithScripts(tunnelled, ctx));
   });
 
   it("does not blame Let's Encrypt for a failed handshake with the origin certificate", () => {

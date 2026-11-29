@@ -12,7 +12,7 @@ import {
   sha256Hex,
   toPosixRelative,
 } from "@opscrew/core";
-import { checkEnvironmentKey, edgeProxy, renderWorkflow } from "@opscrew/iac-templates";
+import { checkEnvironmentKey, edgeProxy, renderWorkflowFiles } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { workflowBranch } from "../environments/branches";
@@ -61,11 +61,11 @@ function imageView(image: string): VersionView {
 }
 
 /** The deploy workflow the local runner's plan generates, as provision renders it. */
-async function localWorkflow(deps: PhaseDeps, plan: DeployPlan): Promise<string> {
-  return renderWorkflow(
+async function localWorkflow(deps: PhaseDeps, plan: DeployPlan) {
+  return renderWorkflowFiles(
     plan,
     await localRenderContext(deps, plan, await localSite(deps.paths, plan)),
-  ).content;
+  );
 }
 
 /** True when `rollback.json` says this computer went back from `previous` to `running`. */
@@ -203,13 +203,15 @@ export async function rollbackLocal(run: RollbackRun): Promise<RollbackResult> {
     : undefined;
   const github = pauses ? await rollbackRepository(deps, services) : undefined;
   if (github !== undefined) {
+    const [workflow, ...helpers] = await localWorkflow(deps, plan);
     await requireWorkflowApplied(deps, {
       target: environment,
       plan,
       github,
       command,
       branch: workflowBranch(plan, github.defaultBranch),
-      workflow: await localWorkflow(deps, plan),
+      workflow: workflow.content,
+      workflowHelpers: helpers,
       what: "rollback",
     });
     await requireNoDeployRunning(run, github);

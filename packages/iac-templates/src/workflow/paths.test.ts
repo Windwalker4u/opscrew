@@ -33,7 +33,7 @@ import {
   withBuild,
   withProcesses,
 } from "./__fixtures__/plans";
-import { renderWorkflow } from "./index";
+import { renderWorkflowFiles } from "./index";
 
 type Step = {
   name?: string;
@@ -131,10 +131,21 @@ function readsOf(flow: RenderedFile, files: readonly RenderedFile[]): string[] {
   const texts = Object.values(workflow.jobs)
     .flatMap((job) => job.steps)
     .flatMap((step) => [step.run ?? "", ...Object.values(step.with ?? {}).map(String)]);
+  for (const script of files.filter(
+    (f) => f.path.includes("/deploy-steps/") && f.path.endsWith(".sh"),
+  )) {
+    if (texts.some((t) => t.includes(`$GITHUB_WORKSPACE/${script.path}`)))
+      texts.push(script.content);
+  }
   // Repository paths with a folder: the source folders and the root's files are sourceReads'.
   const tokens = new Set(
     texts
-      .flatMap((text) => text.replaceAll("${{ github.workspace }}/", "").split(/[\s"']+/))
+      .flatMap((text) =>
+        text
+          .replaceAll("${{ github.workspace }}/", "")
+          .replaceAll("$GITHUB_WORKSPACE/", "")
+          .split(/[\s"']+/),
+      )
       .map((token) => token.replace(/\/$/, ""))
       .filter((token) => token.includes("/") && !token.startsWith("$")),
   );
@@ -183,7 +194,7 @@ function deployment(
           renderCompose(plan),
           ...renderRuntimeFiles(plan, ctx),
           ...renderEdgeSite(plan, ctx),
-          renderWorkflow(plan, ctx),
+          ...renderWorkflowFiles(plan, ctx),
         ]
       : renderDeployment(plan, ctx);
   const flow = files.find((file) => file.path === plan.cicd.workflowPath);
@@ -449,6 +460,7 @@ describe("two apps in one repository", () => {
         "Dockerfile",
         "opscrew/runtime/compose.yaml",
         "opscrew/runtime/edge/**",
+        "opscrew/deploy-steps/**",
         ".github/workflows/opscrew-deploy.yml",
         "opscrew/secrets.sops.json",
       ]);

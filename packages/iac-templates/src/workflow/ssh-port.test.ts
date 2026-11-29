@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { testContext, testPlan } from "../__fixtures__/plans";
-import { renderWorkflow } from "./index";
+import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
 
 type Step = { name?: string; run?: string };
 
@@ -15,7 +15,7 @@ const ownPublic = testPlan({ provider: "own", access: "public" });
 
 describe("renderWorkflow honours the server's SSH port", () => {
   it("passes a port other than 22 to every ssh and scp call (deploy and rollback)", () => {
-    const content = renderWorkflow(ownPublic, testContext({ sshPort: 2222 })).content;
+    const content = workflowWithScripts(ownPublic, testContext({ sshPort: 2222 })).content;
     const runs = sshRuns(content);
     expect(runs).toHaveLength(3); // upload, start, roll back
     for (const run of runs) {
@@ -29,25 +29,25 @@ describe("renderWorkflow honours the server's SSH port", () => {
   });
 
   it("leaves port 22 and an unset port byte-identical", () => {
-    const unset = renderWorkflow(ownPublic, testContext()).content;
-    expect(renderWorkflow(ownPublic, testContext({ sshPort: 22 })).content).toBe(unset);
+    const unset = workflowWithScripts(ownPublic, testContext()).content;
+    expect(workflowWithScripts(ownPublic, testContext({ sshPort: 22 })).content).toBe(unset);
     expect(unset).not.toContain("Port=");
     const hetzner = testPlan();
-    expect(renderWorkflow(hetzner, testContext({ sshPort: 22 })).content).toBe(
-      renderWorkflow(hetzner, testContext()).content,
+    expect(workflowWithScripts(hetzner, testContext({ sshPort: 22 })).content).toBe(
+      workflowWithScripts(hetzner, testContext()).content,
     );
   });
 
   it("does not add the port in tunnel mode (the tunnel routes to sshd's port)", () => {
     const tunnelPlan = testPlan({ provider: "own", access: "tunnel", domain: "shop.example.com" });
     const ctx = testContext();
-    const withPort = renderWorkflow(tunnelPlan, { ...ctx, sshPort: 2222 }).content;
-    expect(withPort).toBe(renderWorkflow(tunnelPlan, ctx).content);
+    const withPort = workflowWithScripts(tunnelPlan, { ...ctx, sshPort: 2222 }).content;
+    expect(withPort).toBe(workflowWithScripts(tunnelPlan, ctx).content);
     expect(withPort).not.toContain("Port=");
   });
 
   it.each([0, 65536, 22.5, Number.NaN, -1])("rejects SSH port %s at render", (sshPort) => {
-    expect(() => renderWorkflow(ownPublic, testContext({ sshPort }))).toThrow(
+    expect(() => workflowWithScripts(ownPublic, testContext({ sshPort }))).toThrow(
       /between 1 and 65535/,
     );
   });

@@ -21,6 +21,7 @@ import { withServices } from "../catalog/__fixtures__/plans";
 import { localhostPlan } from "../edge/__fixtures__/localhost";
 import { ageFunctions } from "../offsite";
 import { IMAGES, TOOLS, toolDownloadUrl } from "../pins";
+import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
 import { inEnvironment, ofApp, splitPlan, withProcesses, withSqlite } from "./__fixtures__/plans";
 import {
   COMPOSE_PROLOGUE,
@@ -31,7 +32,7 @@ import {
   shWorks,
   write,
 } from "./__fixtures__/sh";
-import { deploySecretNamesFor, renderWorkflow } from "./index";
+import { deploySecretNamesFor } from "./index";
 import {
   OFFSITE_ENV_FILE,
   OFFSITE_ENV_SECRET,
@@ -1672,7 +1673,7 @@ describe("the deploy's upload of snapshot.sh", () => {
 
   it("writes each server's script beside its runtime files, renamed in place, over SSH or on the runner's machine", () => {
     const plan = splitPlan();
-    const content = renderWorkflow(plan, testContext()).content;
+    const content = workflowWithScripts(plan, testContext()).content;
     const upload = step(content, UPLOAD);
     expect(upload).toContain(
       `ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/snapshot.sh.new && mv -f /srv/apps/shop/snapshot.sh.new /srv/apps/shop/snapshot.sh' <<'SNAPSHOT'`,
@@ -1682,7 +1683,7 @@ describe("the deploy's upload of snapshot.sh", () => {
     expect(step(content, "Update the services on the server data")).toContain(
       "          SNAPSHOT_PARTS='db docs'",
     );
-    const own = renderWorkflow(
+    const own = workflowWithScripts(
       inEnvironment(serverPlanWithRunner(), { name: "staging", runner: "server" }),
       testContext(),
     ).content;
@@ -1692,14 +1693,14 @@ describe("the deploy's upload of snapshot.sh", () => {
   });
 
   it("writes the app's server's hold and resume when only extra servers hold data (D13)", () => {
-    const upload = step(renderWorkflow(extraOnly(), testContext()).content, UPLOAD);
+    const upload = step(workflowWithScripts(extraOnly(), testContext()).content, UPLOAD);
     expect(upload).toContain("/srv/apps/shop/snapshot.sh.new");
     expect(upload).toContain("          snapshot_cmd_hold() {");
   });
 
   it("stops the job at its first contact with the app's server while a restore or a rotation holds the app", () => {
     // One server: the upload checks first, before it makes the app's folder.
-    const one = renderWorkflow(serverPlanWithRunner(), testContext()).content;
+    const one = workflowWithScripts(serverPlanWithRunner(), testContext()).content;
     const upload = step(one, UPLOAD);
     const check = upload.indexOf(
       `hold="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'if [ -f /srv/apps/shop/.snapshots/.held ]; then echo held $(cat /srv/apps/shop/.snapshots/.held); fi')"`,
@@ -1716,11 +1717,11 @@ describe("the deploy's upload of snapshot.sh", () => {
     expect(one.split("hold=")).toHaveLength(2);
     expect(one).not.toContain("- name: Check that no restore holds the app");
     // With extra servers, before theirs: the step that reads the app's version does it.
-    const split = renderWorkflow(splitPlan(), testContext()).content;
+    const split = workflowWithScripts(splitPlan(), testContext()).content;
     const first = split.indexOf("- id: outgoing");
     expect(first).toBeGreaterThan(-1);
     expect(first).toBeLessThan(split.indexOf("- name: Update the services on the server data"));
-    const staging = renderWorkflow(
+    const staging = workflowWithScripts(
       inEnvironment(splitPlan(), { name: "staging" }),
       testContext(),
     ).content;
@@ -1732,7 +1733,7 @@ describe("the deploy's upload of snapshot.sh", () => {
     );
     expect(staging).not.toContain("- name: Check that no restore holds the app");
     // No data: the check too, as a rotation of the app's secrets holds the app.
-    const plain = renderWorkflow(
+    const plain = workflowWithScripts(
       inEnvironment(withServices([]), { name: "staging" }),
       testContext(),
     ).content;
@@ -1741,7 +1742,7 @@ describe("the deploy's upload of snapshot.sh", () => {
   });
 
   it("checks for a hold first in the start step, and the rollback step says plainly which", () => {
-    const content = renderWorkflow(splitPlan(), testContext()).content;
+    const content = workflowWithScripts(splitPlan(), testContext()).content;
     expect(content).toContain(
       `if [ -f .snapshots/.held ]; then held="held $(cat .snapshots/.held)"; case "$held" in "held rotation "*) printf '${HELD_STOP}a credential rotation holds the app`,
     );
@@ -1756,7 +1757,7 @@ describe("the deploy's upload of snapshot.sh", () => {
   });
 
   it("writes none for an app without data", () => {
-    const content = renderWorkflow(
+    const content = workflowWithScripts(
       inEnvironment(withServices([]), { name: "staging" }),
       testContext(),
     ).content;
@@ -1767,7 +1768,7 @@ describe("the deploy's upload of snapshot.sh", () => {
     const offsite = withSnapshots(splitPlan(), {
       snapshots: { offsite: { provider: "r2", bucket: "shop-backups" } },
     });
-    const content = renderWorkflow(offsite, testContext()).content;
+    const content = workflowWithScripts(offsite, testContext()).content;
     const write = (dir: string) =>
       `printf '%s\\n' "\${OPSCREW_OFFSITE_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > ${dir}/offsite.env'`;
     const servers = ["data", "box-2"].map((name) => `Update the services on the server ${name}`);
@@ -1785,7 +1786,7 @@ describe("the deploy's upload of snapshot.sh", () => {
     expect(deploySecretNamesFor(offsite)).toContain(OFFSITE_ENV_SECRET);
 
     // On the server's own runner, written in place.
-    const own = renderWorkflow(
+    const own = workflowWithScripts(
       withSnapshots(inEnvironment(serverPlanWithRunner(), { name: "staging", runner: "server" }), {
         snapshots: { offsite: { provider: "r2", bucket: "shop-backups" } },
       }),
@@ -1796,7 +1797,7 @@ describe("the deploy's upload of snapshot.sh", () => {
     );
 
     // Without it: no file, no secret.
-    const plain = renderWorkflow(splitPlan(), testContext()).content;
+    const plain = workflowWithScripts(splitPlan(), testContext()).content;
     expect(plain).not.toContain("OFFSITE");
     expect(deploySecretNamesFor(splitPlan())).not.toContain(OFFSITE_ENV_SECRET);
   });

@@ -16,6 +16,7 @@ import { parse } from "yaml";
 import { hostingTestPlan } from "../hosting/__fixtures__/account";
 import { localPlan } from "../localhost/__fixtures__/computer";
 import { hasDeployment } from "../shared/server-address";
+import { readWorkflowScripts } from "../shared/workflow-scripts";
 import {
   createProject,
   createTestPhaseDeps,
@@ -218,6 +219,21 @@ describe("serverAgentOf", () => {
     expect((await s.read()).serverAgent).toBe("removed");
   });
 
+  it("removes the agent identified by Compose even if the previous workflow helper is missing", async () => {
+    const s = await reading();
+    await commit(
+      s.deps.paths.root,
+      `${runtimeDir(s.plan)}/compose.yaml`,
+      "services:\n  opscrew-agent: {}\n",
+    );
+    await commit(
+      s.deps.paths.root,
+      s.plan.cicd.workflowPath,
+      'steps:\n  - run: |\n      exec bash -e "$GITHUB_WORKSPACE/opscrew/deploy-steps/deploy-start.sh"\n',
+    );
+    expect(await s.read()).toMatchObject({ serverAgent: "removed", committed: true });
+  });
+
   it("keeps what the committed compose.yaml has when GitHub refuses the read, and says so", async () => {
     const s = await reading();
     await commit(
@@ -407,7 +423,9 @@ describe.skipIf(!findExecutable("git"))("provision and OpsCrew's agent", () => {
     expect(await s.git(s.root, "diff", "--name-status", "main", head, "--", folder)).toBe(
       `D\t${folder}/Caddyfile\nD\t${folder}/agent.mjs`,
     );
-    const workflow = await s.file(s.plan.cicd.workflowPath);
+    const workflow = await readWorkflowScripts(s.plan, (path) =>
+      s.git(s.root, "show", `${head}:${path}`),
+    );
     expect(workflow).toContain("for service in opscrew-agent-proxy opscrew-agent; do");
     expect(workflow).not.toContain("OPSCREW_AGENT_TOKEN");
     const body = s.github.pulls.at(-1)?.body ?? "";

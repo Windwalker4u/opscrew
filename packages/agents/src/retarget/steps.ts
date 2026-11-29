@@ -59,6 +59,7 @@ import {
 } from "../shared";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
 import { moveProvider } from "../shared/vps-target";
+import { readWorkflowScripts } from "../shared/workflow-scripts";
 import { bucketKeys, copyBucket, createBucket, movingBucket, renameBucket } from "./bucket";
 import { oldSideTarget, previousCloud } from "./layouts";
 import { joinMoveNetwork, moveMonitoring, sideServer } from "./network";
@@ -545,25 +546,28 @@ export function normalised(text: string): string {
   return text.replace(/\r\n/g, "\n").trimEnd();
 }
 
-/**
- * The file at `path` on GitHub's `branch` (what a dispatched run reads), fetched from where pushes
- * go; `undefined` when it cannot be read there.
- */
-export async function fileOnGitHub(
+/** Fetch the branch once so all referenced scripts are read from the same fetched tree. */
+export async function deploymentBranchFiles(
   session: Pick<MoveSession, "deps">,
   branch: string,
-  path: string,
-): Promise<string | undefined> {
+): Promise<(path: string) => Promise<string | undefined>> {
   const { deps } = session;
   const git = (args: string[]) => deps.runner.run("git", ["-C", deps.paths.root, ...args]);
   const url = (await git(["remote", "get-url", "--push", "origin"])).stdout.trim();
   // A URL that looks like an option is never passed as one; the remote's name is used instead.
   const remote = url === "" || url.startsWith("-") ? "origin" : url;
   if ((await git(["fetch", "--quiet", remote, `refs/heads/${branch}`])).exitCode !== 0) {
-    return undefined;
+    return async () => undefined;
   }
-  const shown = await git(["show", `FETCH_HEAD:${path}`]);
-  return shown.exitCode === 0 ? shown.stdout : undefined;
+  const resolved = await git(["rev-parse", "--verify", "FETCH_HEAD^{commit}"]);
+  const sha = resolved.stdout.trim();
+  if (resolved.exitCode !== 0 || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha)) {
+    return async () => undefined;
+  }
+  return async (path) => {
+    const shown = await git(["show", `${sha}:${path}`]);
+    return shown.exitCode === 0 ? shown.stdout : undefined;
+  };
 }
 
 /**
@@ -594,9 +598,10 @@ export async function proposeDeployFiles(
 ): Promise<DeployFilesProposal> {
   const { deps } = session;
   const branch = workflowBranch(plan, session.github.defaultBranch);
+  const read = await deploymentBranchFiles(session, branch);
   const differing: RenderedFile[] = [];
   for (const file of deployFiles(await renderFiles(session, undefined, plan, login))) {
-    const committed = await fileOnGitHub(session, branch, file.path);
+    const committed = await read(file.path);
     const fresh = committed === undefined ? file.content : keepNewerPins(committed, file.content);
     if (committed === undefined || normalised(fresh) !== normalised(committed)) {
       differing.push({ ...file, content: fresh });
@@ -668,7 +673,7 @@ export async function deployFilesChanged(session: MoveSession): Promise<boolean>
 async function workflowIgnoresMarker(session: MoveSession): Promise<boolean> {
   const { plan } = session;
   const branch = workflowBranch(plan, session.github.defaultBranch);
-  const committed = await fileOnGitHub(session, branch, plan.cicd.workflowPath);
+  const committed = await readWorkflowScripts(plan, await deploymentBranchFiles(session, branch));
   return committed !== undefined && !committed.includes(MOVE_WAITING);
 }
 

@@ -40,11 +40,11 @@ import {
 import { servicesRunningOn } from "../runtime/move";
 import { privateAddress } from "../runtime/network";
 import { shellQuote } from "../runtime/services";
-import { runtimeDir } from "../runtime-dir";
+import { artefactsFolder, runtimeDir } from "../runtime-dir";
 import { siteEnvSecret } from "../serverless/site";
 import { homeMode, sshHostname, tunnelMode } from "../tunnel";
 import type { RenderedFile } from "../types";
-import { agentUploadEnv, agentUploadLines } from "./agent";
+import { agentUploadEnv, agentUploadLines, WITH_RUN_ID } from "./agent";
 import { buildReads } from "./build";
 import {
   CLOUDFLARE_DEPLOY_SECRETS,
@@ -56,6 +56,7 @@ import { FORGE_REGISTRY_TOKEN_SECRET, renderForgejoOrGiteaWorkflow } from "./for
 import { renderGithubPagesWorkflow } from "./github-pages";
 import { renderGitLabPipeline } from "./gitlab";
 import { afterDeployJobs, deployJob, jobsBeforeDeploy } from "./jobs";
+import { moveLongRuns, STEP_SCRIPTS_FOLDER } from "./long-runs";
 import { inFolder, pushPaths } from "./paths";
 import {
   PORTAINER_DEPLOY_SECRETS,
@@ -814,8 +815,18 @@ interface Reach {
   login: readonly string[];
   /** The shell there, which reads a script on its stdin (`-s`). */
   sh: string;
+  /** {@link Reach.sh} with the run's id in its environment ({@link WITH_RUN_ID}). */
+  shWithRunId: string;
   /** What to do when the rollback failed. */
   stuck: string;
+}
+
+/**
+ * The shell the start and rollback scripts run in: with OpsCrew's agent, whose progress lines name
+ * the run, {@link Reach.shWithRunId}, so the scripts hold no GitHub expression (issue #96).
+ */
+function scriptShell(reach: Reach, ctx: RuntimeContext): string {
+  return ctx.serverAgent === "on" ? reach.shWithRunId : reach.sh;
 }
 
 /**
@@ -862,7 +873,7 @@ function startStep(
     '    echo "previous=$previous" >> "$GITHUB_OUTPUT"',
     ...reach.login,
     "    {",
-    `      ${reach.sh} -s -- "$IMAGE" "$MODE"${restored ? ' "$RESTORED"' : ""} <<'REMOTE'`,
+    `      ${scriptShell(reach, ctx)} -s -- "$IMAGE" "$MODE"${restored ? ' "$RESTORED"' : ""} <<'REMOTE'`,
     // The services' one-time setup steps come from the catalog; no entry has any yet.
     ...remote(
       switchCommands(plan, initStepsFor(plan), edgeFiles, { serverAgent: ctx.serverAgent }),
@@ -1046,7 +1057,7 @@ function rollbackStep(
     ...remote(rollbackCommands(plan, localhost, { serverAgent: ctx.serverAgent })),
     "    outcome=unchanged",
     `    if [[ "\${IMAGE:-}" =~ ${DIGEST_REF_PATTERN} ]]; then`,
-    `      outcome="$(${reach.sh} -s -- "$IMAGE" < "$RUNNER_TEMP/rollback.sh")"`,
+    `      outcome="$(${scriptShell(reach, ctx)} -s -- "$IMAGE" < "$RUNNER_TEMP/rollback.sh")"`,
     "    fi",
     ...copyRollbackRun("    "),
     ...resume,
@@ -1210,6 +1221,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
         `    printf '%s\\n' "$REGISTRY_TOKEN" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" "DOCKER_CONFIG=${dockerConfig(plan)} docker login ghcr.io -u '\${GITHUB_ACTOR}' --password-stdin"`,
       ],
       sh: 'ssh "${ssh_opts[@]}" "deploy@${HOST}" sh',
+      shWithRunId: `ssh "\${ssh_opts[@]}" "deploy@\${HOST}" ${WITH_RUN_ID} sh`,
       stuck: `Connect to the server and run \\\`docker compose ps\\\` in ${dir}.`,
     },
   };
@@ -1831,6 +1843,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
         "    unset REGISTRY_TOKEN",
       ],
       sh: "sh",
+      shWithRunId: `${WITH_RUN_ID} sh`,
       stuck: "Run \\`docker compose ps\\` in $dir, on the machine this runner runs on.",
     },
   };
@@ -1990,24 +2003,43 @@ export async function isMoveReady(
  * at the repository root.
  */
 export function renderWorkflow(plan: DeployPlan, ctx: RuntimeContext): RenderedFile {
-  if (plan.cicd.provider === "gitlab-ci") return renderGitLabPipeline(plan, ctx);
-  if (plan.cicd.provider === "forgejo-actions" || plan.cicd.provider === "gitea-actions") {
-    return renderForgejoOrGiteaWorkflow(plan, ctx, renderVpsWorkflow);
-  }
-  if (plan.target.provider === "cloudflare-workers") {
-    return renderCloudflareWorkersWorkflow(plan, ctx);
-  }
-  if (plan.target.provider === "github-pages") return renderGithubPagesWorkflow(plan, ctx);
-  if (isHostingTarget(plan.target)) {
-    return plan.target.panel === "sftp"
-      ? renderSftpWorkflow(plan, ctx)
-      : renderHostingWorkflow(plan, ctx);
-  }
-  if (plan.target.provider === "portainer") return renderPortainerWorkflow(plan, ctx);
-  return renderVpsWorkflow(plan, ctx);
+  return renderWorkflowFiles(plan, ctx)[0];
 }
 
-function renderVpsWorkflow(plan: DeployPlan, ctx: RuntimeContext): RenderedFile {
+/** The deploy workflow and every repository script it runs. */
+export function renderWorkflowFiles(
+  plan: DeployPlan,
+  ctx: RuntimeContext,
+): [RenderedFile, ...RenderedFile[]] {
+  if (plan.cicd.provider === "gitlab-ci") return [renderGitLabPipeline(plan, ctx)];
+  if (plan.cicd.provider === "forgejo-actions" || plan.cicd.provider === "gitea-actions") {
+    const inline = (input: DeployPlan, context: RuntimeContext) =>
+      renderVpsFiles(input, context, false)[0];
+    return [renderForgejoOrGiteaWorkflow(plan, ctx, inline)];
+  }
+  if (plan.target.provider === "cloudflare-workers")
+    return [renderCloudflareWorkersWorkflow(plan, ctx)];
+  if (plan.target.provider === "github-pages") return [renderGithubPagesWorkflow(plan, ctx)];
+  if (isHostingTarget(plan.target))
+    return [
+      plan.target.panel === "sftp"
+        ? renderSftpWorkflow(plan, ctx)
+        : renderHostingWorkflow(plan, ctx),
+    ];
+  if (plan.target.provider === "portainer") return [renderPortainerWorkflow(plan, ctx)];
+  return renderVpsFiles(plan, ctx, true);
+}
+
+/**
+ * The server deploy's workflow and, when `split` (GitHub Actions), the files of its deploy steps'
+ * long scripts ({@link moveLongRuns}), under `<artefactsFolder>/deploy-steps`: per app and
+ * environment. Their folder joins the push trigger's paths.
+ */
+function renderVpsFiles(
+  plan: DeployPlan,
+  ctx: RuntimeContext,
+  split: boolean,
+): [RenderedFile, ...RenderedFile[]] {
   checkSshPort(ctx.sshPort);
   // Behind a tunnel the server has no public origin, so no origin certificate (FR-1409).
   const hosts = certbotHosts(plan, ctx);
@@ -2062,7 +2094,7 @@ function renderVpsWorkflow(plan: DeployPlan, ctx: RuntimeContext): RenderedFile 
       ? { hostname: localhostSite(ctx.localhost).hostname, port: plan.target.ports.https }
       : undefined;
 
-  const deploySteps = [
+  const allDeploySteps = [
     // The app's own Docker settings (its login) hold no context: keep Docker Desktop's daemon.
     ...(plan.environment?.runner === "local"
       ? [
@@ -2099,6 +2131,16 @@ function renderVpsWorkflow(plan: DeployPlan, ctx: RuntimeContext): RenderedFile 
     ...(others.length > 0 ? forgetHoldStep(reach) : []),
     ...(running.length > 0 ? runningStep(plan, ctx, reach, running) : []),
   ];
+  const stepsFolder = `${artefactsFolder(plan)}/${STEP_SCRIPTS_FOLDER}`;
+  const moved = split
+    ? moveLongRuns(allDeploySteps, {
+        folder: stepsFolder,
+        job: "deploy",
+        // deployJob's defaults.run.shell.
+        shell: selfHosted(plan) ? "bash" : undefined,
+      })
+    : { steps: allDeploySteps, files: [] };
+  const deploySteps = moved.steps;
 
   const lines = [
     ...workflowStart(
@@ -2129,6 +2171,7 @@ function renderVpsWorkflow(plan: DeployPlan, ctx: RuntimeContext): RenderedFile 
           ...buildReads(plan),
           ...uploadReads(plan, upload.files, ctx.serverAgent),
           ...(plan.servers ?? []).map((server) => serverComposePath(plan, server.name)),
+          ...(moved.files.length > 0 ? [inFolder(stepsFolder)] : []),
         ],
         ctx,
       ),
@@ -2145,5 +2188,8 @@ function renderVpsWorkflow(plan: DeployPlan, ctx: RuntimeContext): RenderedFile 
     ...afterDeployJobs(plan),
     "",
   ];
-  return { path: plan.cicd.workflowPath, content: lines.join("\n"), kind: "workflow" };
+  return [
+    { path: plan.cicd.workflowPath, content: lines.join("\n"), kind: "workflow" },
+    ...moved.files,
+  ];
 }

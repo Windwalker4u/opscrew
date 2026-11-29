@@ -18,6 +18,7 @@ on:
       - "Dockerfile"
       - "opscrew/runtime/compose.yaml"
       - "opscrew/runtime/edge/**"
+      - "opscrew/deploy-steps/**"
       - ".github/workflows/opscrew-deploy.yml"
       - "opscrew/secrets.sops.json"
   workflow_dispatch:
@@ -1903,6 +1904,7 @@ on:
       - "Dockerfile"
       - "opscrew/runtime/compose.yaml"
       - "opscrew/runtime/edge/**"
+      - "opscrew/deploy-steps/**"
       - ".github/workflows/opscrew-deploy.yml"
       - "opscrew/secrets.sops.json"
   workflow_dispatch:

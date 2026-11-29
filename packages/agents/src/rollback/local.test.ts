@@ -116,10 +116,12 @@ async function localWorld(
   });
   // The default branch holds the workflow the plan generates, which pauses.
   const ctx = await localRenderContext(deps, plan, await localSite(deps.paths, plan));
-  const workflow = localStackFiles(plan, ctx).find((file) => file.path === plan.cicd.workflowPath);
+  const files = localStackFiles(plan, ctx);
+  const workflow = files.find((file) => file.path === plan.cicd.workflowPath);
   if (o.runner === true && workflow === undefined) throw new Error("no local runner workflow");
   if (workflow !== undefined) {
-    github.onMain.set(plan.cicd.workflowPath, blobOf(workflow.content.replace(/\r\n/g, "\n")));
+    for (const file of files)
+      github.onMain.set(file.path, blobOf(file.content.replace(/\r\n/g, "\n")));
   }
   const api = Object.assign(github, {
     async setRepoVariable(_owner: string, _repo: string, name: string, value: string) {
@@ -522,6 +524,28 @@ describe("opscrew rollback on this computer with the local runner", () => {
     expect(world.handler.requests).toEqual([]);
     expect(world.events).toEqual([]);
   });
+
+  it.each([
+    [".sh", "changed"],
+    [".sh", "missing"],
+    [".gitattributes", "changed"],
+  ])(
+    "refuses rollback before approval when a %s helper on the branch is %s",
+    async (suffix, state) => {
+      const world = await localWorld({ runner: true });
+      const file = [...world.github.onMain.keys()].find(
+        (path) => path.includes("/deploy-steps/") && path.endsWith(suffix ?? ""),
+      );
+      if (!file) throw new Error("expected a generated helper for this rollback fixture");
+      if (state === "missing") world.github.onMain.delete(file);
+      else world.github.onMain.set(file, blobOf("changed\n"));
+      const err = await failure(world.run());
+      expect(err.code).toBe("PHASE_PRECONDITION");
+      expect(err.message).toContain(file);
+      expect(world.handler.requests).toEqual([]);
+      expect(world.events).toEqual([]);
+    },
+  );
 
   it("refuses before any change when the branch's workflow is not the one the plan generates", async () => {
     const world = await localWorld({ runner: true });

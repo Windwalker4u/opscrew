@@ -19,6 +19,7 @@ on:
       - "opscrew/apps/docs/runtime/compose.yaml"
       - "opscrew/apps/docs/runtime/edge/**"
       - "opscrew/apps/docs/proxy/additions.caddy"
+      - "opscrew/apps/docs/deploy-steps/**"
       - ".github/workflows/opscrew-deploy-docs.yml"
       - "opscrew/apps/docs/secrets.sops.json"
   workflow_dispatch:

@@ -18,7 +18,7 @@ import {
   renderEdgeCompose,
   renderEdgeSite,
   renderRuntimeFiles,
-  renderWorkflow,
+  renderWorkflowFiles,
   runtimeDir,
   SNAPSHOT_SCRIPT,
   snapshotScript,
@@ -83,7 +83,8 @@ export function localStackFiles(plan: DeployPlan, ctx: RuntimeContext): Rendered
           },
         ]),
     ...renderEdgeSite(plan, ctx),
-    ...(plan.environment?.runner === "local" ? [renderWorkflow(plan, ctx)] : []),
+    // The workflow and its long deploy steps' script files (issue #96).
+    ...(plan.environment?.runner === "local" ? renderWorkflowFiles(plan, ctx) : []),
   ];
 }
 

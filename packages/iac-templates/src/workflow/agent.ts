@@ -19,8 +19,20 @@ export const AGENT_ENV_FILE = "agent.env";
 /** The deploy's progress in the app's folder, one line per step change (data-model 7). */
 export const PROGRESS_FILE = ".deploy-progress";
 
-/** The run's id: GitHub writes it into the script before it runs. */
-const RUN_ID = "${{ github.run_id }}";
+/**
+ * The variable the start and rollback scripts read the run's id from on the app's machine. The
+ * deploy step passes the runner's `GITHUB_RUN_ID` in ({@link WITH_RUN_ID}) rather than GitHub
+ * writing `${{ github.run_id }}` into the script: a `run:` script with any expression in it is one
+ * expression to GitHub, which refuses the workflow when one is longer than 21000 characters (the
+ * start step with snapshots and PostgreSQL is longer, issue #96).
+ */
+export const RUN_ID_VARIABLE = "OPSCREW_RUN_ID";
+
+/** The words before `sh` that start a script's shell with {@link RUN_ID_VARIABLE} set. */
+export const WITH_RUN_ID = `env ${RUN_ID_VARIABLE}="$GITHUB_RUN_ID"`;
+
+/** The run's id in a script started with {@link WITH_RUN_ID}. */
+const RUN_ID = `"$${RUN_ID_VARIABLE}"`;
 
 /** The server's UTC time, as `.deploy-progress` has it. */
 const NOW = "$(date -u +%Y-%m-%dT%H:%M:%SZ)";
@@ -63,15 +75,17 @@ export function agentUploadEnv(plan: DeployPlan): string[] {
  *   command line or the log;
  * - the deploy user's ids in `.env` (`id -u`, `id -g` there), its other lines kept, before any
  *   Compose command of the deploy: the agent's Compose `user` requires them;
- * - `.deploy-progress` emptied, with this run's `upload running`.
+ * - `.deploy-progress` emptied, with this run's `upload running`; the run's id (the runner's
+ *   `GITHUB_RUN_ID`) comes on the command's stdin, so the step holds no GitHub expression
+ *   ({@link RUN_ID_VARIABLE}).
  */
 export function agentUploadLines(dir: string, on: (command: string) => string): string[] {
   const ids =
     '{ sed "/^OPSCREW_DEPLOY_[UG]ID=/d" .env 2> /dev/null || true; printf "OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n" "$(id -u)" "$(id -g)"; } > .env.ids && mv -f .env.ids .env';
-  const progress = `printf "%s\\tupload\\trunning\\t%s\\n" ${RUN_ID} "${NOW}" > ${PROGRESS_FILE}`;
+  const progress = `printf "%s\\tupload\\trunning\\t%s\\n" "$run" "${NOW}" > ${PROGRESS_FILE}`;
   return [
     `    printf '${AGENT_URL_VARIABLE}=%s\\n${AGENT_TOKEN_SECRET}=%s\\n' "\${${AGENT_URL_VARIABLE}:-}" "\${${AGENT_TOKEN_SECRET}:-}" | ${on(`umask 077 && cat > ${dir}/${AGENT_ENV_FILE}`)}`,
-    `    ${on(`cd ${dir} && ${ids} && ${progress}`)}`,
+    `    printf '%s\\n' "$GITHUB_RUN_ID" | ${on(`cd ${dir} && IFS= read -r run && ${ids} && ${progress}`)}`,
   ];
 }
 
@@ -85,7 +99,7 @@ export function agentUploadLines(dir: string, on: (command: string) => string): 
  */
 export function progressFunctions(logout: string): string[] {
   return [
-    `progress_line() { printf '%s\\t%s\\t%s\\t%s\\n' '${RUN_ID}' "$1" "$2" "${NOW}" >> ${PROGRESS_FILE}; }`,
+    `progress_line() { printf '%s\\t%s\\t%s\\t%s\\n' ${RUN_ID} "$1" "$2" "${NOW}" >> ${PROGRESS_FILE}; }`,
     "progress() {",
     '  if [ "$1" != "$progress_step" ] && [ "$progress_state" = running ]; then progress_line "$progress_step" done; fi',
     '  progress_step="$1"',
@@ -105,7 +119,7 @@ export function progressFunctions(logout: string): string[] {
  * so the switch failed.
  */
 export function rollbackProgress(outcomeFile: string): string {
-  return `if [ "$(cat ${outcomeFile} 2> /dev/null || true)" = finished ]; then printf '%s\\tswitch\\tfailed\\t%s\\n' '${RUN_ID}' "${NOW}" >> ${PROGRESS_FILE}; fi`;
+  return `if [ "$(cat ${outcomeFile} 2> /dev/null || true)" = finished ]; then printf '%s\\tswitch\\tfailed\\t%s\\n' ${RUN_ID} "${NOW}" >> ${PROGRESS_FILE}; fi`;
 }
 
 /** The agent and its proxy created again, in the app's folder. */

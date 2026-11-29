@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { findExecutable } from "@opscrew/core";
 import {
+  ACTIONS,
   DEPLOY_SECRETS,
   MOVE_WAITING,
   PORTAINER_DEPLOY_SECRETS,
@@ -19,6 +20,7 @@ import { oldSideTarget } from "./layouts";
 import { moveOf, renderFiles, useLayout } from "./session";
 import {
   deployFilesChanged,
+  deploymentBranchFiles,
   deployStep,
   prepareStep,
   proposeDeployFiles,
@@ -193,6 +195,40 @@ describe.skipIf(!findExecutable("git"))(
       expect(await deployStep(h.session, {})).toBeUndefined();
       expect(moveOf(h.session).step).toBe("deployed");
       expect(h.handler.requests.some((r) => r.kind === "pull-request")).toBe(false);
+      expect(h.github.runs).toHaveLength(1);
+    });
+
+    it("reads the move marker in a helper from the deployment branch", async () => {
+      const h = await pairHarness("hetzner", "digitalocean", { step: "created" });
+      const helper = "opscrew/deploy-steps/deploy-start.sh";
+      const workflow = [
+        "on: workflow_dispatch",
+        "jobs:",
+        "  deploy:",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        `      - uses: ${ACTIONS.checkout}`,
+        "      - run: |",
+        `          exec bash -e "$GITHUB_WORKSPACE/${helper}"`,
+        "",
+      ].join("\n");
+      await writeRenderedFiles(h.root, [
+        { path: h.plan.cicd.workflowPath, content: workflow, kind: "workflow" },
+        { path: helper, content: `test ! -e ${MOVE_WAITING} || exit 0\n`, kind: "runtime" },
+      ]);
+      await h.git(h.root, "add", h.plan.cicd.workflowPath, helper);
+      await h.git(h.root, "commit", "-m", "the move guard runs from the checkout");
+      await h.git(h.root, "push", h.bare, "HEAD:refs/heads/main");
+      // A later fetch in the checkout must not swap the source tree behind a reader.
+      const read = await deploymentBranchFiles(h.session, "main");
+      await writeFile(join(h.root, helper), "true\n");
+      await h.git(h.root, "add", helper);
+      await h.git(h.root, "commit", "-m", "a different branch without the move guard");
+      await h.git(h.root, "fetch", ".", "HEAD");
+      expect(await read(helper)).toContain(MOVE_WAITING);
+      // Only GitHub's deployment branch holds the guard.
+      expect(await deployStep(h.session, {})).toBeUndefined();
+      expect(h.handler.requests.some((request) => request.kind === "pull-request")).toBe(false);
       expect(h.github.runs).toHaveLength(1);
     });
 

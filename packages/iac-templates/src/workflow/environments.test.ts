@@ -11,6 +11,7 @@ import { ACTIONS, TOOLS } from "../pins";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
 import { renderEdgeSite, renderRuntimeFiles } from "../runtime";
 import { shellQuote } from "../runtime/services";
+import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
 import {
   inEnvironment,
   jobYaml,
@@ -26,7 +27,6 @@ import {
   deploySecretNamesFor,
   githubEnvironment,
   PORTAINER_DEPLOY_SECRETS,
-  renderWorkflow,
   runnerLabel,
   TUNNEL_DEPLOY_SECRETS,
 } from "./index";
@@ -68,7 +68,7 @@ const ctx = {
   localhost: { hostname: "shop.localhost" },
   builderBranch: "main",
 };
-const content = (plan: DeployPlan) => renderWorkflow(plan, ctx).content;
+const content = (plan: DeployPlan) => workflowWithScripts(plan, ctx).content;
 const workflow = (plan: DeployPlan) => parse(content(plan)) as Workflow;
 const action = (key: keyof typeof ACTIONS) => ACTIONS[key].split(" #")[0];
 const PROMOTE = { from: "promote", source: "staging" } as const;
@@ -85,9 +85,13 @@ function stepOf(job: Job | undefined, id: string): Step {
 
 describe("a workflow per environment", () => {
   it("keeps prod's file and names any other environment's opscrew-deploy-<env>.yml", () => {
-    expect(renderWorkflow(prod, ctx).path).toBe(".github/workflows/opscrew-deploy.yml");
-    expect(renderWorkflow(promotedProd, ctx).path).toBe(".github/workflows/opscrew-deploy.yml");
-    expect(renderWorkflow(staging, ctx).path).toBe(".github/workflows/opscrew-deploy-staging.yml");
+    expect(workflowWithScripts(prod, ctx).path).toBe(".github/workflows/opscrew-deploy.yml");
+    expect(workflowWithScripts(promotedProd, ctx).path).toBe(
+      ".github/workflows/opscrew-deploy.yml",
+    );
+    expect(workflowWithScripts(staging, ctx).path).toBe(
+      ".github/workflows/opscrew-deploy-staging.yml",
+    );
   });
 
   it("builds and deploys an environment that follows main on each push", () => {
@@ -105,6 +109,7 @@ describe("a workflow per environment", () => {
           "Dockerfile",
           "opscrew/environments/staging/runtime/compose.yaml",
           "opscrew/environments/staging/runtime/edge/**",
+          "opscrew/environments/staging/deploy-steps/**",
           ".github/workflows/opscrew-deploy-staging.yml",
           "opscrew/environments/staging/secrets.sops.json",
         ],
@@ -216,7 +221,10 @@ describe("a workflow per environment", () => {
   });
 
   it("checks the branch of the environment that builds the images, as the render gives it", () => {
-    const fromDevelop = renderWorkflow(promotedProd, { ...ctx, builderBranch: "develop" }).content;
+    const fromDevelop = workflowWithScripts(promotedProd, {
+      ...ctx,
+      builderBranch: "develop",
+    }).content;
     const verify = (parse(fromDevelop) as Workflow).jobs.verify;
     expect(stepOf(verify, "provenance").env?.BUILD_BRANCH).toBe("develop");
     expect(fromDevelop).toContain(
@@ -228,7 +236,7 @@ describe("a workflow per environment", () => {
       promotedProd,
       inEnvironment(portainerTestPlan({ redeploy: "updater" }), { deploySource: PROMOTE }),
     ]) {
-      expect(() => renderWorkflow(plan, testContext())).toThrow(
+      expect(() => workflowWithScripts(plan, testContext())).toThrow(
         /without the branch that builds its images/,
       );
     }
@@ -236,8 +244,8 @@ describe("a workflow per environment", () => {
 
   it("renders an environment that follows a branch the same with or without a builder's branch", () => {
     for (const plan of [prod, staging]) {
-      expect(renderWorkflow(plan, { ...ctx, builderBranch: "develop" }).content).toBe(
-        renderWorkflow(plan, { ...ctx, builderBranch: undefined }).content,
+      expect(workflowWithScripts(plan, { ...ctx, builderBranch: "develop" }).content).toBe(
+        workflowWithScripts(plan, { ...ctx, builderBranch: undefined }).content,
       );
     }
   });
@@ -1271,7 +1279,7 @@ describe("deploySecretNamesFor", () => {
 describe("messages that name a command", () => {
   it("name the environment's --env outside prod, and stay as they were for prod", () => {
     const origin = { ...ctx, originTls: { hostnames: ["shop.example.com"] } };
-    const tls = (plan: DeployPlan) => renderWorkflow(plan, origin).content;
+    const tls = (plan: DeployPlan) => workflowWithScripts(plan, origin).content;
     expect(tls(staging)).toContain("Run \\`opscrew provision --env staging\\` again to set it");
     expect(tls(staging)).toContain("(opscrew provision --env staging renders the site again)");
     expect(tls(prod)).toContain("Run \\`opscrew provision\\` again to set it");

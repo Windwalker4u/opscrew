@@ -678,6 +678,37 @@ describe("promote", () => {
       expect(world.github.dispatches).toHaveLength(1);
     });
 
+    it.each(["absent", "changed", "applied"])(
+      "checks each generated helper on main before approval (%s)",
+      async (state) => {
+        const world = await promoteWorld();
+        const script = "opscrew/deploy-steps/deploy-start.sh";
+        const workflow = `jobs:\n  deploy:\n    steps:\n      - run: |\n          exec bash -e "$GITHUB_WORKSPACE/${script}"\n`;
+        await world.writeRepoFile(PROD_WORKFLOW, workflow);
+        world.github.onMain.set(PROD_WORKFLOW, blobOf(workflow));
+        for (const [path, content] of [
+          [script, "true\n"],
+          ["opscrew/deploy-steps/.gitattributes", "*.sh text eol=lf\n"],
+        ] as const) {
+          await world.writeRepoFile(path, content.replaceAll("\n", "\r\n"));
+          world.github.onMain.set(path, blobOf(content));
+        }
+        if (state === "absent") world.github.onMain.delete(script);
+        if (state === "changed") world.github.onMain.set(script, blobOf("false\n"));
+        const task = promote(world.deps, { target: "prod", services: world.services });
+        if (state === "applied") {
+          await task;
+          expect(world.github.dispatches).toHaveLength(1);
+        } else {
+          const error = await failure(task);
+          expect(error.code).toBe("PHASE_PRECONDITION");
+          expect(error.message).toContain(script);
+          expect(world.handler.requests).toEqual([]);
+          expect(world.github.dispatches).toEqual([]);
+        }
+      },
+    );
+
     it("refuses a workflow missing on main, before any approval", async () => {
       const world = await promoteWorld();
       world.github.onMain.delete(PROD_WORKFLOW);

@@ -28,6 +28,7 @@ import {
   renderRuntimeFiles,
 } from "../runtime";
 import type { RenderContext } from "../types";
+import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
 import {
   inEnvironment,
   jobYaml,
@@ -39,7 +40,6 @@ import {
   withSqlite,
 } from "./__fixtures__/plans";
 import { fakeBin } from "./__fixtures__/sh";
-import { renderWorkflow } from "./index";
 import { type ServiceInitStep, switchCommands } from "./switch";
 
 /*
@@ -89,7 +89,7 @@ const ctx: RenderContext = {
 
 type Step = { id?: string; name?: string; run?: string };
 function scripts(p: DeployPlan) {
-  const steps: Step[] = parse(renderWorkflow(p, ctx).content).jobs.deploy.steps;
+  const steps: Step[] = parse(workflowWithScripts(p, ctx).content).jobs.deploy.steps;
   return {
     upload: steps.find((s) => s.name?.startsWith("Upload"))?.run ?? "",
     start: steps.find((s) => s.id === "start")?.run ?? "",
@@ -1030,7 +1030,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
         "docker compose up -d --no-deps --no-recreate --remove-orphans --scale app=2 app",
         "docker compose up -d --no-deps worker beat cron",
       ]);
-      const job = renderWorkflow(components, ctx).content;
+      const job = workflowWithScripts(components, ctx).content;
       for (const forced of ["--force-recreate", "--always-recreate-deps", "docker restart"]) {
         expect(job).not.toContain(forced);
       }
@@ -1199,7 +1199,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       additions: true,
     };
     const steps = () => {
-      const all: Step[] = parse(renderWorkflow(proxied, withTls).content).jobs.deploy.steps;
+      const all: Step[] = parse(workflowWithScripts(proxied, withTls).content).jobs.deploy.steps;
       const of = (match: (s: Step) => boolean) => all.find(match)?.run ?? "";
       return {
         upload: of((s) => s.name?.startsWith("Upload") === true),
@@ -1748,7 +1748,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
     it("runs no certbot for an app whose hostnames all have the origin certificate", () => {
       const proxied = on("nginx", true);
       const c: RuntimeContext = { ...ctx, originTls: { hostnames: ["shop.example.com"] } };
-      const start = parse(renderWorkflow(proxied, c).content).jobs.deploy.steps.find(
+      const start = parse(workflowWithScripts(proxied, c).content).jobs.deploy.steps.find(
         (s: Step) => s.id === "start",
       ).run;
       expect(start).not.toContain("certonly");
@@ -2189,7 +2189,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
 });
 
 describe("the deploy job per strategy", () => {
-  const deploy = (p: DeployPlan) => jobYaml(renderWorkflow(p, ctx).content, "deploy");
+  const deploy = (p: DeployPlan) => jobYaml(workflowWithScripts(p, ctx).content, "deploy");
 
   it("matches the snapshot for rolling", () => {
     expect(deploy(withBuild(plan, "buildpacks"))).toMatchSnapshot();

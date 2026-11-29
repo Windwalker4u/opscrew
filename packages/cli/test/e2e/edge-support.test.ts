@@ -15,8 +15,7 @@ describe("deployCommands", () => {
         proxied: false,
       });
       const files = deploymentFiles(plan, renderContext());
-      const workflow = files.find((f) => f.path === plan.cicd.workflowPath)?.content ?? "";
-      const commands = deployCommands(workflow);
+      const commands = deployCommands(plan, files);
       expect(commands.up).toBe("edge up -d --wait --remove-orphans");
       expect(commands.reload).toContain(`edge exec -T ${edge} `);
       if (edge === "nginx") {

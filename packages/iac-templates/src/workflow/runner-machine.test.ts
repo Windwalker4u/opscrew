@@ -8,6 +8,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { testContext, testPlan } from "../__fixtures__/plans";
 import { ACTIONS, IMAGES, TOOLS, toolDownloadUrl } from "../pins";
+import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
 import {
   inEnvironment,
   jobYaml,
@@ -20,7 +21,6 @@ import {
   DEPLOY_SECRETS,
   deploySecretName,
   deploySecretNamesFor,
-  renderWorkflow,
   TUNNEL_DEPLOY_SECRETS,
 } from "./index";
 
@@ -40,7 +40,7 @@ type Job = {
 };
 
 const ctx = { ...testContext(), localhost: { hostname: "shop.localhost" } };
-const content = (plan: DeployPlan) => renderWorkflow(plan, ctx).content;
+const content = (plan: DeployPlan) => workflowWithScripts(plan, ctx).content;
 const jobs = (plan: DeployPlan) => (parse(content(plan)) as { jobs: Record<string, Job> }).jobs;
 const jobOf = (plan: DeployPlan, id: string) => {
   const found = jobs(plan)[id];
