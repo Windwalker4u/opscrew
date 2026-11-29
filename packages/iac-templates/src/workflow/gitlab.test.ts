@@ -132,11 +132,13 @@ describe("GitLab CI pipeline rendering (042)", () => {
       const file = renderWorkflow(plan, testContext());
       const parsed = parse(file.content) as Record<string, Record<string, unknown>>;
       const deployLines = (parsed.deploy?.script as string[] | undefined) ?? [];
-      const start = deployLines.findIndex((line) => line.startsWith("RELEASE_DB_ENV_CONTENT="));
-      const end = deployLines.indexOf("unset RELEASE_DB_ENV_CONTENT");
-      expect(start).toBeGreaterThan(-1);
-      expect(end).toBeGreaterThan(start);
-      const checkSnippet = ["set -eu", ...deployLines.slice(start, end + 1)].join("\n");
+      const checkItems = deployLines.filter(
+        (line) =>
+          line.startsWith("RELEASE_DB_ENV_CONTENT=") &&
+          line.includes("\nunset RELEASE_DB_ENV_CONTENT"),
+      );
+      expect(checkItems).toHaveLength(1);
+      const checkSnippet = ["set -eu", checkItems[0] as string].join("\n");
 
       const dir = mkdtempSync(join(tmpdir(), "opscrew-gitlab-release-db-"));
       try {
@@ -308,13 +310,31 @@ describe("GitLab CI pipeline rendering (042)", () => {
 
       // Both full scripts must pass POSIX sh syntax check without nested-quote errors.
       const sh = SH_BIN as string;
-      const buildSyntax = spawnSync(sh, ["-n"], { input: buildLines.join("\n"), encoding: "utf8" });
+      // GitLab runs a trace command before each YAML item, so every item must be self-contained.
+      const runnerTraced = (items: string[]) =>
+        items.map((item) => `: trace\n${item.trim()}`).join("\n");
+      const buildSyntax = spawnSync(sh, ["-n"], {
+        input: runnerTraced(buildLines),
+        encoding: "utf8",
+      });
       expect(buildSyntax.status, buildSyntax.stderr).toBe(0);
       const deploySyntax = spawnSync(sh, ["-n"], {
-        input: deployLines.join("\n"),
+        input: runnerTraced(deployLines),
         encoding: "utf8",
       });
       expect(deploySyntax.status, deploySyntax.stderr).toBe(0);
+      const [db] = testServices({ postgres: true });
+      const separateFile = renderWorkflow(
+        gitlabPlan({ services: [{ ...db, options: { logins: "separate" } }] }),
+        testContext(),
+      );
+      const separateParsed = parse(separateFile.content) as Record<string, Record<string, unknown>>;
+      const separateDeploy = (separateParsed.deploy?.script as string[] | undefined) ?? [];
+      const separateSyntax = spawnSync(sh, ["-n"], {
+        input: runnerTraced(separateDeploy),
+        encoding: "utf8",
+      });
+      expect(separateSyntax.status, separateSyntax.stderr).toBe(0);
 
       // Run the rendered build script with a stubbed `docker` that captures build-args and reads
       // secret files before cleanup_build_secrets deletes them on EXIT.

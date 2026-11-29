@@ -124,7 +124,7 @@ function dockerBuildLines(plan: DeployPlan, imageTag: string): string[] {
   const context = plan.app.buildContext || ".";
   const buildEnvVar = deploySecretName(plan, DEPLOY_SECRETS.buildEnv);
   const buildSecretsVar = deploySecretName(plan, DEPLOY_SECRETS.buildSecrets);
-  return [
+  const lines = [
     "export DOCKER_BUILDKIT=1",
     'BUILD_SECRETS_DIR="$(umask 077 && mktemp -d)"',
     'chmod 700 "$BUILD_SECRETS_DIR"',
@@ -166,18 +166,21 @@ function dockerBuildLines(plan: DeployPlan, imageTag: string): string[] {
     "fi",
     `docker build --pull -f ${shellQuote(dockerfile)} "$@" -t "${imageTag}" ${shellQuote(context)}`,
   ];
+  return [lines.join("\n")];
 }
 
 function releaseDbEnvCheckLines(plan: DeployPlan): string[] {
   if (!hasReleaseDbEnv(plan)) return [];
   const variable = deploySecretName(plan, RELEASE_DB_ENV.secret);
   return [
-    `RELEASE_DB_ENV_CONTENT="$(${readVar(variable)})"`,
-    'case "$RELEASE_DB_ENV_CONTENT" in',
-    "  *[![:space:]]*) ;;",
-    `  *) echo "Missing or empty ${variable}: stopped before replacing any credential files. Run \\\`${provisionCommand(plan)}\\\` again to restore it, then deploy again." >&2; exit 1 ;;`,
-    "esac",
-    "unset RELEASE_DB_ENV_CONTENT",
+    [
+      `RELEASE_DB_ENV_CONTENT="$(${readVar(variable)})"`,
+      'case "$RELEASE_DB_ENV_CONTENT" in',
+      "  *[![:space:]]*) ;;",
+      `  *) echo "Missing or empty ${variable}: stopped before replacing any credential files. Run \\\`${provisionCommand(plan)}\\\` again to restore it, then deploy again." >&2; exit 1 ;;`,
+      "esac",
+      "unset RELEASE_DB_ENV_CONTENT",
+    ].join("\n"),
   ];
 }
 
@@ -185,13 +188,15 @@ function originTlsWriteLines(plan: DeployPlan, on: (cmd: string) => string): str
   const originVar = deploySecretName(plan, DEPLOY_SECRETS.originTls);
   const tlsDir = `${EDGE_DIR}/tls/${plan.app.name}`;
   return [
-    `ORIGIN_TLS_CONTENT="$(${readVar(originVar)})"`,
-    'case "$ORIGIN_TLS_CONTENT" in',
-    '  *"-----BEGIN CERTIFICATE-----"*"PRIVATE KEY-----"*) ;;',
-    `  *) echo "Missing or invalid ${originVar} (expected origin certificate and private key PEM)" >&2; exit 1 ;;`,
-    "esac",
-    `printf '%s\\n' "$ORIGIN_TLS_CONTENT" | sed '/-BEGIN [A-Z ]*PRIVATE KEY-/,$d' | ${on(`umask 077 && mkdir -p ${tlsDir} && chmod 700 ${tlsDir} && cat > ${tlsDir}/origin.pem.new`)}`,
-    `printf '%s\\n' "$ORIGIN_TLS_CONTENT" | sed -n '/-BEGIN [A-Z ]*PRIVATE KEY-/,$p' | ${on(`umask 077 && cat > ${tlsDir}/origin.key.new`)}`,
+    [
+      `ORIGIN_TLS_CONTENT="$(${readVar(originVar)})"`,
+      'case "$ORIGIN_TLS_CONTENT" in',
+      '  *"-----BEGIN CERTIFICATE-----"*"PRIVATE KEY-----"*) ;;',
+      `  *) echo "Missing or invalid ${originVar} (expected origin certificate and private key PEM)" >&2; exit 1 ;;`,
+      "esac",
+      `printf '%s\\n' "$ORIGIN_TLS_CONTENT" | sed '/-BEGIN [A-Z ]*PRIVATE KEY-/,$d' | ${on(`umask 077 && mkdir -p ${tlsDir} && chmod 700 ${tlsDir} && cat > ${tlsDir}/origin.pem.new`)}`,
+      `printf '%s\\n' "$ORIGIN_TLS_CONTENT" | sed -n '/-BEGIN [A-Z ]*PRIVATE KEY-/,$p' | ${on(`umask 077 && cat > ${tlsDir}/origin.key.new`)}`,
+    ].join("\n"),
   ];
 }
 
