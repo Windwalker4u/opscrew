@@ -33,8 +33,10 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
     with the existing stdio handshake for older clients ([#120](https://github.com/opscrew-hub/opscrew/issues/120)).
   - Remaining `035` first-wave providers: IONOS Cloud (`#63`) and UpCloud (`#67`/`#69`).
   - `037` second-wave providers: Vultr (`#73`), Akamai Cloud / Linode (`#74`), and Scaleway (`#75`).
-  - Next provider task after this wave: make a new server provider available from its package
-    alone and verify the matching dashboard catalog ([#118](https://github.com/opscrew-hub/opscrew/issues/118)).
+  - Prioritize the server provider package refactor for 0.2.14 alongside reported bug fixes.
+    Complete it before starting the next provider integrations. The refactor makes a new
+    provider available from its package alone and verifies the matching dashboard catalog
+    ([#118](https://github.com/opscrew-hub/opscrew/issues/118)).
   - `045` Postgres extensions follow-ups: snapshot-based rebuild for existing DBs & `postgis_topology` grants (`#76`).
   - `051` Antigravity plugin for Google Antigravity IDE / CLI (`#77`).
   - `052` Trusted-proxy adaptation in `adapt` for Laravel, Django, uvicorn, Express (`#78`).
