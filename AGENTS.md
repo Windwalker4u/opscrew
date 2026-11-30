@@ -150,6 +150,11 @@ It reviews every pull request and merges it; nothing reaches `main` any other wa
   one task wave). The core's lead reviews it, whoever opened it.
   - **Its description:** what it does, which issues it resolves, how you tested it (the commands and
     their results), and every open question.
+  - **Provider changes:** when adding a provider or changing its capabilities, check the matching
+    release in `opscrew-control-plane`. Verify the provider appears where users select or view it,
+    its credentials can be configured, and the dashboard offers the actions it supports. Record
+    the result in the provider PR. If a dashboard change is needed, link the companion change or
+    a tracking issue for the same release. If you lack access, ask the core lead to verify it.
   - **While it waits for review:** keep working.
     - **What to work on:** the next piece, on a branch stacked on this one, or another issue you
       take. An open pull request doesn't hold you to one task.
