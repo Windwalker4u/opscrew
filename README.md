@@ -12,6 +12,10 @@
   <a href="https://opscrew.dev/blog/"><img src="https://img.shields.io/badge/blog-opscrew.dev-informational" alt="OpsCrew Blog"></a>
 </p>
 
+<p align="center">
+  <a href="https://www.opensourcealternatives.to"><img src="https://www.opensourcealternatives.to/badge-osa.svg" alt="As seen on Open Source Alternatives"></a>
+</p>
+
 **Take any GitHub, GitLab, Gitea, or Forgejo repository to a hardened, zero-downtime production deployment on your own cloud or VPS—with plain OpenTofu/Terraform, Docker, Caddy/nginx, and CI/CD workflows committed directly to your repo.**
 
 > **Status: alpha.** Tested live on Hetzner Cloud, Contabo, a server you already own, an existing Portainer, Cloudflare, GitHub Pages, a cPanel account, and an SFTP-only host. DigitalOcean, OVHcloud, Kamatera, Plesk, and DirectAdmin are tested against fakes only so far. Expect breaking changes before 1.0.
