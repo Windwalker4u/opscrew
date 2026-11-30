@@ -12,8 +12,8 @@ several apps on a server OpsCrew created](030-shared-created-server/) and [031 a
 window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 2026-11-21.
 **Next:**
 
-- **First release priority (founder, 2026-11-29).** Fix [#96](https://github.com/opscrew-hub/opscrew/issues/96)
-  before shipping further feature work. GitHub rejects affected deploy workflows before starting
+- **Completed release blocker (2026-11-29).** The fix for [#96](https://github.com/opscrew-hub/opscrew/issues/96) landed
+  before further feature work. GitHub rejected affected deploy workflows before starting
   a job. Verify that generated steps fit GitHub's limit and that deploy, promotion and rollback
   still use the scripts from the intended commit.
 - **0.2.12** (the founder, 2026-11-25): 046 an uptime check that doesn't use GitHub Actions, the
@@ -31,12 +31,18 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
 - **0.2.14** (the founder, 2026-11-28 — queued as GitHub issues `#63`, `#67`/`#69`, `#73`–`#85`):
   - Upgrade the MCP server to the stable TypeScript SDK v2 for protocol revision `2026-07-28`,
     with the existing stdio handshake for older clients ([#120](https://github.com/opscrew-hub/opscrew/issues/120)).
+  - **Managed-cloud regressions.** Start with apply and destroy failure reporting, then take the
+    AWS deployment fixes in [#87](https://github.com/opscrew-hub/opscrew/issues/87) in slices.
+    Fix the AWS and Azure custom-domain DNS writes and verify GCP's approval path in
+    [#86](https://github.com/opscrew-hub/opscrew/issues/86). Pick up independent fixes in parallel.
+  - **Cloudflare Observability guidance.** Correct the December storage and shared allowance
+    guidance alongside the regression work. [#122](https://github.com/opscrew-hub/opscrew/issues/122)
+  - **Server provider package refactor.** Prioritize this alongside the reported fixes. Complete
+    it before starting the next provider integrations. The refactor makes a new provider
+    available from its package alone and verifies the matching dashboard catalog.
+    [#118](https://github.com/opscrew-hub/opscrew/issues/118)
   - Remaining `035` first-wave providers: IONOS Cloud (`#63`) and UpCloud (`#67`/`#69`).
   - `037` second-wave providers: Vultr (`#73`), Akamai Cloud / Linode (`#74`), and Scaleway (`#75`).
-  - Prioritize the server provider package refactor for 0.2.14 alongside reported bug fixes.
-    Complete it before starting the next provider integrations. The refactor makes a new
-    provider available from its package alone and verifies the matching dashboard catalog
-    ([#118](https://github.com/opscrew-hub/opscrew/issues/118)).
   - `045` Postgres extensions follow-ups: snapshot-based rebuild for existing DBs & `postgis_topology` grants (`#76`).
   - `051` Antigravity plugin for Google Antigravity IDE / CLI (`#77`).
   - `052` Trusted-proxy adaptation in `adapt` for Laravel, Django, uvicorn, Express (`#78`).
