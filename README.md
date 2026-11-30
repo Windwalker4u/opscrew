@@ -1,100 +1,173 @@
-<p align="center"><img src="https://raw.githubusercontent.com/opscrew-hub/opscrew/main/.github/assets/opscrew-header.png" alt="OpsCrew: the ops crew you didn't hire" width="100%"></p>
+<p align="center">
+  <img src="https://raw.githubusercontent.com/opscrew-hub/opscrew/main/.github/assets/opscrew-header.png" alt="OpsCrew — Open-source AI DevOps CLI and MCP server for zero-downtime deployments to Hetzner, DigitalOcean, Docker, and your own VPS" width="100%">
+</p>
 
-From a GitHub repo to a hardened production deployment on your own cloud. Any cloud. You keep the infrastructure code.
+# OpsCrew — Open-Source AI DevOps CLI & MCP Server
 
-> Status: alpha. Tested live on Hetzner Cloud, Contabo, a server you already own, an existing Portainer, Cloudflare, GitHub Pages, a cPanel account and an SFTP-only host. DigitalOcean, OVHcloud, Kamatera, Plesk and DirectAdmin are tested against fakes only so far. Expect breaking changes before 1.0.
+<p align="center">
+  <a href="https://www.npmjs.com/package/opscrew"><img src="https://img.shields.io/npm/v/opscrew?label=npm" alt="OpsCrew on npm"></a>
+  <a href="https://github.com/opscrew-hub/opscrew/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue.svg" alt="Apache 2.0 License"></a>
+  <a href="https://docs.opscrew.dev"><img src="https://img.shields.io/badge/docs-docs.opscrew.dev-2ea44f" alt="OpsCrew Documentation"></a>
+  <a href="https://opscrew.dev/blog/"><img src="https://img.shields.io/badge/blog-opscrew.dev-informational" alt="OpsCrew Blog"></a>
+</p>
 
-The full guide is at [docs.opscrew.dev](https://docs.opscrew.dev).
+**Take any GitHub repository to a hardened, zero-downtime production deployment on your own cloud or VPS—with plain OpenTofu/Terraform, Docker, Caddy, and GitHub Actions committed directly to your repo.**
 
-## What OpsCrew does
+> **Status: alpha.** Tested live on Hetzner Cloud, Contabo, a server you already own, an existing Portainer, Cloudflare, GitHub Pages, a cPanel account, and an SFTP-only host. DigitalOcean, OVHcloud, Kamatera, Plesk, and DirectAdmin are tested against fakes only so far. Expect breaking changes before 1.0.
 
-OpsCrew is an open-source crew of AI agents that does the DevOps and SecOps work for your app:
-- it reads how your app is built;
-- it asks you only what it cannot tell, such as traffic, budget and region;
-- it proposes a deployment with its monthly cost;
-- it prepares your repository in a pull request;
-- it creates the server on your own account;
-- it wires up your domain, TLS and CI/CD;
-- it hardens the server and checks the result.
+Full documentation: **[docs.opscrew.dev](https://docs.opscrew.dev)** · Guides & benchmarks: **[opscrew.dev/blog](https://opscrew.dev/blog/)**
 
-You approve every change before it is applied. Everything OpsCrew produces is a plain file in your repo: infrastructure code, workflows, reports, a runbook. Delete OpsCrew and your deployment keeps working. `npx opscrew scan` checks your repository for leaked secrets, exposed Supabase/Firebase data and risky config at any time, free and without AI.
+---
 
-Where it deploys:
-- **A new server at Hetzner Cloud, DigitalOcean, Contabo, OVHcloud or Kamatera:** see [Hetzner Cloud](docs/guide/hetzner.md), [DigitalOcean](docs/guide/digitalocean.md), [Contabo](docs/guide/contabo.md), [OVHcloud](docs/guide/ovhcloud.md) and [Kamatera](docs/guide/kamatera.md).
-- **A server you already have, shared by several OpsCrew apps if you like:** see [Deploy to a server you already have](docs/guide/own-server.md).
-- **A Portainer you already run, for example on a NAS:** see [Deploy to a Portainer you already run](docs/guide/portainer-target.md). OpsCrew can also add [Portainer](docs/guide/portainer.md) to a server as a web UI for your containers.
-- **Your own computer, with the same production stack in your Docker:** see [Your app's production stack on your own computer](docs/guide/localhost.md). No server, no cloud account and no domain needed.
-- **Cloudflare, with no server, for static and server-rendered sites:** see [Host your site on Cloudflare](docs/guide/cloudflare-hosting.md). Free for static files.
-- **GitHub Pages, for static sites in public repositories:** see [Publish your site on GitHub Pages](docs/guide/github-pages.md). Free, without custom headers or commercial use.
-- **A shared hosting account you already pay for (cPanel, Plesk, DirectAdmin, or SFTP only), for static sites and PHP apps:** see [Deploy to a hosting account](docs/guide/hosting-accounts.md). With a panel, no credential for the account goes to GitHub.
+## Why OpsCrew? (Zero Lock-In Infrastructure in Your Repo)
 
-One app can have several environments, such as dev on your computer, staging on a small server and prod on the live one, and a tested image moves to prod unchanged: see [dev, staging and prod](docs/guide/environments.md). Every pull request can get its own preview at its own address, on one small server of its own: see [Previews](docs/guide/previews.md). Deploy jobs can also run on the server itself or on your computer: see [Self-hosted runners](docs/guide/runners.md).
+OpsCrew is an open-source CLI, Claude Code plugin, and MCP server that automates DevOps and SecOps work for your app:
 
-DNS goes through Cloudflare, optionally. AWS, Google Cloud and Azure come next.
+- **Reads how your app is built** (frameworks, services, and environment variables).
+- **Asks only what it cannot infer** (traffic, budget, region, cloud provider, and domain).
+- **Proposes architectures with estimated monthly cloud cost** before creating anything.
+- **Opens pull requests with plain files in your repo**—Dockerfiles, OpenTofu/Terraform, GitHub Actions workflows, security reports, and a runbook.
+- **Provisions, hardens, and verifies** your server, domain, TLS, and CI/CD only after you approve the exact plan.
 
-How your app is built and shipped:
-- [How OpsCrew builds your app's image](docs/guide/builders.md): a builder chosen per language, non-root and pinned.
-- [Deploys without downtime](docs/guide/zero-downtime.md): a broken release never gets traffic.
-- [Rolling back a release](docs/guide/rollback.md): `opscrew rollback` puts the version before back with no build, and pauses deploys until you resume them.
-- [The image supply chain](docs/guide/supply-chain.md): SBOM, provenance, optional signing, Dependabot and deploy tags.
-- [The reverse proxy](docs/guide/reverse-proxy.md): Caddy, nginx or OpenLiteSpeed, with your own rules.
+**Zero lock-in:** There is no control-plane server to maintain and no proprietary runtime. Delete OpsCrew at any time and your production deployment keeps running unchanged.
 
-How it stays secure:
-- [Security](docs/guide/security.md): what OpsCrew sets up and checks.
-- [Origin protection](docs/guide/origin-protection.md): only Cloudflare reaches your server.
-- [Certificates and CAA](docs/guide/tls-and-caa.md), and the [deeper checks](docs/guide/deeper-checks.md).
-- [The recovery copy of your secrets](docs/guide/secrets-recovery.md): restore on a new computer with your key.
-- [Rotating your app's credentials](docs/guide/credential-rotation.md): `opscrew rotate` lists every password, key and token OpsCrew made with its age, and replaces one without breaking the app.
+**Free security scanner (no AI required):** Run `npx opscrew scan` at any time to check your repository for leaked secrets, exposed Supabase/Firebase data, and risky configuration.
 
-What runs next to your app:
-- [Components](docs/guide/components.md): workers, cron jobs, services and storage, each with a memory limit and its share of the price.
-- [Workers and cron jobs](docs/guide/workers-and-cron.md): background jobs and schedules from your app's own image.
-- [Databases](docs/guide/databases.md): PostgreSQL, MySQL, MariaDB, MongoDB and SQLite.
-- [Object storage](docs/guide/object-storage.md): Cloudflare R2, DigitalOcean Spaces, Hetzner Object Storage or Garage, priced side by side.
-- [Message brokers and queues](docs/guide/brokers.md): Valkey (or Redis 8 or Dragonfly), RabbitMQ, NATS, Kafka and Redpanda.
-- [Search and analytics engines](docs/guide/search-and-analytics.md): OpenSearch, Elasticsearch, Meilisearch, Typesense, ClickHouse and Neo4j.
+---
 
-How you watch it, for free:
-- [Logs and resource figures](docs/guide/logs-and-status.md): `opscrew logs` and `opscrew status` on every target, secrets masked.
-- [Alerts](docs/guide/alerts.md): a scheduled check in GitHub Actions opens an issue when the app is down, its certificate expires or its disk fills up, with an optional Slack, Discord or ntfy message.
-- [Beszel](docs/guide/beszel.md) and [Grafana Cloud](docs/guide/grafana-cloud.md): opt-in charts, history and log search.
+## Supported Cloud Providers & Hosting Targets
 
-## Quickstart
+Deploy to the cloud or server you already prefer:
 
-You need Node.js 22.9+, git, OpenTofu or Terraform, a GitHub repository with your app, and your cloud provider's API token ([Hetzner Cloud](docs/guide/hetzner.md#the-token), [DigitalOcean](docs/guide/digitalocean.md#the-token), [Contabo](docs/guide/contabo.md#the-credentials), [OVHcloud](docs/guide/ovhcloud.md#before-you-start) or [Kamatera](docs/guide/kamatera.md#the-api-key)). For a custom domain, add a Cloudflare token (`CLOUDFLARE_API_TOKEN`) and a domain whose DNS is on Cloudflare. A GitHub token (`GITHUB_TOKEN`, or a logged-in `gh`) lets OpsCrew open pull requests and set the deploy secrets. A model ([`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`](docs/guide/ai-models.md)) is optional: pass `--no-ai` to `analyze` and `adapt` to run without one.
+- **Cloud VPS providers:** [Hetzner Cloud](https://docs.opscrew.dev/hetzner/), [DigitalOcean](https://docs.opscrew.dev/digitalocean/), [Contabo](https://docs.opscrew.dev/contabo/), [OVHcloud](https://docs.opscrew.dev/ovhcloud/), and [Kamatera](https://docs.opscrew.dev/kamatera/) *(AWS, Google Cloud, and Azure come next)*.
+- **Bring your own server:** [Deploy to a VPS you already own](https://docs.opscrew.dev/own-server/), shared across multiple OpsCrew apps if you like.
+- **Portainer:** [Deploy to an existing Portainer](https://docs.opscrew.dev/portainer-target/) (for example on a NAS), or let OpsCrew add [Portainer](https://docs.opscrew.dev/portainer/) as a web UI for your containers.
+- **Local production stack:** [Run the full production stack on your own computer](https://docs.opscrew.dev/localhost/) in Docker—no server, cloud account, or domain needed.
+- **Serverless & static hosting:** [Cloudflare](https://docs.opscrew.dev/cloudflare-hosting/) (static and server-rendered sites, free for static files) and [GitHub Pages](https://docs.opscrew.dev/github-pages/) (static sites in public repositories).
+- **Shared hosting:** [cPanel, Plesk, DirectAdmin, or SFTP-only](https://docs.opscrew.dev/hosting-accounts/) for static sites and PHP apps. With a panel, no account credential goes to GitHub.
+
+One app can span multiple environments ([dev, staging, and prod](https://docs.opscrew.dev/environments/)) promoting the same tested image unchanged, plus automatic [pull request preview environments](https://docs.opscrew.dev/previews/) and optional [self-hosted runners](https://docs.opscrew.dev/runners/). DNS goes through Cloudflare optionally.
+
+---
+
+## Key Features
+
+### Zero-Downtime Docker Deploys & Instant Rollbacks
+- **[Zero-downtime deployments](https://docs.opscrew.dev/zero-downtime/):** Uses `kamal-proxy` behind Caddy (or nginx / OpenLiteSpeed) so a broken release never receives traffic, with one-off release migrations and external domain verification.
+- **[Instant rollbacks](https://docs.opscrew.dev/rollback/):** `npx opscrew rollback` puts the previous version back with no rebuild and pauses deploys until you resume them.
+- **[Language-aware container builds](https://docs.opscrew.dev/builders/):** Non-root, pinned images chosen per language (OpsCrew Dockerfiles, Buildpacks, Railpack, or your own Dockerfile).
+- **[Image supply chain](https://docs.opscrew.dev/supply-chain/):** SBOM, provenance, optional signing, Dependabot, and deploy tags.
+- **[Reverse proxy](https://docs.opscrew.dev/reverse-proxy/):** Caddy, nginx, or OpenLiteSpeed with your own rules.
+
+### Automated Server Hardening & SecOps
+- **[Server hardening & verification](https://docs.opscrew.dev/security/):** What OpsCrew sets up and checks, plus [deeper checks](https://docs.opscrew.dev/deeper-checks/).
+- **[Cloudflare origin protection](https://docs.opscrew.dev/origin-protection/):** Ensures only Cloudflare reaches your server.
+- **[TLS certificates & CAA](https://docs.opscrew.dev/tls-and-caa/)** configured and verified automatically.
+- **[Secrets recovery](https://docs.opscrew.dev/secrets-recovery/)** and **[credential rotation](https://docs.opscrew.dev/credential-rotation/):** `npx opscrew rotate` lists every password, key, and token OpsCrew made with its age, and replaces one without breaking the app.
+
+### Databases, Workers, Queues & Free Monitoring
+- **[Databases](https://docs.opscrew.dev/databases/):** PostgreSQL, MySQL, MariaDB, MongoDB, and SQLite.
+- **[Workers & cron jobs](https://docs.opscrew.dev/workers-and-cron/):** Background jobs and schedules from your app's own image, with per-component memory limits and cost breakdown ([components](https://docs.opscrew.dev/components/)).
+- **[Object storage](https://docs.opscrew.dev/object-storage/):** Cloudflare R2, DigitalOcean Spaces, Hetzner Object Storage, or Garage, priced side by side.
+- **[Message brokers & search](https://docs.opscrew.dev/brokers/):** Valkey (or Redis 8 or Dragonfly), RabbitMQ, NATS, Kafka, Redpanda, OpenSearch, Elasticsearch, Meilisearch, Typesense, ClickHouse, and Neo4j ([search & analytics](https://docs.opscrew.dev/search-and-analytics/)).
+- **[Logs, status & free alerts](https://docs.opscrew.dev/logs-and-status/):** `opscrew logs` and `opscrew status` on every target (secrets masked), scheduled GitHub Actions [alerts](https://docs.opscrew.dev/alerts/) (issue + optional Slack, Discord, or ntfy), plus opt-in [Beszel](https://docs.opscrew.dev/beszel/) and [Grafana Cloud](https://docs.opscrew.dev/grafana-cloud/).
+
+---
+
+## Quickstart: Deploy from GitHub to Production
+
+**Prerequisites:** Node.js 22.9+, `git`, OpenTofu or Terraform, a GitHub repository with your app, and your cloud provider's API token ([Hetzner Cloud](https://docs.opscrew.dev/hetzner/), [DigitalOcean](https://docs.opscrew.dev/digitalocean/), [Contabo](https://docs.opscrew.dev/contabo/), [OVHcloud](https://docs.opscrew.dev/ovhcloud/), or [Kamatera](https://docs.opscrew.dev/kamatera/)). For a custom domain, add `CLOUDFLARE_API_TOKEN` and a domain whose DNS is on Cloudflare. A GitHub token (`GITHUB_TOKEN`, or a logged-in `gh`) lets OpsCrew open pull requests and set deploy secrets. A model ([`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`](https://docs.opscrew.dev/ai-models/)) is **optional**: pass `--no-ai` to `analyze` and `adapt` to run without one.
 
 Run these in your app's repository, in order:
 
-1. `npx opscrew init` checks the tools and tokens and offers to add `.opscrew/` to `.gitignore`. Free.
-2. `npx opscrew analyze` finds the frameworks, services and environment variables. Free with `--no-ai`; with a model it costs a few cents.
-3. `npx opscrew interview` asks about traffic, budget, region, provider and your domain. Free.
-4. `npx opscrew design` proposes architectures with their estimated monthly cloud cost; you pick one. Free.
-5. `npx opscrew adapt` opens a pull request that prepares the app for a container: the Dockerfile when OpsCrew's Dockerfile builds the image (Buildpacks, Railpack and your own Dockerfile need none), a runtime version file such as `.nvmrc` when the repository has none, `.dockerignore` and `.env.example`, plus the code changes the plan needs (for Next.js OpsCrew makes them itself: standalone output and the `/api/health` route). Free with `--no-ai`, which lists any change left for you; for other stacks the health route is one of them, and deploys fail their health check until it exists. The Code-change agent makes those changes for you and costs model usage. Merge the pull request, then `git checkout main && git pull`.
-6. `npx opscrew provision` shows the infrastructure plan and creates the server only after you approve that exact plan. From here your cloud bills you (the estimate from step 4). It opens a second pull request with the deploy workflow; merging it runs the first deploy.
-7. `npx opscrew verify` checks that the app is up, healthy and served over TLS, and `npx opscrew secure` checks the server's hardening and writes the security report. Free.
+```bash
+npx opscrew init       # Check tools/tokens and add .opscrew/ to .gitignore (free)
+npx opscrew analyze    # Detect frameworks, services, and env vars (free with --no-ai)
+npx opscrew interview  # Answer traffic, budget, region, provider, and domain questions (free)
+npx opscrew design     # Propose architectures with estimated monthly cloud cost (free)
+npx opscrew adapt      # Open a PR preparing Dockerfile, .dockerignore, .env.example & /api/health
+# Merge the adapt PR, then: git checkout main && git pull
+npx opscrew provision  # Approve the exact infra plan, create the server, and open the deploy PR
+npx opscrew verify     # Check that the app is up, healthy, and served over TLS (free)
+npx opscrew secure     # Audit server hardening and write the security report (free)
+```
 
-To install it once instead of fetching it with `npx` each time, run `npm install -g opscrew`, then `opscrew init`, `opscrew analyze` and so on.
+To install once instead of fetching with `npx` each time, run `npm install -g opscrew`, then `opscrew init`, `opscrew analyze`, and so on.
 
-In Claude Code, the OpsCrew plugin runs the same steps from the chat, and every plan still waits for your approval: `/plugin marketplace add opscrew-hub/opscrew`, then `/plugin install opscrew@opscrew`. See [the plugin's README](https://github.com/opscrew-hub/opscrew/tree/main/plugin).
+---
 
-To add OpsCrew to Claude Code, Claude Desktop, Codex, Cursor and VS Code at once, run `npx opscrew mcp install`. See [OpsCrew in other AI apps](docs/guide/mcp-clients.md).
+## Use OpsCrew in Claude Code, Cursor, Codex & VS Code (MCP Server)
 
-## After the first deploy
+OpsCrew runs the same approval-gated steps directly from your AI coding assistant:
 
-- `npx opscrew logs` shows the app's log lines (`--follow` for new ones), and `npx opscrew status` what runs with its CPU, memory and disk. See [Your app's logs and resource figures](docs/guide/logs-and-status.md).
-- `npx opscrew advise` says whether the app's servers are the right size, what could cost less and what needs attention soon, and how to apply each change. See [Advice on size, cost and upkeep](docs/guide/advise.md).
-- `npx opscrew values set --env <env> NAME` adds or changes one of the app's values from standard input, without a full provision. See [Changing one value](docs/guide/environments.md#changing-one-value).
-- A deploy or a provision failed? See [When a deploy fails, and how to recover](docs/guide/when-a-deploy-fails.md): what your visitors get, what OpsCrew already put back and what to do next.
-- `npx opscrew destroy` deletes the deployment's infrastructure. It asks you to type the server name first and can take a snapshot.
-- `npx opscrew retarget --to <provider>` moves a live app to another cloud provider with its data (not yet to or from your own server or a Portainer). It builds the new server next to the old one, copies the database in a short maintenance window and switches DNS. The old server is deleted only when you run `opscrew retarget --finish`. See [Moving your app to another cloud provider](docs/guide/retarget.md).
-- No domain yet? `npx opscrew domain buy <domain>` buys one at cost after you confirm the price, through Cloudflare, Porkbun, Namecheap or GoDaddy. Already own one? `npx opscrew domain connect <domain>` moves its DNS to Cloudflare. See [Buying or connecting a domain](docs/guide/domains.md).
-- Several apps under one domain? See [Your domain on Cloudflare, and several apps in one zone](docs/guide/cloudflare.md).
-- `npx opscrew cloudflare move --to <account>` moves an app's Cloudflare setup, with its R2 buckets and every OpsCrew app in its zone, to another Cloudflare account while the old one keeps serving. See [Moving your app to another Cloudflare account](docs/guide/cloudflare-move.md).
-- Every guide page is listed in [the guide's index](docs/guide/index.md).
+- **Claude Code plugin:**
+  ```text
+  /plugin marketplace add opscrew-hub/opscrew
+  /plugin install opscrew@opscrew
+  ```
+  See the [Claude Code plugin guide](https://docs.opscrew.dev/claude-code-plugin/) and [plugin README](https://github.com/opscrew-hub/opscrew/tree/main/plugin).
+- **MCP server (Claude Code, Claude Desktop, Codex, Cursor, and VS Code at once):**
+  ```bash
+  npx opscrew mcp install
+  ```
+  See [OpsCrew in other AI apps](https://docs.opscrew.dev/mcp-clients/).
+
+---
+
+## How OpsCrew Compares
+
+| Capability | OpsCrew | Coolify / Dokploy | Kamal | Vercel / Render |
+| --- | --- | --- | --- | --- |
+| **Control-plane server required** | No (runs locally / CI) | Yes (always-on UI server) | No (CLI over SSH) | Managed by vendor |
+| **Plain IaC & CI/CD in your repo** | Yes (OpenTofu + GitHub Actions) | Managed in panel DB | Config YAML only | Platform-managed |
+| **Zero-downtime deploys** | Built-in (`kamal-proxy` + Caddy) | Built-in | Built-in (`kamal-proxy`) | Built-in |
+| **Server hardening & secret scan** | Built-in (`opscrew scan` / `secure`) | Basic | Manual | Managed |
+| **Native Claude Code plugin & MCP** | Yes | No | No | Partial |
+| **Lock-in if you stop using it** | None (your infra keeps running) | Medium (panel manages stack) | Low | High |
+
+---
+
+## After the First Deploy
+
+- **Logs & resource figures:** `npx opscrew logs` (`--follow` for new lines) and `npx opscrew status` ([guide](https://docs.opscrew.dev/logs-and-status/)).
+- **Size, cost & upkeep advice:** `npx opscrew advise` checks whether your servers are right-sized and what could cost less ([guide](https://docs.opscrew.dev/advise/)).
+- **Change one value:** `npx opscrew values set --env <env> NAME` updates a value from stdin without a full provision ([guide](https://docs.opscrew.dev/environments/#changing-one-value)).
+- **Move to another cloud provider:** `npx opscrew retarget --to <provider>` builds the new server alongside the old one, copies the database, switches DNS, and deletes the old server only when you run `opscrew retarget --finish` ([guide](https://docs.opscrew.dev/retarget/)).
+- **Domains & Cloudflare:** `npx opscrew domain buy <domain>`, `npx opscrew domain connect <domain>` ([domains guide](https://docs.opscrew.dev/domains/)), several apps under one domain ([Cloudflare guide](https://docs.opscrew.dev/cloudflare/)), and `npx opscrew cloudflare move --to <account>` ([account move guide](https://docs.opscrew.dev/cloudflare-move/)).
+- **Destroy infrastructure:** `npx opscrew destroy` deletes the deployment's infrastructure after confirmation and can take a snapshot.
+- **Failed deploy recovery:** [When a deploy fails, and how to recover](https://docs.opscrew.dev/when-a-deploy-fails/).
+
+---
+
+## Guides & Tutorials
+
+- [How to deploy a web app to a VPS: the complete guide](https://opscrew.dev/blog/deploy-web-app-to-a-vps/)
+- [Zero-downtime deployment with Docker Compose (tested)](https://opscrew.dev/blog/zero-downtime-deployment-docker-compose/)
+- [Deploy Next.js to a VPS with Docker and HTTPS](https://opscrew.dev/blog/deploy-nextjs-to-a-vps/)
+- [Migrate a Heroku app and its Postgres database to a VPS](https://opscrew.dev/blog/migrate-heroku-app-to-a-vps/)
+- [Full documentation index](https://docs.opscrew.dev/)
+
+---
+
+## Frequently Asked Questions
+
+**Can I use OpsCrew without an AI API key?**  
+Yes. `npx opscrew scan`, `init`, `interview`, `design`, `provision`, `verify`, `secure`, `logs`, `status`, and `rollback` are free and do not require an LLM key. Pass `--no-ai` to `analyze` and `adapt` to run without an AI model.
+
+**What happens if I uninstall OpsCrew?**  
+Nothing breaks. Everything OpsCrew creates—OpenTofu/Terraform files, Docker configuration, Caddy/nginx config, and GitHub Actions workflows—lives as plain files in your repository on your own cloud account.
+
+**Is OpsCrew a self-hosted PaaS like Coolify or Dokploy?**  
+No. Instead of running a permanent management server, OpsCrew generates standard infrastructure-as-code and CI/CD workflows directly in your Git repository, then uses `kamal-proxy` behind Caddy for zero-downtime releases.
+
+**Which languages and frameworks are supported?**  
+OpsCrew detects and builds Node.js / Next.js, Python, Go, PHP, static sites, and any app with a custom Dockerfile, Buildpacks, or Railpack.
+
+---
 
 ## Development
 
-Requirements: the tools from the Quickstart, plus pnpm 10+.
+Requirements: the tools from the Quickstart, plus `pnpm` 10+.
 
 ```bash
 pnpm install
@@ -106,6 +179,6 @@ Specifications live in `specs/` and the project constitution in `.specify/memory
 
 ## License
 
-Apache-2.0 (see `LICENSE`). Anything primarily useful to an individual developer stays free.
+Apache-2.0 (see [`LICENSE`](LICENSE)). Anything primarily useful to an individual developer stays free.
 
 OpsCrew uses Claude by Anthropic. Powered by Claude.
