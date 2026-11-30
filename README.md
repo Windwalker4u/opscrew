@@ -8,6 +8,7 @@
   <a href="https://www.npmjs.com/package/opscrew"><img src="https://img.shields.io/npm/v/opscrew?label=npm" alt="OpsCrew on npm"></a>
   <a href="https://github.com/opscrew-hub/opscrew/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue.svg" alt="Apache 2.0 License"></a>
   <a href="https://docs.opscrew.dev"><img src="https://img.shields.io/badge/docs-docs.opscrew.dev-2ea44f" alt="OpsCrew Documentation"></a>
+  <a href="https://github.com/opscrew-hub/opscrew/wiki"><img src="https://img.shields.io/badge/wiki-OpsCrew%20Wiki-8A2BE2" alt="OpsCrew GitHub Wiki"></a>
   <a href="https://opscrew.dev/blog/"><img src="https://img.shields.io/badge/blog-opscrew.dev-informational" alt="OpsCrew Blog"></a>
 </p>
 
@@ -15,7 +16,7 @@
 
 > **Status: alpha.** Tested live on Hetzner Cloud, Contabo, a server you already own, an existing Portainer, Cloudflare, GitHub Pages, a cPanel account, and an SFTP-only host. DigitalOcean, OVHcloud, Kamatera, Plesk, and DirectAdmin are tested against fakes only so far. Expect breaking changes before 1.0.
 
-Full documentation: **[docs.opscrew.dev](https://docs.opscrew.dev)** · Guides & benchmarks: **[opscrew.dev/blog](https://opscrew.dev/blog/)**
+Full documentation: **[docs.opscrew.dev](https://docs.opscrew.dev)** · Wiki: **[GitHub Wiki](https://github.com/opscrew-hub/opscrew/wiki)** · Guides & benchmarks: **[opscrew.dev/blog](https://opscrew.dev/blog/)**
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/opscrew-hub/opscrew/main/.github/assets/opscrew-architecture.jpg" alt="OpsCrew end-to-end architecture diagram: from GitHub, GitLab, Gitea, or Forgejo through OpsCrew CLI, Claude Code, Codex, and MCP (scan, analyze, design, adapt, provision, verify, secure) to Hetzner, AWS, GCP, Azure, DigitalOcean, or your own VPS with zero lock-in" width="100%">
@@ -179,6 +180,8 @@ OpsCrew runs the same approval-gated workflow directly inside your AI coding ass
 | **Native Claude Code, Codex & MCP** | Yes | No | No | Partial |
 | **Lock-in if you stop using it** | None (your infra keeps running) | Medium (panel manages stack) | Low | High |
 
+See the full breakdown in the Wiki: **[OpsCrew vs Coolify, Dokploy, Kamal, Vercel & Heroku](https://github.com/opscrew-hub/opscrew/wiki/OpsCrew-vs-Coolify-Dokploy-Kamal-and-Vercel)**.
+
 ---
 
 ## After the First Deploy
@@ -194,13 +197,26 @@ OpsCrew runs the same approval-gated workflow directly inside your AI coding ass
 
 ---
 
-## Guides & Tutorials
+## Wiki, Guides & Tutorials
 
+### OpsCrew GitHub Wiki
+- **[Wiki Home](https://github.com/opscrew-hub/opscrew/wiki)** — Architecture overview & quick index
+- **[Getting Started & Full CLI Reference](https://github.com/opscrew-hub/opscrew/wiki/Getting-Started-and-CLI-Reference)** — 7-step workflow, all 23 CLI commands & repo layout
+- **[Cloud Providers & Hosting Targets](https://github.com/opscrew-hub/opscrew/wiki/Cloud-Providers-and-Hosting-Targets)** — 10 clouds (Hetzner, DO, AWS, GCP, Azure, Linode, Vultr, etc.), Own VPS, Home Hosting & Portainer
+- **[Git Platforms, CI/CD & Edge Proxies](https://github.com/opscrew-hub/opscrew/wiki/Git-Platforms-CI-CD-and-Edge-Proxies)** — GitHub, GitLab, Gitea, Forgejo, runners & Cloudflare/Bunny/Gcore/Fastly
+- **[Zero-Downtime Deployments & Rollbacks](https://github.com/opscrew-hub/opscrew/wiki/Zero-Downtime-Deployments-and-Rollbacks)** — `kamal-proxy` + Caddy/nginx switch, migrations & digest rollbacks
+- **[Security Hardening & Private Networking](https://github.com/opscrew-hub/opscrew/wiki/Security-Hardening-and-Private-Networking)** — Free `opscrew scan`, SSH/`fail2ban`, WireGuard, SOPS & credential rotation
+- **[AI Assistants: Claude Code, Codex & MCP](https://github.com/opscrew-hub/opscrew/wiki/AI-Assistants-Claude-Code-Codex-and-MCP)** — Plugins & `npx opscrew mcp install` for Claude, Codex, Cursor & VS Code
+- **[Scaling, Databases & Self-Hosted Monitoring](https://github.com/opscrew-hub/opscrew/wiki/Scaling-Databases-and-Self-Hosted-Monitoring)** — Multi-server scaling, split placement, Prometheus/Loki/Grafana & snapshots
+- **[OpsCrew vs Coolify, Dokploy, Kamal & Vercel](https://github.com/opscrew-hub/opscrew/wiki/OpsCrew-vs-Coolify-Dokploy-Kamal-and-Vercel)** — Objective architecture comparison & migration paths
+- **[FAQ & Troubleshooting](https://github.com/opscrew-hub/opscrew/wiki/FAQ-and-Troubleshooting)** — Free `--no-ai` mode, zero lock-in, drift checks & failed deploy recovery
+
+### Engineering Blog & Full Docs
 - [How to deploy a web app to a VPS: the complete guide](https://opscrew.dev/blog/deploy-web-app-to-a-vps/)
 - [Zero-downtime deployment with Docker Compose (tested)](https://opscrew.dev/blog/zero-downtime-deployment-docker-compose/)
 - [Deploy Next.js to a VPS with Docker and HTTPS](https://opscrew.dev/blog/deploy-nextjs-to-a-vps/)
 - [Migrate a Heroku app and its Postgres database to a VPS](https://opscrew.dev/blog/migrate-heroku-app-to-a-vps/)
-- [Full documentation index](https://docs.opscrew.dev/)
+- [Full documentation index (`docs.opscrew.dev`)](https://docs.opscrew.dev/)
 
 ---
 
