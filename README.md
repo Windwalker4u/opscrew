@@ -2,11 +2,6 @@
   <img src="https://raw.githubusercontent.com/opscrew-hub/opscrew/main/.github/assets/opscrew-header.png" alt="OpsCrew — Open-source AI DevOps CLI and MCP server for zero-downtime deployments to Hetzner, AWS, GCP, Azure, DigitalOcean, Docker, and your own VPS" width="100%">
 </p>
 
-
-https://github.com/user-attachments/assets/fdc8e119-b5ca-4db2-8d8d-fbdfdefa5ec2
-
-
-
 # OpsCrew — Open-Source AI DevOps CLI & MCP Server
 
 <p align="center">
@@ -41,6 +36,14 @@ OpsCrew is an open-source CLI, Claude Code plugin, OpenAI Codex plugin, and MCP 
 **Zero lock-in:** There is no control-plane server to maintain and no proprietary runtime. Delete OpsCrew at any time and your production deployment keeps running unchanged.
 
 **Free security scanner (no AI required):** Run `npx opscrew scan` at any time to check your repository for leaked secrets, exposed Supabase/Firebase data, and risky configuration.
+
+---
+
+## Hosted Dashboard (Optional Web UI)
+
+The OpsCrew CLI is free and open source (Apache-2.0). If you want a shared web UI across projects and teams—with **Overview, Alerts, Drift & Security checks, Approvals, and Cloud Spend forecasts**—OpsCrew also offers an optional hosted dashboard ([pricing & plans](https://opscrew.dev/pricing/)).
+
+https://github.com/user-attachments/assets/fdc8e119-b5ca-4db2-8d8d-fbdfdefa5ec2
 
 ---
 
