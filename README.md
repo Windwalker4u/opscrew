@@ -2,6 +2,11 @@
   <img src="https://raw.githubusercontent.com/opscrew-hub/opscrew/main/.github/assets/opscrew-header.png" alt="OpsCrew — Open-source AI DevOps CLI and MCP server for zero-downtime deployments to Hetzner, AWS, GCP, Azure, DigitalOcean, Docker, and your own VPS" width="100%">
 </p>
 
+
+https://github.com/user-attachments/assets/fdc8e119-b5ca-4db2-8d8d-fbdfdefa5ec2
+
+
+
 # OpsCrew — Open-Source AI DevOps CLI & MCP Server
 
 <p align="center">
