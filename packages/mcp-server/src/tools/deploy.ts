@@ -7,8 +7,10 @@ import {
   describeChanges,
   describePlan,
   findSavedPlan,
+  isPostgresRehearsalRequest,
   OFFSITE_KEY_VARS,
   OWN_SERVER_BACKUPS_NOTE,
+  PostgresRecoveryError,
   type ProvisionResult,
   type ProvisionServices,
   portainerImageOptions,
@@ -66,6 +68,7 @@ import {
   runTool,
   skipOtherAppsCheckInput,
   skipOtherAppsFlag,
+  type ToolCall,
   toolEnvironment,
 } from "./shared";
 
@@ -112,6 +115,39 @@ class PlanToolApprovalHandler implements ApprovalHandler {
 
 const servicesOption = (options: DeployToolOptions) =>
   options.provisionServices !== undefined ? { services: options.provisionServices } : {};
+
+/** Keep operator-only diagnostics out of both the text and the shared tool reporter. */
+async function runDeployProvision(
+  call: ToolCall,
+  provision: typeof runProvision,
+  phase: Parameters<typeof runProvision>[0],
+  options: NonNullable<Parameters<typeof runProvision>[1]>,
+) {
+  let maintenance = typeof options.postgresRebuildHash === "string";
+  try {
+    const result = await provision(phase, {
+      ...options,
+      onPostgresRebuild: () => {
+        maintenance = true;
+      },
+    });
+    maintenance ||= result.postgresRebuildPlanHash !== undefined;
+    return result;
+  } catch (error) {
+    if (!maintenance || error instanceof PostgresRecoveryError) throw error;
+    if (isUserFacingError(error) && error.code === "APPROVAL_REFUSED")
+      throw new OpsCrewError(
+        "APPROVAL_REFUSED",
+        "PostgreSQL maintenance was declined. Call opscrew_plan when you are ready.",
+      );
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "PostgreSQL maintenance could not continue. Call opscrew_plan to check the current step and approval hash. The terminal provision command with --plan-only shows the detailed diagnostic.",
+    );
+  } finally {
+    if (maintenance) call.reporter.messages.length = 0;
+  }
+}
 
 /** Plan file details for the result (the engine's raw plan JSON is left out: it is large). */
 function planData(saved: SavedPlan) {
@@ -518,7 +554,7 @@ export function registerDeployTools(
           app: appKey,
           environment: name,
         });
-        const result = await (options.runProvision ?? runProvision)(phase, {
+        const result = await runDeployProvision(call, options.runProvision ?? runProvision, phase, {
           planOnly: true,
           ...(engine !== undefined ? { engine } : {}),
           ...(passwordLogins === undefined ? {} : { passwordLogins }),
@@ -528,6 +564,23 @@ export function registerDeployTools(
           ...servicesOption(options),
         });
         const plan = await readArtifact("plan", phase.paths.files.plan);
+        if (result.postgresRebuildPlanHash !== undefined) {
+          return {
+            text: [
+              result.postgresRebuildSummary?.text ?? "PostgreSQL maintenance is pending.",
+              ...(result.postgresRebuildSummary?.minutes === undefined
+                ? []
+                : [`Estimated duration: ${result.postgresRebuildSummary.minutes} minutes.`]),
+              `PostgreSQL maintenance hash: ${result.postgresRebuildPlanHash}`,
+              "Show the plan to the user. Apply only this postgresRebuildPlanHash in opscrew_apply.",
+            ].join("\n"),
+            data: {
+              postgresRebuildPlanHash: result.postgresRebuildPlanHash,
+              phase: result.postgresRebuildSummary?.phase,
+              postgresCutover: result.postgresCutover === true,
+            },
+          };
+        }
         // A saved plan that changes nothing can be approved too, but is not offered.
         const found =
           result.planHash === undefined
@@ -758,11 +811,15 @@ export function registerDeployTools(
     {
       title: "Apply an approved plan",
       description:
-        "Apply exactly the plans opscrew_plan returned (every hash, same names, same choices), each after the USER approves it in a dialog, then open the deploy pull request. Deploy secrets need OPSCREW_APP_ENV_FILE, else the user finishes with `npx opscrew provision`, as for a hosting account.",
+        "Pass the hashes and choices from opscrew_plan. The user approves each plan in a dialog. Deployment opens a PR. For hosting or missing OPSCREW_APP_ENV_FILE, finish with `npx opscrew provision`.",
       inputSchema: {
         ...projectDirInput,
         ...appInput,
         ...environmentInput,
+        postgresRebuildPlanHash: z
+          .string()
+          .optional()
+          .describe("PostgreSQL maintenance hash. Pass alone."),
         planHash: z.string().optional().describe("The plan's hash from opscrew_plan."),
         cloudflarePlanHash: z.string().optional().describe("The Cloudflare plan's hash."),
         hostPlanHash: z.string().optional().describe("Own server: the host plan's hash."),
@@ -803,6 +860,7 @@ export function registerDeployTools(
         projectDir,
         app,
         environment,
+        postgresRebuildPlanHash,
         planHash,
         cloudflarePlanHash,
         hostPlanHash,
@@ -833,6 +891,82 @@ export function registerDeployTools(
           pagesPlanHash,
           pagesVerificationPlanHash,
         ];
+        if (postgresRebuildPlanHash !== undefined) {
+          if (
+            !isPlanHash(postgresRebuildPlanHash) ||
+            runnerHashes.length > 0 ||
+            [
+              ...given,
+              passwordLogins,
+              publicImage,
+              replaceTokens,
+              pagesVerification,
+              keyOut,
+              skipOtherAppsCheck,
+            ].some((v) => v !== undefined)
+          )
+            throw new OpsCrewError(
+              "INVALID_INPUT",
+              "Pass the PostgreSQL maintenance hash from opscrew_plan by itself.",
+            );
+          const hash = postgresRebuildPlanHash.toLowerCase();
+          const { appKey, name, flag } = await toolEnvironment(call.projectDir, app, environment);
+          requireDialogs(server, `opscrew provision${flag}`);
+          const dialogs = dialogHandler(server, deps, extra);
+          const phase = await call.phaseDeps({
+            app: appKey,
+            environment: name,
+            approvalHandler: {
+              async request(request) {
+                if (
+                  (request.kind !== "iac-apply" && !isPostgresRehearsalRequest(request)) ||
+                  request.planHash?.toLowerCase() !== hash
+                )
+                  throw new OpsCrewError(
+                    "PHASE_PRECONDITION",
+                    "The PostgreSQL maintenance plan changed. Call opscrew_plan again.",
+                  );
+                return dialogs.request(request);
+              },
+            },
+          });
+          const result = await runDeployProvision(
+            call,
+            options.runProvision ?? runProvision,
+            phase,
+            {
+              postgresRebuildHash: hash,
+              approveHashes: [hash],
+              ...servicesOption(options),
+            },
+          );
+          if (result.postgresRebuildPlanHash !== hash)
+            throw new OpsCrewError(
+              "PHASE_PRECONDITION",
+              "The requested PostgreSQL maintenance result could not be verified.",
+            );
+          const next = result.postgresActivated
+            ? "New database active. Call opscrew_plan for the application release."
+            : result.postgresReleaseStaged || result.postgresCancellationStaged
+              ? "Merge the generated release files, then call opscrew_plan."
+              : result.postgresCancelled
+                ? "PostgreSQL maintenance cancelled. Call opscrew_plan for the current deployment."
+                : result.postgresRebuildArchive
+                  ? "Rehearsal verified. Call opscrew_plan for release staging."
+                  : "Call opscrew_plan for the next PostgreSQL maintenance step.";
+          return {
+            text: next,
+            data: {
+              applied: result.applied,
+              postgresRebuildPlanHash: hash,
+              phase: result.postgresRebuildSummary?.phase,
+              postgresActivated: result.postgresActivated === true,
+              postgresReleaseStaged: result.postgresReleaseStaged === true,
+              postgresCancelled: result.postgresCancelled === true,
+              postgresCancellationStaged: result.postgresCancellationStaged === true,
+            },
+          };
+        }
         if (
           (planHash === undefined &&
             cloudflarePlanHash === undefined &&
@@ -971,7 +1105,7 @@ export function registerDeployTools(
         let result: ProvisionResult;
         try {
           // The hashes only pick the saved plans: every approval still comes from the user's dialog.
-          result = await (options.runProvision ?? runProvision)(phase, {
+          result = await runDeployProvision(call, options.runProvision ?? runProvision, phase, {
             approveHashes: [
               ...new Set([
                 ...(hash === undefined ? [] : [hash]),
@@ -992,6 +1126,7 @@ export function registerDeployTools(
             ...(keyOut !== undefined ? { recovery: { keyOut: async () => keyOut } } : {}),
             ...(skipOtherAppsCheck === true ? { skipOtherAppsCheck: true } : {}),
             secrets,
+            postgresRebuildHash: false,
             ...servicesOption(options),
           });
         } catch (error) {
