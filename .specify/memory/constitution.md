@@ -49,6 +49,30 @@ governs every specification, plan, task and line of code in this repository.
   holds no Portainer credential, so it reaches only its own stack's services and volumes. The
   plan, design's summary and the guide MUST say so plainly. Changing a bound is a new plan and a
   new approval.
+- A project owner MAY approve a standing scaling recipe for one app and environment by the hash
+  of the plan that installs it. The plan MUST identify the stateless copies it manages, the
+  metric triggers and cooldowns, the minimum and maximum copy counts, and the monthly budget
+  cap. The controller MUST enforce those bounds when acting, including across concurrent or
+  retried decisions. It MUST refuse to scale out if it cannot establish that the resulting
+  cost fits the cap, and MUST drain a copy before removing it. Permission to remove a copy or
+  its dedicated server requires the destructive approval above when installing the recipe.
+- A project owner MAY approve a crash-loop rollback for one app and environment by the hash of
+  its plan. The plan MUST specify the restart threshold, post-deploy observation window and how
+  to identify the previous known-good application release. If a release passes its initial
+  health check and then crosses the threshold within that window, the controller MAY remove
+  the crashing application copy and roll the application back once for that release. The
+  rollback MUST keep the servers and data volumes. Any destructive removal requires the
+  destructive approval above when the plan is installed. If compatibility with the current
+  data schema cannot be established, the controller MUST stop and alert the owner. It MUST
+  also alert the owner after a rollback. Database restores and schema changes are outside
+  both approvals.
+  Each controller's credential MUST be isolated to the approved app and environment. It MUST
+  have no access to another environment's servers, data or secrets. If the provider cannot
+  enforce that isolation, the standing approval MUST be refused.
+  Both controllers MUST enforce their scope on the target, record their actions in the audit
+  log, and require a newly approved plan for any change to the bounds. The plan, design
+  summary and guide MUST state where each controller's credential is held, what it can
+  reach, and who could use that credential to exceed the recipe's limits.
 - Purchases (for example registering a domain) cost money and cannot be undone: they need an
   approval of their own kind with the price shown and a typed confirmation of the item, are never
   granted by a blanket flag, and in non-interactive mode need the exact item and a price bound.
@@ -203,4 +227,4 @@ human sees and approves every change.
 - Every plan includes a Constitution Check; violations are either fixed or justified in the plan's
   Complexity Tracking table. Every reviewer pass checks constitution compliance.
 
-**Version**: 1.12.0 | **Ratified**: 2026-10-11 | **Last Amended**: 2026-11-18
+**Version**: 1.13.0 | **Ratified**: 2026-10-11 | **Last Amended**: 2026-11-30
