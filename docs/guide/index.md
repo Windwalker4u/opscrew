@@ -1,6 +1,6 @@
 # The OpsCrew guide
 
-One topic per page. Start with the [Quickstart](../../README.md#quickstart) if you have not deployed
+One topic per page. Start with the [Quickstart](../../README.md#quickstart-deploy-from-git-to-production) if you have not deployed
 an app yet.
 
 ## Where your app runs
