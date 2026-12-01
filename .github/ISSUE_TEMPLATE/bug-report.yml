@@ -1,0 +1,80 @@
+name: Bug report
+description: Report an unexpected result from OpsCrew.
+title: "[Bug] "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        [Search existing issues](https://github.com/opscrew-hub/opscrew/issues?q=is%3Aissue) for the same behavior.
+        This report is public. Remove credentials, private repository details, and sensitive data before submitting.
+
+  - type: input
+    id: opscrew-version
+    attributes:
+      label: OpsCrew version
+      description: Include the CLI or plugin version used when the bug occurred.
+      placeholder: 0.2.13
+    validations:
+      required: true
+
+  - type: input
+    id: command-or-tool
+    attributes:
+      label: Command or tool
+      description: Give the OpsCrew command or MCP tool name and relevant options with sensitive values removed.
+      placeholder: opscrew analyze --no-ai
+    validations:
+      required: true
+
+  - type: input
+    id: harness
+    attributes:
+      label: Harness
+      description: Identify the CLI, plugin, or MCP client and its version if known.
+      placeholder: Google Antigravity, Codex, Claude Code, or standalone CLI
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the OS, runtime, and deployment target where they matter. Use generic names for private resources.
+      placeholder: Ubuntu 24.04, Node.js 22, existing server
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: Describe what you expected OpsCrew to do.
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Describe what happened and any impact you observed.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Give the smallest example you can share publicly. Say which details are unknown if you could not reproduce it.
+    validations:
+      required: true
+
+  - type: textarea
+    id: redacted-output
+    attributes:
+      label: Redacted error or output
+      description: Share only the relevant excerpt. If OpsCrew produced no output, say so.
+      render: text
+    validations:
+      required: true

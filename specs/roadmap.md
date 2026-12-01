@@ -37,10 +37,12 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
     [#86](https://github.com/opscrew-hub/opscrew/issues/86). Pick up independent fixes in parallel.
   - **Cloudflare Observability guidance.** Correct the December storage and shared allowance
     guidance alongside the regression work. [#122](https://github.com/opscrew-hub/opscrew/issues/122)
-  - **Next new feature 060, user-reviewed plugin bug reports.** Share one GitHub bug form
-    and reporting contract across the supported harnesses. Offer a redacted report for a
-    likely OpsCrew bug when the session has authenticated GitHub CLI access. Publish after
-    the user reviews and approves the exact report. [#123](https://github.com/opscrew-hub/opscrew/issues/123)
+  - **051 Antigravity plugin and first rollout of user-reviewed bug reporting.** Implement and
+    verify the reporting flow in Antigravity using the repository's shared GitHub bug form.
+    [#77](https://github.com/opscrew-hub/opscrew/issues/77) · [PR #110](https://github.com/opscrew-hub/opscrew/pull/110)
+  - **060 port bug reporting to the other plugins.** Start this next feature after the Antigravity
+    flow lands. Reuse the form, authenticated GitHub CLI check and user approval of the exact
+    redacted report. [#123](https://github.com/opscrew-hub/opscrew/issues/123)
   - **Server provider package refactor.** Prioritize this alongside the reported fixes. Complete
     it before starting the next provider integrations. The refactor makes a new provider
     available from its package alone and verifies the matching dashboard catalog.
@@ -48,7 +50,6 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
   - Remaining `035` first-wave providers: IONOS Cloud (`#63`) and UpCloud (`#67`/`#69`).
   - `037` second-wave providers: Vultr (`#73`), Akamai Cloud / Linode (`#74`), and Scaleway (`#75`).
   - `045` Postgres extensions follow-ups: snapshot-based rebuild for existing DBs & `postgis_topology` grants (`#76`).
-  - `051` Antigravity plugin for Google Antigravity IDE / CLI (`#77`).
   - `052` Trusted-proxy adaptation in `adapt` for Laravel, Django, uvicorn, Express (`#78`).
   - `053` Keyless Anthropic in GitHub Actions via OIDC identity federation (`#79`).
   - `054` Test-gated preview promotion (`#80`).
