@@ -38,11 +38,14 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
   - **Cloudflare Observability guidance.** Correct the December storage and shared allowance
     guidance alongside the regression work. [#122](https://github.com/opscrew-hub/opscrew/issues/122)
   - **051 Antigravity plugin and first rollout of user-reviewed bug reporting.** Implement and
-    verify the reporting flow in Antigravity using the repository's shared GitHub bug form.
+    verify the reporting flow in Antigravity using the repository's shared GitHub bug form. Skip the
+    publishing offer when GitHub CLI is missing or blocked. With an installed CLI, offer sign-in
+    when needed and let the user choose the posting account.
     [#77](https://github.com/opscrew-hub/opscrew/issues/77) · [PR #110](https://github.com/opscrew-hub/opscrew/pull/110)
   - **060 port bug reporting to the other plugins.** Start this next feature after the Antigravity
-    flow lands. Reuse the form, authenticated GitHub CLI check and user approval of the exact
-    redacted report. [#123](https://github.com/opscrew-hub/opscrew/issues/123)
+    flow lands. Reuse the shared form, GitHub CLI sign-in and account selection. Show the chosen
+    username with the exact redacted report for approval and verify the identity before posting.
+    [#123](https://github.com/opscrew-hub/opscrew/issues/123)
   - **061 Generated workflow security updates.** Record the generator, template revision and exact
     workflow approved. Publish affected versions and self-service repairs for existing copies.
     Coordinate hosted approvals with opscrew-control-plane. Enterprise contracts can add inventory,
