@@ -40,11 +40,13 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
   - **051 Antigravity plugin and first rollout of user-reviewed bug reporting.** Implement and
     verify the reporting flow in Antigravity using the repository's shared GitHub bug form. Skip the
     publishing offer when GitHub CLI is missing or blocked. With an installed CLI, offer sign-in
-    when needed and let the user choose the posting account.
+    when needed. Remember the last successful posting username in per-user OpsCrew settings and
+    reuse it while available. Offer account selection again if it becomes unavailable.
     [#77](https://github.com/opscrew-hub/opscrew/issues/77) · [PR #110](https://github.com/opscrew-hub/opscrew/pull/110)
   - **060 port bug reporting to the other plugins.** Start this next feature after the Antigravity
-    flow lands. Reuse the shared form, GitHub CLI sign-in and account selection. Show the chosen
-    username with the exact redacted report for approval and verify the identity before posting.
+    flow lands. Reuse the shared form, GitHub CLI sign-in and the remembered posting account
+    across supported plugins. Show the account with the exact redacted report for each approval,
+    let the user change it and verify the posting identity before submission.
     [#123](https://github.com/opscrew-hub/opscrew/issues/123)
   - **061 Generated workflow security updates.** Record the generator, template revision and exact
     workflow approved. Publish affected versions and self-service repairs for existing copies.
