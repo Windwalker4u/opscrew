@@ -43,6 +43,10 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
   - **060 port bug reporting to the other plugins.** Start this next feature after the Antigravity
     flow lands. Reuse the form, authenticated GitHub CLI check and user approval of the exact
     redacted report. [#123](https://github.com/opscrew-hub/opscrew/issues/123)
+  - **061 Generated workflow security updates.** Record the generator, template revision and exact
+    workflow approved. Publish affected versions and self-service repairs for existing copies.
+    Coordinate hosted approvals with opscrew-control-plane. Enterprise contracts can add inventory,
+    assisted rollout and verification. [#124](https://github.com/opscrew-hub/opscrew/issues/124)
   - **Server provider package refactor.** Prioritize this alongside the reported fixes. Complete
     it before starting the next provider integrations. The refactor makes a new provider
     available from its package alone and verifies the matching dashboard catalog.
