@@ -37,6 +37,10 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
     [#86](https://github.com/opscrew-hub/opscrew/issues/86). Pick up independent fixes in parallel.
   - **Cloudflare Observability guidance.** Correct the December storage and shared allowance
     guidance alongside the regression work. [#122](https://github.com/opscrew-hub/opscrew/issues/122)
+  - **Next new feature 060, user-reviewed plugin bug reports.** Share one GitHub bug form
+    and reporting contract across the supported harnesses. Offer a redacted report for a
+    likely OpsCrew bug when the session has authenticated GitHub CLI access. Publish after
+    the user reviews and approves the exact report. [#123](https://github.com/opscrew-hub/opscrew/issues/123)
   - **Server provider package refactor.** Prioritize this alongside the reported fixes. Complete
     it before starting the next provider integrations. The refactor makes a new provider
     available from its package alone and verifies the matching dashboard catalog.
