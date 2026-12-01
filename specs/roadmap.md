@@ -65,6 +65,8 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
   - `057` Database replicas and standby failover (`#83`).
   - `058` Scaling Phase 2 — managed cloud load balancers, canary rollouts, autoscaling recipes & crash-loop auto-rollback (`#84`). Constitution 1.13.0 permits the two Wave B recipes. Live provider boot benchmarks are still needed to choose cooldowns.
   - `059` Azure DevOps git platform adapter (`#85`).
+- **After Azure DevOps Git (059):** `062` Bitbucket Git platform adapter. Start with Bitbucket Cloud.
+  [#125](https://github.com/opscrew-hub/opscrew/issues/125)
 
 ## 019 Rollback
 
@@ -1152,12 +1154,12 @@ connection (TLS plays no part: OpsCrew's PostgreSQL runs without SSL on the app'
 - **In 0.2.12** (the founder, 2026-11-26). The demo app that showed the cost moves to it after the
   release.
 
-## 051 Bitbucket, Cloud and self-hosted
+## 062 Bitbucket Git platform adapter
 
 **The decision:** Bitbucket joins GitHub, GitLab, Forgejo and Gitea as a git platform, through
 042's contract (the founder, 2026-11-28): Bitbucket Cloud, and Atlassian's self-hosted Bitbucket
-(Data Center) if research finds it workable. Placed after 050; he can move it. GitLab's own server
-needs nothing here: 042 already serves self-managed GitLab.
+(Data Center) if research finds it workable. Schedule Bitbucket after Azure DevOps Git (059).
+Bitbucket Cloud is the first deliverable. [#125](https://github.com/opscrew-hub/opscrew/issues/125)
 
 **What it builds,** as one package like each platform before it:
 - `opscrew init` telling Bitbucket from the remote (bitbucket.org, or the user's own host);
@@ -1181,7 +1183,7 @@ needs nothing here: 042 already serves self-managed GitLab.
 
 **The decision** (the founder, 2026-11-28): a plugin for Google's Gemini tools, and, in the same
 feature, Gemini and the protocols open models are served through as runtimes for the phases that
-use a model (the Analyst and the Code-change agent). Placed after 051; he can move it.
+use a model (the Analyst and the Code-change agent). Placed after the Bitbucket adapter (062).
 
 **What it builds:**
 - **The plugin,** as 032 did for Codex: one copy of the skills and the deterministic MCP server
@@ -1269,10 +1271,8 @@ for a model too weak for the Code-change agent.
   provider `bpg/proxmox` to be researched). Until then, Proxmox users create a VM themselves and
   use their own server (009) or their Portainer (010).
 - **Other code hosts and CI** (founder, 2026-10-14):
-  - **Placed:** GitLab is now 042, Forgejo and Gitea 043 (founder, 2026-11-21), Bitbucket 051
-    (founder, 2026-11-28).
-  - **Azure DevOps stays here:** pull requests, variable groups, `azure-pipelines.yml` and
-    workload-identity service connections. It pairs with Azure and joins 042's contract.
+  - **Placed:** GitLab is 042 and Forgejo and Gitea are 043. Azure DevOps Git is 059, followed by
+    the Bitbucket adapter (062). Both follow 042's Git platform contract.
   - **Not planned:** Jenkins; Ansible is not used.
 - **Kubernetes:** out of v1. Later, deploying into a cluster the user already runs (EKS, GKE,
   AKS, DOKS, k3s) with Helm charts and the same plan, approval and security gates; OpsCrew never
