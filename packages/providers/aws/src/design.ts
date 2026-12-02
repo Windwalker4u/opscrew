@@ -16,6 +16,7 @@ import {
   type ProjectFacts,
   type Requirements,
 } from "@opscrew/plan-schema";
+import { AwsProviderError } from "./connector";
 import {
   AWS_REGIONS,
   AWS_UNIT_RATES_USD,
@@ -42,6 +43,37 @@ export interface DesignAwsResult {
   readonly target: AwsTarget;
   readonly totalMonthlyUsd: number;
   readonly warnings: readonly string[];
+}
+
+/** A CPU architecture AWS compute runs (Lambda's and ECS's names for them). */
+export type AwsCpuArchitecture = "arm64" | "x86_64";
+
+/** Graviton (arm64) EC2 instance types: `a1`, or a `g` in the family's suffix (t4g, m7gd, c6gn). */
+const GRAVITON_INSTANCE_TYPE = /^(?:a1|[a-z]+\d+[a-z]*g[a-z]*)\./;
+
+/**
+ * The CPU architecture the target's compute runs, read from its design config: the one source the
+ * HCL runs and the deploy workflow builds the image for (#87).
+ * - EC2 (`ec2-compose`, `ecs-ec2`): the instance type's (Graviton is arm64); the design picks t4g.
+ * - Lightsail Containers: x86_64. Its docs name no architecture and no setting for one; its nodes
+ *   run amd64 images (arm64-only images fail there with "exec format error").
+ * - Fargate and Lambda: `compute.architecture` (`arm64`, the default the design prices, or `x86_64`).
+ */
+export function awsComputeArchitecture(target: AwsTarget): AwsCpuArchitecture {
+  const cfg = target.components.compute?.config ?? {};
+  if (target.compute === "lightsail-containers") return "x86_64";
+  if (target.compute === "ec2-compose" || target.compute === "ecs-ec2") {
+    if (typeof cfg.instanceType !== "string") return "arm64";
+    return GRAVITON_INSTANCE_TYPE.test(cfg.instanceType) ? "arm64" : "x86_64";
+  }
+  const architecture = cfg.architecture ?? "arm64";
+  if (architecture !== "arm64" && architecture !== "x86_64") {
+    throw new AwsProviderError(
+      "INVALID_INPUT",
+      `compute.architecture "${String(architecture)}" is not one AWS runs. Set it to arm64 or x86_64 (--set compute.architecture=arm64) and try again.`,
+    );
+  }
+  return architecture;
 }
 
 /** Chooses the default AWS preset from interview requirements when the user didn't pick one explicitly. */

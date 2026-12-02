@@ -15,6 +15,7 @@
 import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
 import type { AwsTarget } from "@opscrew/plan-schema";
 import { AwsProviderError } from "../connector";
+import { awsComputeArchitecture } from "../design";
 
 /** Pinned AWS Terraform provider constraint (verified v6.74.0 in `specs/034-aws/research.md` R5). */
 export const AWS_PROVIDER_VERSION = "~> 6.0" as const;
@@ -709,13 +710,15 @@ resource "aws_lightsail_container_service" "app" {
     const instanceType = hclString(
       typeof cfg.instanceType === "string" ? cfg.instanceType : "t4g.micro",
     );
-    return `# One Graviton host running the app with Docker Compose behind Caddy, as on OpsCrew's servers.
-# Caddy answers HTTP and HTTPS (HTTP/3 too); there is no SSH from the internet: deploys run
-# through Systems Manager Run Command.
+    // Canonical names the x86_64 images amd64.
+    const amiArch = awsComputeArchitecture(ctx.target) === "arm64" ? "arm64" : "amd64";
+    return `# One host (Graviton by default) running the app with Docker Compose behind Caddy, as on
+# OpsCrew's servers. Caddy answers HTTP and HTTPS (HTTP/3 too); there is no SSH from the
+# internet: deploys run through Systems Manager Run Command.
 ${renderAppSecurityGroupBlock(EC2_WEB_INGRESS)}
 # Ubuntu 24.04, which OpsCrew's first-boot file (cloud-init.yaml) is written for.
-data "aws_ssm_parameter" "ubuntu_arm64" {
-  name = "/aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id"
+data "aws_ssm_parameter" "ubuntu" {
+  name = "/aws/service/canonical/ubuntu/server/24.04/stable/current/${amiArch}/hvm/ebs-gp3/ami-id"
 }
 
 # The host's role: registers with Systems Manager (Run Command) and pulls the app's images.
@@ -774,7 +777,7 @@ resource "aws_iam_instance_profile" "app" {
 # user_data: OpsCrew's server first-boot file, which OpsCrew writes beside this HCL (Docker and
 # Compose, the deploy user and its folders, the host firewall).
 resource "aws_instance" "app" {
-  ami                         = data.aws_ssm_parameter.ubuntu_arm64.value
+  ami                         = data.aws_ssm_parameter.ubuntu.value
   instance_type               = "${instanceType}"
   subnet_id                   = local.public_subnet_ids[0]
   vpc_security_group_ids      = [aws_security_group.app.id]
@@ -849,6 +852,7 @@ resource "aws_lambda_function" "app" {
   role          = aws_iam_role.lambda_exec.arn
   package_type  = "Image"
   image_uri     = var.app_image
+  architectures = ["${awsComputeArchitecture(ctx.target)}"]
   timeout       = 30
   memory_size   = 512
 
@@ -953,6 +957,11 @@ resource "aws_ecs_task_definition" "app" {
   cpu                      = "${cpu}"
   memory                   = "${memory}"
   execution_role_arn       = aws_iam_role.ecs_task_execution.arn
+
+  runtime_platform {
+    cpu_architecture        = "${awsComputeArchitecture(ctx.target) === "arm64" ? "ARM64" : "X86_64"}"
+    operating_system_family = "LINUX"
+  }
 
   container_definitions = jsonencode([
     {
@@ -1147,6 +1156,11 @@ resource "aws_cloudwatch_log_group" "app" {
 ${alarms}`;
 }
 
+/** The host of an `https://<host>/` URL expression: a CNAME target, with no scheme or path. */
+function hostOf(urlExpr: string): string {
+  return `trimsuffix(trimprefix(${urlExpr}, "https://"), "/")`;
+}
+
 function renderOutputsTf(ctx: RenderAwsHclContext): string {
   const hasDomain = ctx.domain !== undefined && ctx.domain.trim() !== "";
   const acmOutput = hasDomain
@@ -1170,8 +1184,22 @@ output "app_endpoint" {
   value       = aws_lb.app.dns_name
 }
 `
-    : ctx.target.compute === "ec2-compose"
+    : ctx.target.compute === "lightsail-containers"
       ? `
+output "app_endpoint" {
+  description = "The container service's default domain: the app's address, and the CNAME target for its domain."
+  value       = ${hostOf("aws_lightsail_container_service.app.url")}
+}
+`
+      : ctx.target.compute === "lambda-web"
+        ? `
+output "app_endpoint" {
+  description = "The function URL's host: the app's address, and the CNAME target for its domain."
+  value       = ${hostOf("aws_lambda_function_url.app.function_url")}
+}
+`
+        : ctx.target.compute === "ec2-compose"
+          ? `
 output "app_endpoint" {
   description = "The host's public DNS name: the app's address, and the CNAME target for its domain."
   value       = aws_instance.app.public_dns
@@ -1187,7 +1215,7 @@ output "instance_id" {
   value       = aws_instance.app.id
 }
 `
-      : "";
+          : "";
 
   return `output "deploy_role_arn" {
   description = "GitHub Actions OIDC IAM role ARN for keyless deployments."
