@@ -219,7 +219,12 @@ describe.skipIf(!findExecutable("git"))("runRetarget", () => {
     expect(main).toContain("module.server.ipv4_address");
 
     const printed = everythingPrinted(h);
-    for (const secret of [STRIPE, TOKENS.hetzner, TOKENS.digitalocean, TOKENS.cloudflare]) {
+    for (const secret of [
+      STRIPE,
+      TOKENS.HCLOUD_TOKEN,
+      TOKENS.DIGITALOCEAN_TOKEN,
+      TOKENS.CLOUDFLARE_API_TOKEN,
+    ]) {
       expect(printed).not.toContain(secret);
     }
     expect(h.audit.entries.map((e) => e.action)).toEqual(

@@ -98,8 +98,8 @@ async function expectNoLeaks(h: BesideStart | BesidePair): Promise<void> {
     movingKey,
     h.first.key,
     h.first.paths.files.deployKey,
-    TOKENS.hetzner,
-    TOKENS.cloudflare,
+    TOKENS.HCLOUD_TOKEN,
+    TOKENS.CLOUDFLARE_API_TOKEN,
   ]) {
     expect(shown).not.toContain(secret);
   }

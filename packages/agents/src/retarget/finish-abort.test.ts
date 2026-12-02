@@ -1013,14 +1013,12 @@ const BILLED_SINCE = "2026-10-01T09:00:00.000Z";
 /** The harness with hourly prices, the old server's items billed since {@link BILLED_SINCE}. */
 async function billedHarness() {
   const h = await moveHarness();
-  const catalogs = {
-    hetzner: withHourlyPrices(euCatalog()),
-    digitalocean: withHourlyPrices(doEuCatalog()),
-  };
-  h.services.catalogs = catalogs;
-  const offer = (await catalogs.hetzner.listOffers("nbg1")).find((o) => o.id === "cx23");
+  const old = withHourlyPrices(euCatalog());
+  const next = withHourlyPrices(doEuCatalog());
+  h.services.catalogs = { [old.provider]: old, [next.provider]: next };
+  const offer = (await old.listOffers("nbg1")).find((o) => o.id === "cx23");
   if (offer === undefined) throw new Error("the catalogue sells cx23 in nbg1");
-  const extras = await catalogs.hetzner.extras("nbg1");
+  const extras = await old.extras("nbg1");
   const cost = startBilling(costFor(offer, extras, { backups: true }), BILLED_SINCE);
   const plan = await readArtifact("plan", h.paths.files.plan);
   await writeArtifact("plan", h.paths.files.plan, { ...plan, cost });

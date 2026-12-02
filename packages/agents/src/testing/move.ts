@@ -22,6 +22,7 @@ import type {
   ApprovalRequest,
   AppServer,
   Clock,
+  CloudProviderDefinition,
   CommandResult,
   FetchLike,
   IacApplyResult,
@@ -49,11 +50,13 @@ import { fakeSecret } from "@opscrew/core/testing";
 import { IMAGES } from "@opscrew/iac-templates";
 import {
   type CloudProvider,
+  CloudProviderSchema,
   type DeployPlan,
   DeployPlanSchema,
+  isCloudProvider,
   writeArtifact,
 } from "@opscrew/plan-schema";
-import { cloudProvider } from "@opscrew/providers";
+import { CLOUD_PROVIDERS, cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
 import type { PortainerServices } from "../provision/types";
 import { isMaintenanceWindowRequest } from "../retarget/texts";
@@ -83,39 +86,25 @@ export const DOMAIN = "shop.example.com";
 export const APP = "shop";
 /** The Stripe key the user supplies through OPSCREW_APP_ENV_FILE (synthetic). */
 export const STRIPE = fakeSecret("stripe-live-key");
+/** The tokens in the harness's environment, by their variable (synthetic). */
 export const TOKENS = {
-  hetzner: fakeSecret("hcloud-token"),
-  digitalocean: fakeSecret("digitalocean-token"),
-  cloudflare: fakeSecret("cloudflare-token"),
+  HCLOUD_TOKEN: fakeSecret("hcloud-token"),
+  DIGITALOCEAN_TOKEN: fakeSecret("digitalocean-token"),
+  CLOUDFLARE_API_TOKEN: fakeSecret("cloudflare-token"),
 };
 
-/** What the fake engine creates for a new server, per provider. */
-export const NEW_SERVERS: Record<CloudProvider, { id: string; ipv4: string; ipv6: string }> = {
-  hetzner: { id: "4712", ipv4: "198.51.100.20", ipv6: "2001:db8:20::1" },
-  digitalocean: { id: "3164445", ipv4: "198.51.100.30", ipv6: "2001:db8:30::1" },
-  contabo: { id: "202611002", ipv4: "198.51.100.40", ipv6: "2001:db8:40::1" },
-  ovhcloud: {
-    id: "11111111-2222-4333-8444-666666666666",
-    ipv4: "198.51.100.50",
-    ipv6: "2001:db8:50::1",
-  },
-  kamatera: { id: "shop", ipv4: "198.51.100.60", ipv6: "2001:db8:60::1" },
-  linode: { id: "123457", ipv4: "198.51.100.70", ipv6: "2001:db8:70::1" },
-  vultr: {
-    id: "22222222-3333-4444-8555-777777777777",
-    ipv4: "198.51.100.70",
-    ipv6: "2001:db8:70::1",
-  },
-};
-export const OLD_IDS: Record<CloudProvider, string> = {
-  hetzner: "4711",
-  digitalocean: "3164444",
-  contabo: "202611001",
-  ovhcloud: "11111111-2222-4333-8444-555555555555",
-  kamatera: "shop",
-  linode: "123456",
-  vultr: "22222222-3333-4444-8555-666666666666",
-};
+/** Each cloud provider's `fact(definition)`, by its id. */
+function byProvider<T>(fact: (provider: CloudProviderDefinition) => T): Record<CloudProvider, T> {
+  return Object.fromEntries(CLOUD_PROVIDERS.map((p) => [p.id, fact(p)])) as Record<
+    CloudProvider,
+    T
+  >;
+}
+
+/** What the fake engine creates for a new server, per provider: its sample new server. */
+export const NEW_SERVERS = byProvider(({ samples }) => ({ ...samples.newServer }));
+/** The app's server's id before a move, per provider: its sample server's. */
+export const OLD_IDS = byProvider(({ samples }) => samples.server.id);
 
 /** Everything the fakes saw, in order: the trail SC-502 is checked on. */
 export type MoveEvent =
@@ -164,74 +153,27 @@ interface FakeServer {
   protected: boolean;
 }
 
-const MODULE_PROVIDER: Record<string, CloudProvider> = {
-  "hetzner-vps": "hetzner",
-  "digitalocean-droplet": "digitalocean",
-  "contabo-vps": "contabo",
-  "ovhcloud-instance": "ovhcloud",
-  "kamatera-instance": "kamatera",
-  "linode-instance": "linode",
-  "vultr-instance": "vultr",
-};
+/** The cloud provider of each server module, by the module's folder name. */
+const MODULE_PROVIDER: Readonly<Record<string, CloudProvider>> = Object.fromEntries(
+  CLOUD_PROVIDERS.map(({ id, terraform }) => [terraform.module.name, id as CloudProvider]),
+);
 
-const RESOURCES: Record<CloudProvider, readonly (readonly [string, string])[]> = {
-  hetzner: [
-    ["hcloud_ssh_key", "deploy"],
-    ["hcloud_firewall", "this"],
-    ["hcloud_server", "this"],
-  ],
-  digitalocean: [
-    ["digitalocean_tag", "app"],
-    ["digitalocean_ssh_key", "deploy"],
-    ["digitalocean_firewall", "this"],
-    ["digitalocean_droplet", "this"],
-  ],
-  contabo: [
-    ["contabo_secret", "deploy"],
-    ["contabo_tag", "app"],
-    ["contabo_instance", "this"],
-    ["contabo_tag_assignment", "app"],
-    // The firewall Contabo's connector applies after the apply (ADR 0029, D8).
-    ["terraform_data", "firewall"],
-  ],
-  ovhcloud: [
-    ["ovh_cloud_ssh_key", "deploy"],
-    ["ovh_cloud_security_group", "this"],
-    ["ovh_cloud_instance", "this"],
-  ],
-  // No cloud firewall and no SSH key resource: the server takes the key's text.
-  kamatera: [["kamatera_server", "this"]],
-  linode: [
-    ["linode_sshkey", "deploy"],
-    ["linode_firewall", "this"],
-    ["linode_instance", "this"],
-  ],
-  vultr: [
-    ["vultr_ssh_key", "deploy"],
-    ["vultr_firewall_group", "this"],
-    ["vultr_instance", "this"],
-    // The firewall Vultr's connector reconciles after the apply (ADR 0029, D8).
-    ["terraform_data", "firewall"],
-  ],
-};
-const SERVER_TYPE: Record<CloudProvider, string> = {
-  hetzner: "hcloud_server",
-  digitalocean: "digitalocean_droplet",
-  contabo: "contabo_instance",
-  ovhcloud: "ovh_cloud_instance",
-  kamatera: "kamatera_server",
-  linode: "linode_instance",
-  vultr: "vultr_instance",
-};
-const REGISTRY: Record<CloudProvider, string> = {
-  hetzner: "registry.opentofu.org/hetznercloud/hcloud",
-  digitalocean: "registry.opentofu.org/digitalocean/digitalocean",
-  contabo: "registry.opentofu.org/contabo/contabo",
-  ovhcloud: "registry.opentofu.org/ovh/ovh",
-  kamatera: "registry.opentofu.org/kamatera/kamatera",
-  linode: "registry.opentofu.org/linode/linode",
-  vultr: "registry.opentofu.org/vultr/vultr",
-};
+/** Each provider's server-module resources (type and name), in the order of its `main.tf`. */
+const RESOURCES = byProvider(({ terraform }) =>
+  [...(terraform.module.files["main.tf"] ?? "").matchAll(/^resource "(\w+)" "(\w+)"/gm)].map(
+    (m) => [m[1] as string, m[2] as string] as const,
+  ),
+);
+/** The resource type of each provider's server. */
+const SERVER_TYPE = byProvider(({ terraform }) => terraform.serverResourceType);
+/** Whether `provider`'s server module turns delete protection on (Hetzner's). */
+function deleteProtected(provider: CloudProvider): boolean {
+  return cloudProvider(provider).terraform.deleteProtectionVariable;
+}
+/** Each provider's Terraform provider, as an engine names it in a plan. */
+const REGISTRY = byProvider(
+  ({ terraform }) => `registry.opentofu.org/${terraform.provider.source.toLowerCase()}`,
+);
 
 interface FakeConfig {
   modules: Map<ModuleName, CloudProvider>;
@@ -345,7 +287,7 @@ export class FakeMoveEngine implements IacEngine {
       provider: options.from,
       ipv4: SERVER_IPV4,
       ipv6: SERVER_IPV6,
-      protected: options.from === "hetzner",
+      protected: deleteProtected(options.from),
     };
     this.state = {
       servers: { server: old },
@@ -441,9 +383,9 @@ export class FakeMoveEngine implements IacEngine {
         continue;
       }
       const variable = m === "server" ? "delete_protection" : "previous_delete_protection";
-      if (provider === "hetzner" && vars[variable] === "false" && server.protected) {
+      if (vars[variable] === "false" && server.protected) {
         effect.unprotects.push(m);
-        const c = change(m, provider, ["hcloud_server", "this"], "update");
+        const c = change(m, provider, [SERVER_TYPE[provider], "this"], "update");
         effect.changes.push(c);
         const before = {
           id: server.id,
@@ -601,7 +543,7 @@ export class FakeMoveEngine implements IacEngine {
     }
     for (const [m, provider] of effect.creates) {
       const created = NEW_SERVERS[provider];
-      this.state.servers[m] = { ...created, provider, protected: provider === "hetzner" };
+      this.state.servers[m] = { ...created, provider, protected: deleteProtected(provider) };
     }
     if (effect.dnsTo !== undefined) this.state.dns = effect.dnsTo;
     this.state.serial++;
@@ -1381,7 +1323,7 @@ export function cliAnswer(flags: () => CliFlags) {
 
 export interface MoveHarnessOptions {
   from?: CloudProvider;
-  /** The new side's provider (default: DigitalOcean from Hetzner, else Hetzner). */
+  /** The new side's provider (default: {@link otherCloud}, DigitalOcean from Hetzner). */
   to?: CloudProvider;
   /** `cloudflare` (default), `other` (a domain without managed DNS) or `none` (no domain). */
   dns?: "cloudflare" | "other" | "none";
@@ -1391,6 +1333,11 @@ export interface MoveHarnessOptions {
   release?: boolean;
   /** The PostgreSQL `db` has the app's two logins (`logins: separate`, 047). */
   logins?: boolean;
+}
+
+/** The cloud provider a move from `provider` goes to by default: the first other one. */
+export function otherCloud(provider: CloudProvider): CloudProvider {
+  return CloudProviderSchema.options.find((id) => id !== provider) as CloudProvider;
 }
 
 /** The live deployment a move starts from (`opscrew/plan.yaml` after provision). */
@@ -1439,13 +1386,11 @@ export async function moveFakes(
   options: MoveHarnessOptions = {},
 ) {
   const from = options.from ?? "hetzner";
-  const to: CloudProvider = options.to ?? (from === "hetzner" ? "digitalocean" : "hetzner");
+  const to = options.to ?? otherCloud(from);
   const dns = options.dns ?? "cloudflare";
   const env: Record<string, string | undefined> = {
     ...runEnv,
-    HCLOUD_TOKEN: TOKENS.hetzner,
-    DIGITALOCEAN_TOKEN: TOKENS.digitalocean,
-    CLOUDFLARE_API_TOKEN: TOKENS.cloudflare,
+    ...TOKENS,
     OPSCREW_APP_ENV_FILE: "production.env",
   };
   const paths = resolveProjectPaths(root, { env });
@@ -1557,7 +1502,7 @@ export async function moveFakes(
   const services: RetargetServices = {
     otherApps: look,
     engine: async () => engine,
-    providers: { hetzner: ok, digitalocean: ok, contabo: ok },
+    providers: byProvider(() => ok),
     cloudflare: fakeCloudflare(
       dns === "cloudflare"
         ? {
@@ -1571,12 +1516,8 @@ export async function moveFakes(
     github,
     tcpConnect: async () => true,
     remote: hosts.remote,
-    servers: {
-      hetzner: fakeServers("hetzner"),
-      digitalocean: fakeServers("digitalocean"),
-      contabo: fakeServers("contabo"),
-    },
-    catalogs: { hetzner: euCatalog(), digitalocean: doEuCatalog() },
+    servers: byProvider(({ id }) => fakeServers(id as CloudProvider)),
+    catalogs: Object.fromEntries([euCatalog(), doEuCatalog()].map((c) => [c.provider, c])),
     firewalls: { contabo: firewalls },
     // A proxied Cloudflare domain resolves to the edge; otherwise to where the user points it.
     resolve: async (host) => {
@@ -1679,15 +1620,8 @@ export type MoveSideKind = CloudProvider | "own" | "portainer";
  * OpsCrew's unless `records` is false.
  */
 export function targetOf(kind: MoveSideKind, records = true): DeployPlan["target"] {
+  if (isCloudProvider(kind)) return movePlan({ from: kind }).target;
   switch (kind) {
-    case "hetzner":
-    case "digitalocean":
-    case "contabo":
-    case "ovhcloud":
-    case "kamatera":
-    case "linode":
-    case "vultr":
-      return movePlan({ from: kind }).target;
     case "own":
       return {
         provider: "own",

@@ -1,12 +1,14 @@
 import { cloudTarget, MOVE_LAYOUTS, moveLayout, renderDeployment } from "@opscrew/iac-templates";
 import type { CloudProvider } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { testPlan } from "../testing";
+import { otherCloud, testPlan } from "../testing";
 import { previousTarget, protectionVariable } from "./layouts";
 
+/** A move each way between Hetzner and the cloud a move from it goes to by default. */
+const OTHER = otherCloud("hetzner");
 const DIRECTIONS: [CloudProvider, CloudProvider][] = [
-  ["hetzner", "digitalocean"],
-  ["digitalocean", "hetzner"],
+  ["hetzner", OTHER],
+  [OTHER, "hetzner"],
 ];
 
 function rendered(from: CloudProvider, to: CloudProvider, name: (typeof MOVE_LAYOUTS)[number]) {

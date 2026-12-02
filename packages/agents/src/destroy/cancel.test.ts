@@ -9,7 +9,12 @@ import type {
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { cloudTarget, DEPLOY_SECRETS } from "@opscrew/iac-templates";
-import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import {
+  type CloudProvider,
+  type DeployPlan,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it, vi } from "vitest";
 import { ownProject, provisionOwn } from "../drift/__fixtures__/own-project";
 import { allocateNetwork } from "../network";
@@ -409,7 +414,7 @@ const DO_TARGET = {
 } as const;
 
 /** A deployed app whose Postgres runs on the extra server `data` at the stand-in provider. */
-function splitAt(app: "hetzner" | "digitalocean"): DeployPlan {
+function splitAt(app: CloudProvider): DeployPlan {
   const base = splitPlan({ data: "cloud" });
   const deployed = {
     ...base,

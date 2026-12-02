@@ -4,10 +4,14 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { materializeFixture } from "@opscrew/core/testing";
 import { type Question, readArtifact } from "@opscrew/plan-schema";
+import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { createTestPhaseDeps, makeRequirements, staticSpaFacts } from "../testing";
 import { buildQuestions, defaultProvider, type InterviewAnswers } from "./questions";
 import { runInterview } from "./run";
+
+/** The cloud server providers' options, first in the question. */
+const CLOUD = CLOUD_PROVIDERS.map(({ id }) => id);
 
 const examples = fileURLToPath(new URL("../../../../examples/", import.meta.url));
 
@@ -44,25 +48,19 @@ describe("the interview's server-less targets", () => {
       provider: "cloudflare-workers",
     });
     expect(values).toEqual([
-      "hetzner",
-      "digitalocean",
-      "contabo",
-      "ovhcloud",
-      "kamatera",
-      "linode",
-      "vultr",
+      ...CLOUD,
       "cloudflare-workers",
       "github-pages",
       "own",
       "portainer",
       "localhost",
     ]);
-    expect(provider?.options?.[7]).toEqual({
+    expect(provider?.options?.[CLOUD.length]).toEqual({
       value: "cloudflare-workers",
       label: "Cloudflare (no server)",
       hint: expect.stringContaining("free for static files"),
     });
-    expect(provider?.options?.[8]).toEqual({
+    expect(provider?.options?.[CLOUD.length + 1]).toEqual({
       value: "github-pages",
       label: "GitHub Pages (no server)",
       hint: expect.stringContaining("no commercial use"),
@@ -80,26 +78,14 @@ describe("the interview's server-less targets", () => {
 
   it("offers Cloudflare but not GitHub Pages for a server-rendered app, and neither for an API", async () => {
     expect((await interview("astro-ssr")).values).toEqual([
-      "hetzner",
-      "digitalocean",
-      "contabo",
-      "ovhcloud",
-      "kamatera",
-      "linode",
-      "vultr",
+      ...CLOUD,
       "cloudflare-workers",
       "own",
       "portainer",
       "localhost",
     ]);
     expect((await interview("express-api")).values).toEqual([
-      "hetzner",
-      "digitalocean",
-      "contabo",
-      "ovhcloud",
-      "kamatera",
-      "linode",
-      "vultr",
+      ...CLOUD,
       "own",
       "portainer",
       "localhost",

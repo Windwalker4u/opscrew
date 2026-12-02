@@ -36,7 +36,7 @@ async function portainerSession(committed: Record<string, unknown> | undefined) 
   }
   return openSession(h.deps, plan, {
     command: "opscrew retarget",
-    providers: ["hetzner", "digitalocean"],
+    providers: [h.from, h.to],
     services: h.services,
     servers: { from: { ipv4: SERVER_IPV4 } },
   });
@@ -89,7 +89,7 @@ async function serverMove(token: boolean) {
   }
   const session = await openSession(h.deps, plan, {
     command: "opscrew retarget",
-    providers: ["hetzner", "digitalocean"],
+    providers: [h.from, h.to],
     services: h.services,
     servers: { from: { ipv4: SERVER_IPV4 } },
   });

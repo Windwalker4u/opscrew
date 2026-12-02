@@ -19,25 +19,21 @@ export interface TestPlanOptions {
   provider?: CloudProvider;
 }
 
-const TARGETS = {
-  hetzner: { provider: "hetzner", location: "nbg1", serverType: "cx23" },
-  digitalocean: {
-    provider: "digitalocean",
-    location: "fra1",
-    serverType: "s-1vcpu-2gb",
-    image: "ubuntu-24-04-x64",
-  },
-  contabo: { provider: "contabo", location: "EU", serverType: "V153" },
-  ovhcloud: { provider: "ovhcloud", location: "GRA11", serverType: "d2-4" },
-  kamatera: { provider: "kamatera", location: "EU-FR", serverType: "A-2-4" },
-  linode: { provider: "linode", location: "eu-central", serverType: "g6-standard-1" },
-  vultr: { provider: "vultr", location: "fra", serverType: "vc2-1c-2gb" },
-} as const;
+/** A plan target on `provider`: its sample location and size, and its default image. */
+function sampleTarget(provider: CloudProvider) {
+  const { samples, offering } = cloudProvider(provider);
+  return {
+    provider,
+    location: samples.location,
+    serverType: samples.serverType,
+    image: offering.defaultImage,
+  };
+}
 
 /** A deploy plan for the `shop` app, with a domain by default and the server provisioned. */
 export function testPlan(o: TestPlanOptions = {}): DeployPlan {
   const domain = "domain" in o ? o.domain : "shop.example.com";
-  const target = TARGETS[o.provider ?? "hetzner"];
+  const target = sampleTarget(o.provider ?? "hetzner");
   return DeployPlanSchema.parse({
     schemaVersion: 1,
     createdAt: "2026-10-01T12:00:00.000Z",
