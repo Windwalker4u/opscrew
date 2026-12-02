@@ -439,7 +439,7 @@ export async function runInitChecks(
           return [
             guard(gitPlatformCheckId(platform), `${platform.displayName} token`, true, () =>
               withBudget(
-                checkGitPlatformToken(deps, offline, platform, remote.host),
+                checkGitPlatformToken(deps, offline, platform, remote),
                 budget,
                 platform.displayName,
                 true,
@@ -541,8 +541,9 @@ async function checkGitPlatformToken(
   deps: PhaseDeps,
   offline: boolean,
   platform: GitPlatformDefinition,
-  host: string,
+  remote: GitPlatformRemote,
 ): Promise<CheckResult> {
+  const { host } = remote;
   const token = await platform.resolveToken(deps.env, deps.runner);
   if (!token) {
     return {
@@ -561,6 +562,7 @@ async function checkGitPlatformToken(
   const connector = platform.createConnector({
     token,
     host,
+    remote,
     fetch: deps.fetch,
     redactor: deps.redactor,
     version: deps.version,
@@ -634,10 +636,23 @@ function checkRepository(info: RepoInfo): CheckResult {
       fix: remoteFixHint(),
     };
   }
+  const { platform, remote } = info.detected;
   return {
     status: "pass",
-    message: `origin is ${info.detected.remote.host}/${info.detected.remote.fullPath}.`,
+    message: `origin is ${remote.host}/${remote.fullPath}${platform.id === "azure-devops" ? azureDevOpsKind(platform, remote) : ""}.`,
   };
+}
+
+/**
+ * Which Azure DevOps a remote is on, and its coordinates: Services (`dev.azure.com`, owner
+ * `{organisation}/{project}`) or a Server (owner `{collection path}/{project}`), spec 059 US1.
+ */
+function azureDevOpsKind(platform: GitPlatformDefinition, remote: GitPlatformRemote): string {
+  const project = remote.owner.split("/").at(-1) as string;
+  const above = remote.owner.slice(0, -project.length - 1);
+  return remote.host === platform.defaultHost
+    ? ` (Azure DevOps Services: organisation ${above}, project ${project}, repository ${remote.repo})`
+    : ` (Azure DevOps Server: collection ${above}, project ${project}, repository ${remote.repo})`;
 }
 
 async function checkEngine(

@@ -54,17 +54,20 @@ export async function requireGitPlatformRemote(
 
 /**
  * Builds the platform connector for `platform` (resolving its API token from `deps.env` or the
- * platform CLI; the connector registers the token with `deps.redactor`).
+ * platform CLI; the connector registers the token with `deps.redactor`), for `remote` when known
+ * (Azure DevOps checks its token in the remote's organisation).
  */
 export async function gitPlatformConnectorFor(
   deps: Pick<PhaseDeps, "env" | "runner" | "redactor" | "fetch" | "version">,
   platform: GitPlatformDefinition,
   host?: string,
+  remote?: GitPlatformRemote,
 ): Promise<GitPlatformConnector> {
   const token = await platform.resolveToken(deps.env, deps.runner);
   return platform.createConnector({
     token,
     ...(host !== undefined ? { host } : {}),
+    ...(remote !== undefined ? { remote } : {}),
     fetch: deps.fetch,
     redactor: deps.redactor,
     version: deps.version,

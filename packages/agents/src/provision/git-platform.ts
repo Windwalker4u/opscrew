@@ -10,10 +10,14 @@ import type {
 import { OpsCrewError, toPosixRelative, writeFileAtomic } from "@opscrew/core";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
+  azureSecureFileName,
+  azureVariableGroupName,
   DEPLOY_SECRETS,
   deploySecretName,
   deploySecretNamesFor,
+  FORGE_REGISTRY_TOKEN_SECRET,
   gitlabEnvironmentName,
+  REGISTRY_USER_SECRET,
 } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -57,10 +61,25 @@ export async function setupGitPlatform(
       { hint: expected.texts.remoteFixHint },
     );
   }
+  // Azure DevOps Server has no Microsoft-hosted agents, so its pipeline runs on the user's pool (D14).
+  if (
+    plan.cicd.provider === "azure-pipelines" &&
+    remote.host !== platform.defaultHost &&
+    plan.cicd.pool === undefined
+  ) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `origin is on an Azure DevOps Server (${remote.host}), which has no Microsoft-hosted agents, and the plan names no agent pool for its pipeline, so nothing was changed.`,
+      {
+        hint: "Set cicd.pool in opscrew/plan.yaml to an agent pool you already run (Linux, with Docker and an SSH client), then run `opscrew provision` again.",
+      },
+    );
+  }
   const client =
     options.client === null
       ? undefined
-      : (options.client ?? (await gitPlatformConnectorFor(deps, platform, remote.host)).client);
+      : (options.client ??
+        (await gitPlatformConnectorFor(deps, platform, remote.host, remote)).client);
   if (!client) {
     throw new OpsCrewError(
       "CREDENTIALS_MISSING",
@@ -79,9 +98,44 @@ export async function setupGitPlatform(
 }
 
 /**
+ * The registry login stored beside the deploy secrets, read before any change with its token
+ * registered with the redactor: Azure Pipelines pushes to the user's registry, so it needs
+ * `OPSCREW_REGISTRY_USER` and `OPSCREW_REGISTRY_TOKEN` (plan D4, D19); Forgejo and Gitea take an
+ * optional `OPSCREW_REGISTRY_TOKEN`; the other platforms none.
+ */
+export function registryLoginSecrets(
+  deps: Pick<PhaseDeps, "env" | "redactor">,
+  plan: Pick<DeployPlan, "cicd">,
+): Record<string, string> {
+  const { provider } = plan.cicd;
+  const forge = provider === "forgejo-actions" || provider === "gitea-actions";
+  if (!forge && provider !== "azure-pipelines") return {};
+  const token = deps.env[FORGE_REGISTRY_TOKEN_SECRET]?.trim();
+  if (token) deps.redactor.addLiteral(token, FORGE_REGISTRY_TOKEN_SECRET);
+  if (forge) return token ? { [FORGE_REGISTRY_TOKEN_SECRET]: token } : {};
+  const user = deps.env[REGISTRY_USER_SECRET]?.trim();
+  const missing = [
+    ...(user ? [] : [REGISTRY_USER_SECRET]),
+    ...(token ? [] : [FORGE_REGISTRY_TOKEN_SECRET]),
+  ];
+  if (!user || !token) {
+    throw new OpsCrewError(
+      "CREDENTIALS_MISSING",
+      `Azure Pipelines pushes the image to your registry ${plan.cicd.registryHost}, but ${missing.join(" and ")} ${missing.length === 1 ? "is" : "are"} not set, so nothing was changed.`,
+      {
+        hint: `Set ${REGISTRY_USER_SECRET} to the registry's user name and ${FORGE_REGISTRY_TOKEN_SECRET} to a token that can push and pull the app's image (one limited to that repository where the registry allows it), then run \`opscrew provision\` again.`,
+      },
+    );
+  }
+  return { [REGISTRY_USER_SECRET]: user, [FORGE_REGISTRY_TOKEN_SECRET]: token };
+}
+
+/**
  * Gates secret upload behind a `github-secrets` approval listing only secret names (Constitution I),
- * then ensures the deployment environment (when supported) and stores each deploy secret on the
- * git platform. Throws `APPROVAL_REFUSED` without mutating the platform when declined.
+ * then turns off pipeline variables, ensures the deployment environment (when supported) and the
+ * pipeline (where pushing its file isn't enough), and stores each deploy secret on the git
+ * platform, in that order (spec 059 FR-5919). Throws `APPROVAL_REFUSED` without mutating the
+ * platform when declined; a refusal of any step before the secrets stores none.
  */
 export async function setPlatformDeploySecrets(
   deps: Pick<PhaseDeps, "approvals" | "audit" | "paths" | "reporter">,
@@ -120,6 +174,16 @@ export async function setPlatformDeploySecrets(
     }
   }
   const variableNames = input.variableNames ?? [];
+  // Where pushing the file runs nothing (Azure DevOps): the pipeline and what only it may use.
+  const pipeline =
+    setup.client.ensurePipeline === undefined
+      ? undefined
+      : {
+          workflowFile: plan.cicd.workflowPath,
+          environment: envScope ?? platformEnvironmentName(plan),
+          branch: plan.cicd.branch,
+        };
+  const registryUser = deploySecretName(plan, REGISTRY_USER_SECRET);
   const approval = await deps.approvals.request({
     kind: "github-secrets",
     title: `Store ${names.length} deploy secrets in ${setup.platform.displayName} ${setup.platform.texts.pipelineNoun} for ${setup.remote.fullPath}`,
@@ -128,10 +192,20 @@ export async function setPlatformDeploySecrets(
       ...names.map((name) => `  ${name}`),
       input.about ??
         `The app environment contains: ${variableNames.length > 0 ? variableNames.join(", ") : "no variables"}.`,
+      ...(placed.has(registryUser)
+        ? [
+            `The pipeline pushes the image to your registry ${plan.cicd.registry} (${plan.cicd.registryHost}), logging in with ${registryUser} and ${deploySecretName(plan, FORGE_REGISTRY_TOKEN_SECRET)}.`,
+          ]
+        : []),
+      ...(pipeline === undefined
+        ? []
+        : [
+            `Registers the pipeline ${pipeline.workflowFile} and lets only it, and only from the branch ${pipeline.branch}, use the variable group ${azureVariableGroupName(plan)}, the deploy key's secure file ${azureSecureFileName(plan)} and the environment ${pipeline.environment}; no other pipeline may use them. The environment runs one deploy or rollback at a time.`,
+          ]),
       ...(setup.client.restrictPipelineVariables === undefined
         ? []
         : [
-            `Turns off pipeline variables for ${setup.remote.fullPath} (no role may use them): OpsCrew's pipelines take inputs, and a pipeline variable would override the deploy's own values.`,
+            `Turns off pipeline variables in the project holding ${setup.remote.fullPath}: no one can set a variable when starting a pipeline. This applies to every pipeline in that project, your own included. OpsCrew's pipelines take inputs instead, since a pipeline variable would override the deploy's own values.`,
           ]),
       ...(leftovers.length === 0
         ? []
@@ -154,6 +228,10 @@ export async function setPlatformDeploySecrets(
   }
   if (envScope !== undefined) {
     await setup.client.ensureEnvironment(setup.remote, envScope);
+  }
+  // Then the pipeline, and only it from the branch, may use the group, key and environment.
+  if (pipeline !== undefined) {
+    await setup.client.ensurePipeline?.(setup.remote, pipeline);
   }
   const created: string[] = [];
   const updated: string[] = [];
@@ -181,7 +259,7 @@ export async function setPlatformDeploySecrets(
     ...(input.phase !== undefined ? { phase: input.phase } : {}),
     target: setup.remote.fullPath,
     decision: "approved",
-    detail: `${created.length} created, ${updated.length} updated${envScope ? ` in ${envScope}` : ""}${leftovers.length > 0 ? `, ${leftovers.length} removed from ${SHARED_ENVIRONMENT}` : ""}${setup.client.restrictPipelineVariables === undefined ? "" : ", pipeline variables turned off"}`,
+    detail: `${created.length} created, ${updated.length} updated${envScope ? ` in ${envScope}` : ""}${leftovers.length > 0 ? `, ${leftovers.length} removed from ${SHARED_ENVIRONMENT}` : ""}${setup.client.restrictPipelineVariables === undefined ? "" : ", pipeline variables turned off"}${pipeline === undefined ? "" : `, pipeline ${pipeline.workflowFile} registered for ${pipeline.branch}`}`,
   });
   await writeFileAtomic(
     deps.paths.files.deploySecrets,
