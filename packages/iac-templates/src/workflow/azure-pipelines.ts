@@ -1,0 +1,384 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell and Azure Pipelines syntax, not JavaScript templates.
+import { OpsCrewError } from "@opscrew/core";
+import { type DeployPlan, githubEnvironmentFor, isCloudTarget } from "@opscrew/plan-schema";
+import { stringify } from "yaml";
+import type { RuntimeContext } from "../runtime";
+import { shellQuote } from "../runtime/services";
+import type { RenderedFile } from "../types";
+import { FORGE_REGISTRY_TOKEN_SECRET } from "./forgejo-gitea";
+import {
+  dockerBuildLines,
+  GUARD_FUNCTIONS,
+  labelLines,
+  pipelineEnvFiles,
+  serverSteps,
+} from "./pipeline-shell";
+import {
+  DEPLOY_SECRETS,
+  deploySecretName,
+  environmentName,
+  environmentTag,
+  healthPath,
+} from "./shared";
+
+/**
+ * The registry's user, beside its token ({@link FORGE_REGISTRY_TOKEN_SECRET}),
+ * in the variable group of an Azure Pipelines deploy: Azure DevOps has no registry of its own, so
+ * the pipeline logs in to the user's (plan D4, D19).
+ */
+export const REGISTRY_USER_SECRET = "OPSCREW_REGISTRY_USER";
+
+/**
+ * The Azure DevOps environment the plan's environment deploys and rolls back in, as on GitLab:
+ * `production`, `<env>`, `<key>-production` or `<key>-<env>` (plan D18).
+ */
+function azureEnvironmentName(plan: DeployPlan): string {
+  return githubEnvironmentFor(plan.app.key, plan.environment?.name);
+}
+
+/** The OpsCrew-owned variable group of the plan's environment: `opscrew-<environment>`. */
+export function azureVariableGroupName(plan: DeployPlan): string {
+  return `opscrew-${azureEnvironmentName(plan)}`;
+}
+
+/** The secure file holding the plan's environment's deploy key: `opscrew-<environment>-ssh-key`. */
+export function azureSecureFileName(plan: DeployPlan): string {
+  return `${azureVariableGroupName(plan)}-ssh-key`;
+}
+
+/** One OCI repository path component: lower-case letters and digits, joined by `.`, `_` or `-`. */
+const OCI_PATH_COMPONENT = /^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$/;
+
+/**
+ * The app's image: `<registryHost>/<repository>`, `-<key>` for a further app, in lower case
+ * (FR-5915). Refuses a repository name no image name can hold.
+ */
+function imageBase(plan: DeployPlan, repo: string): string {
+  const name = `${repo}${plan.app.key === undefined ? "" : `-${plan.app.key}`}`.toLowerCase();
+  if (plan.cicd.registryHost === undefined || !OCI_PATH_COMPONENT.test(name)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `The repository name "${repo}" can't be part of a container image name (lower-case letters and digits, with . _ or - between them), so OpsCrew can't name the app's image.`,
+      {
+        hint: "Rename the repository in Azure DevOps (Repos > Files > the repository's menu > Rename), then run `opscrew provision` again.",
+      },
+    );
+  }
+  return `${plan.cicd.registryHost}/${name}`;
+}
+
+/** The mode a run's `mode` parameter picks, and the stages it inserts. */
+const DEPLOY_IF = "${{ if eq(parameters.mode, 'deploy') }}";
+const ROLLBACK_IF = "${{ if eq(parameters.mode, 'rollback') }}";
+
+/** `NAME: $(NAME)` for each secret of the variable group: Azure maps secrets into a step only so. */
+function secretEnv(names: string[]): Record<string, string> {
+  return Object.fromEntries(names.map((name) => [name, `$(${name})`]));
+}
+
+/**
+ * Empties each of `names` that still holds Azure's macro: Azure passes `$(NAME)` on unchanged when
+ * the group has no `NAME` (a value the plan doesn't use, such as the build's).
+ */
+function unexpanded(names: string[]): string[] {
+  return names.map((name) => `case "\${${name}:-}" in '$('*) ${name}= ;; esac`);
+}
+
+/**
+ * Azure's macro syntax, `$(name)`, which Azure replaces with the variable `name`'s value in a
+ * script's text before the shell runs it.
+ */
+const MACRO = /\$\(([A-Za-z_][A-Za-z0-9_.]*)\)/g;
+
+/**
+ * A script step that may set no variable (`settable` names the only one it may). Its text holds
+ * no macro: a command substitution without arguments (the switch script's `$(snapshot_running)`)
+ * gets a space, `$( name)`, which the shell runs the same and no variable's name matches.
+ */
+function scriptStep(
+  name: string,
+  displayName: string,
+  lines: string[],
+  env: Record<string, string>,
+  settable: "none" | string[] = "none",
+): Record<string, unknown> {
+  return {
+    script: lines.join("\n").replace(MACRO, "$( $1)"),
+    name,
+    displayName,
+    ...(Object.keys(env).length > 0 ? { env } : {}),
+    target: { settableVariables: settable },
+  };
+}
+
+/**
+ * Renders `plan.cicd.workflowPath` (`.azure-pipelines/opscrew-deploy[-<key>][-<env>].yml`) for an
+ * Azure Pipelines deploy to a cloud server or the user's own server (spec 059 FR-5910–FR-5916).
+ * The file takes only typed runtime parameters, `mode` (`deploy` or `rollback`) and `rollback_to`;
+ * its variables are the OpsCrew-owned group `opscrew-<environment>` and the read-only
+ * `OPSCREW_IMAGE_BASE`, so a run queued with variables changes nothing. The mode picks the stages
+ * when the run is compiled, and every job runs only from the deploy branch:
+ * - `deploy`: builds on the agent with `docker`, pushes the commit's tag to the user's registry
+ *   and records the pushed image's digest (the only step that may set a variable, `APP_IMAGE`);
+ *   then a deployment job in the environment deploys that digest over SSH as GitLab's pipeline
+ *   does (`pipeline-shell.ts`), logged in to the registry on the server only while it deploys,
+ *   labels the image `opscrew-<env>` (and the one before `-previous`) and the site is checked;
+ * - `rollback`: a deployment job deploys the image `rollback_to` names again, without its release
+ *   command, once it is a digest of the app's image the server doesn't run and the registry keeps.
+ * Secrets reach only the steps that need them, through their `env:`; the deploy key comes from the
+ * secure file `opscrew-<environment>-ssh-key`. Every value that reaches the server's shell passes
+ * `safe_word` or `image_digest` first. The jobs run on `ubuntu-latest`, or on `cicd.pool`.
+ */
+export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): RenderedFile {
+  if (!isCloudTarget(plan.target) && plan.target.provider !== "own") {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Azure Pipelines currently support only cloud server and own-server targets (got "${plan.target.provider}").`,
+    );
+  }
+  const image = imageBase(plan, ctx.github.repo);
+  const registryHost = (plan.cicd.registryHost as string).split("/")[0] as string;
+  const envName = azureEnvironmentName(plan);
+  const label = `opscrew-${environmentName(plan)}`;
+  const branch = plan.cicd.branch;
+  const condition = `and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/${branch.replaceAll("'", "''")}'))`;
+  const secret = (name: string) => deploySecretName(plan, name);
+  const user = secret(REGISTRY_USER_SECRET);
+  const token = secret(FORGE_REGISTRY_TOKEN_SECRET);
+  const registry = [user, token];
+  const server = serverSteps(plan, ctx, {
+    onServer: false,
+    registryUser: user,
+    registryToken: token,
+  });
+
+  const dockerConfig = 'export DOCKER_CONFIG="$AGENT_TEMPDIRECTORY/opscrew-docker"';
+  const registrySetup = [
+    `REGISTRY_HOST=${shellQuote(registryHost)}`,
+    'APP_IMAGE_BASE="$OPSCREW_IMAGE_BASE"',
+  ];
+  const guards = (...more: string[]) => [
+    GUARD_FUNCTIONS,
+    [
+      'safe_word REGISTRY_HOST "$REGISTRY_HOST"',
+      `safe_word ${user} "$${user}"`,
+      'safe_word OPSCREW_IMAGE_BASE "$APP_IMAGE_BASE"',
+      ...more,
+    ].join("\n"),
+  ];
+  const commitGuard = 'safe_word BUILD_SOURCEVERSION "$BUILD_SOURCEVERSION"';
+  const agentLogin = `printf '%s\\n' "$${token}" | docker login "$REGISTRY_HOST" -u "$${user}" --password-stdin`;
+  const commitTag = `\${APP_IMAGE_BASE}:${environmentTag("$BUILD_SOURCEVERSION", environmentName(plan))}`;
+
+  const build = [secret(DEPLOY_SECRETS.buildEnv), secret(DEPLOY_SECRETS.buildSecrets)];
+  const buildJob = {
+    job: "build",
+    displayName: "Build the image",
+    condition,
+    steps: [
+      scriptStep(
+        "build",
+        "Build and push the image",
+        [
+          "set -eu",
+          ...unexpanded([...registry, ...build]),
+          dockerConfig,
+          ...registrySetup,
+          ...guards(commitGuard),
+          agentLogin,
+          ...dockerBuildLines(plan, commitTag),
+          `docker push "${commitTag}"`,
+        ],
+        secretEnv([...registry, ...build]),
+      ),
+      scriptStep(
+        "image",
+        "Record the image's digest",
+        [
+          "set -eu",
+          ...registrySetup,
+          [GUARD_FUNCTIONS, 'safe_word OPSCREW_IMAGE_BASE "$APP_IMAGE_BASE"', commitGuard].join(
+            "\n",
+          ),
+          `PUSHED="$(docker inspect --format='{{index .RepoDigests 0}}' "${commitTag}")"`,
+          // Docker Hub's digests drop `docker.io/`: the digest, in the image's own repository.
+          'APP_IMAGE="${APP_IMAGE_BASE}@${PUSHED##*@}"',
+          'image_digest APP_IMAGE "$APP_IMAGE" "$APP_IMAGE_BASE"',
+          'echo "##vso[task.setvariable variable=APP_IMAGE;isOutput=true]$APP_IMAGE"',
+        ],
+        {},
+        ["APP_IMAGE"],
+      ),
+    ],
+  };
+
+  const keyVar = secret(DEPLOY_SECRETS.sshKey);
+  const toServerSecrets = [
+    secret(DEPLOY_SECRETS.host),
+    secret(DEPLOY_SECRETS.knownHosts),
+    ...registry,
+    ...pipelineEnvFiles(plan).map((file) => file.variable),
+    ...(server.originTls ? [secret(DEPLOY_SECRETS.originTls)] : []),
+  ].sort();
+  const toServerEnv = {
+    ...secretEnv(toServerSecrets),
+    [keyVar]: "$(deployKey.secureFilePath)",
+  };
+  const sshGuards = [
+    ...registrySetup,
+    ...guards(`safe_word ${secret(DEPLOY_SECRETS.host)} "$DEPLOY_HOST"`),
+  ];
+  const labels = labelLines(label);
+  /** The label step after a deploy or a rollback, reading what it wrote to `report`. */
+  const labelStep = (report: string, appImage: boolean) =>
+    scriptStep(
+      "label",
+      `Label the image ${label}`,
+      [
+        "set -eu",
+        ...unexpanded(registry),
+        dockerConfig,
+        `SWITCHED="$(sed -n 's/^SWITCHED=//p' ${report})"`,
+        `PREVIOUS_IMAGE="$(sed -n 's/^PREVIOUS_IMAGE=//p' ${report})"`,
+        ...(appImage ? [] : [`APP_IMAGE="$(sed -n 's/^APP_IMAGE=//p' ${report})"`]),
+        labels.switched,
+        ...registrySetup,
+        ...guards(),
+        labels.image,
+        agentLogin,
+        ...labels.tags,
+      ],
+      { ...(appImage ? { APP_IMAGE: "$(OPSCREW_BUILT_IMAGE)" } : {}), ...secretEnv(registry) },
+    );
+  /** A deployment job in the environment: the checkout, the deploy key, `steps`. */
+  const deployment = (id: string, displayName: string, steps: unknown[], more = {}) => ({
+    deployment: id,
+    displayName,
+    condition,
+    environment: envName,
+    ...more,
+    strategy: {
+      runOnce: {
+        deploy: {
+          steps: [
+            // Deployment jobs check nothing out by default.
+            { checkout: "self" },
+            {
+              task: "DownloadSecureFile@1",
+              name: "deployKey",
+              displayName: "Download the deploy key",
+              inputs: { secureFile: azureSecureFileName(plan) },
+            },
+            ...steps,
+          ],
+        },
+      },
+    },
+  });
+
+  const deployJob = deployment(
+    "deploy",
+    "Deploy to the server",
+    [
+      scriptStep(
+        "deploy",
+        "Deploy the image",
+        server.toServer({
+          before: unexpanded(toServerSecrets),
+          guards: sshGuards,
+          checks: server.deployChecks("deploy.env"),
+          pulled: [],
+          args: '"$APP_IMAGE"',
+          report: "deploy.env",
+        }),
+        { APP_IMAGE: "$(OPSCREW_BUILT_IMAGE)", ...toServerEnv },
+      ),
+      labelStep("deploy.env", true),
+    ],
+    {
+      variables: {
+        OPSCREW_BUILT_IMAGE: "$[ stageDependencies.build.build.outputs['image.APP_IMAGE'] ]",
+      },
+    },
+  );
+
+  const verifyJob = {
+    job: "verify",
+    displayName: "Check the site",
+    condition,
+    steps: [
+      { checkout: "none" },
+      scriptStep(
+        "verify",
+        "Check the site",
+        [
+          plan.dns.domain
+            ? `curl -fsS --retry 5 --retry-delay 3 "https://${plan.dns.domain}${healthPath(plan)}" > /dev/null`
+            : 'echo "No public domain configured; health check verified by kamal-proxy on the server."',
+        ],
+        {},
+      ),
+    ],
+  };
+
+  const rollbackJob = deployment("rollback", "Roll back on the server", [
+    scriptStep(
+      "rollback",
+      "Deploy the image rollback_to names again",
+      server.toServer({
+        before: unexpanded(toServerSecrets),
+        guards: sshGuards,
+        checks: server.rollbackChecks("parameter"),
+        pulled: server.rollbackPulled("rollback.env"),
+        args: '"$TARGET_IMAGE" rollback',
+        report: "rollback.env",
+      }),
+      { ...toServerEnv, OPSCREW_ROLLBACK_TO: "${{ parameters.rollback_to }}" },
+    ),
+    labelStep("rollback.env", false),
+  ]);
+
+  const pipeline = {
+    trigger: { branches: { include: [branch] } },
+    pr: "none",
+    parameters: [
+      {
+        name: "mode",
+        displayName: "deploy (the default), or rollback: deploy the image rollback_to names again",
+        type: "string",
+        default: "deploy",
+        values: ["deploy", "rollback"],
+      },
+      {
+        name: "rollback_to",
+        displayName: "In a rollback, the digest (sha256:…) of the app's image to deploy again",
+        type: "string",
+        default: "",
+      },
+    ],
+    variables: [
+      { group: azureVariableGroupName(plan) },
+      { name: "OPSCREW_IMAGE_BASE", value: image, readonly: true },
+    ],
+    pool: plan.cicd.pool !== undefined ? { name: plan.cicd.pool } : { vmImage: "ubuntu-latest" },
+    stages: [
+      {
+        [DEPLOY_IF]: [
+          { stage: "build", displayName: "Build", jobs: [buildJob] },
+          { stage: "deploy", displayName: "Deploy", dependsOn: "build", jobs: [deployJob] },
+          { stage: "verify", displayName: "Verify", dependsOn: "deploy", jobs: [verifyJob] },
+        ],
+      },
+      {
+        [ROLLBACK_IF]: [
+          { stage: "rollback", displayName: "Roll back", dependsOn: [], jobs: [rollbackJob] },
+        ],
+      },
+    ],
+  };
+  return {
+    path: plan.cicd.workflowPath,
+    kind: "workflow",
+    content: `# Generated by OpsCrew — do not put secrets in this file.\n${stringify(pipeline, { lineWidth: 0, aliasDuplicateObjects: false })}`,
+  };
+}
