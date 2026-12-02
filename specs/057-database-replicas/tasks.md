@@ -152,7 +152,7 @@ and "design N." for its Design sections), [research.md](research.md). Issue #83.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && npx vitest run --root packages/agents src/design && pnpm lint`
   - **Effort:** medium
 
-- [ ] T5706 [US2] Status and advise show the replica
+- [x] T5706 [US2] Status and advise show the replica
   - **Owns:** `packages/agents/src/status/**`, `packages/agents/src/advise/**`, and their tests.
   - **Reads:** design 6.; T5703's readings; `status/components.ts`, `advise/database.ts`,
     `advise/rules/database.ts`.
@@ -291,6 +291,8 @@ and "design N." for its Design sections), [research.md](research.md). Issue #83.
 ## The lead's wave
 
 - [ ] T5790 (lead) A fresh review of the merged waves (an Opus subagent per AGENTS.md).
+  - **Also (from T5706):** a drift test in `packages/agents/src/drift/` showing that a standby's
+    container on its server is no "not a component" difference (the fix is in `status/components.ts`).
 - [ ] T5791 (lead) The live pass, its steps in the pull request for the founder.
   - **Same provider first:** two servers at one provider, the app deployed, a replica added,
     `status`, a promotion with the old primary reachable, then its rebuild. It checks SC-5703.
