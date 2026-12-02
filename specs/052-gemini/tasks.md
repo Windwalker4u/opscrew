@@ -61,7 +61,7 @@
 
 ## Wave 3: Wiring, plugin, docs
 
-- [ ] T5213 [US1] [US2] One approval gate for every runtime, in `@opscrew/core` (test-first)
+- [x] T5213 [US1] [US2] One approval gate for every runtime, in `@opscrew/core` (test-first)
   - **Owns:** `packages/core/src/agent-tools.ts`, `packages/core/src/agent-tools.test.ts`,
     `packages/core/src/index.ts`, `packages/runtime-openai/src/loop-shared.ts`,
     `packages/runtime-openai/src/chat.ts`, `packages/runtime-openai/src/chat.test.ts`,
