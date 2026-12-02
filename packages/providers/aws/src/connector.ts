@@ -130,6 +130,25 @@ export function signAwsV4Request(input: {
   };
 }
 
+/** One call to an AWS JSON API. */
+interface JsonApiCall {
+  readonly service: string;
+  readonly region: string;
+  readonly target: string;
+  readonly payload: Record<string, unknown>;
+}
+
+/** The error type of an AWS JSON API error body (`__type`, maybe with a namespace before `#`). */
+function awsErrorType(text: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    const type = isPlainObject(parsed) ? parsed.__type : undefined;
+    return typeof type === "string" ? type : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Reads AWS credentials from `env` and immediately registers secrets with core's redactor. */
 function readAwsCredentials(deps: ManagedCloudConnectorDeps): AwsCredentials {
   const accessKeyId = deps.env.AWS_ACCESS_KEY_ID?.trim();
@@ -182,12 +201,17 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
   const maxPollAttempts = deps.maxPollAttempts ?? 12;
   const defaultRegion = deps.env.AWS_REGION?.trim() || "us-east-1";
 
-  async function callJsonApi(input: {
-    service: string;
-    region: string;
-    target: string;
-    payload: Record<string, unknown>;
-  }): Promise<Record<string, unknown>> {
+  /**
+   * Calls an AWS JSON API. With `missing` (an AWS error type, such as
+   * `ResourceNotFoundException`), that error answers `undefined` instead of failing.
+   */
+  async function callJsonApi(
+    input: JsonApiCall & { missing: string },
+  ): Promise<Record<string, unknown> | undefined>;
+  async function callJsonApi(input: JsonApiCall): Promise<Record<string, unknown>>;
+  async function callJsonApi(
+    input: JsonApiCall & { missing?: string },
+  ): Promise<Record<string, unknown> | undefined> {
     const credentials = readAwsCredentials(deps);
     const url = `${endpointFor(deps, input.service, input.region)}/`;
     const body = JSON.stringify(input.payload);
@@ -207,6 +231,9 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
     const res = await deps.fetch(url, { method: "POST", headers, body });
     const text = await res.text();
     if (!res.ok) {
+      if (input.missing !== undefined && awsErrorType(text)?.endsWith(input.missing) === true) {
+        return undefined;
+      }
       throw new AwsProviderError(
         "PROVIDER_ERROR",
         `AWS ${input.service} (${input.target}) returned HTTP ${res.status}: ${deps.redactor.redact(text.slice(0, 200))}`,
@@ -378,13 +405,19 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       return { written };
     },
 
-    async readSecret(input: { readonly region: string; readonly name: string }): Promise<string> {
+    async readSecret(input: {
+      readonly region: string;
+      readonly name: string;
+    }): Promise<string | undefined> {
+      // A secret that doesn't exist, or has no value yet, is ResourceNotFoundException.
       const data = await callJsonApi({
         service: "secretsmanager",
         region: input.region,
         target: "secretsmanager.GetSecretValue",
         payload: { SecretId: input.name },
+        missing: "ResourceNotFoundException",
       });
+      if (data === undefined) return undefined;
       if (typeof data.SecretString !== "string") {
         throw new AwsProviderError(
           "PROVIDER_ERROR",

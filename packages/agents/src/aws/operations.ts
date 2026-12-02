@@ -452,7 +452,9 @@ export async function runAwsRestoreDrill(
  * Rotates app secrets out-of-band in AWS Secrets Manager / SSM Parameter Store, by variable name
  * (each a secret of the plan's `app.env`). With the Secrets Manager bundle it reads the bundle's
  * JSON and changes only these keys. Bound to a SHA-256 hash over the names, store and region
- * (never a value) via `ApprovalGate`.
+ * (never a value) via `ApprovalGate`. Secrets Manager has no conditional write, so another write
+ * to the same bundle between this read and this write (a window that starts after approval) is
+ * lost.
  */
 export async function runAwsRotateSecrets(
   deps: PhaseDeps,
@@ -527,6 +529,12 @@ async function currentBundle(
     );
   }
   const text = await connector.readSecret({ region, name });
+  if (text === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${name} has no value yet, so there is nothing to change some keys of. Nothing was rotated. Run \`opscrew provision\` with all the app's secrets first (each from the environment variable of the same name).`,
+    );
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);

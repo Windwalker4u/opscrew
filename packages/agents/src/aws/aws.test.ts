@@ -819,6 +819,43 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
     ).rejects.toThrow(/NOT_IN_PLAN is not among the app's secrets/);
   });
 
+  it("reads and writes nothing of the bundle when the rotation isn't approved, or can't be done safely (#87)", async () => {
+    const declined = await createTestDeps({ approve: false });
+    const designed = await runAwsDesign(declined.deps, {
+      optionId: "aws-production-ha",
+      allowWorkspaceFallback: true,
+    });
+    const rotate = (deps: PhaseDeps, connector: ManagedCloudConnector) =>
+      runAwsRotateSecrets(deps, {
+        plan: designed.plan,
+        connector,
+        allowWorkspaceFallback: true,
+        secrets: [{ name: "APP_SECRET", value: fakeSecret("stripe-live-key", "rotated") }],
+      });
+
+    const readSecret = vi.fn(async () => JSON.stringify({ APP_SECRET: "a", DATABASE_URL: "b" }));
+    const notAsked = fakeConnector({ readSecret });
+    await expect(rotate(declined.deps, notAsked)).rejects.toThrow(/was not approved/);
+    expect(readSecret).not.toHaveBeenCalled();
+    expect(notAsked.writeSecrets).not.toHaveBeenCalled();
+
+    const { deps } = await createTestDeps();
+    // A plugin that can't read the bundle would drop its other keys: refused.
+    const cannotRead = fakeConnector();
+    expect(cannotRead.readSecret).toBeUndefined();
+    await expect(rotate(deps, cannotRead)).rejects.toThrow(/can't read .*Nothing was rotated/);
+    expect(cannotRead.writeSecrets).not.toHaveBeenCalled();
+
+    // A bundle with no value yet: provision first, said plainly (no AWS error text).
+    const empty = fakeConnector({ readSecret: vi.fn(async () => undefined) });
+    const error = await rotate(deps, empty).catch((e: unknown) => e);
+    expect(String(error)).toMatch(
+      /has no value yet.*Nothing was rotated\. Run `opscrew provision` with all the app's secrets first/,
+    );
+    expect(String(error)).not.toMatch(/HTTP|ResourceNotFound/);
+    expect(empty.writeSecrets).not.toHaveBeenCalled();
+  });
+
   it("refuses secret values the app would never get, before anything changes (#87)", async () => {
     const { deps } = await createTestDeps();
     const designed = await runAwsDesign(deps, {

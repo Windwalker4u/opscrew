@@ -162,9 +162,13 @@ export interface ManagedCloudConnector {
   }): Promise<{ readonly written: readonly string[] }>;
   /**
    * The current value of one secret (registered with the redactor), for a provider that keeps an
-   * app's secrets together in one, to change some of them. Optional.
+   * app's secrets together in one, to change some of them; `undefined` when it has no value yet.
+   * Optional.
    */
-  readSecret?(input: { readonly region: string; readonly name: string }): Promise<string>;
+  readSecret?(input: {
+    readonly region: string;
+    readonly name: string;
+  }): Promise<string | undefined>;
   listSnapshots(input: {
     readonly region: string;
     readonly identifierPrefix: string;

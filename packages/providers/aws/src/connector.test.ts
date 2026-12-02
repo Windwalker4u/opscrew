@@ -244,4 +244,21 @@ describe("034 AWS SigV4 connector (T3407)", () => {
     ]);
     expect(redactor.literals).toContain(value);
   });
+
+  it("answers undefined for a Secrets Manager secret with no value yet, and fails plainly otherwise (#87)", async () => {
+    let type = "ResourceNotFoundException";
+    const fetch: FetchLike = async () =>
+      new Response(JSON.stringify({ __type: type, message: "synthetic" }), { status: 400 });
+    const connector = createAwsConnector({
+      fetch,
+      env: { AWS_ACCESS_KEY_ID: "test-access-key", AWS_SECRET_ACCESS_KEY: "test-secret-key" },
+      redactor: makeFakeRedactor(),
+      now: () => new Date("2026-11-27T12:00:00.000Z"),
+    });
+    const input = { region: "us-east-1", name: "opscrew/shop/prod/app-env" };
+    expect(await connector.readSecret?.(input)).toBeUndefined();
+    // Any other error (here, a missing permission) still fails.
+    type = "AccessDeniedException";
+    await expect(connector.readSecret?.(input)).rejects.toThrow(/returned HTTP 400/);
+  });
 });
