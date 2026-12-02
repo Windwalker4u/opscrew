@@ -57,8 +57,13 @@ export const TOKEN_PATTERNS = {
     /aws_?secret_?access_?key["']?\s*[=:]\s*["']?([A-Za-z0-9/+=]{40})(?![A-Za-z0-9/+=])/gi,
   "stripe-secret-key": /(?<![A-Za-z0-9_])(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}/g,
   "slack-token": /(?<![A-Za-z0-9_-])xox[abposr]-[A-Za-z0-9-]{10,}/g,
-  "google-api-key": /(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g,
   jwt: /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])/g,
+  /**
+   * `AIza` and 35 of `[0-9A-Za-z_-]`. A dash beside the key separates it (`x-AIza…`); a letter,
+   * digit or `_` means a longer token. After `jwt`, so a JWT holding a key-shaped part is masked
+   * whole.
+   */
+  "google-api-key": /(?<![A-Za-z0-9_])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_])/g,
 } as const satisfies Record<string, RegExp>;
 
 /**
@@ -82,8 +87,8 @@ export const DEFAULT_REDACTION_RULES: readonly RedactionRule[] = [
   { id: "aws-secret-access-key", pattern: TOKEN_PATTERNS["aws-secret-access-key"], group: 1 },
   { id: "stripe-secret-key", pattern: TOKEN_PATTERNS["stripe-secret-key"] },
   { id: "slack-token", pattern: TOKEN_PATTERNS["slack-token"] },
-  { id: "google-api-key", pattern: TOKEN_PATTERNS["google-api-key"] },
   { id: "jwt", pattern: TOKEN_PATTERNS.jwt },
+  { id: "google-api-key", pattern: TOKEN_PATTERNS["google-api-key"] },
   ...CLOUD_PROVIDER_DECLARATIONS.flatMap((declaration) => declaration.credentials.redaction),
   {
     id: "url-password",

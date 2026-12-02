@@ -180,6 +180,31 @@ describe("Redactor", () => {
     expect(new Redactor().redact(`value ${secret} end`)).toBe(`value [REDACTED:${id}] end`);
   });
 
+  describe("Google API keys (AIza and 35 of [0-9A-Za-z_-])", () => {
+    const key = fakeSecret("google-api-key");
+    const masked = "[REDACTED:google-api-key]";
+
+    it("masks a key with a dash on either side", () => {
+      const r = new Redactor();
+      expect(r.redact(`x-${key}`)).toBe(`x-${masked}`);
+      expect(r.redact(`${key}-x`)).toBe(`${masked}-x`);
+      expect(r.redact(`--key-${key}--`)).toBe(`--key-${masked}--`);
+    });
+
+    it("never masks inside a longer token", () => {
+      const r = new Redactor();
+      for (const text of [`x${key}`, `_${key}`, `${key}x`, `${key}_`, `${key.slice(0, 38)}ab`]) {
+        expect(r.redact(text)).toBe(text);
+      }
+    });
+
+    it("leaves a JWT holding a key-shaped part to the JWT rule, which masks it whole", () => {
+      const jwt = fakeSecret("supabase-anon-jwt");
+      const signed = `${jwt.slice(0, jwt.lastIndexOf("."))}.sig-${key}`;
+      expect(new Redactor().redact(`t=${signed};`)).toBe("t=[REDACTED:jwt];");
+    });
+  });
+
   it("masks only the secret part of AWS secret assignments and URL passwords", () => {
     const r = new Redactor();
     expect(r.redact(`aws_secret_access_key=${"FAKE".repeat(10)}`)).toBe(

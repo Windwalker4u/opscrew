@@ -8,6 +8,8 @@ DIGITALOCEAN_TOKEN={{FAKE:digitalocean-token:env}}
 do {{FAKE:digitalocean-token:a}} google {{FAKE:google-api-key}} jwt {{FAKE:supabase-anon-jwt}}
 {{FAKE:google-api-key:b}},{{FAKE:digitalocean-token:b}}
 {{FAKE:digitalocean-token:c}};{{FAKE:google-api-key:c}}
+{{FAKE:digitalocean-token:e}}-{{FAKE:google-api-key:e}}
+{{FAKE:google-api-key:f}}-{{FAKE:digitalocean-token:f}}
 slack {{FAKE:slack-bot-token}} then {{FAKE:digitalocean-token:d}}
 hcloud_token={{FAKE:hcloud-token}}
 HCLOUD_TOKEN: "{{FAKE:hcloud-token:yaml}}"

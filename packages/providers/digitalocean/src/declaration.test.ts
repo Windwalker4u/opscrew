@@ -1,4 +1,3 @@
-import { TOKEN_PATTERNS } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import declaration from "../declaration.json";
 import { StaticDigitalOceanCatalog } from "./catalog";
@@ -10,7 +9,8 @@ const fill = (template: string) =>
 
 describe("DigitalOcean's declaration", () => {
   it("declares its order, image, prefixes, redaction and agent policy", () => {
-    const core = TOKEN_PATTERNS["digitalocean-token"];
+    // The pattern core's redactor used before it moved here (ADR 0041 D5), unchanged.
+    const core = /(?<![A-Za-z0-9_])do[por]_v1_[0-9a-f]{64}(?![A-Za-z0-9_])/g;
     expect(declaration).toEqual({
       contractVersion: 1,
       id: "digitalocean",

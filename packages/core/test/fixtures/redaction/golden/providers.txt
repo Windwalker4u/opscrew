@@ -4,6 +4,8 @@ DIGITALOCEAN_TOKEN=[REDACTED:digitalocean-token]
 do [REDACTED:digitalocean-token] google [REDACTED:google-api-key] jwt [REDACTED:jwt]
 [REDACTED:google-api-key],[REDACTED:digitalocean-token]
 [REDACTED:digitalocean-token];[REDACTED:google-api-key]
+[REDACTED:digitalocean-token]-[REDACTED:google-api-key]
+[REDACTED:google-api-key]-[REDACTED:digitalocean-token]
 slack [REDACTED:slack-token] then [REDACTED:digitalocean-token]
 hcloud_token=[REDACTED:labelled-secret]
 HCLOUD_TOKEN: "[REDACTED:labelled-secret]"

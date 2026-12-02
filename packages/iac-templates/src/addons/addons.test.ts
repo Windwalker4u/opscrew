@@ -2,8 +2,14 @@
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NodeCommandRunner, Redactor, TOKEN_PATTERNS } from "@opscrew/core";
-import { type FakeSecretKind, fakeSecret } from "@opscrew/core/testing";
+import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
+import {
+  DEFAULT_REDACTION_RULES,
+  NodeCommandRunner,
+  Redactor,
+  TOKEN_PATTERNS,
+} from "@opscrew/core";
+import { type FakeSecretKind, fakeSecret, fakeToken } from "@opscrew/core/testing";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -360,7 +366,7 @@ describe("Grafana Alloy", () => {
 
   it("masks with OpsCrew's token patterns, then the known values, then loki.secretfilter", () => {
     const text = config();
-    for (const id of Object.keys(TOKEN_PATTERNS)) {
+    for (const id of [...Object.keys(TOKEN_PATTERNS), ...DECLARED.map((entry) => entry.id)]) {
       expect(text).toContain(`    replace    = "<opscrew:${id}>"`);
     }
     expect(text).toContain(
@@ -460,10 +466,20 @@ const SAMPLES: Record<keyof typeof TOKEN_PATTERNS, { kind: FakeSecretKind; befor
   "aws-secret-access-key": { kind: "aws-secret-access-key", before: "AWS_SECRET_ACCESS_KEY=" },
   "stripe-secret-key": { kind: "stripe-live-key" },
   "slack-token": { kind: "slack-bot-token" },
-  "digitalocean-token": { kind: "digitalocean-token" },
-  "google-api-key": { kind: "google-api-key" },
   jwt: { kind: "supabase-anon-jwt" },
+  "google-api-key": { kind: "google-api-key" },
 };
+
+/** The cloud server providers' declared token rules, which core's redactor applies after these. */
+const DECLARED = CLOUD_PROVIDER_DECLARATIONS.flatMap((d) => d.credentials.redaction);
+
+/** A sample of the pattern `id`'s kind and the text before it: its sample template, if declared. */
+function sampleOf(id: string): { secret: string; before: string } {
+  const declared = DECLARED.find((entry) => entry.id === id);
+  if (declared) return { secret: fakeToken(declared.sample), before: "token " };
+  const { kind, before = "token " } = SAMPLES[id as keyof typeof TOKEN_PATTERNS];
+  return { secret: fakeSecret(kind), before };
+}
 
 /** What Alloy's `stage.replace` does: each match's capture groups replaced, the rest kept. */
 function alloyReplace(expression: string, line: string, replace: string): string {
@@ -485,8 +501,12 @@ function alloyReplace(expression: string, line: string, replace: string): string
 describe("OpsCrew's token patterns in RE2", () => {
   const patterns = re2TokenPatterns();
 
-  it("covers every pattern in core's TOKEN_PATTERNS", () => {
-    expect(patterns.map((p) => p.id)).toEqual(Object.keys(TOKEN_PATTERNS));
+  it("covers every pattern in core's TOKEN_PATTERNS, then the declared ones, in core's order", () => {
+    const ids = [...Object.keys(TOKEN_PATTERNS), ...DECLARED.map((entry) => entry.id)];
+    expect(DECLARED.length).toBeGreaterThan(0);
+    expect(patterns.map((p) => p.id)).toEqual(ids);
+    const order = DEFAULT_REDACTION_RULES.map((rule) => rule.id).filter((id) => ids.includes(id));
+    expect(order).toEqual(ids);
   });
 
   it.each(patterns)("$id uses only RE2 syntax, with one capture group", ({ expression }) => {
@@ -503,8 +523,7 @@ describe("OpsCrew's token patterns in RE2", () => {
   it.each(patterns)(
     "$id masks its kind of token in a log line, and only the token",
     ({ id, expression }) => {
-      const { kind, before = "token " } = SAMPLES[id];
-      const secret = fakeSecret(kind);
+      const { secret, before } = sampleOf(id);
       for (const line of [`${before}${secret}`, `level=info msg="${before}${secret}" done`]) {
         const masked = alloyReplace(expression, line, `<opscrew:${id}>`);
         expect(masked).not.toContain(secret);
