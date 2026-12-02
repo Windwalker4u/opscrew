@@ -129,7 +129,7 @@
     or the manual MCP settings in T5208's guide page.
   - **Verify:** `node plugin/validate.mjs`
 
-- [ ] T5208 [US4] Guide pages for Gemini, open models and Gemini CLI
+- [x] T5208 [US4] Guide pages for Gemini, open models and Gemini CLI
   - **Owns:** `docs/guide/ai-models.md`, `docs/guide/gemini-cli.md`, `docs/guide/index.md`, `README.md`
   - **Depends:** T5205, T5206, T5207
   - **Effort:** medium
