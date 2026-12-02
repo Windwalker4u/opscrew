@@ -148,7 +148,7 @@ breaks the rule goes back to its task.
 
 ## Phase 4: Wave 3, the layers below the registry (parallel)
 
-- [ ] T3716 [P] core reads the declarations
+- [x] T3716 [P] core reads the declarations
   - Owns: `packages/core/src/**`, `packages/core/test/**`
   - Reads: ADR 0041 D5, D6, D8
   - Depends: T3715
