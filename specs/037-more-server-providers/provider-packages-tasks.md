@@ -32,6 +32,9 @@ breaks the rule goes back to its task.
 
 **Test first:** every task starts with the failing test that its Accept names.
 
+
+> **Lead change (2026-12-03, ADR 0041 D13):** declarations are `declaration.json` at the package root, validated with zod and never executed; redaction patterns are `{ source, flags }`. Read every `declaration.ts` below as `declaration.json`; the generator's runtime-import check is replaced by the JSON schema check.
+
 ## Phase 1: Contract (lead)
 
 - [x] T3712 The contract types, the root script and the CLI's dependencies (lead)

@@ -279,6 +279,18 @@ imports, and validation and redaction would then load connector code, which the 
     - It then removes the fixture and runs the generator and `pnpm install --offline` again. The
       worktree must equal `HEAD`, and the catalogue must no longer list `fixturecloud`.
     - The fixture's module is never initialised, because that would download a Terraform provider.
+- **D13 (the lead, 2026-12-03, from the T3714 review): the declaration is JSON, never run.** It
+  replaces the TypeScript declaration of D1 and the import check of D3.
+  - **The file:** `packages/providers/<id>/declaration.json` (package root), with the same fields
+    as D1. A redaction `pattern` is `{ "source": "…", "flags": "g…" }`.
+  - **Why:** the review got four kinds of runtime import past a source scanner, and a `RegExp`
+    subclass put code into the generated contracts file. Any top-level expression in a `.ts`
+    declaration runs too. Data that is never executed has none of these holes.
+  - **The generator** reads the file as JSON, validates it with zod (unknown keys refused), and
+    builds each pattern with `new RegExp(source, flags)`, so the literal it writes is the built-in
+    one. It never loads provider code. D2's rules and D3's other checks stay.
+  - **The definition** imports the JSON (`with { type: "json" }` or `resolveJsonModule`) and builds
+    its `RegExp`s the same way.
 
 ## Consequences
 
