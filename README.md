@@ -164,6 +164,11 @@ OpsCrew runs the same approval-gated workflow directly inside your AI coding ass
   codex plugin add opscrew@opscrew
   ```
   See the [Codex plugin guide](https://docs.opscrew.dev/codex-plugin/).
+- **Gemini CLI extension (from OpsCrew 0.2.14):**
+  ```bash
+  gemini extensions install https://github.com/opscrew-hub/opscrew --ref v<version>
+  ```
+  See the [Gemini CLI guide](https://docs.opscrew.dev/gemini-cli/).
 - **MCP server (Claude Code, Claude Desktop, Codex, Cursor, and VS Code at once):**
   ```bash
   npx opscrew mcp install

@@ -385,5 +385,5 @@ class CompatiblePhaseRun<T> extends PhaseRun<T> {
 }
 
 function unpricedMessage(url: URL): string {
-  return `OpsCrew has no price for models at ${url.host} and the server did not report a cost (usage.cost), so it cannot keep to the spending limit. Run without a spending limit, or use a server that reports usage.cost.`;
+  return `OpsCrew has no price for models at ${url.host} and the server did not report a cost (usage.cost), so it cannot keep to the spending limit. Run without --max-budget, or use a server that reports usage.cost.`;
 }

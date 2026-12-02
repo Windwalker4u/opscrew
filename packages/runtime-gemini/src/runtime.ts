@@ -335,7 +335,7 @@ class GeminiPhaseRun<T> {
       if (request.maxBudgetUsd !== undefined && noTokenCounts) {
         // Fail closed: without usage the turn's cost is unknown, so the limit can't be kept.
         result = this.#failed(
-          "Gemini did not report token usage (usageMetadata) for a response, so OpsCrew cannot keep to the spending limit. Try again, or run without a spending limit.",
+          "Gemini did not report token usage (usageMetadata) for a response, so OpsCrew cannot keep to the spending limit. Try again.",
         );
         break;
       }
@@ -571,7 +571,7 @@ class GeminiPhaseRun<T> {
       case "max_turns":
         return `The ${request.phase} phase stopped after reaching its limit of ${request.maxTurns ?? DEFAULT_MAX_TURNS} turns. Try again with a higher limit or a narrower request.`;
       case "budget_exceeded":
-        return `The ${request.phase} phase stopped because it reached its spending limit${request.maxBudgetUsd === undefined ? "" : ` of $${request.maxBudgetUsd}`}. Raise the budget to continue.`;
+        return `The ${request.phase} phase stopped because it reached its spending limit${request.maxBudgetUsd === undefined ? "" : ` of $${request.maxBudgetUsd}`}. Raise it with --max-budget to continue.`;
       case "refused":
         return detail && detail.trim() !== ""
           ? this.#redact(`The model declined to complete the ${request.phase} phase: ${detail}`)
@@ -666,7 +666,7 @@ function thinkingLevelFor(model: string, effort: Effort | undefined): ThinkingLe
 }
 
 function unpricedModelMessage(model: string): string {
-  return `OpsCrew does not have a list price for model "${model}", so it cannot enforce the spending limit. Pick a priced Gemini model (such as ${DEFAULT_GEMINI_ANALYST_MODEL} or ${DEFAULT_GEMINI_MODEL}) or run without a budget.`;
+  return `OpsCrew does not have a list price for model "${model}", so it cannot enforce the spending limit. Pick a priced Gemini model (such as ${DEFAULT_GEMINI_ANALYST_MODEL} or ${DEFAULT_GEMINI_MODEL}).`;
 }
 
 function shorten(text: string, max: number): string {

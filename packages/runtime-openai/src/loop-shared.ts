@@ -117,7 +117,7 @@ export abstract class PhaseRun<T> {
       case "budget_exceeded":
         return this.result(
           stopReason,
-          `The ${request.phase} phase stopped because it reached its spending limit${request.maxBudgetUsd === undefined ? "" : ` of $${request.maxBudgetUsd}`}. Raise the budget to continue.`,
+          `The ${request.phase} phase stopped because it reached its spending limit${request.maxBudgetUsd === undefined ? "" : ` of $${request.maxBudgetUsd}`}. Raise it with --max-budget to continue.`,
         );
       case "refused":
         return this.result(

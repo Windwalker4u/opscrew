@@ -138,6 +138,10 @@ describe("createPhaseDeps", () => {
       GeminiAgentRuntime,
     );
     expect(runtimeOf({ GOOGLE_GENAI_USE_VERTEXAI: "True" })).toBeInstanceOf(GeminiAgentRuntime);
+    // GOOGLE_GENAI_USE_ENTERPRISE wins when set, as the Gemini runtime reads it.
+    expect(
+      runtimeOf({ GOOGLE_GENAI_USE_ENTERPRISE: "false", GOOGLE_GENAI_USE_VERTEXAI: "true" }),
+    ).toBeUndefined();
     expect(runtimeOf(compatible)).toBeInstanceOf(OpenAICompatibleAgentRuntime);
 
     const all = { ...anthropic, ...openai, ...gemini, ...compatible };

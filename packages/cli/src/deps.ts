@@ -223,9 +223,9 @@ function openaiConfigured(env: Record<string, string | undefined>): boolean {
 function geminiConfigured(env: Record<string, string | undefined>): boolean {
   return (
     ["GEMINI_API_KEY", "GOOGLE_API_KEY"].some((name) => (env[name] ?? "").trim() !== "") ||
-    ["GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_GENAI_USE_ENTERPRISE"].some(
-      (name) => env[name]?.trim().toLowerCase() === "true",
-    )
+    // The same rule the Gemini runtime applies: GOOGLE_GENAI_USE_ENTERPRISE wins when set.
+    (env.GOOGLE_GENAI_USE_ENTERPRISE ?? env.GOOGLE_GENAI_USE_VERTEXAI)?.trim().toLowerCase() ===
+      "true"
   );
 }
 
