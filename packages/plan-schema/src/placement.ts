@@ -134,6 +134,19 @@ export const MoveSchema = z.strictObject({
   sizeBytes: z.int().nonnegative().optional(),
 });
 
+/**
+ * `deployment.replicas.<db>` (057): a standby that streams, recorded by provision. `major` is the
+ * PostgreSQL major it was built on; `fencedAt` is set once a promotion stopped it as the old
+ * primary, until a rebuild makes it a standby again.
+ */
+export const ReplicaRecordSchema = z.strictObject({
+  /** `app` or an extra server's name. */
+  server: z.string(),
+  major: z.int().positive(),
+  fencedAt: IsoDateTimeSchema.optional(),
+});
+export type ReplicaRecord = z.output<typeof ReplicaRecordSchema>;
+
 /** The private network, with its defaults filled in. */
 export type Network = z.output<typeof NetworkSchema>;
 /** A server on the private network, with its address, port and public key. */
@@ -173,6 +186,19 @@ export function servicesOn(
   server: string,
 ): PlanService[] {
   return plan.services.filter((s) => s.enabled && (s.server ?? APP_SERVER) === server);
+}
+
+/**
+ * The enabled PostgreSQL services whose standby (`replica`, 057) runs on a server
+ * ({@link APP_SERVER} or an extra server's name).
+ */
+export function replicasOn(
+  plan: { readonly services: readonly PlanService[] },
+  server: string,
+): PlanService[] {
+  return plan.services.filter(
+    (s) => s.enabled && s.kind === "postgres" && s.replica?.server === server,
+  );
 }
 
 /**
@@ -274,6 +300,8 @@ interface PlacementFields {
   environment?: { previews?: unknown } | undefined;
   network?: Network;
   move?: Move;
+  retarget?: unknown;
+  deployment?: { replicas?: Readonly<Record<string, ReplicaRecord>> | undefined };
   observability?: { monitoring?: MonitoringSettings | undefined } | undefined;
 }
 
@@ -454,7 +482,14 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
 
   const copyServers = new Set(appCopyServers(plan));
   for (const [i, { name }] of servers.entries()) {
-    if (servicesOn(plan, name).length > 0 || copyServers.has(name) || move?.from === name) continue;
+    if (
+      servicesOn(plan, name).length > 0 ||
+      replicasOn(plan, name).length > 0 ||
+      copyServers.has(name) ||
+      move?.from === name
+    ) {
+      continue;
+    }
     // The monitoring server holds only the monitoring stack.
     if (monitoringServer === name) continue;
     issue(
@@ -462,6 +497,7 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
       `runs no enabled service: place a service on ${name} (services[].server), add it to app.servers or a worker's servers, or remove the server (it is deleted at the next provision, after your approval)`,
     );
   }
+  checkReplicas(plan, names, issue);
   if (network !== undefined) checkNetwork(network, plan, names, issue);
   else if (servers.length > 0) {
     issue(
@@ -493,6 +529,80 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
         `must differ from move.from ("${move.from}"): a move takes a service to another server`,
       );
     }
+  }
+}
+
+/**
+ * Each service's standby (057): on a target with extra servers, on a server of the plan that is
+ * on the network and is not the primary's, never during a move of that service or a retarget, and
+ * matching what `deployment.replicas` recorded.
+ */
+function checkReplicas(
+  plan: PlacementFields,
+  names: readonly string[],
+  issue: (path: (string | number)[], message: string) => void,
+): void {
+  for (const [i, service] of plan.services.entries()) {
+    const replica = service.replica;
+    if (replica === undefined || service.kind !== "postgres") continue;
+    const at = ["services", i, "replica"];
+    if (!onOneServer(plan.target.provider)) {
+      const target = TARGET_NAMES[plan.target.provider] ?? plan.target.provider;
+      issue(
+        at,
+        `is refused with ${target}: a standby runs on a second server, which only a cloud server or your own server (target.provider ${orText(VpsProviderSchema.options)}) can have; remove replica, or choose such a target`,
+      );
+      continue;
+    }
+    const primary = service.server ?? APP_SERVER;
+    const record = plan.deployment?.replicas?.[service.name];
+    if (replica.server === primary) {
+      issue(
+        [...at, "server"],
+        `is the primary's own server ("${primary}"): a standby on it fails with the primary; choose another server of servers[]`,
+      );
+    } else if (replica.server !== APP_SERVER && !names.includes(replica.server)) {
+      const instead = names.length > 0 ? `use one of ${names.join(", ")}, or ` : "";
+      issue(
+        [...at, "server"],
+        `names no server of the plan: "${replica.server}"; ${instead}add it to servers[] first`,
+      );
+    } else if (!plan.network?.members.some((member) => member.name === replica.server)) {
+      issue(
+        [...at, "server"],
+        `is not on the private network: network has no member "${replica.server}"; run opscrew design to add it`,
+      );
+    } else if (
+      record !== undefined &&
+      record.fencedAt === undefined &&
+      record.server !== replica.server
+    ) {
+      issue(
+        [...at, "server"],
+        `is "${replica.server}", but the standby recorded in deployment.replicas.${service.name} runs on "${record.server}": remove the replica first (remove replica and run opscrew provision), then add the new one`,
+      );
+    }
+    if (plan.move?.service === service.name) {
+      issue(
+        at,
+        `is refused while ${service.name} moves to another server (move): remove replica and run opscrew provision before moving ${service.name}, then add a new replica once the move finished`,
+      );
+    }
+    if (plan.retarget !== undefined) {
+      issue(
+        at,
+        "is refused while the app moves to another target (retarget): remove replica and run opscrew provision before opscrew retarget, then add a new replica once the move finished",
+      );
+    }
+  }
+  for (const [name, record] of Object.entries(plan.deployment?.replicas ?? {})) {
+    const i = plan.services.findIndex((s) => s.name === name);
+    const service = plan.services[i];
+    if (service === undefined || String(record.major) === service.version.split(".")[0]) continue;
+    issue(
+      ["services", i, "version"],
+      `is "${service.version}", but the standby (deployment.replicas.${name}) was built on PostgreSQL ${record.major}, and a standby needs its primary's major version: remove replica, run opscrew provision, upgrade, then add a new replica`,
+    );
   }
 }
 

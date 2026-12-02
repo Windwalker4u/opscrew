@@ -141,6 +141,24 @@ export const ProcessesSchema = z
   })
   .prefault({});
 
+/**
+ * A PostgreSQL standby on a second server of the app's private network (057): asynchronous
+ * streaming replication from one physical slot. Refused on every other kind.
+ */
+export const ReplicaSchema = z.strictObject({
+  /**
+   * The standby's server: an extra server's name (`servers[].name`), or `app` once a promotion
+   * moved the primary off the app's server. Never the primary's own.
+   */
+  server: z.string(),
+  /**
+   * The most changes, in GB, the primary keeps for a standby that fell behind
+   * (`max_slot_wal_keep_size`); provision fills it in. Absent: 10.
+   */
+  maxSlotWalKeepGb: z.int().min(1).max(1000).optional(),
+});
+export type Replica = z.output<typeof ReplicaSchema>;
+
 /** A service entry of the kinds `kind` accepts, with their settings `options` (data-model.md's order). */
 function serviceEntry<K extends z.ZodType, O extends z.ZodType>(kind: K, options: O) {
   return z.strictObject({
@@ -155,6 +173,8 @@ function serviceEntry<K extends z.ZodType, O extends z.ZodType>(kind: K, options
     enabled: z.boolean().default(true),
     /** The extra server it runs on (`servers[].name`); absent: the app's server. */
     server: ServerNameSchema.optional(),
+    /** A standby on another server; `postgres` only (see {@link ReplicaSchema}). */
+    replica: ReplicaSchema.optional(),
     options,
     /** The app's own variable for the service's address, when detection found one; it gets the address too. */
     variable: EnvVarNameSchema.optional(),
@@ -344,7 +364,15 @@ function defaultServiceName(service: z.output<typeof ServiceEntrySchema>): strin
 }
 
 /** A backing service OpsCrew runs as a container next to the app, with its name filled in. */
-export const PlanServiceSchema = ServiceEntrySchema.transform((service) => ({
+export const PlanServiceSchema = ServiceEntrySchema.superRefine((service, ctx) => {
+  if (service.replica !== undefined && service.kind !== "postgres") {
+    ctx.addIssue({
+      code: "custom",
+      path: ["replica"],
+      message: `is refused on a ${service.kind} service: a standby copy is for PostgreSQL only (kind postgres); remove replica`,
+    });
+  }
+}).transform((service) => ({
   ...service,
   name: service.name ?? defaultServiceName(service),
 }));
@@ -398,6 +426,23 @@ export function postgresImageVariant(service: PlanService): PostgresImageVariant
 /** Whether a service is a PostgreSQL with PgBouncer beside it (`pooler: pgbouncer`, 050). */
 export function postgresPooler(service: PlanService): boolean {
   return service.kind === "postgres" && service.options.pooler === "pgbouncer";
+}
+
+/** A PostgreSQL service's standby (`replica`, 057), or `undefined` when it has none. */
+export function postgresReplica(service: PlanService): Replica | undefined {
+  return service.kind === "postgres" ? service.replica : undefined;
+}
+
+/**
+ * The physical replication slot of `service`'s standby (057): `opscrew_` and the standby's server,
+ * hyphens as underscores (`opscrew_standby`).
+ * @throws Error when the service has no replica.
+ */
+export function replicaSlot(service: Pick<PlanService, "name" | "replica">): string {
+  if (service.replica === undefined) {
+    throw new Error(`The service ${service.name} has no replica, so it has no replication slot.`);
+  }
+  return `opscrew_${service.replica.server.replaceAll("-", "_")}`;
 }
 
 /** The Compose name of `service`'s pooler (050): `db-pooler` for `db`. */
