@@ -139,7 +139,9 @@ export function renderBlock(name: keyof typeof BLOCKS): string {
 
 const OPEN = "<!-- opscrew:generated ";
 const CLOSE = "<!-- /opscrew:generated -->";
-const BLOCK = /<!-- opscrew:generated (\S+) -->([\s\S]*?)<!-- \/opscrew:generated -->/g;
+/** Every generated block, on its own lines or inside one: its name and its text. */
+export const GENERATED_BLOCK =
+  /<!-- opscrew:generated (\S+) -->([\s\S]*?)<!-- \/opscrew:generated -->/g;
 
 /**
  * `text` (the Markdown file `file`) with every block between `<!-- opscrew:generated <name> -->`
@@ -147,7 +149,7 @@ const BLOCK = /<!-- opscrew:generated (\S+) -->([\s\S]*?)<!-- \/opscrew:generate
  * own lines; one inside a line (a table cell) stays inside it.
  */
 export function fillBlocks(text: string, file: string): string {
-  const filled = text.replace(BLOCK, (_, name: string, inner: string) => {
+  const filled = text.replace(GENERATED_BLOCK, (_, name: string, inner: string) => {
     if (!Object.hasOwn(BLOCKS, name)) {
       throw new Error(
         `${file}: there is no generated block "${name}"; the blocks are ${BLOCK_NAMES.join(", ")}.`,
@@ -156,7 +158,7 @@ export function fillBlocks(text: string, file: string): string {
     const content = renderBlock(name as keyof typeof BLOCKS);
     return `${OPEN}${name} -->${inner.startsWith("\n") ? `\n${content}\n` : content}${CLOSE}`;
   });
-  const rest = filled.replace(BLOCK, "");
+  const rest = filled.replace(GENERATED_BLOCK, "");
   if (rest.includes(OPEN) || rest.includes(CLOSE)) {
     throw new Error(
       `${file}: a generated block's start or end marker is missing; each \`${OPEN}<name> -->\` needs its \`${CLOSE}\`.`,

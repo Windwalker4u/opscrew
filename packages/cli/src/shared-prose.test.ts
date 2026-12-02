@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { escapeRegExp } from "@opscrew/core";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
+import { GENERATED_BLOCK } from "./manifests";
 
 /**
  * Shared prose describes what a cloud provider can do and leaves full lists to the generated blocks
@@ -12,9 +13,6 @@ import { describe, expect, it } from "vitest";
 
 /** The repository's root, where the plugin's folder, the README and the guide are. */
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
-
-/** Every generated block, on its own lines or inside one. */
-const BLOCK = /<!-- opscrew:generated \S+ -->[\s\S]*?<!-- \/opscrew:generated -->/g;
 
 /** Where each generated block of ADR 0041 D9 goes. */
 const BLOCKS: Record<string, string> = {
@@ -74,7 +72,7 @@ function providersNamed(line: string): string[] {
 function listings(text: string, file: string): string[] {
   const owner = pageOwner(file);
   return text
-    .replace(BLOCK, "")
+    .replace(GENERATED_BLOCK, "")
     .split("\n")
     .filter((line) => !(file === ROTATION && line.startsWith("|")))
     .map((line) => ({ line, named: providersNamed(line).filter((id) => id !== owner) }))
