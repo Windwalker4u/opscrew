@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { z } from "zod";
 // A root script has no package dependencies, so it reads the contract from its root export's file.
 import type { CloudProviderDeclaration } from "../packages/contracts/src/index";
 
@@ -108,117 +109,98 @@ export function listProviderDirs(providersDir: string): string[] {
     .map((name) => join(providersDir, name));
 }
 
-/**
- * Checks that `value` is an object with exactly the `required` fields and any of `optional`,
- * adding a problem for each field missing or unknown. Returns `value` as a record, or undefined.
- */
-function fields(
-  value: unknown,
-  path: string,
-  required: readonly string[],
-  optional: readonly string[],
-  problems: string[],
-): Record<string, unknown> | undefined {
-  if (!isRecord(value)) {
-    problems.push(`${path} must be an object`);
-    return undefined;
-  }
-  for (const key of required) {
-    if (!Object.hasOwn(value, key)) problems.push(`${path} has no ${key}`);
-  }
-  for (const key of Object.keys(value)) {
-    if (!required.includes(key) && !optional.includes(key)) {
-      problems.push(`${path} has an unknown field ${key}`);
+/** What an issue's message is when its field is missing; worded from its path instead. */
+const MISSING = "is missing";
+
+/** How a problem names the type a field should have. */
+const TYPE_NAMES: Readonly<Record<string, string>> = {
+  string: "a string",
+  number: "a number",
+  array: "a list",
+  object: "an object",
+};
+
+/** A regular expression as `declaration.json` holds it, built into a built-in `RegExp`. */
+const PatternSchema = z
+  .strictObject({
+    source: z.string(),
+    flags: z.string().refine((flags) => flags.includes("g"), "must contain g"),
+  })
+  .transform(({ source, flags }, ctx) => {
+    try {
+      return new RegExp(source, flags);
+    } catch (error) {
+      ctx.addIssue({
+        code: "custom",
+        message: `is not a regular expression (${(error as Error).message})`,
+      });
+      return z.NEVER;
     }
-  }
-  return value;
+  });
+
+/**
+ * `declaration.json` (ADR 0041, D1 and D13): `CloudProviderDeclaration` with unknown fields
+ * refused at every level, each pattern built. Its fields are in the contract's order, which the
+ * generated copy keeps.
+ */
+const DeclarationSchema = z.strictObject({
+  contractVersion: z.literal(1, { error: "must be 1" }),
+  id: z.string(),
+  order: z.number(),
+  defaultImage: z.string().min(1, "must be the image's name or id"),
+  credentials: z.strictObject({
+    envPrefixes: z.array(z.string()),
+    redaction: z.array(
+      z.strictObject({
+        id: z.string(),
+        pattern: PatternSchema,
+        group: z
+          .number()
+          .int({ error: "must be a whole number" })
+          .min(0, "must be a whole number")
+          .optional(),
+        sample: z.string(),
+      }),
+    ),
+  }),
+  agentPolicy: z.strictObject({
+    commands: z.array(z.string()),
+    configDirs: z.array(z.string()),
+  }),
+});
+
+/** A path in the declaration as problems name it, for example `credentials.redaction[0]`. */
+function pathText(path: readonly PropertyKey[]): string {
+  const text = path
+    .map((key) => (typeof key === "number" ? `[${key}]` : `.${String(key)}`))
+    .join("")
+    .replace(/^\./, "");
+  return text === "" ? "the declaration" : text;
 }
 
 /**
- * The declaration read from `declaration.json`, checked against `CloudProviderDeclaration`
- * (unknown fields refused) with each pattern built by `new RegExp(source, flags)`, or the
- * problems with it.
+ * The declaration read from `declaration.json`, checked against `CloudProviderDeclaration` with
+ * each pattern built by `new RegExp(source, flags)`, or its problems, each naming the field.
  */
 function readDeclaration(json: unknown): BuiltDeclaration | string[] {
-  const problems: string[] = [];
-  const root = fields(
-    json,
-    "the declaration",
-    ["contractVersion", "id", "order", "defaultImage", "credentials", "agentPolicy"],
-    [],
-    problems,
-  );
-  if (root === undefined) return problems;
-  const { contractVersion, id, order, defaultImage } = root;
-  if (contractVersion !== 1) problems.push("contractVersion must be 1");
-  if (typeof id !== "string") problems.push("id must be a string");
-  if (typeof order !== "number") problems.push("order must be a number");
-  if (typeof defaultImage !== "string" || defaultImage === "") {
-    problems.push("defaultImage must be the image's name or id");
-  }
-  const credentials = fields(
-    root.credentials,
-    "credentials",
-    ["envPrefixes", "redaction"],
-    [],
-    problems,
-  );
-  if (credentials !== undefined && !isStrings(credentials.envPrefixes)) {
-    problems.push("credentials.envPrefixes must be a list of strings");
-  }
-  const redaction: BuiltDeclaration["credentials"]["redaction"][number][] = [];
-  if (credentials !== undefined && !Array.isArray(credentials.redaction)) {
-    problems.push("credentials.redaction must be a list of rules");
-  }
-  const rules: unknown[] = Array.isArray(credentials?.redaction) ? credentials.redaction : [];
-  for (const [index, value] of rules.entries()) {
-    const path = `credentials.redaction[${index}]`;
-    const rule = fields(value, path, ["id", "pattern", "sample"], ["group"], problems);
-    if (rule === undefined) continue;
-    const pattern = fields(rule.pattern, `${path}.pattern`, ["source", "flags"], [], problems);
-    if (typeof rule.id !== "string") problems.push(`${path}.id must be a string`);
-    if (typeof rule.sample !== "string") problems.push(`${path}.sample must be a template`);
-    const { group } = rule;
-    if (group !== undefined && (!Number.isInteger(group) || (group as number) < 0)) {
-      problems.push(`${path}.group must be a whole number`);
-    }
-    if (pattern === undefined) continue;
-    const { source, flags } = pattern;
-    if (typeof source !== "string" || typeof flags !== "string") {
-      problems.push(`${path}.pattern's source and flags must be strings`);
-      continue;
-    }
-    if (!flags.includes("g")) problems.push(`${path}.pattern's flags must contain g`);
-    let built: RegExp;
-    try {
-      built = new RegExp(source, flags);
-    } catch (error) {
-      problems.push(`${path}.pattern is not a regular expression (${(error as Error).message})`);
-      continue;
-    }
-    redaction.push({
-      id: rule.id as string,
-      pattern: built,
-      ...(group === undefined ? {} : { group: group as number }),
-      sample: rule.sample as string,
-    });
-  }
-  const policy = fields(root.agentPolicy, "agentPolicy", ["commands", "configDirs"], [], problems);
-  if (policy !== undefined && (!isStrings(policy.commands) || !isStrings(policy.configDirs))) {
-    problems.push("agentPolicy's commands and configDirs must be lists of strings");
-  }
-  if (problems.length > 0 || credentials === undefined || policy === undefined) return problems;
-  return {
-    contractVersion: 1,
-    id: id as string,
-    order: order as number,
-    defaultImage: defaultImage as string,
-    credentials: { envPrefixes: [...(credentials.envPrefixes as string[])], redaction },
-    agentPolicy: {
-      commands: [...(policy.commands as string[])],
-      configDirs: [...(policy.configDirs as string[])],
+  const parsed = DeclarationSchema.safeParse(json, {
+    error: (issue) => {
+      if (issue.code !== "invalid_type") return undefined;
+      return issue.input === undefined
+        ? MISSING
+        : `must be ${TYPE_NAMES[issue.expected] ?? issue.expected}`;
     },
-  };
+  });
+  if (parsed.success) return parsed.data;
+  return parsed.error.issues.flatMap((issue) => {
+    if (issue.code === "unrecognized_keys") {
+      return issue.keys.map((key) => `${pathText(issue.path)} has an unknown field ${key}`);
+    }
+    if (issue.message === MISSING) {
+      return [`${pathText(issue.path.slice(0, -1))} has no ${String(issue.path.at(-1))}`];
+    }
+    return [`${pathText(issue.path)} ${issue.message}`];
+  });
 }
 
 /** The problems with one provider package's declaration and package.json, each with its fix. */
