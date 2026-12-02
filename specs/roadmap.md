@@ -59,7 +59,7 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
   - Remaining `035` first-wave providers: IONOS Cloud (`#63`) and UpCloud (`#67`/`#69`).
   - `037` second-wave providers: Vultr (`#73`), Akamai Cloud / Linode (`#74`), and Scaleway (`#75`).
   - `045` Postgres extensions follow-ups: snapshot-based rebuild for existing DBs & `postgis_topology` grants (`#76`).
-  - `052` Trusted-proxy adaptation in `adapt` for Laravel, Django, uvicorn, Express (`#78`).
+  - `064` Trusted-proxy adaptation in `adapt` for Laravel, Django, uvicorn, Express (`#78`).
   - `053` Keyless model API authentication in GitHub Actions via OIDC federation (`#79`).
   - `054` Test-gated preview promotion (`#80`).
   - `055` Environment password protection — HTTP Basic Auth & Cloudflare Access (`#81`).
