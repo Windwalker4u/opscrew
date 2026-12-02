@@ -426,18 +426,17 @@ export class GitLabClient implements GitPlatformClient {
     input: { ref: string; workflowFile?: string; inputs?: Record<string, string> },
   ): Promise<GitPlatformPipelineRun | undefined> {
     const what = `start a pipeline on ${input.ref}`;
-    const variables = Object.entries(input.inputs ?? {}).map(([key, value]) => ({
-      key,
-      value,
-      variable_type: "env_var",
-    }));
+    // The pipeline's inputs (`.gitlab-ci.yml`'s spec:inputs, https://docs.gitlab.com/ci/inputs/),
+    // never pipeline variables, which new GitLab.com projects refuse by default since GitLab 17.7
+    // (https://docs.gitlab.com/ci/variables/#restrict-pipeline-variables).
+    const inputs = input.inputs ?? {};
     const { json } = await this.#request(
       "POST",
       `/projects/${this.#project(remote)}/pipeline`,
       what,
       {
         host: remote.host,
-        body: { ref: input.ref, ...(variables.length > 0 ? { variables } : {}) },
+        body: { ref: input.ref, ...(Object.keys(inputs).length > 0 ? { inputs } : {}) },
       },
     );
     return toPipelineRun(this.#parse(PipelineSchema, json, what));

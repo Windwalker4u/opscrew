@@ -200,9 +200,22 @@ describe("GitLabClient REST API v4", () => {
 
     const run = await client.triggerPipeline(remote, {
       ref: "main",
-      inputs: { OPSCREW_MODE: "deploy" },
+      inputs: { mode: "rollback", target: "production", rollback_to: `sha256:${"b".repeat(64)}` },
     });
     expect(run).toMatchObject({ id: 9001, status: "queued", ref: "main" });
+    // The pipeline's inputs (spec:inputs), never pipeline variables, which new GitLab.com projects
+    // refuse by default (https://docs.gitlab.com/ci/variables/#restrict-pipeline-variables).
+    const pipelineCalls = calls.filter((c) => c.path === "/projects/acme%2Fsub%2Fshop/pipeline");
+    expect(pipelineCalls.map((c) => c.body)).toEqual([
+      {
+        ref: "main",
+        inputs: { mode: "rollback", target: "production", rollback_to: `sha256:${"b".repeat(64)}` },
+      },
+    ]);
+    await client.triggerPipeline(remote, { ref: "main" });
+    expect(
+      calls.filter((c) => c.path === "/projects/acme%2Fsub%2Fshop/pipeline").at(-1)?.body,
+    ).toEqual({ ref: "main" });
 
     const createdRunner = await client.createRunnerToken(remote, {
       description: "shop-prod",
