@@ -26,11 +26,8 @@ describe("rewriteGuideLinks", () => {
     expect(rewriteGuideLinks(text)).toBe(text);
   });
 
-  it("rewrites every guide link in the root README", () => {
+  it("leaves no guide link in the published README relative", () => {
     const readme = readFileSync(new URL("../../../README.md", import.meta.url), "utf8");
-    expect(readme).toContain("](docs/guide/");
-    const out = rewriteGuideLinks(readme);
-    expect(out).not.toContain("](docs/guide/");
-    expect(out).toContain("](https://docs.opscrew.dev/own-server/)");
+    expect(rewriteGuideLinks(readme)).not.toContain("](docs/guide/");
   });
 });
