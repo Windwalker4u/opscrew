@@ -600,6 +600,9 @@ describe("Azure Pipelines: values a run could forge (059 US3)", () => {
         deployEnv: read(join(dir, "deploy.env")),
         rollbackEnv: read(join(dir, "rollback.env")),
         pwned: existsSync(join(dir, "pwned")),
+        /** What the step left of the SSH folder in the agent's temp folder, and in the home. */
+        sshLeft: existsSync(join(dir, "opscrew-ssh")) || existsSync(join(dir, ".ssh")),
+        root,
       };
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -664,6 +667,16 @@ describe("Azure Pipelines: values a run could forge (059 US3)", () => {
       // The secrets go in on stdin, never on a command line.
       expect(deploy.calls).not.toContain("registry-token");
       expect(deploy.calls).not.toContain("PORT=3000");
+      // The key and known hosts live in the job's temp folder, used by every ssh and scp, and go
+      // on exit: never the agent user's ~/.ssh.
+      const sshDir = `${deploy.root}/opscrew-ssh`;
+      const calls = deploy.calls.split("\n").filter((line) => /^(ssh|scp) /.test(line));
+      expect(calls.length).toBeGreaterThan(3);
+      for (const call of calls) {
+        expect(call).toContain(`-i ${sshDir}/id_deploy`);
+        expect(call).toContain(`-o UserKnownHostsFile=${sshDir}/known_hosts`);
+      }
+      expect(deploy.sshLeft).toBe(false);
 
       const rollback = runStep(s.rollback, { values: group(), rollbackTo: DIGEST });
       expect(rollback.status, rollback.stderr).toBe(0);
@@ -743,6 +756,29 @@ describe("Azure Pipelines: values a run could forge (059 US3)", () => {
         expect(run.stderr, what).toContain(message);
         expect(run.calls, what).toBe("");
         expect(run.pwned, what).toBe(false);
+        expect(run.sshLeft, what).toBe(false);
+      }
+    },
+  );
+
+  it.skipIf(!SH_BIN)(
+    "empties a secret the group doesn't hold before the SSH connection reads it",
+    () => {
+      const { deploy, rollback } = steps();
+      for (const step of [deploy, rollback]) {
+        const script = step.script as string;
+        const blank = script.indexOf(`case "\${OPSCREW_SSH_KNOWN_HOSTS:-}" in '$('*)`);
+        expect(blank, step.name).toBeGreaterThan(0);
+        expect(blank, step.name).toBeLessThan(script.indexOf("known_hosts"));
+        expect(blank, step.name).toBeLessThan(script.indexOf("DEPLOY_HOST="));
+        // No OPSCREW_HOST in the group: Azure passes "$(OPSCREW_HOST)" on, which reads as none.
+        const { OPSCREW_HOST: _host, ...values } = group();
+        const run = runStep(step, { values, builtImage: `${IMAGE}@${DIGEST}`, rollbackTo: DIGEST });
+        expect(run.status, step.name).not.toBe(0);
+        expect(run.stderr, step.name).toContain(
+          "The value of OPSCREW_HOST is not one OpsCrew passes on to the server",
+        );
+        expect(run.calls, step.name).toBe("");
       }
     },
   );

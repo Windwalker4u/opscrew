@@ -46,21 +46,28 @@ export function readVar(varName: string): string {
 }
 
 /**
- * The SSH connection to the server: the deploy key and the known hosts (each a value or a file),
+ * The SSH connection to the server: `before`, then the deploy key and the known hosts (each a
+ * value or a file) in `dir` (`~/.ssh`, or a folder of the job's own: a shell word without spaces),
  * `$SSH_OPTS`, and `$DEPLOY_HOST`.
  */
-export function sshPreamble(plan: DeployPlan, sshPort: number): string[] {
+export function sshPreamble(
+  plan: DeployPlan,
+  sshPort: number,
+  o: { dir?: string; before?: string[] } = {},
+): string[] {
+  const dir = o.dir ?? "~/.ssh";
   const hostVar = deploySecretName(plan, DEPLOY_SECRETS.host);
   const keyVar = deploySecretName(plan, DEPLOY_SECRETS.sshKey);
   const knownVar = deploySecretName(plan, DEPLOY_SECRETS.knownHosts);
   return [
     "set -eu",
-    "mkdir -p ~/.ssh && chmod 700 ~/.ssh",
-    `if [ -f "\${${keyVar}:-}" ]; then cp "\${${keyVar}}" ~/.ssh/id_deploy; else printf '%s\\n' "\${${keyVar}:-}" > ~/.ssh/id_deploy; fi`,
-    "chmod 600 ~/.ssh/id_deploy",
-    `if [ -f "\${${knownVar}:-}" ]; then cp "\${${knownVar}}" ~/.ssh/known_hosts; else printf '%s\\n' "\${${knownVar}:-}" > ~/.ssh/known_hosts; fi`,
-    "chmod 644 ~/.ssh/known_hosts",
-    `SSH_OPTS="-i ~/.ssh/id_deploy -p ${sshPort} -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts"`,
+    ...(o.before ?? []),
+    `mkdir -p ${dir} && chmod 700 ${dir}`,
+    `if [ -f "\${${keyVar}:-}" ]; then cp "\${${keyVar}}" ${dir}/id_deploy; else printf '%s\\n' "\${${keyVar}:-}" > ${dir}/id_deploy; fi`,
+    `chmod 600 ${dir}/id_deploy`,
+    `if [ -f "\${${knownVar}:-}" ]; then cp "\${${knownVar}}" ${dir}/known_hosts; else printf '%s\\n' "\${${knownVar}:-}" > ${dir}/known_hosts; fi`,
+    `chmod 644 ${dir}/known_hosts`,
+    `SSH_OPTS="-i ${dir}/id_deploy -p ${sshPort} -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${dir}/known_hosts"`,
     `DEPLOY_HOST="$(${readVar(hostVar)} | tr -d '\\r\\n')"`,
   ];
 }
@@ -211,6 +218,10 @@ export interface ServerStepsOptions {
   /** The shell variables holding the registry's user and its token (or password). */
   registryUser: string;
   registryToken: string;
+  /** The folder of the deploy key and known hosts ({@link sshPreamble}); `~/.ssh` without. */
+  sshDir?: string;
+  /** A command the exit's cleanup runs after the registry's logout (removing `sshDir`). */
+  onExit?: string;
 }
 
 /** The deploy's and the rollback's steps on the server ({@link serverSteps}). */
@@ -218,8 +229,8 @@ export interface ServerSteps {
   /** Whether the deploy writes the origin certificate (configured, and not behind a tunnel). */
   originTls: boolean;
   /**
-   * The deploy of an image to the server: the SSH connection (none on the server itself),
-   * `before`, the release database login's check, the `guards`, `checks`, then the server's
+   * The deploy of an image to the server: `before`, the SSH connection (none on the server
+   * itself), the release database login's check, the `guards`, `checks`, then the server's
    * registry login and `pulled` (a rollback's check that the registry keeps its image; a deploy's
    * image is pulled by the switch script), all before anything of the app changes; then the
    * upload, the env files and the switch with `args`, after which `SWITCHED=yes` goes into the
@@ -255,6 +266,8 @@ export function serverSteps(
   o: ServerStepsOptions,
 ): ServerSteps {
   const { onServer } = o;
+  const sshDir = o.sshDir ?? "~/.ssh";
+  const onExit = o.onExit === undefined ? "" : ` ${o.onExit};`;
   const user = `$${o.registryUser}`;
   const token = `$${o.registryToken}`;
   const sshPort = ctx.sshPort ?? 22;
@@ -291,8 +304,8 @@ export function serverSteps(
     ? `umask 077 && mkdir -p ${targetDockerConfig} && chmod 700 ${targetDockerConfig} && printf '%s\\n' "${token}" | DOCKER_CONFIG=${targetDockerConfig} docker login "$REGISTRY_HOST" -u "${user}" --password-stdin`
     : `printf '%s\\n' "${token}" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p ${targetDockerConfig} && chmod 700 ${targetDockerConfig} && DOCKER_CONFIG=${targetDockerConfig} docker login '$REGISTRY_HOST' -u '${user}' --password-stdin"`;
   const serverLogoutFunc = onServer
-    ? `cleanup_logout() { DOCKER_CONFIG=${targetDockerConfig} docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; }`
-    : `cleanup_logout() { ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=${targetDockerConfig} docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; }`;
+    ? `cleanup_logout() { DOCKER_CONFIG=${targetDockerConfig} docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true;${onExit} }`
+    : `cleanup_logout() { ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=${targetDockerConfig} docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true;${onExit} }`;
   const switchLine = (args: string) =>
     onServer
       ? `cat <<'OPSCREW_SWITCH_EOF' | sh -s -- ${args}\n${startScript}\nOPSCREW_SWITCH_EOF`
@@ -304,7 +317,7 @@ export function serverSteps(
       ]
     : [
         onSsh(`mkdir -p ${targetDir}`),
-        `scp -P ${sshPort} -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -r ${uploadPaths.map(shellQuote).join(" ")} "deploy@$DEPLOY_HOST:${targetDir}/"`,
+        `scp -P ${sshPort} -i ${sshDir}/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${sshDir}/known_hosts -r ${uploadPaths.map(shellQuote).join(" ")} "deploy@$DEPLOY_HOST:${targetDir}/"`,
       ];
   const pullTarget = onServer
     ? `DOCKER_CONFIG=${targetDockerConfig} docker pull -q "$TARGET_IMAGE" > /dev/null`
@@ -313,8 +326,7 @@ export function serverSteps(
   return {
     originTls: edgeFiles.originTls,
     toServer: ({ before = [], guards, checks, pulled, args, report }) => [
-      ...(onServer ? ["set -eu"] : sshPreamble(plan, sshPort)),
-      ...before,
+      ...(onServer ? ["set -eu", ...before] : sshPreamble(plan, sshPort, { dir: sshDir, before })),
       ...releaseDbEnvCheckLines(plan),
       ...guards,
       ...checks,

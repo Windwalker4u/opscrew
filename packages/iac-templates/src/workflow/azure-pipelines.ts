@@ -148,10 +148,19 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
   const user = secret(REGISTRY_USER_SECRET);
   const token = secret(FORGE_REGISTRY_TOKEN_SECRET);
   const registry = [user, token];
+  // The deploy key and known hosts in the job's temp folder, removed on exit: on a self-hosted
+  // pool, never the agent user's ~/.ssh, which outlives the job and other pipelines use.
+  const sshDirLines = [
+    'OPSCREW_SSH_DIR="$AGENT_TEMPDIRECTORY/opscrew-ssh"',
+    'remove_ssh_dir() { rm -rf "$OPSCREW_SSH_DIR"; }',
+    "trap remove_ssh_dir EXIT",
+  ];
   const server = serverSteps(plan, ctx, {
     onServer: false,
     registryUser: user,
     registryToken: token,
+    sshDir: "$OPSCREW_SSH_DIR",
+    onExit: "remove_ssh_dir",
   });
 
   const dockerConfig = 'export DOCKER_CONFIG="$AGENT_TEMPDIRECTORY/opscrew-docker"';
@@ -288,7 +297,7 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
         "deploy",
         "Deploy the image",
         server.toServer({
-          before: unexpanded(toServerSecrets),
+          before: [...unexpanded(toServerSecrets), ...sshDirLines],
           guards: sshGuards,
           checks: server.deployChecks("deploy.env"),
           pulled: [],
@@ -330,7 +339,7 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
       "rollback",
       "Deploy the image rollback_to names again",
       server.toServer({
-        before: unexpanded(toServerSecrets),
+        before: [...unexpanded(toServerSecrets), ...sshDirLines],
         guards: sshGuards,
         checks: server.rollbackChecks("parameter"),
         pulled: server.rollbackPulled("rollback.env"),
