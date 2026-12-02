@@ -169,7 +169,7 @@
 
 ## Wave 4
 
-- [ ] T5907 [US1] [US2] [US4] Provision's and init's wiring
+- [x] T5907 [US1] [US2] [US4] Provision's and init's wiring
   - **Owns:** `packages/agents/src/provision/git-platform.ts`, the registry-credentials and Server
     pool part of `packages/agents/src/provision/run.ts`, `packages/agents/src/shared/git-platform.ts`
     (pass `remote`), `packages/agents/src/init/checks.ts` (pass `remote`), their tests, and
@@ -204,6 +204,10 @@
     `docs/e2e-coverage.md`, `docs/e2e.md`, `specs/059-azure-devops/tasks.md`.
   - **Depends:** T5901–T5907.
   - **Accept:**
+    - **From T5907 (lead):** `--plan-only` warns instead of refusing when the registry login
+      is missing (it changes nothing); `shared/github.ts`'s `repositoryPrivate` passes the detected
+      remote; the `/simplify` pass weighs an optional definition text for init's Services/Server
+      wording instead of the `azure-devops` id branch.
     - A fresh review of the merged waves against the spec and constitution I and IV.
     - `/simplify` over the feature's diff.
     - The guide: setup (the remote forms, `AZURE_DEVOPS_TOKEN`, the `cicd` block with each
