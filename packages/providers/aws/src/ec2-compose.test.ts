@@ -98,7 +98,9 @@ describe("034 AWS ec2-compose host: reachable, bootstrapped, deployable (issue #
     expect(policy).toContain(
       'Resource = "arn:${local.partition}:ssm:${var.aws_region}::document/AWS-RunShellScript"',
     );
-    expect(policy).toContain('Action   = ["ssm:ListCommandInvocations"]');
+    // Reading a command's result can't be scoped to one app, so the role can't read any.
+    expect(policy).not.toContain("ssm:ListCommandInvocations");
+    expect(policy).not.toContain("ssm:GetCommandInvocation");
     expect(policy).not.toContain("ec2:DescribeInstances");
     expect(policy).not.toContain("aws_instance.app.arn");
   });
@@ -151,11 +153,12 @@ describe("034 AWS ec2-compose deploy workflow (issue #87)", () => {
     expect(workflow).toContain("APP_IMAGE=");
   });
 
-  it("waits for the command and fails the job unless it succeeded", () => {
-    expect(workflow).toContain("aws ssm list-command-invocations");
-    expect(workflow).toContain('"$COMMAND_ID"');
-    expect(workflow).toMatch(/Success\)/);
-    expect(workflow).toContain("exit 1");
-    expect(workflow).toContain("timeout-minutes");
+  it("sends the command without reading its result (no unscoped read on the deploy role)", () => {
+    expect(workflow).toContain("--query 'Command.CommandId' --output text)");
+    expect(workflow).toContain(
+      "::notice::Sent the rollout to the EC2 host as Run Command $COMMAND_ID",
+    );
+    expect(workflow).not.toContain("list-command-invocations");
+    expect(workflow).not.toContain("get-command-invocation");
   });
 });

@@ -359,7 +359,8 @@ function renderDeployPolicyStatements(ctx: RenderAwsHclContext): string {
   }
   if (compute === "ec2-compose") {
     // Run Command on the app's host only (by its Name tag, so the policy is known at plan time),
-    // with the stock shell-script document; reading a command's result has no resource scope.
+    // with the stock shell-script document. Not ssm:ListCommandInvocations: it can't be scoped and
+    // would read every app's Run Command output in the account.
     return `,
       {
         Sid      = "RunCommandOnAppHost"
@@ -377,12 +378,6 @@ function renderDeployPolicyStatements(ctx: RenderAwsHclContext): string {
         Effect   = "Allow"
         Action   = ["ssm:SendCommand"]
         Resource = "arn:\${local.partition}:ssm:\${var.aws_region}::document/AWS-RunShellScript"
-      },
-      {
-        Sid      = "ReadRunCommandResult"
-        Effect   = "Allow"
-        Action   = ["ssm:ListCommandInvocations"]
-        Resource = "*"
       }`;
   }
   return `,

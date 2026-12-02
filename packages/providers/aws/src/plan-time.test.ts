@@ -132,3 +132,55 @@ describe("034 AWS IAM documents are known at plan time, so the first provision p
     }
   }
 });
+
+/** The top-level `{ ... }` objects of the document's `Statement = [ ... ]` list. */
+function statements(body: string): string[] {
+  const start = body.indexOf("Statement = [");
+  if (start < 0) return [];
+  const out: string[] = [];
+  let depth = 0;
+  let open = -1;
+  for (let i = start + "Statement = [".length; i < body.length; i += 1) {
+    const char = body[i];
+    if (char === "{") {
+      if (depth === 0) open = i;
+      depth += 1;
+    } else if (char === "}") {
+      depth -= 1;
+      if (depth === 0) out.push(body.slice(open, i + 1));
+    } else if (char === "]" && depth === 0) {
+      break;
+    }
+  }
+  return out;
+}
+
+/** The quoted strings of a statement's `key = "…"` or `key = [ "…", … ]`. */
+function strings(statement: string, key: string): string[] {
+  const m = new RegExp(`^\\s*${key}\\s*=\\s*(\\[[\\s\\S]*?\\]|"[^"\\n]*")`, "m").exec(statement);
+  return [...(m?.[1] ?? "").matchAll(/"([^"]*)"/g)].map((x) => x[1] ?? "");
+}
+
+describe("034 AWS IAM statements pass the policy gate's wildcard rule (#87)", () => {
+  for (const variant of VARIANTS) {
+    it(variant.name, () => {
+      const all = iamDocuments(renderVariant(variant, false)).flatMap((doc) =>
+        statements(doc.body).map((statement) => ({
+          where: doc.where,
+          actions: strings(statement, "Action"),
+          resources: strings(statement, "Resource"),
+        })),
+      );
+      expect(all.length).toBeGreaterThan(2);
+      expect(all.filter((s) => s.actions.length === 0)).toEqual([]);
+      // As `@opscrew/secops` (aws-iam-least-privilege): no `*` action, and `Resource = "*"` only
+      // for `ecr:GetAuthorizationToken` alone, which AWS scopes to no resource.
+      const broad = all.filter(({ actions, resources }) => {
+        const starAction = actions.some((a) => a === "*" || a.endsWith(":*"));
+        const onlyEcrAuth = actions.length === 1 && actions[0] === "ecr:GetAuthorizationToken";
+        return starAction || (resources.includes("*") && !onlyEcrAuth);
+      });
+      expect(broad).toEqual([]);
+    });
+  }
+});

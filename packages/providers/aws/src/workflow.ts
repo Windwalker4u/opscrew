@@ -36,11 +36,11 @@ export interface RenderAwsWorkflowInput {
  * The ec2-compose rollout: a Systems Manager Run Command on the host tagged `serviceName` (no SSH
  * from the internet), which pulls the pushed image from ECR with the host's own role (the ECR
  * credential helper) and starts it in the app's folder as `deploy`, the layout OpsCrew's first-boot
- * file creates. The job waits for the command and fails with its output unless it succeeded.
+ * file creates. The job only sends the command: reading its result needs
+ * `ssm:ListCommandInvocations`, which can't be scoped to one app, so the role doesn't get it (#87).
  */
 function ec2ComposeDeployStep(serviceName: string, appName: string): string {
   return `      - name: Roll out the image on the EC2 host through Run Command
-        timeout-minutes: 25
         env:
           SERVICE_NAME: ${yamlString(serviceName)}
           ECR_REGISTRY: \${{ steps.ecr.outputs.registry }}
@@ -77,29 +77,7 @@ function ec2ComposeDeployStep(serviceName: string, appName: string): string {
             --comment "OpsCrew deploy \${GITHUB_SHA::12}" \\
             --parameters file://ssm-params.json \\
             --query 'Command.CommandId' --output text)
-          output() {
-            aws ssm list-command-invocations --command-id "$COMMAND_ID" --details \\
-              --query 'CommandInvocations[0].CommandPlugins[0].Output' --output text
-          }
-          for _ in $(seq 1 120); do
-            sleep 10
-            STATUS=$(aws ssm list-command-invocations --command-id "$COMMAND_ID" \\
-              --query 'CommandInvocations[0].Status' --output text)
-            case "$STATUS" in
-              Success)
-                output
-                exit 0
-                ;;
-              None | Pending | InProgress | Delayed) ;;
-              *)
-                output
-                echo "::error::The rollout on the EC2 host ended with $STATUS (Run Command $COMMAND_ID); its output is above."
-                exit 1
-                ;;
-            esac
-          done
-          echo "::error::The rollout on the EC2 host did not finish in 20 minutes (Run Command $COMMAND_ID). Check that the host $SERVICE_NAME is running and online in Systems Manager."
-          exit 1`;
+          echo "::notice::Sent the rollout to the EC2 host as Run Command $COMMAND_ID. This job does not wait for it: see its result in AWS Systems Manager, Run Command history."`;
 }
 
 /** Renders the keyless OIDC GitHub Actions deploy workflow for an AWS managed target. */
