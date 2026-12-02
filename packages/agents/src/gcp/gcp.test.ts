@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { OPSCREW_MANAGED_COMMENT } from "@opscrew/connector-cloudflare";
 import type {
   IacApplyResult,
   IacEngine,
@@ -817,5 +818,80 @@ describe("GCP apply result ok=false fails closed (issue #87)", () => {
         (e) => e.kind === "iac" && e.target === DESTROY_HASH && e.decision === "refused",
       ),
     ).toBe(true);
+  });
+});
+
+describe("Google Cloud destroy removes the domain's records (issue #86)", () => {
+  it("deletes the A record at the released global IP, and the validation CNAME, after the destroy's apply", async () => {
+    const cloudflare = fakeManagedZone();
+    const { fake, zone } = cloudflare;
+    fake.addRecord(zone, {
+      type: "CNAME",
+      name: "_acme-challenge.shop.example.com",
+      content: "token.authorize.certificatemanager.goog",
+      comment: OPSCREW_MANAGED_COMMENT,
+    });
+    fake.addRecord(zone, {
+      type: "A",
+      name: "shop.example.com",
+      content: "34.120.0.10",
+      comment: OPSCREW_MANAGED_COMMENT,
+    });
+    const { deps } = await createTestDeps({ confirmText: "shop-api", fetch: fake.fetch });
+    deps.env.CLOUDFLARE_API_TOKEN = cloudflare.token;
+    const designed = await runGcpDesign(deps, {
+      optionId: "gcp-balanced",
+      allowWorkspaceFallback: true,
+    });
+    const engine = fakeEngine({
+      hasDestroy: true,
+      deleteCount: 4,
+      outputs: {
+        acme_validation_records: [
+          {
+            name: "_acme-challenge.shop.example.com.",
+            value: "token.authorize.certificatemanager.goog.",
+          },
+        ],
+        alb_ip: "34.120.0.10",
+      },
+    });
+    const request = vi.spyOn(deps.approvals, "request");
+
+    const result = await runGcpDestroy(deps, {
+      plan: designed.plan,
+      engine,
+      allowWorkspaceFallback: true,
+    });
+
+    expect(result.destroyed).toBe(true);
+    expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["iac-apply", "cloudflare-apply"]);
+    expect(cloudflare.records()).toEqual([]);
+  });
+
+  it("without a Cloudflare token, completes the destroy and lists the records to delete by hand", async () => {
+    const { deps } = await createTestDeps({ confirmText: "shop-api" });
+    const designed = await runGcpDesign(deps, {
+      optionId: "gcp-balanced",
+      allowWorkspaceFallback: true,
+    });
+    const engine = fakeEngine({
+      hasDestroy: true,
+      deleteCount: 4,
+      outputs: { alb_ip: "34.120.0.10" },
+    });
+
+    expect(
+      (await runGcpDestroy(deps, { plan: designed.plan, engine, allowWorkspaceFallback: true }))
+        .destroyed,
+    ).toBe(true);
+
+    const warning = vi
+      .mocked(deps.reporter.warn)
+      .mock.calls.map(([line]) => line)
+      .join("\n");
+    expect(warning).toContain("CLOUDFLARE_API_TOKEN is not set");
+    expect(warning).toContain("A, AAAA or CNAME shop.example.com");
+    expect(warning).toContain("another customer");
   });
 });

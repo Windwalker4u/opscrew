@@ -181,5 +181,14 @@ workflow pushes an image built for the new architecture, the function still has 
 - **Retargeting from a VPS:** `npx opscrew retarget --to aws` defaults to `ec2-compose` for a
   zero-rewrite move before you opt into managed ECS/RDS services.
 - **Teardown:** `npx opscrew destroy` generates an OpenTofu destroy plan and requires your typed
-  confirmation of the app name bound to the destroy plan's SHA-256 hash.
+  confirmation of the app name bound to the destroy plan's SHA-256 hash. Once the AWS resources are
+  gone, it shows a Cloudflare plan that deletes the records OpsCrew wrote for your domain (the ACM
+  validation records and the domain's record), approved with the same typed name (`--confirm <app>`
+  in a script). It deletes only records with OpsCrew's comment (Managed by OpsCrew) and leaves every
+  other record in the zone. Without a Cloudflare token, when the token can't see the zone, or when
+  your DNS isn't on Cloudflare, the destroy still finishes and lists the records for you to delete
+  yourself. Delete them: left behind, they point your domain at addresses AWS may give to another
+  customer, who could then serve their own site at your domain. If you refuse the records plan, the
+  records stay, and a later destroy has nothing left to delete, so it won't ask again: delete them
+  in the Cloudflare dashboard (DNS → Records).
 

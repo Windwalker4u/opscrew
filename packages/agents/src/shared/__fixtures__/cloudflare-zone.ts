@@ -5,7 +5,7 @@ import type { ManagedDnsZone } from "../managed-dns";
 
 /**
  * A fake Cloudflare with one account and the zone `zoneName`, the managed-cloud zone for it
- * (`managed`), and the calls that changed something in it (`writes`).
+ * (`managed`), its token, and the calls that changed something in it (`writes`).
  */
 export function fakeManagedZone(zoneName = "example.com") {
   const token = fakeSecret("cloudflare-token", "managed-zone");
@@ -22,5 +22,5 @@ export function fakeManagedZone(zoneName = "example.com") {
     zone.records
       .map((record) => `${record.type} ${record.name} ${record.content}${record.proxied ? " proxied" : ""}`)
       .sort();
-  return { fake, zone, managed, writes, records };
+  return { fake, zone, token, managed, writes, records };
 }

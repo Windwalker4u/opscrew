@@ -27,6 +27,7 @@ import {
 import type { PhaseDeps } from "../context";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
+import { managedDnsNames, removeManagedDns } from "../shared/managed-dns-removal";
 import {
   type AwsPluginOptions,
   loadAwsPlugin,
@@ -564,6 +565,9 @@ export async function runAwsAdvise(
  * `opscrew destroy` for AWS targets (Constitution I & IV):
  * Plans a destroy via `IacEngine`, requires `allowDestroy: true` + typed confirmation of
  * `plan.app.name` bound to the destroy plan's SHA-256 hash, and applies only after approval.
+ * The domain's records OpsCrew wrote go after the apply succeeded, through their own Cloudflare
+ * plan approved with the same typed name (`removeManagedDns`); without Cloudflare they are listed
+ * for the user to delete by hand.
  */
 export async function runAwsDestroy(
   deps: PhaseDeps,
@@ -587,6 +591,11 @@ export async function runAwsDestroy(
     deps.reporter.info("No AWS resources to destroy.");
     return { planSummary, destroyed: false };
   }
+  // The names of the domain's records, read before the destroy removes the outputs that hold them.
+  const recordNames = await managedDnsNames(deps, options.engine, plan, {
+    output: "acm_validation_records",
+    type: "CNAME",
+  });
 
   const decision = await deps.approvals.request({
     kind: "iac-apply",
@@ -623,6 +632,8 @@ export async function runAwsDestroy(
   });
 
   deps.reporter.success(`Destroyed AWS deployment ${plan.app.name} in ${target.region}.`);
+  // Only now that the resources are gone: the records OpsCrew wrote for them.
+  await removeManagedDns(deps, { plan, provider: "AWS", names: recordNames });
   return { planSummary, destroyed: true };
 }
 

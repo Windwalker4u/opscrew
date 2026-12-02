@@ -1052,3 +1052,52 @@ describe("Azure apply result ok=false fails closed (issue #87)", () => {
     ).toBe(true);
   });
 });
+
+describe("Azure destroy removes the domain's records (issue #86)", () => {
+  it("deletes exactly OpsCrew's records after the destroy's apply, through their own approved plan", async () => {
+    const cloudflare = fakeManagedZone();
+    const { fake, zone } = cloudflare;
+    const fqdn = "opscrew-shop-api-prod.blueriver-1a2b3c.westeurope.azurecontainerapps.io";
+    fake.addRecord(zone, {
+      type: "TXT",
+      name: "asuid.shop.example.com",
+      content: '"VERIFICATION-TOKEN-123"',
+      comment: OPSCREW_MANAGED_COMMENT,
+    });
+    fake.addRecord(zone, {
+      type: "CNAME",
+      name: "shop.example.com",
+      content: fqdn,
+      comment: OPSCREW_MANAGED_COMMENT,
+    });
+    // A TXT there that OpsCrew did not write: it stays.
+    fake.addRecord(zone, { type: "TXT", name: "asuid.shop.example.com", content: '"other"' });
+    const { deps } = await createTestDeps({ confirmText: "shop-api", fetch: fake.fetch });
+    deps.env.CLOUDFLARE_API_TOKEN = cloudflare.token;
+    const designed = await runAzureDesign(deps, {
+      optionId: "azure-lean",
+      allowWorkspaceFallback: true,
+    });
+    const engine = fakeEngine({
+      hasDestroy: true,
+      deleteCount: 4,
+      outputs: {
+        asuid_validation_records: [
+          { name: "asuid.shop.example.com", value: "VERIFICATION-TOKEN-123" },
+        ],
+        app_fqdn: fqdn,
+      },
+    });
+    const request = vi.spyOn(deps.approvals, "request");
+
+    const result = await runAzureDestroy(deps, {
+      plan: designed.plan,
+      engine,
+      allowWorkspaceFallback: true,
+    });
+
+    expect(result.destroyed).toBe(true);
+    expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["iac-apply", "cloudflare-apply"]);
+    expect(cloudflare.records()).toEqual(['TXT asuid.shop.example.com "other"']);
+  });
+});
