@@ -228,27 +228,15 @@ importers:
       '@opscrew/provider-contabo':
         specifier: workspace:*
         version: link:../providers/contabo
-      '@opscrew/provider-digitalocean':
-        specifier: workspace:*
-        version: link:../providers/digitalocean
       '@opscrew/provider-gcp':
         specifier: workspace:*
         version: link:../providers/gcp
       '@opscrew/provider-hetzner':
         specifier: workspace:*
         version: link:../providers/hetzner
-      '@opscrew/provider-kamatera':
-        specifier: workspace:*
-        version: link:../providers/kamatera
-      '@opscrew/provider-linode':
-        specifier: workspace:*
-        version: link:../providers/linode
       '@opscrew/provider-ovhcloud':
         specifier: workspace:*
         version: link:../providers/ovhcloud
-      '@opscrew/provider-vultr':
-        specifier: workspace:*
-        version: link:../providers/vultr
       '@opscrew/providers':
         specifier: workspace:*
         version: link:../providers/registry

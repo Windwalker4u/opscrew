@@ -15,7 +15,8 @@
     "lint": "biome check .",
     "format": "biome check --write .",
     "check": "pnpm lint && pnpm typecheck && pnpm test",
-    "gen:provider-modules": "tsx scripts/gen-provider-modules.ts"
+    "gen:provider-modules": "tsx scripts/gen-provider-modules.ts",
+    "gen:providers": "tsx scripts/gen-providers.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.15",
