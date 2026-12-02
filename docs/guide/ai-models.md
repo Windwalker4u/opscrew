@@ -21,9 +21,11 @@ set.
 
 With `OPSCREW_RUNTIME` unset, OpsCrew uses the first one that is configured, in this order:
 
-1. **Anthropic:** `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`, or `CLAUDE_CODE_USE_BEDROCK=1`,
-   `CLAUDE_CODE_USE_VERTEX=1` or `CLAUDE_CODE_USE_FOUNDRY=1`.
-2. **OpenAI:** `OPENAI_API_KEY`.
+1. **Anthropic:** `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`, GitHub Actions OIDC federation
+   (`ANTHROPIC_ORGANIZATION_ID` and `ANTHROPIC_FEDERATION_RULE_ID`), or
+   `CLAUDE_CODE_USE_BEDROCK=1`, `CLAUDE_CODE_USE_VERTEX=1` or `CLAUDE_CODE_USE_FOUNDRY=1`.
+2. **OpenAI:** `OPENAI_API_KEY`, or GitHub Actions OIDC federation
+   (`OPENAI_IDENTITY_PROVIDER_ID` and `OPENAI_SERVICE_ACCOUNT_ID`).
 3. **Gemini:** `GEMINI_API_KEY` or `GOOGLE_API_KEY`, or `GOOGLE_GENAI_USE_VERTEXAI=true` (or
    `GOOGLE_GENAI_USE_ENTERPRISE=true`) for Vertex AI.
 4. **An OpenAI-compatible server:** `OPSCREW_COMPATIBLE_BASE_URL`.
@@ -205,6 +207,92 @@ warns that code and tool results travel unencrypted.
 Small open models can make wrong edits. When `adapt` runs on an OpenAI-compatible server, OpsCrew
 warns about it once. Review every change it shows you: each edit still needs the same approval as
 on any other model, and nothing is committed without it.
+
+## Keyless authentication in GitHub Actions (OIDC)
+
+When OpsCrew runs inside your own GitHub Actions workflows, you do not need to store a long-lived
+API key in repository secrets. Every keyless path below is opt-in, leaves static API-key login
+working as a separate choice, and requires `permissions: { id-token: write }` on the job.
+
+### Anthropic (Claude) Workload Identity Federation
+
+1. In Claude Console (**Settings -> Workload identity**), register the OIDC issuer
+   `https://token.actions.githubusercontent.com`, create a service account (`svac_...`) in the
+   target workspace (`wrkspc_...`), and add a federation rule (`fdrl_...`) scoped to your
+   repository and environment (for example `repo:<owner>/<repo>:environment:<env>`) or branch
+   (`repo:<owner>/<repo>:ref:refs/heads/main`).
+2. In your GitHub Actions job, omit `ANTHROPIC_API_KEY` (if a static key is set, it takes
+   precedence over federation) and pass the non-secret federation IDs:
+
+```yaml
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+  ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+  ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}   # optional
+  ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}               # optional
+  OPSCREW_OIDC_ENVIRONMENT: production                                     # optional stricter check
+```
+
+OpsCrew requests a GitHub OIDC token for `https://api.anthropic.com` (override with
+`ANTHROPIC_OIDC_AUDIENCE`), verifies the JWT's issuer, audience, expiry, repository and
+environment or workflow/ref before exchanging it at `/v1/oauth/token`, redacts both the GitHub
+OIDC token and the short-lived Anthropic bearer token, and strips `ACTIONS_ID_TOKEN_REQUEST_URL`
+and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` from the agent subprocess.
+
+### OpenAI API Workload Identity Federation
+
+1. In OpenAI Platform (**Organization Settings -> Security -> Workload Identity Provider**),
+   register issuer `https://token.actions.githubusercontent.com` with audience
+   `https://api.openai.com/v1` (or your custom audience) and map your repository and environment
+   or workflow/ref to a least-privilege project service account.
+2. In your GitHub Actions job, omit `OPENAI_API_KEY` and set:
+
+```yaml
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  OPENAI_IDENTITY_PROVIDER_ID: ${{ vars.OPENAI_IDENTITY_PROVIDER_ID }}
+  OPENAI_SERVICE_ACCOUNT_ID: ${{ vars.OPENAI_SERVICE_ACCOUNT_ID }}
+  OPENAI_OIDC_AUDIENCE: https://api.openai.com/v1   # optional (this is the default)
+  OPSCREW_OIDC_ENVIRONMENT: production              # optional stricter check
+```
+
+OpsCrew verifies the GitHub OIDC claims fail-closed, exchanges the JWT through the OpenAI SDK's
+built-in workload-identity client (`https://auth.openai.com/oauth/token`) so returned token
+expiries and refreshes are honoured automatically, and registers both tokens with the redactor.
+
+### Fail-closed identity scope checks
+
+Before sending any GitHub OIDC JWT to Anthropic or OpenAI, OpsCrew checks that the token belongs
+to the expected repository (`OPSCREW_OIDC_REPOSITORY` or `GITHUB_REPOSITORY`) and to an explicit
+scope: `OPSCREW_OIDC_ENVIRONMENT`, `OPSCREW_OIDC_REF`, or `OPSCREW_OIDC_WORKFLOW_REF` (falling
+back to `GITHUB_REF` / `GITHUB_WORKFLOW_REF` when none of the `OPSCREW_OIDC_*` overrides is set).
+Any mismatched claim or incomplete OIDC configuration stops the run before calling the provider.
+
+### Federated cloud identities (Bedrock, Vertex AI, Foundry)
+
+If you route models through your cloud account in GitHub Actions, authenticate to the cloud with
+OIDC first and leave static model API keys unset:
+
+- **Amazon Bedrock (Claude):** Run `aws-actions/configure-aws-credentials` with `role-to-assume`
+  and set `CLAUDE_CODE_USE_BEDROCK=1` (plus `AWS_REGION`). OpsCrew forwards the temporary `AWS_*`
+  STS credentials only to the Claude SDK subprocess and redacts session tokens.
+- **Google Cloud Vertex AI (Claude and Gemini):** Run `google-github-actions/auth` with your
+  Workload Identity Provider so it writes an external-account Application Default Credentials file
+  (`GOOGLE_APPLICATION_CREDENTIALS`). Set `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_LOCATION`,
+  then set `CLAUDE_CODE_USE_VERTEX=1` for Claude or `GOOGLE_GENAI_USE_VERTEXAI=true` for Gemini.
+  OpsCrew's child shell tools never receive `GOOGLE_APPLICATION_CREDENTIALS` or
+  `GOOGLE_GHA_CREDS_PATH`.
+- **Microsoft Foundry (Claude):** Run `azure/login` with Microsoft Entra federated credentials
+  and set `CLAUDE_CODE_USE_FOUNDRY=1` alongside `ANTHROPIC_FOUNDRY_RESOURCE` (or
+  `ANTHROPIC_FOUNDRY_BASE_URL`). OpsCrew forwards `AZURE_*` variables only when
+  `CLAUDE_CODE_USE_FOUNDRY=1` is set.
 
 ## Cost and spending limits
 

@@ -73,6 +73,42 @@ describe("createPhaseDeps", () => {
     expect(createPhaseDeps(bedrock).runtime).toBeInstanceOf(ClaudeAgentRuntime);
   });
 
+  it("selects Claude or OpenAI runtimes for GitHub Actions OIDC federation", async () => {
+    const gha = {
+      OPSCREW_HOME: home,
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://pipelines.actions.githubusercontent.com/tok",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "gha-request-token-123456",
+      GITHUB_REPOSITORY: "acme/shop",
+      GITHUB_REF: "refs/heads/main",
+    };
+    const claudeOidc = createTestContext({
+      cwd: root,
+      env: {
+        ...gha,
+        ANTHROPIC_ORGANIZATION_ID: "org-1",
+        ANTHROPIC_FEDERATION_RULE_ID: "fdrl_1",
+      },
+    });
+    const claudeRuntime = createPhaseDeps(claudeOidc).runtime;
+    expect(claudeRuntime).toBeInstanceOf(ClaudeAgentRuntime);
+    expect(await claudeRuntime?.isConfigured()).toEqual({ ok: true });
+    expect(claudeOidc.redactor.redact(`tok=${gha.ACTIONS_ID_TOKEN_REQUEST_TOKEN}`)).not.toContain(
+      gha.ACTIONS_ID_TOKEN_REQUEST_TOKEN,
+    );
+
+    const openaiOidc = createTestContext({
+      cwd: root,
+      env: {
+        ...gha,
+        OPENAI_IDENTITY_PROVIDER_ID: "idp_1",
+        OPENAI_SERVICE_ACCOUNT_ID: "sa_1",
+      },
+    });
+    const openaiRuntime = createPhaseDeps(openaiOidc).runtime;
+    expect(openaiRuntime).toBeInstanceOf(OpenAIAgentRuntime);
+    expect(await openaiRuntime?.isConfigured()).toEqual({ ok: true });
+  });
+
   it("selects OpenAI when OPENAI_API_KEY is set without Anthropic, or when OPSCREW_RUNTIME=openai", async () => {
     const openaiKey = fakeSecret("openai-key");
     const anthropicKey = fakeSecret("anthropic-key");

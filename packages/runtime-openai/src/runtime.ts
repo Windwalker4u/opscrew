@@ -10,14 +10,24 @@ import type {
   RuntimeAvailability,
   ToolPolicy,
 } from "@opscrew/contracts";
-import { errorMessage, isRecord, NodeCommandRunner, redactDeep } from "@opscrew/core";
+import {
+  errorMessage,
+  isRecord,
+  NodeCommandRunner,
+  redactDeep,
+  resolveExpectedGitHubOidcScope,
+  resolveOpenAIOidcConfig,
+  type SecretRegistrar,
+} from "@opscrew/core";
 import OpenAI from "openai";
+import { OAuthError, SubjectTokenProviderError } from "openai/auth";
 import type {
   ResponseCreateParamsNonStreaming,
   ResponseInputItem,
 } from "openai/resources/responses/responses";
 import { z } from "zod";
 import { DEFAULT_MAX_TURNS, isAbortError, outputJsonSchema, PhaseRun } from "./loop-shared";
+import { createOpenAIOidcClientOptions } from "./oidc";
 import {
   calculateUsageCost,
   type ModelPrice,
@@ -33,7 +43,7 @@ export const DEFAULT_OPENAI_MODEL = "gpt-6.2-sol";
 export const DEFAULT_OPENAI_ANALYST_MODEL = "gpt-6-luna";
 
 const CREDENTIAL_HINT =
-  "Set OPENAI_API_KEY (and optionally OPENAI_BASE_URL for an OpenAI-compatible gateway such as OpenRouter), or set ANTHROPIC_API_KEY to use Claude.";
+  "Set OPENAI_API_KEY (and optionally OPENAI_BASE_URL for an OpenAI-compatible gateway such as OpenRouter), configure GitHub Actions OIDC federation (OPENAI_IDENTITY_PROVIDER_ID and OPENAI_SERVICE_ACCOUNT_ID with `id-token: write`), or set ANTHROPIC_API_KEY to use Claude.";
 
 /**
  * Subset of `client.responses.create` used by the runtime. Injected in unit tests so no network
@@ -73,6 +83,10 @@ export interface OpenAIAgentRuntimeOptions {
   fileExists?: (filePath: string) => boolean;
   /** Executable lookup override for `Bash` shell resolution (defaults to `findExecutable`). */
   findBin?: (name: string, env: Record<string, string | undefined>) => string | undefined;
+  /** Registers freshly minted OIDC/access tokens with the caller's redactor. */
+  onSecret?: SecretRegistrar;
+  /** Clock override for OIDC token expiry validation (defaults to current time). */
+  now?: () => Date;
 }
 
 // =============================================================================================
@@ -185,8 +199,18 @@ export class OpenAIAgentRuntime implements AgentRuntime {
   }
 
   async isConfigured(): Promise<RuntimeAvailability> {
-    const key = (this.#env().OPENAI_API_KEY ?? "").trim();
+    const env = this.#env();
+    const key = (env.OPENAI_API_KEY ?? "").trim();
     if (key !== "") return { ok: true };
+    const oidc = resolveOpenAIOidcConfig(env);
+    if (oidc.status === "incomplete") {
+      return { ok: false, reason: oidc.reason, hint: oidc.hint };
+    }
+    if (oidc.status === "ready") {
+      const scope = resolveExpectedGitHubOidcScope(env);
+      if (!scope.ok) return { ok: false, reason: scope.reason, hint: scope.hint };
+      return { ok: true };
+    }
     return {
       ok: false,
       reason: "No OpenAI API key was found, so OpsCrew cannot run its AI agents.",
@@ -423,26 +447,66 @@ class OpenAIPhaseRun<T> extends PhaseRun<T> {
     return undefined;
   }
 
+  #usesOidc = false;
+
   #resolveTransport(): ResponsesCreateFn | string {
     if (this.options.responsesCreate !== undefined) return this.options.responsesCreate;
     const apiKey = (this.env.OPENAI_API_KEY ?? "").trim();
-    if (apiKey === "") {
-      return `No OpenAI API key was found. ${CREDENTIAL_HINT}`;
-    }
     const baseURL = this.env.OPENAI_BASE_URL?.trim();
-    const client = new OpenAI({
-      apiKey,
-      ...(baseURL ? { baseURL } : {}),
-      ...(this.options.fetch === undefined
-        ? {}
-        : { fetch: this.options.fetch as unknown as typeof globalThis.fetch }),
-      maxRetries: 2,
-    });
-    return (params, options) =>
-      client.responses.create(
-        params,
-        options?.signal === undefined ? undefined : { signal: options.signal },
-      );
+    const organization = this.env.OPENAI_ORG_ID?.trim() || null;
+    const project = this.env.OPENAI_PROJECT_ID?.trim() || null;
+
+    if (apiKey !== "") {
+      this.#usesOidc = false;
+      const client = new OpenAI({
+        apiKey,
+        organization,
+        project,
+        ...(baseURL ? { baseURL } : {}),
+        ...(this.options.fetch === undefined
+          ? {}
+          : { fetch: this.options.fetch as unknown as typeof globalThis.fetch }),
+        maxRetries: 2,
+      });
+      return (params, options) =>
+        client.responses.create(
+          params,
+          options?.signal === undefined ? undefined : { signal: options.signal },
+        );
+    }
+
+    const oidc = resolveOpenAIOidcConfig(this.env);
+    if (oidc.status === "incomplete") {
+      return `${oidc.reason} ${oidc.hint}`;
+    }
+    if (oidc.status === "ready") {
+      const scope = resolveExpectedGitHubOidcScope(this.env);
+      if (!scope.ok) return `${scope.reason} ${scope.hint}`;
+      this.#usesOidc = true;
+      const oidcClient = createOpenAIOidcClientOptions({
+        env: this.env,
+        config: oidc.config,
+        ...(this.options.fetch === undefined ? {} : { fetch: this.options.fetch }),
+        ...(this.options.onSecret === undefined ? {} : { onSecret: this.options.onSecret }),
+        ...(this.options.now === undefined ? {} : { now: this.options.now }),
+      });
+      const client = new OpenAI({
+        apiKey: null,
+        organization,
+        project,
+        workloadIdentity: oidcClient.workloadIdentity,
+        ...(baseURL ? { baseURL } : {}),
+        fetch: oidcClient.fetch,
+        maxRetries: 2,
+      });
+      return (params, options) =>
+        client.responses.create(
+          params,
+          options?.signal === undefined ? undefined : { signal: options.signal },
+        );
+    }
+
+    return `No OpenAI API key was found. ${CREDENTIAL_HINT}`;
   }
 
   #buildParams(
@@ -472,10 +536,19 @@ class OpenAIPhaseRun<T> extends PhaseRun<T> {
   }
 
   #formatApiError(error: unknown): string {
+    if (error instanceof SubjectTokenProviderError) {
+      return `OpenAI OIDC identity verification failed: ${errorMessage(error.cause ?? error)}`;
+    }
+    if (error instanceof OAuthError) {
+      return `OpenAI rejected the workload identity token exchange (HTTP ${error.status ?? "auth"}). Check your OpenAI Workload Identity Provider, audience, and service account mapping for this repository and environment/ref.`;
+    }
     const status = getHttpStatus(error);
     if (status === 401 || status === 403) {
       const baseURL = this.env.OPENAI_BASE_URL?.trim();
       const where = baseURL ? ` (using OPENAI_BASE_URL=${baseURL})` : "";
+      if (this.#usesOidc) {
+        return `OpenAI rejected the federated OIDC access token (HTTP ${status})${where}. Check that the mapped service account has access to model "${this.model}", then try again.`;
+      }
       return `OpenAI rejected OPENAI_API_KEY (HTTP ${status})${where}. Check that the key is valid and has access to model "${this.model}", then try again.`;
     }
     return `The OpenAI agent failed: ${errorMessage(error)}`;

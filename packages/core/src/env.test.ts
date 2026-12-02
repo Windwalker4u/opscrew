@@ -100,6 +100,9 @@ describe("sanitizeAgentEnv", () => {
     "SSH_ASKPASS",
     "VSCODE_GIT_ASKPASS_MAIN",
     "VSCODE_GIT_IPC_HANDLE",
+    "ACTIONS_ID_TOKEN_REQUEST_URL",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+    "GOOGLE_GHA_CREDS_PATH",
     "github_token",
     "Hcloud_Token",
   ])("removes %s", (name) => {
@@ -223,6 +226,9 @@ describe("sanitizeAgentEnv", () => {
   it("keeps AZURE_* and the Foundry key only when Foundry is enabled", () => {
     const env = {
       AZURE_CLIENT_ID: "fake-id",
+      AZURE_TENANT_ID: "fake-tenant",
+      AZURE_FEDERATED_TOKEN_FILE: "/tmp/azure-federated-token",
+      AZURE_AUTHORITY_HOST: "https://login.microsoftonline.com/",
       AZURE_CLIENT_SECRET: FAKE,
       ANTHROPIC_FOUNDRY_API_KEY: FAKE,
       ANTHROPIC_FOUNDRY_RESOURCE: "demo",
@@ -232,6 +238,22 @@ describe("sanitizeAgentEnv", () => {
       CLAUDE_CODE_USE_FOUNDRY: "1",
     });
     expect(sanitizeAgentEnv(env)).toEqual({ ANTHROPIC_FOUNDRY_RESOURCE: "demo" });
+  });
+
+  it("keeps AWS web-identity OIDC credentials only when Bedrock is enabled", () => {
+    const env = {
+      AWS_REGION: "us-east-1",
+      AWS_ROLE_ARN: "arn:aws:iam::123456789012:role/opscrew-bedrock",
+      AWS_WEB_IDENTITY_TOKEN_FILE: "/tmp/aws-oidc-token",
+      AWS_ACCESS_KEY_ID: "ASIAFAKEFAKEFAKEFAKE",
+      AWS_SECRET_ACCESS_KEY: FAKE,
+      AWS_SESSION_TOKEN: FAKE,
+    };
+    expect(sanitizeAgentEnv({ ...env, CLAUDE_CODE_USE_BEDROCK: "1" })).toEqual({
+      ...env,
+      CLAUDE_CODE_USE_BEDROCK: "1",
+    });
+    expect(sanitizeAgentEnv(env)).toEqual({});
   });
 
   it("never keeps provider secrets, TF_VAR_* or ARM_* even with a cloud model provider enabled", () => {

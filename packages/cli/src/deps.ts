@@ -42,6 +42,8 @@ import type {
 } from "@opscrew/contracts";
 import {
   DefaultToolPolicy,
+  hasAnthropicOidcConfig,
+  hasOpenAIOidcConfig,
   NodeCommandRunner,
   nodeRealpath,
   orText,
@@ -208,6 +210,7 @@ function claudeConfigured(env: Record<string, string | undefined>): boolean {
   return (
     set("ANTHROPIC_API_KEY") ||
     set("ANTHROPIC_AUTH_TOKEN") ||
+    hasAnthropicOidcConfig(env) ||
     ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"].some(
       (name) => env[name] === "1",
     )
@@ -216,7 +219,7 @@ function claudeConfigured(env: Record<string, string | undefined>): boolean {
 
 /** Credentials that make the OpenAI Responses runtime usable. */
 function openaiConfigured(env: Record<string, string | undefined>): boolean {
-  return (env.OPENAI_API_KEY ?? "").trim() !== "";
+  return (env.OPENAI_API_KEY ?? "").trim() !== "" || hasOpenAIOidcConfig(env);
 }
 
 /** A Gemini API key, or the Vertex AI flag (`true` in any case, as `@google/genai` reads it). */
@@ -265,7 +268,7 @@ function selectRuntimeKind(
 
 /** Plain-English hint shown when a command could use a model but none is configured. */
 export const MODEL_SETUP_HINT =
-  "To use the AI agents, set ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN), OPENAI_API_KEY (with optional OPENAI_BASE_URL for compatible gateways), GEMINI_API_KEY (or GOOGLE_API_KEY; or GOOGLE_GENAI_USE_VERTEXAI=true with GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_LOCATION for Vertex AI), or OPSCREW_COMPATIBLE_BASE_URL with --model or OPSCREW_MODEL for an open model on an OpenAI-compatible server (Ollama, vLLM, LM Studio, llama.cpp), or set CLAUDE_CODE_USE_BEDROCK=1, CLAUDE_CODE_USE_VERTEX=1 or CLAUDE_CODE_USE_FOUNDRY=1 with that provider's credentials. With several set, OPSCREW_RUNTIME (claude, openai, gemini or openai-compatible) picks one.";
+  "To use the AI agents, set ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN, or ANTHROPIC_ORGANIZATION_ID and ANTHROPIC_FEDERATION_RULE_ID for GitHub Actions OIDC), OPENAI_API_KEY (with optional OPENAI_BASE_URL for compatible gateways, or OPENAI_IDENTITY_PROVIDER_ID and OPENAI_SERVICE_ACCOUNT_ID for GitHub Actions OIDC), GEMINI_API_KEY (or GOOGLE_API_KEY; or GOOGLE_GENAI_USE_VERTEXAI=true with GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_LOCATION for Vertex AI), or OPSCREW_COMPATIBLE_BASE_URL with --model or OPSCREW_MODEL for an open model on an OpenAI-compatible server (Ollama, vLLM, LM Studio, llama.cpp), or set CLAUDE_CODE_USE_BEDROCK=1, CLAUDE_CODE_USE_VERTEX=1 or CLAUDE_CODE_USE_FOUNDRY=1 with that provider's credentials. With several set, OPSCREW_RUNTIME (claude, openai, gemini or openai-compatible) picks one.";
 
 /**
  * Builds the {@link PhaseDeps} for one command run from `ctx` (see `buildPhaseDeps`): project
@@ -331,6 +334,7 @@ export function createPhaseDeps(ctx: CliContext, options: PhaseDepsOptions = {})
   if (extra.runtime !== undefined) return { ...deps, runtime: extra.runtime };
   const chosen = selectRuntimeKind(ctx.env, deps.reporter);
   if (chosen === undefined) return deps;
+  const onSecret = (value: string, label?: string) => ctx.redactor.addLiteral(value, label);
   // Phases record their own spend in the cost ledger, so no runtime gets one (no doubles).
   const shared = {
     policy: new DefaultToolPolicy({ realpath: nodeRealpath }),
@@ -341,7 +345,8 @@ export function createPhaseDeps(ctx: CliContext, options: PhaseDepsOptions = {})
     ...(options.model === undefined ? {} : { defaultModel: options.model }),
   };
   const local = { ...shared, runner: deps.runner, fetch: deps.fetch };
-  if (chosen === "openai") return { ...deps, runtime: new OpenAIAgentRuntime(local) };
+  if (chosen === "openai")
+    return { ...deps, runtime: new OpenAIAgentRuntime({ ...local, onSecret }) };
   if (chosen === "gemini") return { ...deps, runtime: new GeminiAgentRuntime(local) };
   if (chosen === "openai-compatible") {
     return { ...deps, runtime: new OpenAICompatibleAgentRuntime(local) };
@@ -349,6 +354,8 @@ export function createPhaseDeps(ctx: CliContext, options: PhaseDepsOptions = {})
   const confirmInstall = sdkInstallConsent(ctx, options.assumeYes === true);
   const runtime = new ClaudeAgentRuntime({
     ...shared,
+    fetch: deps.fetch,
+    onSecret,
     sdk: {
       homeDir: deps.paths.homeDir,
       runner: deps.runner,
