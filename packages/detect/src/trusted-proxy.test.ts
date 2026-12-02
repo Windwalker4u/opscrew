@@ -9,8 +9,9 @@ import {
   inspectExpressTrustedProxy,
   inspectLaravelTrustedProxy,
   inspectUvicornTrustedProxy,
-  UVICORN_SAFE_FORWARDED_ALLOW_IPS,
 } from "./trusted-proxy";
+
+const LITERAL_RANGES = "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7";
 
 function baseFacts(overrides: Partial<ProjectFacts> = {}): ProjectFacts {
   return ProjectFactsSchema.parse({
@@ -74,6 +75,11 @@ describe("trusted-proxy inspectors (already configured vs missing vs unsafe wild
       state: "safe",
     });
 
+    // Classic Laravel 10 bootstrap/app.php has no ->withMiddleware() and returns undefined.
+    const laravel10Boot =
+      "<?php\n$app = new Illuminate\\Foundation\\Application($_ENV['APP_BASE_PATH'] ?? dirname(__DIR__));\nreturn $app;\n";
+    expect(inspectLaravelTrustedProxy("bootstrap/app.php", laravel10Boot)).toBeUndefined();
+
     expect(
       inspectLaravelTrustedProxy(
         "app/Http/Middleware/TrustProxies.php",
@@ -104,7 +110,7 @@ describe("trusted-proxy inspectors (already configured vs missing vs unsafe wild
     ).toMatchObject({ state: "safe" });
   });
 
-  it("inspects uvicorn in Python entrypoints and Dockerfiles", () => {
+  it("inspects uvicorn in Python entrypoints and Dockerfiles (uvicorn, sh -c, and gunicorn UvicornWorker)", () => {
     expect(
       inspectUvicornTrustedProxy("main.py", 'uvicorn.run(app, host="0.0.0.0", port=8000)\n'),
     ).toMatchObject({ state: "missing" });
@@ -117,7 +123,7 @@ describe("trusted-proxy inspectors (already configured vs missing vs unsafe wild
     expect(
       inspectUvicornTrustedProxy(
         "main.py",
-        `uvicorn.run(app, host="0.0.0.0", port=8000, proxy_headers=True, forwarded_allow_ips="${UVICORN_SAFE_FORWARDED_ALLOW_IPS}")\n`,
+        `uvicorn.run(app, host="0.0.0.0", port=8000, proxy_headers=True, forwarded_allow_ips="${LITERAL_RANGES}")\n`,
       ),
     ).toMatchObject({ state: "safe" });
 
@@ -130,13 +136,26 @@ describe("trusted-proxy inspectors (already configured vs missing vs unsafe wild
     expect(
       inspectUvicornTrustedProxy(
         "Dockerfile",
+        'FROM python:3.12\nCMD ["gunicorn", "main:app", "-k", "uvicorn.workers.UvicornWorker", "-b", "0.0.0.0:8000"]\n',
+      ),
+    ).toMatchObject({ state: "missing" });
+    expect(
+      inspectUvicornTrustedProxy(
+        "Dockerfile",
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: shell variable inside Dockerfile CMD.
+        'FROM python:3.12\nCMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${PORT}"]\n',
+      ),
+    ).toMatchObject({ state: "missing" });
+    expect(
+      inspectUvicornTrustedProxy(
+        "Dockerfile",
         'FROM python:3.12\nCMD ["uvicorn", "main:app", "--proxy-headers", "--forwarded-allow-ips", "*"]\n',
       ),
     ).toMatchObject({ state: "unsafe-wildcard" });
     expect(
       inspectUvicornTrustedProxy(
         "Dockerfile",
-        `FROM python:3.12\nCMD ["uvicorn", "main:app", "--proxy-headers", "--forwarded-allow-ips", "${UVICORN_SAFE_FORWARDED_ALLOW_IPS}"]\n`,
+        `FROM python:3.12\nENV FORWARDED_ALLOW_IPS="${LITERAL_RANGES}"\nCMD ["gunicorn", "main:app", "-k", "uvicorn.workers.UvicornWorker"]\n`,
       ),
     ).toMatchObject({ state: "safe" });
   });
@@ -162,7 +181,7 @@ describe("detectTrustedProxy across repository fixtures", () => {
     return Object.keys(files);
   }
 
-  it("detects unsafe wildcard Express and missing Django/Laravel/uvicorn in real files", async () => {
+  it("detects unsafe wildcard Express and Laravel 11+ bootstrap/app.php", async () => {
     const expressFiles = await writeFixture({
       "src/server.ts":
         'import express from "express";\nconst app = express();\napp.set("trust proxy", true);\n',
@@ -181,7 +200,7 @@ describe("detectTrustedProxy across repository fixtures", () => {
       }),
     ]);
 
-    const laravelFiles = await writeFixture({
+    const laravel11Files = await writeFixture({
       "bootstrap/app.php":
         "<?php\nreturn Application::configure(basePath: dirname(__DIR__))\n  ->withMiddleware(function (Middleware $middleware) {\n  })\n  ->create();\n",
     });
@@ -189,7 +208,7 @@ describe("detectTrustedProxy across repository fixtures", () => {
       await detectTrustedProxy(
         root,
         baseFacts({ languages: ["php"], frameworks: [{ name: "laravel", path: "." }] }),
-        laravelFiles,
+        laravel11Files,
       ),
     ).toEqual([
       expect.objectContaining({
@@ -198,28 +217,79 @@ describe("detectTrustedProxy across repository fixtures", () => {
         state: "missing",
       }),
     ]);
+  });
 
-    const djangoFiles = await writeFixture({
-      "proj/settings.py": "DEBUG = False\nALLOWED_HOSTS = ['example.com']\n",
+  it("falls back to TrustProxies.php on Laravel 10 when both bootstrap/app.php and TrustProxies.php exist", async () => {
+    const files = await writeFixture({
+      "bootstrap/app.php":
+        "<?php\n$app = new Illuminate\\Foundation\\Application($_ENV['APP_BASE_PATH'] ?? dirname(__DIR__));\nreturn $app;\n",
+      "app/Http/Middleware/TrustProxies.php":
+        "<?php\nnamespace App\\Http\\Middleware;\nclass TrustProxies extends Middleware\n{\n    protected $proxies = '*';\n}\n",
+    });
+    expect(
+      await detectTrustedProxy(
+        root,
+        baseFacts({ languages: ["php"], frameworks: [{ name: "laravel", path: "." }] }),
+        files,
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        framework: "laravel",
+        path: "app/Http/Middleware/TrustProxies.php",
+        state: "unsafe-wildcard",
+      }),
+    ]);
+  });
+
+  it("supports a Django settings/ package layout and honours SECURE_PROXY_SSL_HEADER in any module", async () => {
+    const missingFiles = await writeFixture({
+      "myproj/settings/__init__.py": "from .base import *\n",
+      "myproj/settings/base.py": "DEBUG = False\nALLOWED_HOSTS = ['example.com']\n",
+      "myproj/settings/production.py": "from .base import *\n",
     });
     expect(
       await detectTrustedProxy(
         root,
         baseFacts({ languages: ["python"], frameworks: [{ name: "django", path: "." }] }),
-        djangoFiles,
+        missingFiles,
+        { djangoSettingsPath: "myproj/settings/production.py" },
       ),
     ).toEqual([
       expect.objectContaining({
         framework: "django",
-        path: "proj/settings.py",
+        path: "myproj/settings/production.py",
         state: "missing",
       }),
     ]);
 
-    const fastapiFiles = await writeFixture({
+    const safeFiles = await writeFixture({
+      "myproj/settings/production.py":
+        'from .base import *\nSECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")\n',
+    });
+    expect(
+      await detectTrustedProxy(
+        root,
+        baseFacts({ languages: ["python"], frameworks: [{ name: "django", path: "." }] }),
+        [...missingFiles, ...safeFiles],
+        { djangoSettingsPath: "myproj/settings/base.py" },
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        framework: "django",
+        path: "myproj/settings/base.py",
+        state: "safe",
+      }),
+    ]);
+  });
+
+  it("skips dead uvicorn.run() under __main__ when FastAPI runs via CLI, and detects direct python start or user Dockerfile", async () => {
+    const pyFiles = await writeFixture({
       "main.py":
         'from fastapi import FastAPI\nimport uvicorn\napp = FastAPI()\nif __name__ == "__main__":\n    uvicorn.run(app, host="0.0.0.0", port=8000)\n',
     });
+
+    // Common FastAPI path (no Dockerfile, CLI start): generated Dockerfile sets ENV FORWARDED_ALLOW_IPS;
+    // do not emit a bogus edit on `if __name__ == "__main__": uvicorn.run(...)`.
     expect(
       await detectTrustedProxy(
         root,
@@ -228,12 +298,48 @@ describe("detectTrustedProxy across repository fixtures", () => {
           frameworks: [{ name: "fastapi", path: "." }],
           build: { startCommand: "uvicorn main:app --host 0.0.0.0 --port 8000" },
         }),
-        fastapiFiles,
+        pyFiles,
+      ),
+    ).toEqual([]);
+
+    // Direct Python start (`python main.py`): uvicorn.run() IS the server entrypoint -> detect it.
+    expect(
+      await detectTrustedProxy(
+        root,
+        baseFacts({
+          languages: ["python"],
+          frameworks: [{ name: "fastapi", path: "." }],
+          build: { startCommand: "python main.py" },
+        }),
+        pyFiles,
       ),
     ).toEqual([
       expect.objectContaining({
         framework: "uvicorn",
         path: "main.py",
+        state: "missing",
+      }),
+    ]);
+
+    // User Dockerfile running gunicorn UvicornWorker: inspect Dockerfile (not main.py).
+    const dfFiles = await writeFixture({
+      Dockerfile:
+        'FROM python:3.12\nCMD ["gunicorn", "main:app", "-k", "uvicorn.workers.UvicornWorker"]\n',
+    });
+    expect(
+      await detectTrustedProxy(
+        root,
+        baseFacts({
+          languages: ["python"],
+          frameworks: [{ name: "fastapi", path: "." }],
+          docker: { dockerfile: "Dockerfile" },
+        }),
+        [...pyFiles, ...dfFiles],
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        framework: "uvicorn",
+        path: "Dockerfile",
         state: "missing",
       }),
     ]);

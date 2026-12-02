@@ -23,7 +23,7 @@ export const genericPlaybook: Playbook = {
     "build-config":
       "Adjust the build configuration so the production build works inside the container and produces exactly what the start command runs. Do not change development settings.",
     "trusted-proxy":
-      'Configure trusted-proxy handling for private/Docker proxy ranges only (127.0.0.1/8, ::1/128, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7). Never use wildcard "*" or boolean true, which allow clients to spoof X-Forwarded-For.',
+      'Configure trusted-proxy handling for private/Docker proxy ranges only (127.0.0.0/8, ::1/128, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7). Never use wildcard "*" or boolean true, which allow clients to spoof X-Forwarded-For.',
     "secret-removal":
       "Replace the hard-coded secret in the listed file with a read from an environment variable that has a clear UPPER_SNAKE_CASE name. Do not keep the old value anywhere: not as a fallback, not in a comment, not in a test. Add the variable name (without a value) to .env.example when that file exists. Say in your notes that the exposed value must be rotated.",
     other: "Make the change described in the reason, keeping the app's behaviour unchanged.",

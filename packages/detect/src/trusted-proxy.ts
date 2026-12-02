@@ -5,9 +5,11 @@ import type { ProjectFacts } from "@opscrew/plan-schema";
 /**
  * Private and loopback CIDR ranges used by OpsCrew's shared edge reverse proxy (`Caddy`, `nginx`,
  * `OpenLiteSpeed`) and `kamal-proxy` on Docker bridge networks. Never use wildcard `"*"`.
+ * Note: uses `127.0.0.0/8` (not `127.0.0.1/8`) because Python's `ipaddress.ip_network` rejects
+ * host bits set in CIDR strings.
  */
 export const SAFE_TRUSTED_PROXY_CIDRS = [
-  "127.0.0.1/8",
+  "127.0.0.0/8",
   "::1/128",
   "10.0.0.0/8",
   "172.16.0.0/12",
@@ -30,20 +32,29 @@ export interface TrustedProxyFinding {
   detail: string;
 }
 
+export interface DetectTrustedProxyOptions {
+  /** Pre-selected main Django settings file from `collectCodeChangeSignals`, if already found. */
+  djangoSettingsPath?: string;
+}
+
+export const MAX_SOURCE_FILES = 5_000;
+export const TEST_FILE = /(?:^|\/)(?:__tests__|tests?|e2e|cypress)\/|\.(?:test|spec)\.[^/]+$/;
+export const DJANGO_SETTINGS = /(?:^|\/)settings(?:\/[^/]+)?\.py$/;
 const JS_SOURCE = /\.(?:[cm]?[jt]sx?)$/;
 const PY_SOURCE = /\.py$/;
-const TEST_FILE = /(?:^|\/)(?:__tests__|tests?|e2e|cypress)\/|\.(?:test|spec)\.[^/]+$/;
-const DJANGO_SETTINGS = /(?:^|\/)settings(?:\/[^/]+)?\.py$/;
+const UVICORN_CLI = /\buvicorn\b|UvicornWorker\b/i;
+const PYTHON_DIRECT_START =
+  /^\s*(?:cd\s+\S+\s*&&\s*)?(?:python3?|uv\s+run\s+python3?|poetry\s+run\s+python3?)\s+/i;
 
-function isRootDir(dir: string): boolean {
+export function isRootDir(dir: string): boolean {
   return dir === "." || dir === "" || dir === "./";
 }
 
-function isInDir(dir: string, file: string): boolean {
+export function isInDir(dir: string, file: string): boolean {
   return isRootDir(dir) || file.startsWith(`${dir}/`);
 }
 
-function depth(file: string): number {
+export function pathDepth(file: string): number {
   return file.split("/").length;
 }
 
@@ -80,11 +91,7 @@ export function inspectExpressTrustedProxy(
       detail: 'sets "trust proxy" to false',
     };
   }
-  if (
-    /^true\b/.test(rawValue) ||
-    /^["'`]\s*\*\s*["'`]/.test(rawValue) ||
-    /["'`]\s*\*\s*["'`]/.test(rawValue)
-  ) {
+  if (/^true\b/.test(rawValue) || /["'`]\s*\*\s*["'`]/.test(rawValue)) {
     return {
       state: "unsafe-wildcard",
       detail: `sets "trust proxy" to ${rawValue}, which trusts all proxies and allows X-Forwarded-For spoofing`,
@@ -184,7 +191,7 @@ export function inspectDjangoTrustedProxy(content: string): {
   };
 }
 
-/** Inspects a Python file (`uvicorn.run(...)`), Dockerfile (`uvicorn ...`), or env file for uvicorn proxy trust. */
+/** Inspects a Python file (`uvicorn.run(...)`) or Dockerfile (`uvicorn` / `UvicornWorker`) for uvicorn proxy trust. */
 export function inspectUvicornTrustedProxy(
   filePath: string,
   content: string,
@@ -192,7 +199,9 @@ export function inspectUvicornTrustedProxy(
   const base = filePath.split("/").at(-1) ?? filePath;
 
   if (base === "Dockerfile" || base.startsWith("Dockerfile.")) {
-    const cmdLine = /^\s*(?:CMD|ENTRYPOINT)\s+.*uvicorn\b.*$/im.exec(content)?.[0];
+    const cmdLine = /^\s*(?:CMD|ENTRYPOINT)\s+.*(?:\buvicorn\b|UvicornWorker\b).*$/im.exec(
+      content,
+    )?.[0];
     if (!cmdLine) return undefined;
     const envWildcard = /^\s*ENV\s+FORWARDED_ALLOW_IPS\s*(?:=|\s+)\s*["']?\*["']?/im.test(content);
     const envSafe =
@@ -223,7 +232,7 @@ export function inspectUvicornTrustedProxy(
     }
     return {
       state: "missing",
-      detail: `${filePath} runs uvicorn without --forwarded-allow-ips for Docker proxy ranges`,
+      detail: `${filePath} runs uvicorn without FORWARDED_ALLOW_IPS for Docker proxy ranges`,
     };
   }
 
@@ -267,19 +276,22 @@ export async function detectTrustedProxy(
   root: string,
   facts: ProjectFacts,
   files: readonly string[],
+  options: DetectTrustedProxyOptions = {},
 ): Promise<TrustedProxyFinding[]> {
   if (facts.appKind === "static-spa") return [];
 
   const appDir = facts.appDir.replace(/^(?:\.\/)+/, "").replace(/\/+$/, "") || ".";
   const appFiles = files
     .filter((f) => isInDir(appDir, f) && !TEST_FILE.test(f))
-    .sort((a, b) => depth(a) - depth(b) || (a < b ? -1 : 1));
+    .sort((a, b) => pathDepth(a) - pathDepth(b) || (a < b ? -1 : 1));
   const read = (file: string) => readFile(join(root, ...file.split("/")), "utf8").catch(() => "");
   const findings: TrustedProxyFinding[] = [];
 
-  // 1. Express
+  // 1. Express (capped at MAX_SOURCE_FILES)
   if (hasFramework(facts, "express")) {
-    const jsFiles = appFiles.filter((f) => JS_SOURCE.test(f) && !/\.d\.ts$/.test(f));
+    const jsFiles = appFiles
+      .filter((f) => JS_SOURCE.test(f) && !/\.d\.ts$/.test(f))
+      .slice(0, MAX_SOURCE_FILES);
     for (const file of jsFiles) {
       const result = inspectExpressTrustedProxy(await read(file));
       if (result) {
@@ -289,26 +301,31 @@ export async function detectTrustedProxy(
     }
   }
 
-  // 2. Laravel
+  // 2. Laravel: check Laravel 11+ bootstrap/app.php first; fall back to Laravel 10 TrustProxies.php
+  // when bootstrap/app.php uses the classic `$app = new Application(...)` layout.
   if (hasFramework(facts, "laravel")) {
     const bootstrapApp = appFiles.find((f) => f.endsWith("bootstrap/app.php"));
     const legacyMiddleware = appFiles.find((f) =>
       f.endsWith("app/Http/Middleware/TrustProxies.php"),
     );
-    const candidate = bootstrapApp ?? legacyMiddleware;
-    if (candidate) {
-      const result = inspectLaravelTrustedProxy(candidate, await read(candidate));
-      if (result) {
-        findings.push({ framework: "laravel", path: candidate, ...result });
-      }
+    let laravelFinding: TrustedProxyFinding | undefined;
+    if (bootstrapApp) {
+      const result = inspectLaravelTrustedProxy(bootstrapApp, await read(bootstrapApp));
+      if (result) laravelFinding = { framework: "laravel", path: bootstrapApp, ...result };
     }
+    if (!laravelFinding && legacyMiddleware) {
+      const result = inspectLaravelTrustedProxy(legacyMiddleware, await read(legacyMiddleware));
+      if (result) laravelFinding = { framework: "laravel", path: legacyMiddleware, ...result };
+    }
+    if (laravelFinding) findings.push(laravelFinding);
   }
 
-  // 3. Django
+  // 3. Django (reuses `signals.djangoSettings.path` when supplied)
   if (hasFramework(facts, "django")) {
     const settingsFiles = appFiles.filter((f) => DJANGO_SETTINGS.test(f));
     if (settingsFiles.length > 0) {
       const main =
+        options.djangoSettingsPath ??
         settingsFiles.find((f) => f.endsWith("/settings.py") || f === "settings.py") ??
         (settingsFiles[0] as string);
       let safeFound = false;
@@ -333,18 +350,35 @@ export async function detectTrustedProxy(
   }
 
   // 4. uvicorn / FastAPI
+  // - When a user Dockerfile starts uvicorn (or gunicorn with UvicornWorker), inspect the Dockerfile.
+  // - When no user Dockerfile exists and OpsCrew's generated FastAPI/uvicorn Dockerfile runs the
+  //   CLI (which already sets `ENV FORWARDED_ALLOW_IPS=...`), do not edit dead `uvicorn.run(...)`
+  //   under `if __name__ == "__main__":`.
+  // - Only inspect `.py` `uvicorn.run(...)` when the app actually starts via Python directly (not
+  //   a uvicorn/gunicorn CLI start command and not OpsCrew's generated FastAPI uvicorn CLI).
+  const startCmd = facts.build.startCommand;
   const usesUvicorn =
-    hasFramework(facts, "fastapi") ||
-    (facts.build.startCommand !== undefined && /\buvicorn\b/.test(facts.build.startCommand));
+    hasFramework(facts, "fastapi") || (startCmd !== undefined && UVICORN_CLI.test(startCmd));
   if (usesUvicorn) {
     let found: TrustedProxyFinding | undefined;
     const dockerfile = facts.docker.dockerfile;
-    if (dockerfile !== undefined && files.includes(dockerfile)) {
+    const hasDockerfile = dockerfile !== undefined && files.includes(dockerfile);
+    let dockerfileStartsUvicorn = false;
+    if (hasDockerfile) {
       const dfResult = inspectUvicornTrustedProxy(dockerfile, await read(dockerfile));
-      if (dfResult) found = { framework: "uvicorn", path: dockerfile, ...dfResult };
+      if (dfResult) {
+        dockerfileStartsUvicorn = true;
+        found = { framework: "uvicorn", path: dockerfile, ...dfResult };
+      }
     }
-    if (!found) {
-      const pyFiles = appFiles.filter((f) => PY_SOURCE.test(f));
+    const startsViaCli =
+      dockerfileStartsUvicorn ||
+      (startCmd !== undefined && UVICORN_CLI.test(startCmd)) ||
+      (!hasDockerfile &&
+        hasFramework(facts, "fastapi") &&
+        (startCmd === undefined || !PYTHON_DIRECT_START.test(startCmd)));
+    if (!found && !startsViaCli) {
+      const pyFiles = appFiles.filter((f) => PY_SOURCE.test(f)).slice(0, MAX_SOURCE_FILES);
       for (const file of pyFiles) {
         const pyResult = inspectUvicornTrustedProxy(file, await read(file));
         if (pyResult) {

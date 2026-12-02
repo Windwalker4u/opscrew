@@ -1,8 +1,8 @@
 /**
  * Deterministic trusted-proxy adaptation for Express, Laravel, Django, and uvicorn (Feature 064 /
  * Issue #78). Configures each framework to trust ONLY private/Docker proxy ranges (never wildcard
- * `"*"`), returning `manual` on unusual file shapes so the Code-change agent or user can handle
- * them safely.
+ * `"*"`), returning `manual` on unusual file shapes or unreplaceable wildcards so the Code-change
+ * agent or user can handle them safely.
  */
 import { join } from "node:path";
 import { readTextIfExists } from "@opscrew/core";
@@ -67,6 +67,13 @@ export function editExpressTrustedProxy(filePath: string, source: string): Trust
     };
   }
 
+  // Never insert a second call that leaves an unreplaced wildcard setting intact.
+  if (inspected.state === "unsafe-wildcard") {
+    return manual(
+      `${filePath} configures an unsafe wildcard "trust proxy" in a custom shape; replace it with app.set("trust proxy", ${EXPRESS_SAFE_TRUST_PROXY}) manually.`,
+    );
+  }
+
   // 3. Insert right after `const <app> = express()`.
   const createMatch =
     /^([ \t]*)(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*express\(\s*\)\s*;?[ \t]*$/m.exec(
@@ -105,16 +112,24 @@ export function editLaravelTrustedProxy(filePath: string, source: string): Trust
   const { text, restore } = normalized(source);
 
   if (filePath.endsWith("bootstrap/app.php")) {
-    // Replace wildcard or null/empty `trustProxies(at: ...)` call.
+    // Replace simple wildcard or null/empty `trustProxies(at: ...)` call in place.
     const existingCall =
-      /(->trustProxies\(\s*(?:at\s*:\s*)?)(?:['"]\*['"]|\[\s*['"]\*['"]\s*\]|null|\[\s*\])/i;
+      /(->trustProxies\(\s*(?:at\s*:\s*)?)(?:['"]\*['"]|\[\s*['"]\*['"]\s*\]|null|\[\s*\])(\s*\))/i;
     if (existingCall.test(text)) {
-      const edited = text.replace(existingCall, `$1${LARAVEL_CIDR_ARRAY}`);
+      const edited = text.replace(existingCall, `$1${LARAVEL_CIDR_ARRAY}$2`);
       return {
         action: "write",
         content: restore(edited),
         note: `Updated Laravel trustProxies() in ${filePath} to trust only private/Docker CIDR ranges (removed wildcard/empty setting).`,
       };
+    }
+
+    // Never insert a second trustProxies() call above an unreplaced wildcard or custom call
+    // (the later wildcard call would still win at runtime and be hidden from re-inspection).
+    if (inspected.state === "unsafe-wildcard" || /->trustProxies\s*\(/.test(text)) {
+      return manual(
+        `${filePath} already calls trustProxies() with a custom or wildcard argument; replace its \`at:\` value with ${LARAVEL_CIDR_ARRAY} manually.`,
+      );
     }
 
     const mwMatch =
@@ -138,7 +153,7 @@ export function editLaravelTrustedProxy(filePath: string, source: string): Trust
     };
   }
 
-  // Legacy app/Http/Middleware/TrustProxies.php
+  // Legacy app/Http/Middleware/TrustProxies.php (Laravel 10 and earlier)
   const propPattern =
     /(protected\s+\$proxies)(?:\s*=\s*(?:null|\[\s*\]|['"]\*['"]|\[\s*['"]\*['"]\s*\]))?\s*;/i;
   if (!propPattern.test(text)) {
@@ -175,7 +190,7 @@ export function editDjangoTrustedProxy(filePath: string, source: string): Truste
 
   const trailingNewline = text.endsWith("\n") ? "" : "\n";
   const separator = text.trim().length === 0 ? "" : "\n";
-  const addition = `${trailingNewline}${separator}# Trust X-Forwarded-Proto set by OpsCrew's reverse proxy on the private Docker network.\n${DJANGO_HEADER_LINE}\n`;
+  const addition = `${trailingNewline}${separator}# Trust X-Forwarded-Proto behind OpsCrew's reverse proxy on the private Docker network.\n${DJANGO_HEADER_LINE}\n`;
   return {
     action: "write",
     content: restore(`${text}${addition}`),
@@ -183,7 +198,11 @@ export function editDjangoTrustedProxy(filePath: string, source: string): Truste
   };
 }
 
-/** Deterministic uvicorn trusted-proxy edit for Python `uvicorn.run(...)` or user `Dockerfile`. */
+/**
+ * Deterministic uvicorn trusted-proxy edit for user `Dockerfile` (`ENV FORWARDED_ALLOW_IPS=...`,
+ * working uniformly for uvicorn CLI, `sh -c`, and gunicorn `UvicornWorker`) or Python
+ * `uvicorn.run(...)` when the app starts Python directly.
+ */
 export function editUvicornTrustedProxy(filePath: string, source: string): TrustedProxyEdit {
   const inspected = inspectUvicornTrustedProxy(filePath, source);
   if (!inspected) {
@@ -202,14 +221,15 @@ export function editUvicornTrustedProxy(filePath: string, source: string): Trust
     let edited = text;
     let changed = false;
 
-    // Replace ENV FORWARDED_ALLOW_IPS=*
+    // 1. Replace wildcard `ENV FORWARDED_ALLOW_IPS=*` / `"*"`.
     const envWildcard = /^([ \t]*ENV\s+FORWARDED_ALLOW_IPS(?:\s*=\s*|\s+))["']?\*["']?[ \t]*$/im;
     if (envWildcard.test(edited)) {
-      edited = edited.replace(envWildcard, `$1${UVICORN_SAFE_FORWARDED_ALLOW_IPS}`);
+      edited = edited.replace(envWildcard, `$1"${UVICORN_SAFE_FORWARDED_ALLOW_IPS}"`);
       changed = true;
     }
 
-    // Replace --forwarded-allow-ips "*" or =* or "--forwarded-allow-ips", "*"
+    // 2. Replace explicit wildcard `--forwarded-allow-ips "*"` / `=*` / `"--forwarded-allow-ips", "*"`
+    // so a CLI flag does not override `ENV FORWARDED_ALLOW_IPS`.
     const jsonWildcard = /("--forwarded-allow-ips"\s*,\s*)"\*"/;
     const flagWildcard = /(--forwarded-allow-ips(?:=|\s+))["']?\*["']?/;
     if (jsonWildcard.test(edited)) {
@@ -220,46 +240,43 @@ export function editUvicornTrustedProxy(filePath: string, source: string): Trust
       changed = true;
     }
 
-    // Replace --no-proxy-headers with --proxy-headers
+    // 3. Re-enable proxy headers if `--no-proxy-headers` was explicitly passed.
     if (/--no-proxy-headers\b/.test(edited)) {
       edited = edited.replace(/--no-proxy-headers\b/, "--proxy-headers");
       changed = true;
     }
 
-    // If still missing --forwarded-allow-ips and no safe ENV, add flags to exec-form CMD/ENTRYPOINT
-    if (!changed) {
-      const execCmd = /^([ \t]*(?:CMD|ENTRYPOINT)\s+\[)([^\n\]]*uvicorn[^\n\]]*)(\][ \t]*)$/im;
-      const shellCmd = /^([ \t]*(?:CMD|ENTRYPOINT)\s+)([^\n[]*uvicorn[^\n]*)$/im;
-      if (execCmd.test(edited)) {
-        edited = edited.replace(execCmd, (_m, open: string, inner: string, close: string) => {
-          const hasProxyFlag = /"--proxy-headers"/.test(inner);
-          const extra = hasProxyFlag
-            ? `, "--forwarded-allow-ips", "${UVICORN_SAFE_FORWARDED_ALLOW_IPS}"`
-            : `, "--proxy-headers", "--forwarded-allow-ips", "${UVICORN_SAFE_FORWARDED_ALLOW_IPS}"`;
-          return `${open}${inner.trimEnd()}${extra}${close}`;
-        });
-        changed = true;
-      } else if (shellCmd.test(edited)) {
-        edited = edited.replace(shellCmd, (_m, prefix: string, cmd: string) => {
-          const hasProxyFlag = /--proxy-headers\b/.test(cmd);
-          const extra = hasProxyFlag
-            ? ` --forwarded-allow-ips ${UVICORN_SAFE_FORWARDED_ALLOW_IPS}`
-            : ` --proxy-headers --forwarded-allow-ips ${UVICORN_SAFE_FORWARDED_ALLOW_IPS}`;
-          return `${prefix}${cmd.trimEnd()}${extra}`;
-        });
+    // Never hide a surviving wildcard we couldn't replace.
+    if (inspected.state === "unsafe-wildcard" && !changed) {
+      return manual(
+        `${filePath} sets a wildcard forwarded_allow_ips in a custom format; replace it with ENV FORWARDED_ALLOW_IPS="${UVICORN_SAFE_FORWARDED_ALLOW_IPS}" manually.`,
+      );
+    }
+
+    // 4. If `FORWARDED_ALLOW_IPS` / `--forwarded-allow-ips` is still absent, insert a single
+    // `ENV FORWARDED_ALLOW_IPS="..."` line right before the uvicorn `CMD` / `ENTRYPOINT` line.
+    // This avoids breaking `gunicorn -k uvicorn.workers.UvicornWorker` or `CMD ["sh", "-c", ...]`.
+    if (inspectUvicornTrustedProxy(filePath, edited)?.state !== "safe") {
+      const cmdMatch = /^([ \t]*)(?:CMD|ENTRYPOINT)\s+.*(?:\buvicorn\b|UvicornWorker\b).*$/im.exec(
+        edited,
+      );
+      if (cmdMatch) {
+        const indent = cmdMatch[1] ?? "";
+        const envLine = `${indent}ENV FORWARDED_ALLOW_IPS="${UVICORN_SAFE_FORWARDED_ALLOW_IPS}"\n`;
+        edited = `${edited.slice(0, cmdMatch.index)}${envLine}${edited.slice(cmdMatch.index)}`;
         changed = true;
       }
     }
 
-    if (!changed) {
+    if (!changed || inspectUvicornTrustedProxy(filePath, edited)?.state !== "safe") {
       return manual(
-        `${filePath} starts uvicorn in a custom format; pass --proxy-headers --forwarded-allow-ips ${UVICORN_SAFE_FORWARDED_ALLOW_IPS} manually.`,
+        `${filePath} starts uvicorn in a custom format; add ENV FORWARDED_ALLOW_IPS="${UVICORN_SAFE_FORWARDED_ALLOW_IPS}" manually.`,
       );
     }
     return {
       action: "write",
       content: restore(edited),
-      note: `Configured uvicorn in ${filePath} to trust only private/Docker proxy ranges (${UVICORN_SAFE_FORWARDED_ALLOW_IPS}).`,
+      note: `Configured uvicorn in ${filePath} via ENV FORWARDED_ALLOW_IPS="${UVICORN_SAFE_FORWARDED_ALLOW_IPS}".`,
     };
   }
 
@@ -277,7 +294,12 @@ export function editUvicornTrustedProxy(filePath: string, source: string): Trust
     edited = edited.replace(/proxy_headers\s*=\s*False\b/, "proxy_headers=True");
     changed = true;
   }
-  if (!changed) {
+  if (inspected.state === "unsafe-wildcard" && !changed) {
+    return manual(
+      `${filePath} sets a wildcard forwarded_allow_ips in uvicorn.run(); replace it with "${UVICORN_SAFE_FORWARDED_ALLOW_IPS}" manually.`,
+    );
+  }
+  if (inspectUvicornTrustedProxy(filePath, edited)?.state !== "safe") {
     const singleLine = /(\buvicorn\.run\([^)\n]+?)(\s*\))/;
     if (singleLine.test(edited)) {
       edited = edited.replace(singleLine, (_m, head: string, close: string) => {
@@ -291,7 +313,7 @@ export function editUvicornTrustedProxy(filePath: string, source: string): Trust
       changed = true;
     }
   }
-  if (!changed) {
+  if (!changed || inspectUvicornTrustedProxy(filePath, edited)?.state !== "safe") {
     return manual(
       `${filePath} calls uvicorn.run() across multiple lines; add proxy_headers=True and forwarded_allow_ips="${UVICORN_SAFE_FORWARDED_ALLOW_IPS}" manually.`,
     );

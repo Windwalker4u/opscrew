@@ -16,7 +16,7 @@ export const fastapiPlaybook: Playbook = {
     "build-config":
       "Make sure `uvicorn` and every runtime dependency are listed in requirements.txt or pyproject.toml, so the image can install them without development extras.",
     "trusted-proxy":
-      'Configure uvicorn with `--proxy-headers --forwarded-allow-ips 127.0.0.1/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7` (or `proxy_headers=True, forwarded_allow_ips="..."` in `uvicorn.run(...)`). Never use `"*"`.',
+      'Set `ENV FORWARDED_ALLOW_IPS="127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"` in the Dockerfile (works for uvicorn CLI, `sh -c`, and gunicorn `UvicornWorker`), or `proxy_headers=True, forwarded_allow_ips="127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"` in `uvicorn.run(...)` when running Python directly. Never use `"*"`.',
     "secret-removal":
       'Replace the hard-coded value with `os.environ["NAME"]` (or a field on the existing pydantic settings class without a default). Say in your notes that the exposed value must be rotated.',
   },

@@ -1,10 +1,12 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { UVICORN_SAFE_FORWARDED_ALLOW_IPS } from "@opscrew/detect";
-import { type ProjectFacts, ProjectFactsSchema } from "@opscrew/plan-schema";
+import { type ProjectFacts, ProjectFactsSchema, readArtifact } from "@opscrew/plan-schema";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { collectCodeChangeSignals, deriveCodeChanges } from "../design/code-changes";
+import { ScriptedApprovalHandler } from "../testing";
+import { createTestRepo, FakeGitHub, GIT, git } from "./__fixtures__/repo";
+import { runAdapt } from "./run";
 import {
   editDjangoTrustedProxy,
   editExpressTrustedProxy,
@@ -12,6 +14,8 @@ import {
   editUvicornTrustedProxy,
   trustedProxyEdit,
 } from "./trusted-proxy";
+
+const LITERAL_RANGES = "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7";
 
 function baseFacts(overrides: Partial<ProjectFacts> = {}): ProjectFacts {
   return ProjectFactsSchema.parse({
@@ -73,7 +77,7 @@ describe("trusted-proxy deterministic editors (never wildcard '*')", () => {
     }
   });
 
-  it("configures Laravel 11+ bootstrap/app.php and Laravel 10 TrustProxies.php safely and replaces '*'", () => {
+  it("configures Laravel 11+ and Laravel 10 safely, replaces simple '*', and returns manual on unreplaceable wildcards", () => {
     const bootMissing = [
       "<?php",
       "return Application::configure(basePath: dirname(__DIR__))",
@@ -87,7 +91,7 @@ describe("trusted-proxy deterministic editors (never wildcard '*')", () => {
     expect(bootAdded.action).toBe("write");
     if (bootAdded.action === "write") {
       expect(bootAdded.content).toContain(
-        "$middleware->trustProxies(at: ['127.0.0.1/8', '::1/128', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7']);",
+        "$middleware->trustProxies(at: ['127.0.0.0/8', '::1/128', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7']);",
       );
       expect(bootAdded.content).not.toContain("'*'");
       expect(editLaravelTrustedProxy("bootstrap/app.php", bootAdded.content).action).toBe("none");
@@ -98,9 +102,19 @@ describe("trusted-proxy deterministic editors (never wildcard '*')", () => {
     const bootFixed = editLaravelTrustedProxy("bootstrap/app.php", bootStar);
     expect(bootFixed.action).toBe("write");
     if (bootFixed.action === "write") {
+      expect(bootFixed.content).toContain("'127.0.0.0/8'");
       expect(bootFixed.content).toContain("'172.16.0.0/12'");
       expect(bootFixed.content).not.toContain("'*'");
     }
+
+    // Surviving wildcard shapes must return `manual`, never insert a second call above them.
+    const multiArgWildcard =
+      "<?php\nreturn Application::configure(basePath: dirname(__DIR__))\n    ->withMiddleware(function (Middleware $middleware) {\n        $middleware->trustProxies(headers: Request::HEADER_X_FORWARDED_ALL, at: '*');\n    })\n    ->create();\n";
+    expect(editLaravelTrustedProxy("bootstrap/app.php", multiArgWildcard).action).toBe("manual");
+
+    const mixedArrayWildcard =
+      "<?php\nreturn Application::configure(basePath: dirname(__DIR__))\n    ->withMiddleware(function (Middleware $middleware) {\n        $middleware->trustProxies(at: ['10.0.0.0/8', '*']);\n    })\n    ->create();\n";
+    expect(editLaravelTrustedProxy("bootstrap/app.php", mixedArrayWildcard).action).toBe("manual");
 
     const legacyStar =
       "<?php\nclass TrustProxies extends Middleware\n{\n    protected $proxies = '*';\n}\n";
@@ -108,7 +122,7 @@ describe("trusted-proxy deterministic editors (never wildcard '*')", () => {
     expect(legacyFixed.action).toBe("write");
     if (legacyFixed.action === "write") {
       expect(legacyFixed.content).toContain(
-        "protected $proxies = ['127.0.0.1/8', '::1/128', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7'];",
+        "protected $proxies = ['127.0.0.0/8', '::1/128', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7'];",
       );
       expect(
         editLaravelTrustedProxy("app/Http/Middleware/TrustProxies.php", legacyFixed.content).action,
@@ -137,13 +151,13 @@ describe("trusted-proxy deterministic editors (never wildcard '*')", () => {
     }
   });
 
-  it("configures uvicorn in Python uvicorn.run() and Dockerfiles safely, replacing wildcard '*'", () => {
+  it("configures uvicorn Dockerfiles via ENV FORWARDED_ALLOW_IPS (preserving CMD for uvicorn, sh -c, and gunicorn UvicornWorker) and uvicorn.run()", () => {
     const pyMissing = 'uvicorn.run(app, host="0.0.0.0", port=8000)\n';
     const pyAdded = editUvicornTrustedProxy("main.py", pyMissing);
     expect(pyAdded.action).toBe("write");
     if (pyAdded.action === "write") {
       expect(pyAdded.content).toContain(
-        `proxy_headers=True, forwarded_allow_ips="${UVICORN_SAFE_FORWARDED_ALLOW_IPS}"`,
+        `proxy_headers=True, forwarded_allow_ips="${LITERAL_RANGES}"`,
       );
       expect(editUvicornTrustedProxy("main.py", pyAdded.content).action).toBe("none");
     }
@@ -153,40 +167,61 @@ describe("trusted-proxy deterministic editors (never wildcard '*')", () => {
     const pyFixed = editUvicornTrustedProxy("main.py", pyStar);
     expect(pyFixed.action).toBe("write");
     if (pyFixed.action === "write") {
-      expect(pyFixed.content).toContain(
-        `forwarded_allow_ips="${UVICORN_SAFE_FORWARDED_ALLOW_IPS}"`,
-      );
+      expect(pyFixed.content).toContain(`forwarded_allow_ips="${LITERAL_RANGES}"`);
       expect(pyFixed.content).not.toContain('forwarded_allow_ips="*"');
     }
 
-    const dfMissing =
+    // 1. Plain uvicorn exec CMD: inserts ENV line, leaves CMD intact.
+    const dfUvicorn =
       'FROM python:3.12\nCMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]\n';
-    const dfAdded = editUvicornTrustedProxy("Dockerfile", dfMissing);
-    expect(dfAdded.action).toBe("write");
-    if (dfAdded.action === "write") {
-      expect(dfAdded.content).toContain(
-        `"--proxy-headers", "--forwarded-allow-ips", "${UVICORN_SAFE_FORWARDED_ALLOW_IPS}"`,
+    const dfUvicornEdited = editUvicornTrustedProxy("Dockerfile", dfUvicorn);
+    expect(dfUvicornEdited.action).toBe("write");
+    if (dfUvicornEdited.action === "write") {
+      expect(dfUvicornEdited.content).toBe(
+        `FROM python:3.12\nENV FORWARDED_ALLOW_IPS="${LITERAL_RANGES}"\nCMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]\n`,
       );
-      expect(editUvicornTrustedProxy("Dockerfile", dfAdded.content).action).toBe("none");
+      expect(editUvicornTrustedProxy("Dockerfile", dfUvicornEdited.content).action).toBe("none");
     }
 
+    // 2. gunicorn with UvicornWorker: inserts ENV line, never appends uvicorn flags to gunicorn.
+    const dfGunicorn =
+      'FROM python:3.12\nCMD ["gunicorn", "main:app", "-k", "uvicorn.workers.UvicornWorker", "-b", "0.0.0.0:8000"]\n';
+    const dfGunicornEdited = editUvicornTrustedProxy("Dockerfile", dfGunicorn);
+    expect(dfGunicornEdited.action).toBe("write");
+    if (dfGunicornEdited.action === "write") {
+      expect(dfGunicornEdited.content).toBe(
+        `FROM python:3.12\nENV FORWARDED_ALLOW_IPS="${LITERAL_RANGES}"\nCMD ["gunicorn", "main:app", "-k", "uvicorn.workers.UvicornWorker", "-b", "0.0.0.0:8000"]\n`,
+      );
+      expect(editUvicornTrustedProxy("Dockerfile", dfGunicornEdited.content).action).toBe("none");
+    }
+
+    // 3. sh -c wrapper: inserts ENV line, never appends flags after sh -c argument.
+    const dfSh =
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: shell variable inside Dockerfile CMD.
+      'FROM python:3.12\nCMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${PORT}"]\n';
+    const dfShEdited = editUvicornTrustedProxy("Dockerfile", dfSh);
+    expect(dfShEdited.action).toBe("write");
+    if (dfShEdited.action === "write") {
+      expect(dfShEdited.content).toBe(
+        `FROM python:3.12\nENV FORWARDED_ALLOW_IPS="${LITERAL_RANGES}"\nCMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port \${PORT}"]\n`,
+      );
+      expect(editUvicornTrustedProxy("Dockerfile", dfShEdited.content).action).toBe("none");
+    }
+
+    // 4. Wildcard ENV + CLI flag replaced with literal safe ranges.
     const dfStar =
       'FROM python:3.12\nENV FORWARDED_ALLOW_IPS=*\nCMD ["uvicorn", "main:app", "--proxy-headers", "--forwarded-allow-ips", "*"]\n';
     const dfFixed = editUvicornTrustedProxy("Dockerfile", dfStar);
     expect(dfFixed.action).toBe("write");
     if (dfFixed.action === "write") {
-      expect(dfFixed.content).toContain(
-        `ENV FORWARDED_ALLOW_IPS=${UVICORN_SAFE_FORWARDED_ALLOW_IPS}`,
-      );
-      expect(dfFixed.content).toContain(
-        `"--forwarded-allow-ips", "${UVICORN_SAFE_FORWARDED_ALLOW_IPS}"`,
-      );
+      expect(dfFixed.content).toContain(`ENV FORWARDED_ALLOW_IPS="${LITERAL_RANGES}"`);
+      expect(dfFixed.content).toContain(`"--forwarded-allow-ips", "${LITERAL_RANGES}"`);
       expect(dfFixed.content).not.toContain('"*"');
     }
   });
 });
 
-describe("design + adapt trusted-proxy pipeline integration", () => {
+describe("design + adapt trusted-proxy target gating and runAdapt integration", () => {
   let root: string;
 
   beforeEach(async () => {
@@ -197,7 +232,7 @@ describe("design + adapt trusted-proxy pipeline integration", () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  it("derives trusted-proxy change for unsafe Express and skips already-safe Express", async () => {
+  it("derives trusted-proxy only for OpsCrew-edge targets and never for managed, serverless, or hosting targets", async () => {
     await mkdir(path.join(root, "src"), { recursive: true });
     await writeFile(
       path.join(root, "src", "index.ts"),
@@ -206,23 +241,154 @@ describe("design + adapt trusted-proxy pipeline integration", () => {
     );
     const facts = baseFacts({ frameworks: [{ name: "express", path: "." }] });
     const signals = await collectCodeChangeSignals(root, facts);
-    const changes = deriveCodeChanges(facts, "generated-dockerfile", undefined, signals);
-    const proxyChange = changes.find((c) => c.kind === "trusted-proxy");
-    expect(proxyChange).toMatchObject({
-      id: "trusted-proxy",
-      kind: "trusted-proxy",
-      path: "src/index.ts",
-    });
-    expect(proxyChange?.reason).toContain('never wildcard "*"');
 
+    for (const edgeTarget of ["hetzner", "own", "portainer", "localhost"]) {
+      const changes = deriveCodeChanges(
+        facts,
+        "generated-dockerfile",
+        undefined,
+        signals,
+        edgeTarget,
+      );
+      expect(
+        changes.find((c) => c.kind === "trusted-proxy"),
+        edgeTarget,
+      ).toMatchObject({ id: "trusted-proxy", kind: "trusted-proxy", path: "src/index.ts" });
+    }
+
+    for (const nonEdge of [
+      "aws",
+      "azure",
+      "gcp",
+      "cloudflare-workers",
+      "github-pages",
+      "hosting",
+    ]) {
+      const changes = deriveCodeChanges(
+        facts,
+        nonEdge === "cloudflare-workers" || nonEdge === "github-pages" || nonEdge === "hosting"
+          ? undefined
+          : "generated-dockerfile",
+        undefined,
+        signals,
+        nonEdge,
+      );
+      expect(
+        changes.find((c) => c.kind === "trusted-proxy"),
+        nonEdge,
+      ).toBeUndefined();
+    }
+
+    // Applying the edit makes re-inspection safe so design no longer derives a change.
     const edit = await trustedProxyEdit(root, "src/index.ts", facts);
     expect(edit.action).toBe("write");
     if (edit.action === "write") {
       await writeFile(path.join(root, "src", "index.ts"), edit.content, "utf8");
     }
-
     const afterSignals = await collectCodeChangeSignals(root, facts);
-    const afterChanges = deriveCodeChanges(facts, "generated-dockerfile", undefined, afterSignals);
-    expect(afterChanges.find((c) => c.kind === "trusted-proxy")).toBeUndefined();
+    expect(
+      deriveCodeChanges(facts, "generated-dockerfile", undefined, afterSignals, "hetzner").find(
+        (c) => c.kind === "trusted-proxy",
+      ),
+    ).toBeUndefined();
   });
+
+  it.skipIf(GIT === undefined)(
+    "runs trusted-proxy through runAdapt: applied (in commit), skipped (already safe), and manual (surviving Laravel wildcard)",
+    async () => {
+      // 1. Applied: Express unsafe `trust proxy: true` edited and included in commit.
+      const expressRepo = await createTestRepo({
+        facts: baseFacts({ frameworks: [{ name: "express", path: "." }] }),
+        files: {
+          "src/server.ts":
+            'import express from "express";\nconst app = express();\napp.set("trust proxy", true);\n',
+        },
+        changes: [
+          {
+            id: "trusted-proxy",
+            kind: "trusted-proxy",
+            path: "src/server.ts",
+            reason: "Replace unsafe trust proxy: true.",
+            status: "pending",
+          },
+        ],
+        depsOptions: { approvalHandler: new ScriptedApprovalHandler(() => true) },
+      });
+      const applied = await runAdapt(expressRepo.deps, {
+        push: false,
+        github: new FakeGitHub(),
+      });
+      expect(applied.committed).toBe(true);
+      expect(applied.editedFiles).toContain("src/server.ts");
+      expect(
+        (await readArtifact("plan", expressRepo.deps.paths.files.plan)).codeChanges,
+      ).toMatchObject([{ id: "trusted-proxy", status: "applied" }]);
+      expect(await readFile(path.join(expressRepo.root, "src", "server.ts"), "utf8")).toContain(
+        'app.set("trust proxy", ["loopback", "uniquelocal"]);',
+      );
+      const committedFiles = await git(
+        expressRepo.env,
+        expressRepo.root,
+        "show",
+        "--name-only",
+        "--pretty=format:",
+        "HEAD",
+      );
+      expect(committedFiles).toContain("src/server.ts");
+
+      // 2. Skipped: already-safe Express config needs no edit.
+      const safeRepo = await createTestRepo({
+        facts: baseFacts({ frameworks: [{ name: "express", path: "." }] }),
+        files: {
+          "src/server.ts":
+            'import express from "express";\nconst app = express();\napp.set("trust proxy", ["loopback", "uniquelocal"]);\n',
+        },
+        changes: [
+          {
+            id: "trusted-proxy",
+            kind: "trusted-proxy",
+            path: "src/server.ts",
+            reason: "Check trusted proxy.",
+            status: "pending",
+          },
+        ],
+        depsOptions: { approvalHandler: new ScriptedApprovalHandler(() => true) },
+      });
+      const skipped = await runAdapt(safeRepo.deps, { push: false, github: new FakeGitHub() });
+      expect(skipped.editedFiles).toEqual([]);
+      expect(
+        (await readArtifact("plan", safeRepo.deps.paths.files.plan)).codeChanges,
+      ).toMatchObject([{ id: "trusted-proxy", status: "skipped" }]);
+
+      // 3. Manual: surviving Laravel multi-arg wildcard without AI runtime stays untouched and manual.
+      const laravelBoot =
+        "<?php\nreturn Application::configure(basePath: dirname(__DIR__))\n    ->withMiddleware(function (Middleware $middleware) {\n        $middleware->trustProxies(headers: Request::HEADER_X_FORWARDED_ALL, at: '*');\n    })\n    ->create();\n";
+      const manualRepo = await createTestRepo({
+        facts: baseFacts({ languages: ["php"], frameworks: [{ name: "laravel", path: "." }] }),
+        files: { "bootstrap/app.php": laravelBoot },
+        changes: [
+          {
+            id: "trusted-proxy",
+            kind: "trusted-proxy",
+            path: "bootstrap/app.php",
+            reason: "Replace wildcard trustProxies.",
+            status: "pending",
+          },
+        ],
+        depsOptions: { approvalHandler: new ScriptedApprovalHandler(() => true) },
+      });
+      const manualRes = await runAdapt(manualRepo.deps, {
+        push: false,
+        github: new FakeGitHub(),
+      });
+      expect(manualRes.editedFiles).toEqual([]);
+      expect(manualRes.manual.map((m) => m.change.id)).toContain("trusted-proxy");
+      expect(
+        (await readArtifact("plan", manualRepo.deps.paths.files.plan)).codeChanges,
+      ).toMatchObject([{ id: "trusted-proxy", status: "pending" }]);
+      expect(await readFile(path.join(manualRepo.root, "bootstrap/app.php"), "utf8")).toBe(
+        laravelBoot,
+      );
+    },
+  );
 });

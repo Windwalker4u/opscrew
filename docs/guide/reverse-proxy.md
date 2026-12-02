@@ -205,10 +205,12 @@ together, an unknown path tries `<path>.html`, and then gets the app's own 404 i
 
 ## Trusting OpsCrew's reverse proxy in your app
 
-OpsCrew's shared edge proxy terminates TLS and forwards `X-Forwarded-Proto: https`,
-`X-Forwarded-Host`, and `X-Forwarded-For` to your app container over the private Docker bridge
-network. Your app should trust **only private/Docker proxy ranges** (`127.0.0.1/8`, `::1/128`,
-`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`) — **never wildcard `"*"`** or Express
+For apps deployed on servers behind OpsCrew's shared edge proxy (cloud VPS providers, your own
+server, Portainer, or localhost — not managed cloud targets, serverless sites, or shared hosting),
+the edge terminates TLS and forwards `X-Forwarded-Proto`, `X-Forwarded-Host`, and
+`X-Forwarded-For` to your app container over the private Docker bridge network. Your app should
+trust **only private/Docker proxy ranges** (`127.0.0.0/8`, `::1/128`, `10.0.0.0/8`,
+`172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`) — **never wildcard `"*"`** or Express
 `trust proxy: true`, which would allow external clients to spoof `X-Forwarded-For` or
 `X-Forwarded-Proto` if the container were ever reached outside the edge proxy.
 
@@ -217,19 +219,21 @@ applies safe private-range configuration automatically for these frameworks:
 
 - **Express:** sets `app.set("trust proxy", ["loopback", "uniquelocal"]);` (replacing `true`,
   `app.enable("trust proxy")`, or `"*"`).
-- **Laravel:** sets `$middleware->trustProxies(at: ['127.0.0.1/8', '::1/128', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7']);`
+- **Laravel:** sets `$middleware->trustProxies(at: ['127.0.0.0/8', '::1/128', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7']);`
   in `bootstrap/app.php` (or `protected $proxies = [...]` in `app/Http/Middleware/TrustProxies.php`
-  on Laravel 10), replacing wildcard `'*'`.
+  on Laravel 10), replacing simple wildcard `'*'` (and leaving complex custom calls for manual
+  review so a wildcard is never hidden).
 - **Django:** sets `SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")` in
-  `settings.py` (safe because OpsCrew's edge proxy overwrites `X-Forwarded-Proto` on every inbound
-  request).
-- **uvicorn / FastAPI:** sets `proxy_headers=True` and
-  `forwarded_allow_ips="127.0.0.1/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"` in
-  `uvicorn.run(...)` or `--proxy-headers --forwarded-allow-ips ...` in your own `Dockerfile`,
-  replacing wildcard `"*"`.
+  `settings.py` (or the detected settings module under `settings/`).
+- **uvicorn / FastAPI:** sets
+  `ENV FORWARDED_ALLOW_IPS="127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"`
+  in OpsCrew's generated FastAPI Dockerfile and in user Dockerfiles (working uniformly for uvicorn
+  CLI, `sh -c`, and gunicorn `UvicornWorker`, replacing wildcard `"*"`; CIDR support requires
+  uvicorn 0.31.0 or newer, and OpsCrew pins `0.54.0`). When an app starts via Python directly
+  (`python main.py`), `adapt` updates `uvicorn.run(...)` instead.
 - **Ruby on Rails and Next.js:** Rails' `ActionDispatch::RemoteIp::TRUSTED_PROXIES` already trusts
-  loopback and RFC 1918/ULA private ranges by default; Next.js reads forwarded headers normalized by
-  OpsCrew's edge proxy directly, so neither requires an automatic edit.
+  loopback and RFC 1918/ULA private ranges by default; Next.js reads forwarded headers directly, so
+  neither requires an automatic edit.
 
 ## Known limits
 
