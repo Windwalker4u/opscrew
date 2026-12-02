@@ -266,7 +266,10 @@ breaks the rule goes back to its task.
   - Verify: `pnpm turbo run typecheck test --filter=@opscrew/agents && pnpm lint`
   - Effort: xhigh
 
-- [ ] T3721 [P] iac-templates: fixtures and tests read the definitions
+- [x] T3721 [P] iac-templates: fixtures and tests read the definitions
+  - Done: `src/workflow/` stays skipped in the guard until #126 merges (then drop `SKIPPED`);
+    `infra/__fixtures__/servers.ts` `EXTRA_TARGETS` stays hand-kept, since its extra servers'
+    locations and sizes differ from `samples` on purpose (lead's decision).
   - Owns: `packages/iac-templates/src/**`
   - Reads: ADR 0041 D10
   - Depends: T3715
