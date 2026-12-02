@@ -86,10 +86,16 @@ const MAX_BUDGET_USD = 0.5;
 /** Why a model run's `costUsd` is 0: no charge (`local`), or no reported price (`unknown`). */
 export type RunPricing = "local" | "unknown";
 
-/** The pricing of a run that took turns and cost USD 0, from the runtime's `priced`. */
+/**
+ * The pricing of a run that took turns and cost USD 0, from the runtime's `priced`. A run that
+ * stopped on an error (a rejected key on its first request) never reached a model, so it isn't
+ * "unknown".
+ */
 export function runPricing(result: PhaseResult<unknown>): RunPricing | undefined {
   if (result.priced !== undefined) return result.priced;
-  return result.turns > 0 && result.costUsd === 0 ? "unknown" : undefined;
+  return result.turns > 0 && result.costUsd === 0 && result.stopReason !== "error"
+    ? "unknown"
+    : undefined;
 }
 
 /**

@@ -176,9 +176,10 @@ describe("createPhaseDeps", () => {
   });
 
   it("registers the Gemini and compatible keys with the redactor", () => {
+    // Values no built-in pattern masks, so only the variables' registration can hide them.
     const keys = {
-      GEMINI_API_KEY: fakeSecret("google-api-key", "gemini"),
-      GOOGLE_API_KEY: fakeSecret("google-api-key", "google"),
+      GEMINI_API_KEY: fakeSecret("hcloud-token", "gemini"),
+      GOOGLE_API_KEY: fakeSecret("hcloud-token", "google"),
       OPSCREW_COMPATIBLE_API_KEY: fakeSecret("hcloud-token", "compatible"),
     };
     const deps = createPhaseDeps(createTestContext({ cwd: root, env: keys }));
