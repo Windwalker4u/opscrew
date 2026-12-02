@@ -168,7 +168,7 @@ and "design N." for its Design sections), [research.md](research.md). Issue #83.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && npx vitest run --root packages/agents src/status src/advise && pnpm lint`
   - **Effort:** high
 
-- [ ] T5707 [US1] [US3] The Docker test
+- [x] T5707 [US1] [US3] The Docker test
   - **Owns:** `packages/agents/src/replica/replica.docker.test.ts` (new).
   - **Reads:** the test plan in plan.md; 050's `pooler.docker.test.ts` and 047's
     `postgres-logins.docker.test.ts` as the pattern.
