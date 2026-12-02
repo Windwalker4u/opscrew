@@ -4,8 +4,9 @@
  * proposals name a table and a statement, never a column, and never apply anything.
  */
 import { describe, expect, it } from "vitest";
+import type { WalStatus } from "../../replica/readings";
 import { testPlan } from "../../testing";
-import type { DatabaseReading, Readings } from "../types";
+import type { DatabaseReading, Readings, ReplicaReading } from "../types";
 import { THRESHOLDS } from "../types";
 import { AT, GB, ids, reading, readingsOf, texts, validated } from "./__fixtures__/rule-readings";
 import { databaseRules } from "./database";
@@ -272,5 +273,74 @@ describe("databaseRules: index proposals (R23)", () => {
     // No statement mentions it: the table alone.
     const [alone] = rules(readingsWith([db({ tables: [table()], statements: [] })]));
     expect(alone?.reasons).toHaveLength(1);
+  });
+});
+
+describe("databaseRules: a standby's slot (057)", () => {
+  /** The standby of `db` on server `data`, on server `standby`, its slot at `walStatus`. */
+  const replica = (walStatus: WalStatus, safeWalBytes?: number): ReplicaReading => ({
+    server: "data",
+    service: "db",
+    standby: "standby",
+    at: AT,
+    slot: {
+      active: walStatus !== "lost",
+      walStatus,
+      ...(safeWalBytes === undefined ? {} : { safeWalBytes }),
+    },
+  });
+  const replicaRules = (replicas: ReplicaReading[], flags = "") =>
+    rules(readingsOf(testPlan(), { replicas, flags }));
+
+  it("proposes nothing at reserved or extended, nor without a slot", () => {
+    expect(replicaRules([replica("reserved", 8 * GB), replica("extended", -1)])).toEqual([]);
+    expect(replicaRules([{ ...replica("reserved"), slot: undefined }])).toEqual([]);
+  });
+
+  it("warns at unreserved with the bytes left and what to check", () => {
+    expect(replicaRules([replica("unreserved", 512 * 1024 ** 2)], " --env staging")).toEqual([
+      {
+        id: "db.data.replica-unreserved",
+        category: "reliability",
+        urgency: "now",
+        server: "data",
+        title:
+          "Check the standby (server standby) of PostgreSQL db on server data: it is falling too far behind",
+        reasons: [
+          {
+            text: "The standby is so far behind that the primary keeps more changes for it than the replica's limit (`maxSlotWalKeepGb`) and may soon drop changes it still needs. Then the standby can no longer catch up",
+            figure: `512.0 MB can still be written before that, ${ONCE}`,
+            basis: { kind: "one-reading", at: AT },
+          },
+        ],
+        apply: {
+          kind: "manual",
+          text: "Check that server standby is on and that its database runs (`opscrew status --env staging` shows the replica's state). A standby that connects again catches up by itself",
+        },
+      },
+    ]);
+    // Past its limit already: the next checkpoint may drop them.
+    const [past] = replicaRules([replica("unreserved", -4096)]);
+    expect(past?.reasons[0]?.figure).toBe(`the primary's next checkpoint may drop them, ${ONCE}`);
+  });
+
+  it("explains a lost slot with the rebuild command", () => {
+    expect(replicaRules([replica("lost")], " --env staging")).toEqual([
+      {
+        id: "db.data.replica-lost",
+        category: "reliability",
+        urgency: "soon",
+        server: "data",
+        title: "Copy the standby (server standby) of PostgreSQL db on server data again",
+        reasons: [
+          {
+            text: "The primary no longer keeps the changes the standby needs, so the standby can no longer catch up and must be copied again. The primary itself keeps running",
+            figure: ONCE,
+            basis: { kind: "one-reading", at: AT },
+          },
+        ],
+        apply: { kind: "command", command: "npx opscrew db replica rebuild --env staging" },
+      },
+    ]);
   });
 });

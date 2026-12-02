@@ -6,6 +6,7 @@ import type { DependabotAlerts, DependabotPull, IssueDates } from "@opscrew/conn
 import type { CheckResult, ComputeOffer, ProviderExtras, ProviderId } from "@opscrew/contracts";
 import type { DeployPlan, ProjectFacts, Requirements } from "@opscrew/plan-schema";
 import { z } from "zod";
+import type { SlotReading } from "../replica/readings";
 import type { Credential } from "../rotate/inventory";
 import type { ResourceReading } from "../status";
 
@@ -241,6 +242,23 @@ export interface DatabaseReading {
   timedOut?: boolean;
 }
 
+/**
+ * A PostgreSQL service's standby as its primary reports it (057), read once with the fixed
+ * `SELECT`s of `replica/readings`, only while the standby is recorded and not fenced.
+ */
+export interface ReplicaReading {
+  /** The plan's name of the primary's server. */
+  server: string;
+  /** The PostgreSQL service. */
+  service: string;
+  /** The standby's server (`replica.server`). */
+  standby: string;
+  /** When it was read (ISO 8601). */
+  at: string;
+  /** OpsCrew's slot for the standby; absent when the primary has none. */
+  slot?: SlotReading;
+}
+
 /** A server's 14 days from the self-hosted stack (shares 0–1, memory in bytes). */
 export interface ServerHistory {
   /** How far back the figures go. */
@@ -312,6 +330,8 @@ export interface Readings {
   check?: IssueDates[];
   /** Each PostgreSQL service read over SSH; absent when there is none to read. */
   databases?: DatabaseReading[];
+  /** Each streaming standby as its primary reports it (057); absent when there is none read. */
+  replicas?: ReplicaReading[];
   /** What couldn't be read, each with why. */
   notRead: string[];
   /**

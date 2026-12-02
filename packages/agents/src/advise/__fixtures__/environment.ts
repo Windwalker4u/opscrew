@@ -27,6 +27,7 @@ import {
   ScriptedRunner,
   type TestPhaseDeps,
 } from "../../testing";
+import { READING_MARK } from "../../replica/readings";
 import type { DatabaseQuery } from "../database";
 import type { AdviseGitHub, ReadingsOptions } from "../readings";
 import { type DatabaseAnswer, psqlSession } from "./database";
@@ -72,6 +73,8 @@ export interface FakeHost {
   prometheus?: Partial<Record<Figure, Answer | string>>;
   /** The database queries answered otherwise than a quiet PostgreSQL (in the script on stdin). */
   database?: Partial<Record<DatabaseQuery, DatabaseAnswer>>;
+  /** psql's answer to the replication reading (057, its script on stdin); absent: psql fails. */
+  replica?: string;
 }
 
 /**
@@ -99,6 +102,11 @@ export function fakeServers(hosts: Record<string, FakeHost>) {
       }
       if (command.includes("==opscrew-monitoring:") && fake.prometheus !== undefined) {
         return { exitCode: 0, stdout: prometheusOutput(command, fake.prometheus), stderr: "" };
+      }
+      if (command.includes(" psql ") && input?.includes(READING_MARK)) {
+        return fake.replica === undefined
+          ? { exitCode: 1, stdout: "", stderr: "psql: error" }
+          : { exitCode: 0, stdout: fake.replica, stderr: "" };
       }
       if (command.includes(" psql ") && input !== undefined) {
         return psqlSession(input, fake.database).result;

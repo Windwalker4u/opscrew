@@ -218,27 +218,31 @@ function stateText(state: ComponentState): string {
 /**
  * The status lines of the plan's components on `server` (FR-1331): each with whether it runs when
  * `status` was read from the server, and the app's services the plan no longer has there. With
- * extra servers, the heading names the server.
+ * extra servers, the heading names the server. `below` holds lines that follow a component's
+ * own, by its Compose service (a database's replica, 057).
  */
 export function componentStatusLines(
   plan: DeployPlan,
   status: ComponentStatus | undefined,
   server = APP_SERVER,
+  below: ReadonlyMap<string, readonly string[]> = new Map(),
 ): string[] {
   const on = onServer(plan, server);
   if (status === undefined) {
     return [
       `Components${on} (from opscrew/plan.yaml):`,
-      ...componentsOn(plan, server).map(
-        (component) => `  ${upperFirst(component.what)} (${component.service})`,
-      ),
+      ...componentsOn(plan, server).flatMap((component) => [
+        `  ${upperFirst(component.what)} (${component.service})`,
+        ...(below.get(component.service) ?? []),
+      ]),
     ];
   }
   return [
     `Components${on}:`,
-    ...status.components.map(
-      (state) => `  ${upperFirst(state.what)} (${state.service}): ${stateText(state)}`,
-    ),
+    ...status.components.flatMap((state) => [
+      `  ${upperFirst(state.what)} (${state.service}): ${stateText(state)}`,
+      ...(below.get(state.service) ?? []),
+    ]),
     ...status.others.map(
       (service) =>
         `  ${service}: on ${on === "" ? "the server" : `server ${server}`}, but no component in opscrew/plan.yaml ${on === "" ? "" : "there "}any more (the next deploy removes it)`,
