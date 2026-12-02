@@ -128,9 +128,10 @@ function runtimeUploadPaths(plan: DeployPlan, includeAdditions: boolean): string
 
 /**
  * The image's build, tagged `imageTag`: `OPSCREW_BUILD_ENV`'s lines as build arguments and
- * `OPSCREW_BUILD_SECRETS`' as BuildKit secret mounts, from files that are removed on exit.
+ * `OPSCREW_BUILD_SECRETS`' as BuildKit secret mounts, from files that are removed on exit, when
+ * `onExit` runs too (the exit has one trap).
  */
-export function dockerBuildLines(plan: DeployPlan, imageTag: string): string[] {
+export function dockerBuildLines(plan: DeployPlan, imageTag: string, onExit?: string): string[] {
   const dockerfile = plan.app.dockerfile || "Dockerfile";
   const context = plan.app.buildContext || ".";
   const buildEnvVar = deploySecretName(plan, DEPLOY_SECRETS.buildEnv);
@@ -139,7 +140,7 @@ export function dockerBuildLines(plan: DeployPlan, imageTag: string): string[] {
     "export DOCKER_BUILDKIT=1",
     'BUILD_SECRETS_DIR="$(umask 077 && mktemp -d)"',
     'chmod 700 "$BUILD_SECRETS_DIR"',
-    'cleanup_build_secrets() { rm -rf "$BUILD_SECRETS_DIR"; }',
+    `cleanup_build_secrets() { rm -rf "$BUILD_SECRETS_DIR";${onExit === undefined ? "" : ` ${onExit};`} }`,
     "trap cleanup_build_secrets EXIT",
     "set --",
     `if [ -n "\${${buildEnvVar}:-}" ]; then`,

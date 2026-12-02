@@ -178,7 +178,12 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
     ].join("\n"),
   ];
   const commitGuard = 'safe_word BUILD_SOURCEVERSION "$BUILD_SOURCEVERSION"';
-  const agentLogin = `printf '%s\\n' "$${token}" | docker login "$REGISTRY_HOST" -u "$${user}" --password-stdin`;
+  /** The agent's registry login, which ends with the step: a logout, and its DOCKER_CONFIG gone. */
+  const agentLogin = [
+    'agent_logout() { docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"; }',
+    "trap agent_logout EXIT",
+    `printf '%s\\n' "$${token}" | docker login "$REGISTRY_HOST" -u "$${user}" --password-stdin`,
+  ];
   const commitTag = `\${APP_IMAGE_BASE}:${environmentTag("$BUILD_SOURCEVERSION", environmentName(plan))}`;
 
   const build = [secret(DEPLOY_SECRETS.buildEnv), secret(DEPLOY_SECRETS.buildSecrets)];
@@ -198,8 +203,9 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
           dockerConfig,
           ...registrySetup,
           ...guards(commitGuard),
-          agentLogin,
-          ...dockerBuildLines(plan, commitTag),
+          ...agentLogin,
+          // Its trap replaces agent_logout's, so it runs agent_logout too.
+          ...dockerBuildLines(plan, commitTag, "agent_logout"),
           `docker push "${commitTag}"`,
         ],
         secretEnv([...registry, ...build]),
@@ -258,7 +264,7 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
         ...registrySetup,
         ...guards(),
         labels.image,
-        agentLogin,
+        ...agentLogin,
         ...labels.tags,
       ],
       { ...(appImage ? { APP_IMAGE: "$(OPSCREW_BUILT_IMAGE)" } : {}), ...secretEnv(registry) },

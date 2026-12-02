@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { findExecutable } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -558,11 +558,12 @@ describe("Azure Pipelines: values a run could forge (059 US3)", () => {
       ]);
       stub("scp", []);
       stub("docker", [
-        'case "$1" in inspect) printf \'%s\\n\' "$INSPECT_REF" ;; esac',
+        'case "$1" in inspect) printf \'%s\\n\' "$INSPECT_REF" ;; build) [ -z "${DOCKER_BUILD_FAILS:-}" ] || exit 1 ;; esac',
         "cat > /dev/null",
       ]);
       writeFileSync(join(dir, "deploy-key"), "key\n");
       for (const [name, content] of Object.entries(o.files ?? {})) {
+        mkdirSync(dirname(join(dir, name)), { recursive: true });
         writeFileSync(join(dir, name), content);
       }
       const resolve = (value: string): string => {
@@ -602,6 +603,8 @@ describe("Azure Pipelines: values a run could forge (059 US3)", () => {
         pwned: existsSync(join(dir, "pwned")),
         /** What the step left of the SSH folder in the agent's temp folder, and in the home. */
         sshLeft: existsSync(join(dir, "opscrew-ssh")) || existsSync(join(dir, ".ssh")),
+        /** Whether the agent's registry login (its DOCKER_CONFIG) outlived the step. */
+        dockerLeft: existsSync(join(dir, "opscrew-docker")),
         root,
       };
     } finally {
@@ -788,13 +791,28 @@ describe("Azure Pipelines: values a run could forge (059 US3)", () => {
     () => {
       const { build } = steps();
       // No OPSCREW_BUILD_ENV in the group: Azure passes "$(OPSCREW_BUILD_ENV)" on as it is.
-      const run = runStep(build, { values: group() });
+      const run = runStep(build, {
+        values: group(),
+        files: { "opscrew-docker/config.json": "{}" },
+      });
       expect(run.status, run.stderr).toBe(0);
       expect(run.calls).toContain(
         `docker build --pull -f Dockerfile -t ${IMAGE}:${"c".repeat(40)} .`,
       );
       expect(run.calls).not.toContain("--build-arg");
       expect(run.calls).toContain(`docker push ${IMAGE}:${"c".repeat(40)}`);
+      // The agent's login ends with the step: a logout on exit, and its DOCKER_CONFIG removed.
+      expect(run.calls.trimEnd().split("\n").at(-1)).toBe("docker logout acmeshop.azurecr.io");
+      expect(run.dockerLeft).toBe(false);
+      // Also when the build fails.
+      const failed = runStep(build, {
+        values: group(),
+        files: { "opscrew-docker/config.json": "{}" },
+        env: { DOCKER_BUILD_FAILS: "1" },
+      });
+      expect(failed.status).not.toBe(0);
+      expect(failed.calls).toContain("docker logout acmeshop.azurecr.io");
+      expect(failed.dockerLeft).toBe(false);
       // The registry user is checked on the agent too.
       const forged = runStep(build, {
         values: group({ OPSCREW_REGISTRY_USER: "-oProxyCommand=x" }),
@@ -810,8 +828,7 @@ describe("Azure Pipelines: values a run could forge (059 US3)", () => {
     const ok = runStep(image, { values: group() });
     expect(ok.status, ok.stderr).toBe(0);
     expect(ok.stdout).toBe(
-      `##vso[task.setvariable variable=APP_IMAGE;isOutput=true]${IMAGE}@${DIGEST}
-`,
+      `##vso[task.setvariable variable=APP_IMAGE;isOutput=true]${IMAGE}@${DIGEST}\n`,
     );
     // Docker Hub's repository digests drop `docker.io/`: the digest is the image's own either way.
     const hub = runStep(image, {
@@ -823,8 +840,7 @@ describe("Azure Pipelines: values a run could forge (059 US3)", () => {
     for (const forged of [
       `${IMAGE}@sha256:${hex63}`,
       `${IMAGE}@${DIGEST}$(id)`,
-      `${IMAGE}@${DIGEST}
-##vso[task.setvariable variable=X]y`,
+      `${IMAGE}@${DIGEST}\n##vso[task.setvariable variable=X]y`,
       "",
     ]) {
       const run = runStep(image, { values: group(), env: { INSPECT_REF: forged } });
@@ -850,9 +866,14 @@ describe("Azure Pipelines: values a run could forge (059 US3)", () => {
       const done = runStep(s.deployLabel, {
         values: group(),
         builtImage: `${IMAGE}@${DIGEST}`,
-        files: { "deploy.env": `PREVIOUS_IMAGE=${IMAGE}@${RUNNING}\nSWITCHED=yes\n` },
+        files: {
+          "deploy.env": `PREVIOUS_IMAGE=${IMAGE}@${RUNNING}\nSWITCHED=yes\n`,
+          "opscrew-docker/config.json": "{}",
+        },
       });
       expect(done.status, done.stderr).toBe(0);
+      expect(done.calls.trimEnd().split("\n").at(-1)).toBe("docker logout acmeshop.azurecr.io");
+      expect(done.dockerLeft).toBe(false);
       expect(done.calls).toContain(
         `docker buildx imagetools create --tag ${IMAGE}:opscrew-prod ${IMAGE}@${DIGEST}`,
       );
