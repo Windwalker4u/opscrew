@@ -142,18 +142,22 @@ redacted bug report to `opscrew-hub/opscrew` using `.github/ISSUE_TEMPLATE/bug-r
   on the next report when still available. If that account signs out or becomes unavailable,
   OpsCrew retains the draft and asks you to pick an available account or sign in again — it never
   silently switches accounts.
-- **Automatic personal redaction, explicit approval, and identity recheck:** Before posting,
+- **Automatic personal redaction, permission-gated publish, and identity recheck:** Before posting,
   OpsCrew automatically redacts tokens as well as local personal details (your home directory,
-  repository path, git remote owner/repo, and any `.opscrew/server.json` addresses) from both
+  repository path, git remote owner/repo, and every `server.json` address under `.opscrew/`,
+  including `deployment.ipv4`/`ipv6`, retarget records, environments, and further apps) from both
   duplicate-issue searches and the report draft. It shows the selected `@username`, the complete
   redacted report, its SHA-256 `reviewHash`, and the public destination (`opscrew-hub/opscrew`) with
-  options to change accounts or sign in to another account. Publishing requires `--approve
-  <reviewHash>` (refusing if the draft, `--private` values, or account changed since review),
-  rechecks the effective GitHub identity (`gh api user`), restores your previous active `gh` account
-  afterwards if it switched, and pauses with the draft unposted on any mismatch. If your account
-  cannot apply the `bug` label through `gh`, OpsCrew gives you a prefilled link to the repository's
-  bug form (or instructs you to paste the redacted body if the prefilled URL exceeds GitHub's URL
-  length limit).
+  options to change accounts or sign in to another account. From an AI agent, publishing goes **only**
+  through the `opscrew_bug_report_publish` MCP tool (fixed destination `opscrew-hub/opscrew`, marked
+  as a public write) so Antigravity's native tool-permission dialog displays the exact account,
+  title, `reviewHash`, and draft before allowing it. In a human terminal, `npx opscrew bug-report
+  publish --input <temp-file> --account <user> --approve <reviewHash>` refuses non-interactive runs
+  and `--input -`, asks for explicit `[y/N]` confirmation, rechecks the effective GitHub identity
+  (`gh api user`), restores your previous active `gh` account afterwards if it switched, and pauses
+  with the draft unposted on any mismatch. If your account cannot apply the `bug` label through
+  `gh`, OpsCrew gives you a prefilled link to the repository's bug form (or instructs you to paste
+  the redacted body if the prefilled URL exceeds GitHub's URL length limit).
 
 ## Data and privacy
 

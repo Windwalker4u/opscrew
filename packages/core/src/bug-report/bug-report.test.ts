@@ -132,7 +132,8 @@ describe("bug-report form contract (.github/ISSUE_TEMPLATE/bug-report.yml)", () 
     const repoRoot = path.join(tempRoot, "workspaces", "customer-billing-portal");
     const nestedCwd = path.join(repoRoot, "apps", "web");
     await mkdir(path.join(repoRoot, ".git"), { recursive: true });
-    await mkdir(path.join(repoRoot, ".opscrew"), { recursive: true });
+    await mkdir(path.join(repoRoot, ".opscrew", "environments", "staging"), { recursive: true });
+    await mkdir(path.join(repoRoot, ".opscrew", "apps", "api"), { recursive: true });
     await mkdir(nestedCwd, { recursive: true });
     await writeFile(
       path.join(repoRoot, ".git", "config"),
@@ -142,7 +143,25 @@ describe("bug-report form contract (.github/ISSUE_TEMPLATE/bug-report.yml)", () 
       path.join(repoRoot, ".opscrew", "server.json"),
       JSON.stringify({
         own: { host: "203.0.113.42", publicIpv4: "198.51.100.7" },
+        deployment: { ipv4: "198.51.100.88", ipv6: "2001:db8:cafe::1" },
+        retarget: {
+          from: { ipv4: "198.51.100.90" },
+          next: { ipv6: "2001:db8:beef::2" },
+          fromOwn: { host: "old-own.internal.example" },
+        },
         portainer: { url: "https://nas-secret.internal:9443" },
+      }),
+    );
+    await writeFile(
+      path.join(repoRoot, ".opscrew", "environments", "staging", "server.json"),
+      JSON.stringify({
+        deployment: { ipv4: "203.0.113.200", ipv6: "2001:db8:stage::4" },
+      }),
+    );
+    await writeFile(
+      path.join(repoRoot, ".opscrew", "apps", "api", "server.json"),
+      JSON.stringify({
+        deployment: { ipv4: "203.0.113.201" },
       }),
     );
 
@@ -155,8 +174,8 @@ describe("bug-report form contract (.github/ISSUE_TEMPLATE/bug-report.yml)", () 
       sampleDraft({
         commandOrTool: `opscrew deploy --cwd ${repoRoot} --key ${fakeHome}/id_ed25519`,
         actual:
-          "Failed connecting to acme-private-org/customer-billing on 203.0.113.42 via https://nas-secret.internal:9443",
-        redactedOutput: `Error at ${nestedCwd}/index.ts (home=${fakeHome}, org=acme-private-org, repo=customer-billing, ip=198.51.100.7)`,
+          "Failed connecting to acme-private-org/customer-billing on 203.0.113.42, 198.51.100.88, 2001:db8:cafe::1, staging 203.0.113.200 / 2001:db8:stage::4, api 203.0.113.201, old-own.internal.example via https://nas-secret.internal:9443",
+        redactedOutput: `Error at ${nestedCwd}/index.ts (home=${fakeHome}, org=acme-private-org, repo=customer-billing, ip=198.51.100.7, retarget=198.51.100.90/2001:db8:beef::2)`,
       }),
       { personal },
     );
@@ -169,19 +188,30 @@ describe("bug-report form contract (.github/ISSUE_TEMPLATE/bug-report.yml)", () 
       "customer-billing",
       "203.0.113.42",
       "198.51.100.7",
+      "198.51.100.88",
+      "2001:db8:cafe::1",
+      "198.51.100.90",
+      "2001:db8:beef::2",
+      "old-own.internal.example",
+      "203.0.113.200",
+      "2001:db8:stage::4",
+      "203.0.113.201",
       "nas-secret.internal",
     ]) {
       expect(prepared.body).not.toContain(leaked);
     }
 
     const query = redactBugReportQuery(
-      `opscrew_plan error in ${repoRoot} acme-private-org/customer-billing 203.0.113.42`,
+      `opscrew_plan error in ${repoRoot} acme-private-org/customer-billing 203.0.113.42 198.51.100.88 2001:db8:cafe::1 203.0.113.200`,
       { personal },
     );
     expect(query).not.toContain(repoRoot);
     expect(query).not.toContain("acme-private-org");
     expect(query).not.toContain("customer-billing");
     expect(query).not.toContain("203.0.113.42");
+    expect(query).not.toContain("198.51.100.88");
+    expect(query).not.toContain("2001:db8:cafe::1");
+    expect(query).not.toContain("203.0.113.200");
     expect(query).toContain("opscrew_plan error");
   });
 });
@@ -202,5 +232,29 @@ describe("bug-report user settings persistence", () => {
     await saveBugReportAccount("octocat", { env });
     expect(await readSavedBugReportAccount({ env })).toBe("octocat");
     expect(await readFile(`${userSettingsFile({ env })}.bak`, "utf8")).toBe("{not valid json");
+  });
+
+  it("preserves unknown top-level keys written by other plugins in settings.json", async () => {
+    const customHome = path.join(tempRoot, "shared-settings-home");
+    const env = { OPSCREW_HOME: customHome };
+    await mkdir(customHome, { recursive: true });
+    await writeFile(
+      userSettingsFile({ env }),
+      JSON.stringify({
+        schemaVersion: 1,
+        otherPlugin: { theme: "dark", flags: ["a", "b"] },
+        telemetryOptOut: true,
+      }),
+      "utf8",
+    );
+
+    await saveBugReportAccount("octocat", { env });
+    const persisted = JSON.parse(await readFile(userSettingsFile({ env }), "utf8"));
+    expect(persisted).toEqual({
+      schemaVersion: 1,
+      otherPlugin: { theme: "dark", flags: ["a", "b"] },
+      telemetryOptOut: true,
+      bugReport: { githubAccount: "octocat" },
+    });
   });
 });

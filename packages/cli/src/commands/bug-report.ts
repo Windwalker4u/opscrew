@@ -7,6 +7,7 @@ import {
   searchDuplicateIssues,
 } from "@opscrew/connector-github";
 import {
+  BUG_REPORT_REPO,
   BugReportDraftSchema,
   collectBugReportPersonalRedactions,
   computeReviewHash,
@@ -17,7 +18,7 @@ import {
 } from "@opscrew/core";
 import type { Command } from "commander";
 import type { CliContext } from "../context";
-import { servicesOf } from "../deps";
+import { promptsOf, servicesOf } from "../deps";
 import { CliExit } from "../exit";
 
 function collectOption(value: string, previous: string[]): string[] {
@@ -209,8 +210,13 @@ export function register(program: Command, ctx: CliContext): void {
 
   bugReport
     .command("publish")
-    .description("Recheck effective GitHub identity and publish an approved redacted bug report")
-    .requiredOption("--input <path>", "Path to JSON draft file, or - for stdin")
+    .description(
+      "Interactively confirm in a terminal, recheck effective GitHub identity, and publish an approved redacted bug report",
+    )
+    .requiredOption(
+      "--input <path>",
+      "Path to JSON draft file (stdin '-' is not allowed for publish)",
+    )
     .requiredOption("--account <username>", "Approved github.com username to post under")
     .option(
       "--approve <reviewHash>",
@@ -226,18 +232,104 @@ export function register(program: Command, ctx: CliContext): void {
         private: string[];
         json?: boolean;
       }) => {
+        if (options.input === "-") {
+          throw new OpsCrewError(
+            "INVALID_INPUT",
+            "`opscrew bug-report publish` cannot read the draft from stdin (`--input -`) because stdin is needed for your terminal confirmation. Your draft was kept unposted.",
+            {
+              hint: "Write the draft JSON to a temporary file outside the repository and pass `--input <temp-file>`.",
+            },
+          );
+        }
+        if (!ctx.isInteractive) {
+          const refused = {
+            outcome: "declined" as const,
+            keepDraft: true as const,
+            reason:
+              "`opscrew bug-report publish` requires an interactive terminal so you can confirm posting directly. Your draft was kept unposted. From an AI agent, use the `opscrew_bug_report_publish` MCP tool instead.",
+          };
+          if (options.json) {
+            ctx.stdout(`${JSON.stringify(refused, null, 2)}\n`);
+          } else {
+            ctx.stderr(`${refused.reason}\n`);
+          }
+          throw new CliExit(1);
+        }
+        const deps = runnerDeps(ctx);
         const draft = await readDraftInput(ctx, options.input);
+        const expectedHash = options.approve?.trim().toLowerCase();
+        if (!expectedHash) {
+          const declined = {
+            outcome: "declined" as const,
+            keepDraft: true as const,
+            reason:
+              "Publication was not approved (missing --approve <reviewHash>); your draft was kept unposted and no GitHub issue was created.",
+          };
+          if (options.json) {
+            ctx.stdout(`${JSON.stringify(declined, null, 2)}\n`);
+          } else {
+            ctx.stderr(`${declined.reason}\n`);
+          }
+          throw new CliExit(1);
+        }
+
+        const personal = await collectBugReportPersonalRedactions({
+          cwd: deps.cwd,
+          homedir: deps.homedir,
+        });
+        const prepared = prepareBugReport(draft, {
+          privateValues: options.private,
+          redactor: ctx.redactor,
+          personal,
+        });
+        const actualHash = computeReviewHash(options.account, prepared.title, prepared.body);
+        if (actualHash !== expectedHash) {
+          const changed = {
+            outcome: "changed-since-review" as const,
+            expectedReviewHash: expectedHash,
+            actualReviewHash: actualHash,
+            reason:
+              "Bug report content, private redactions, or posting account changed since review. Re-run `opscrew bug-report prepare` and get fresh approval before publishing.",
+            keepDraft: true as const,
+          };
+          if (options.json) {
+            ctx.stdout(`${JSON.stringify(changed, null, 2)}\n`);
+          } else {
+            ctx.stderr(`${changed.reason}\n`);
+          }
+          throw new CliExit(1);
+        }
+
+        const prompts = promptsOf(ctx);
+        const confirmed = await prompts.confirm({
+          message: `Post this issue as @${options.account.trim()} to ${BUG_REPORT_REPO}? (review hash ${actualHash}) [y/N]`,
+          initialValue: false,
+        });
+        if (prompts.isCancel(confirmed) || confirmed !== true) {
+          const declined = {
+            outcome: "declined" as const,
+            keepDraft: true as const,
+            reason: "Publication cancelled at terminal confirmation; your draft was kept unposted.",
+          };
+          if (options.json) {
+            ctx.stdout(`${JSON.stringify(declined, null, 2)}\n`);
+          } else {
+            ctx.stderr(`${declined.reason}\n`);
+          }
+          throw new CliExit(1);
+        }
+
         const result = await publishBugReport(
           {
             draft,
             account: options.account,
-            ...(options.approve === undefined ? {} : { approveHash: options.approve }),
+            approveHash: expectedHash,
             redactOptions: {
               privateValues: options.private,
               redactor: ctx.redactor,
             },
           },
-          runnerDeps(ctx),
+          deps,
         );
         if (options.json) {
           ctx.stdout(`${JSON.stringify(result, null, 2)}\n`);

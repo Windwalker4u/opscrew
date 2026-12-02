@@ -6,7 +6,7 @@ import { type ResolveHomeDirOptions, readTextIfExists, resolveOpsCrewHomeDir } f
 /** Valid GitHub.com username (1–39 alphanumeric or single-hyphen characters, never leading/trailing hyphen). */
 export const GITHUB_USERNAME_PATTERN = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/;
 
-export const UserSettingsSchema = z.object({
+export const UserSettingsSchema = z.looseObject({
   schemaVersion: z.literal(1).default(1),
   bugReport: z
     .object({

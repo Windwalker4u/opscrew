@@ -8,6 +8,7 @@ import {
   computeReviewHash,
   GITHUB_USERNAME_PATTERN,
   NodeCommandRunner,
+  OpsCrewError,
   type PreparedBugReport,
   prepareBugReport,
   type RedactBugReportOptions,
@@ -677,8 +678,12 @@ export async function publishBugReport(
           reason,
         };
       }
-      throw new Error(
-        `Could not create GitHub issue via gh: ${combined || `exit ${created.exitCode}`}`,
+      throw new OpsCrewError(
+        "COMMAND_FAILED",
+        `Could not create GitHub issue via gh (${combined || `exit ${created.exitCode}`}). Your draft was kept unposted.`,
+        {
+          hint: `Check \`gh auth status --hostname github.com\` and your network or repository permissions, or open ${BUG_REPORT_FORM_BASE_URL} manually with the redacted report.`,
+        },
       );
     }
 

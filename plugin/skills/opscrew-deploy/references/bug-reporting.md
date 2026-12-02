@@ -3,8 +3,9 @@
 > **Only in Google Antigravity; in any other app, don't offer a public report.**
 >
 > This first rollout is scoped strictly to Google Antigravity and built on OpsCrew's reusable
-> bug-reporting engine (`npx opscrew bug-report`, `@opscrew/core`, and `@opscrew/connector-github`)
-> so Feature 060 can port the same flow to Claude Code, Codex, and other supported harnesses later.
+> bug-reporting engine (`opscrew_bug_report_publish` MCP tool, `npx opscrew bug-report`,
+> `@opscrew/core`, and `@opscrew/connector-github`) so Feature 060 can port the same flow to
+> Claude Code, Codex, and other supported harnesses later.
 
 When an OpsCrew command or MCP tool gives you **concrete evidence of a likely OpsCrew product
 defect**, you may offer to prepare a redacted public bug report for `opscrew-hub/opscrew` (using the
@@ -60,8 +61,9 @@ Do **not** offer to publish a public issue when:
    ```
 
    `search` automatically redacts tokens and local personal details (home directory, repository
-   path, git remote owner/repo, and `.opscrew/server.json` addresses) before querying GitHub. If an
-   existing issue matches, share its link and do not create a duplicate.
+   path, git remote owner/repo, and every `server.json` address under `.opscrew/`, including
+   `deployment.ipv4`/`ipv6`, retarget records, environments, and further apps) before querying
+   GitHub. If an existing issue matches, share its link and do not create a duplicate.
 
 3. **Draft and redact against `.github/ISSUE_TEMPLATE/bug-report.yml`:**
 
@@ -84,9 +86,9 @@ Do **not** offer to publish a public issue when:
    soon as the report is published or declined. **Never** write a draft file inside the user's
    repository (where later commits could accidentally include it).
 
-   Run `prepare` (personal paths, git remote owner/repo, and `.opscrew/server.json` addresses are
-   redacted automatically; pass `--private <value>` for any additional private domain, host, or
-   name):
+   Run `prepare` (personal paths, git remote owner/repo, and all `.opscrew/**/server.json`
+   addresses are redacted automatically; pass `--private <value>` for any additional private
+   domain, host, or name):
 
    ```bash
    npx opscrew bug-report prepare --input - --account <username> [--reused] [--private <value>] --json
@@ -110,28 +112,30 @@ Do **not** offer to publish a public issue when:
    show the updated approval block. If the user declines, delete any temp draft file and create no
    issue.
 
-5. **Recheck identity and publish once (through normal Antigravity permissions):**
+5. **Recheck identity and publish once through the `opscrew_bug_report_publish` MCP tool:**
 
-   Only after explicit user approval, pass the exact `reviewHash` from step 4 to `publish` (with the
-   same draft, `--account`, and `--private` values):
+   **Never run `opscrew bug-report publish` in a shell from an agent.** (The CLI `publish` command
+   is strictly for a human running in an interactive terminal with a temp file, where it refuses
+   non-interactive runs and `--input -`, and asks for `[y/N]` confirmation.)
 
-   ```bash
-   npx opscrew bug-report publish --input - --account <username> --approve <reviewHash> [--private <value>] --json
-   ```
+   Only after explicit user approval, publish **exclusively** by calling the
+   `opscrew_bug_report_publish` MCP tool with the exact `account`, `title`, `reviewHash`, `draft`,
+   and `privateValues` from step 4 so the host app's own permission form shows the user the exact
+   public write to `opscrew-hub/opscrew` before allowing it:
 
-   - `publish` re-prepares the draft and verifies that the recomputed `reviewHash` matches
-     `--approve <reviewHash>`. If the draft, `--private` values, or account changed since review
-     (`outcome: "changed-since-review"`), it keeps the draft and creates no issue.
-   - `publish` switches `gh` only when needed, rechecks the effective `github.com` identity via
+   - `opscrew_bug_report_publish` re-prepares the draft and verifies that the recomputed
+     `reviewHash` matches the supplied `reviewHash` (and that top-level `title` matches
+     `draft.title`). If anything changed since review, it refuses without calling `gh` and keeps the
+     draft unposted.
+   - It switches `gh` only when needed, rechecks the effective `github.com` identity via
      `gh api user --hostname github.com --jq .login` right before submission (catching `GH_TOKEN` /
      `GITHUB_TOKEN` overrides), and restores the user's previously active `gh` account afterwards
-     even if publishing fails. On any identity mismatch (`outcome: "identity-mismatch"`), it pauses
-     with the draft unposted.
+     even if publishing fails. On any identity mismatch, it refuses and leaves the draft unposted.
    - If the account cannot apply the `bug` label through `gh` (`outcome: "manual-form-fallback"`),
      give the user the returned `formUrl` (or, if `formUrlTooLong` is true, instruct them to open
      `https://github.com/opscrew-hub/opscrew/issues/new?template=bug-report.yml` and paste the
      redacted body).
    - On success (`outcome: "published"`), OpsCrew saves **only** the `github.com` username in local
-     per-user OpsCrew settings (`~/.opscrew/settings.json` / `$OPSCREW_HOME/settings.json`, never
-     tokens) and returns the direct link to the created issue. Delete any temp draft file and share
-     the issue link with the user.
+     per-user OpsCrew settings (`~/.opscrew/settings.json` / `$OPSCREW_HOME/settings.json`,
+     preserving any unknown top-level keys from other plugins, never tokens) and returns the direct
+     link to the created issue. Delete any temp draft file and share the issue link with the user.

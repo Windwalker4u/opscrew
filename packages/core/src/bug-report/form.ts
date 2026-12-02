@@ -1,4 +1,4 @@
-import { stat } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import { homedir as osHomedir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
@@ -157,6 +157,44 @@ function parseRemoteOwnerAndRepo(url: string): { owner: string; repo: string } |
   return undefined;
 }
 
+const SERVER_ADDRESS_KEYS = new Set(["host", "ipv4", "ipv6", "publicIpv4", "publicIpv6", "url"]);
+
+function pushAddressValue(out: Set<string>, key: string, val: unknown): void {
+  if (typeof val !== "string") return;
+  const trimmed = val.trim();
+  if (trimmed.length < 3) return;
+  out.add(trimmed);
+  if (key === "url" || /^https?:\/\//i.test(trimmed)) {
+    try {
+      const hostname = new URL(trimmed).hostname;
+      if (hostname.length >= 3) out.add(hostname);
+      const unwrapped =
+        hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
+      if (unwrapped.length >= 3) out.add(unwrapped);
+    } catch {
+      // ignore invalid URL
+    }
+  }
+}
+
+function walkServerJson(value: unknown, out: Set<string>, seen: Set<object>): void {
+  if (!value || typeof value !== "object") return;
+  if (seen.has(value)) return;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) walkServerJson(item, out, seen);
+    return;
+  }
+  for (const [key, nested] of Object.entries(value)) {
+    if (SERVER_ADDRESS_KEYS.has(key)) {
+      pushAddressValue(out, key, nested);
+    }
+    if (nested && typeof nested === "object") {
+      walkServerJson(nested, out, seen);
+    }
+  }
+}
+
 function extractServerJsonAddresses(raw: string): string[] {
   let parsed: unknown;
   try {
@@ -164,34 +202,27 @@ function extractServerJsonAddresses(raw: string): string[] {
   } catch {
     return [];
   }
-  if (!parsed || typeof parsed !== "object") return [];
-  const rec = parsed as {
-    own?: { host?: unknown; publicIpv4?: unknown; publicIpv6?: unknown };
-    ownServers?: Record<string, { host?: unknown }>;
-    servers?: Record<string, { ipv4?: unknown; ipv6?: unknown }>;
-    portainer?: { url?: unknown };
-  };
   const out = new Set<string>();
-  const push = (val: unknown) => {
-    if (typeof val === "string" && val.trim().length >= 3) out.add(val.trim());
-  };
-  push(rec.own?.host);
-  push(rec.own?.publicIpv4);
-  push(rec.own?.publicIpv6);
-  for (const server of Object.values(rec.ownServers ?? {})) push(server?.host);
-  for (const server of Object.values(rec.servers ?? {})) {
-    push(server?.ipv4);
-    push(server?.ipv6);
-  }
-  if (typeof rec.portainer?.url === "string") {
-    push(rec.portainer.url);
-    try {
-      push(new URL(rec.portainer.url).hostname);
-    } catch {
-      // ignore invalid URL
+  walkServerJson(parsed, out, new Set());
+  return [...out];
+}
+
+async function findServerJsonFiles(dir: string, visitedDirs: Set<string>): Promise<string[]> {
+  const resolved = path.resolve(dir);
+  if (visitedDirs.has(resolved)) return [];
+  visitedDirs.add(resolved);
+  const entries = await readdir(resolved, { withFileTypes: true }).catch(() => []);
+  const found: string[] = [];
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue;
+    const fullPath = path.join(resolved, entry.name);
+    if (entry.isDirectory()) {
+      found.push(...(await findServerJsonFiles(fullPath, visitedDirs)));
+    } else if (entry.isFile() && entry.name === "server.json") {
+      found.push(fullPath);
     }
   }
-  return [...out];
+  return found;
 }
 
 function addPathVariants(target: Set<string>, dirPath: string): void {
@@ -249,11 +280,15 @@ export async function collectBugReportPersonalRedactions(
       }
     }
 
-    const serverJsonCandidates = new Set([
-      path.join(repoRoot, ".opscrew", "server.json"),
-      path.join(absCwd, ".opscrew", "server.json"),
-    ]);
-    for (const candidate of serverJsonCandidates) {
+    const opscrewDirs = new Set([path.join(repoRoot, ".opscrew"), path.join(absCwd, ".opscrew")]);
+    const visitedDirs = new Set<string>();
+    const serverJsonFiles = new Set<string>();
+    for (const opscrewDir of opscrewDirs) {
+      for (const file of await findServerJsonFiles(opscrewDir, visitedDirs)) {
+        serverJsonFiles.add(file);
+      }
+    }
+    for (const candidate of serverJsonFiles) {
       const raw = await readTextIfExists(candidate);
       if (!raw) continue;
       for (const addr of extractServerJsonAddresses(raw)) {

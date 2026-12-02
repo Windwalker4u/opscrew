@@ -8,6 +8,36 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { withServices } from "../deps";
 import { main } from "../program";
 import { createTestContext } from "../test-context";
+import type { UiPrompts } from "../ui/prompts";
+
+const CANCEL = Symbol("cancel");
+
+function fakeConfirmPrompts(
+  answer: boolean | symbol,
+  recorded: Array<{ message: string; initialValue?: boolean }> = [],
+): UiPrompts {
+  return {
+    async select() {
+      throw new Error("unexpected select");
+    },
+    async multiselect() {
+      throw new Error("unexpected multiselect");
+    },
+    async text() {
+      throw new Error("unexpected text");
+    },
+    async confirm(options) {
+      recorded.push(options);
+      return answer;
+    },
+    async password() {
+      throw new Error("unexpected password");
+    },
+    isCancel(value): value is symbol {
+      return value === CANCEL;
+    },
+  };
+}
 
 const argv = (...args: string[]) => ["node", "opscrew", ...args];
 
@@ -198,8 +228,67 @@ describe("opscrew bug-report CLI", () => {
     expect(prepared.approvalText).toContain("Posting GitHub.com account: @bob");
     expect(prepared.approvalText).toContain(`Review hash: ${prepared.reviewHash}`);
 
-    // 4. Publish without --approve declines and posts nothing.
-    const ctx3 = withServices(createTestContext({ cwd: dir, env }), { runner, homedir: homeDir });
+    // 4a. Publish with --input - is refused cleanly (stdin carries confirmation) and posts nothing.
+    const ctxStdin = withServices(createTestContext({ cwd: dir, env, isInteractive: true }), {
+      runner,
+      homedir: homeDir,
+      prompts: fakeConfirmPrompts(true),
+    });
+    expect(
+      await main(
+        argv(
+          "bug-report",
+          "publish",
+          "--input",
+          "-",
+          "--account",
+          "bob",
+          "--approve",
+          prepared.reviewHash,
+          "--private",
+          "private.internal.corp",
+        ),
+        ctxStdin,
+      ),
+    ).toBe(2);
+    expect(ctxStdin.errors).toContain("--input -");
+    expect(fixture.created).toHaveLength(0);
+
+    // 4b. Publish without a terminal (isInteractive: false) posts nothing and exits 1.
+    const ctxNonInteractive = withServices(
+      createTestContext({ cwd: dir, env, isInteractive: false }),
+      { runner, homedir: homeDir },
+    );
+    expect(
+      await main(
+        argv(
+          "bug-report",
+          "publish",
+          "--input",
+          draftPath,
+          "--account",
+          "bob",
+          "--approve",
+          prepared.reviewHash,
+          "--private",
+          "private.internal.corp",
+          "--json",
+        ),
+        ctxNonInteractive,
+      ),
+    ).toBe(1);
+    expect(JSON.parse(ctxNonInteractive.output)).toMatchObject({
+      outcome: "declined",
+      keepDraft: true,
+    });
+    expect(fixture.created).toHaveLength(0);
+
+    // 4c. Publish in a terminal without --approve declines and posts nothing.
+    const ctx3 = withServices(createTestContext({ cwd: dir, env, isInteractive: true }), {
+      runner,
+      homedir: homeDir,
+      prompts: fakeConfirmPrompts(true),
+    });
     expect(
       await main(
         argv("bug-report", "publish", "--input", draftPath, "--account", "bob", "--json"),
@@ -210,9 +299,10 @@ describe("opscrew bug-report CLI", () => {
     expect(fixture.created).toHaveLength(0);
 
     // 5. Publish with a different --private set or account fails with changed-since-review.
-    const ctxChanged = withServices(createTestContext({ cwd: dir, env }), {
+    const ctxChanged = withServices(createTestContext({ cwd: dir, env, isInteractive: true }), {
       runner,
       homedir: homeDir,
+      prompts: fakeConfirmPrompts(true),
     });
     expect(
       await main(
@@ -233,8 +323,47 @@ describe("opscrew bug-report CLI", () => {
     expect(JSON.parse(ctxChanged.output).outcome).toBe("changed-since-review");
     expect(fixture.created).toHaveLength(0);
 
-    // 6. Publish with exact --approve <reviewHash> posts under @bob, restores @alice, and saves ONLY username.
-    const ctx4 = withServices(createTestContext({ cwd: dir, env }), { runner, homedir: homeDir });
+    // 5b. Publish in a terminal where the user answers "no" (false) posts nothing and keeps the draft.
+    const declinedPrompts: Array<{ message: string; initialValue?: boolean }> = [];
+    const ctxNo = withServices(createTestContext({ cwd: dir, env, isInteractive: true }), {
+      runner,
+      homedir: homeDir,
+      prompts: fakeConfirmPrompts(false, declinedPrompts),
+    });
+    expect(
+      await main(
+        argv(
+          "bug-report",
+          "publish",
+          "--input",
+          draftPath,
+          "--account",
+          "bob",
+          "--approve",
+          prepared.reviewHash,
+          "--private",
+          "private.internal.corp",
+          "--json",
+        ),
+        ctxNo,
+      ),
+    ).toBe(1);
+    expect(declinedPrompts).toEqual([
+      {
+        message: `Post this issue as @bob to ${BUG_REPORT_REPO}? (review hash ${prepared.reviewHash}) [y/N]`,
+        initialValue: false,
+      },
+    ]);
+    expect(JSON.parse(ctxNo.output)).toMatchObject({ outcome: "declined", keepDraft: true });
+    expect(fixture.created).toHaveLength(0);
+
+    // 6. Publish in a terminal with exact --approve <reviewHash> and "yes" posts under @bob, restores @alice, and saves ONLY username.
+    const acceptedPrompts: Array<{ message: string; initialValue?: boolean }> = [];
+    const ctx4 = withServices(createTestContext({ cwd: dir, env, isInteractive: true }), {
+      runner,
+      homedir: homeDir,
+      prompts: fakeConfirmPrompts(true, acceptedPrompts),
+    });
     expect(
       await main(
         argv(
@@ -253,6 +382,7 @@ describe("opscrew bug-report CLI", () => {
         ctx4,
       ),
     ).toBe(0);
+    expect(acceptedPrompts).toHaveLength(1);
     const published = JSON.parse(ctx4.output);
     expect(published).toMatchObject({
       outcome: "published",

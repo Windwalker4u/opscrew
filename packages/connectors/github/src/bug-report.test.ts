@@ -8,6 +8,7 @@ import {
   type BugReportDraft,
   collectBugReportPersonalRedactions,
   computeReviewHash,
+  OpsCrewError,
   prepareBugReport,
   readSavedBugReportAccount,
   userSettingsFile,
@@ -319,14 +320,22 @@ describe("GitHub CLI bug-report adapter (@opscrew/connector-github)", () => {
       canChangeAccount: true,
     });
 
-    // 3. When gh issue create fails, the previously active account is STILL restored.
+    // 3. When gh issue create fails, it throws a user-facing OpsCrewError with hint and STILL restores previous account.
     state.createStderr = "HTTP 500 Internal Server Error";
-    await expect(
-      publishBugReport(
+    let caught: unknown;
+    try {
+      await publishBugReport(
         { draft, account: "personal-user", approveHash: hash },
         { runner, env, homedir: homeDir },
-      ),
-    ).rejects.toThrow(/HTTP 500/);
+      );
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(OpsCrewError);
+    expect((caught as OpsCrewError).code).toBe("COMMAND_FAILED");
+    expect((caught as OpsCrewError).message).toContain("HTTP 500");
+    expect((caught as OpsCrewError).message).toContain("draft was kept unposted");
+    expect((caught as OpsCrewError).hint).toContain("gh auth status");
     expect(state.accounts.find((a) => a.active)?.username).toBe("work-user");
 
     // 4. Saved account signs out -> keeps draft and asks again (never silently switches).
@@ -432,14 +441,23 @@ describe("GitHub CLI bug-report adapter (@opscrew/connector-github)", () => {
     const repoRoot = path.join(homeDir, "my-secret-repo");
     const fakeUserHome = path.join(homeDir, "home-alice");
     await mkdir(path.join(repoRoot, ".git"), { recursive: true });
-    await mkdir(path.join(repoRoot, ".opscrew"), { recursive: true });
+    await mkdir(path.join(repoRoot, ".opscrew", "environments", "staging"), { recursive: true });
     await writeFile(
       path.join(repoRoot, ".git", "config"),
       '[remote "origin"]\n\turl = https://github.com/private-corp/secret-saas.git\n',
     );
     await writeFile(
       path.join(repoRoot, ".opscrew", "server.json"),
-      JSON.stringify({ own: { host: "203.0.113.99" } }),
+      JSON.stringify({
+        own: { host: "203.0.113.99" },
+        deployment: { ipv4: "198.51.100.44", ipv6: "2001:db8:prod::9" },
+      }),
+    );
+    await writeFile(
+      path.join(repoRoot, ".opscrew", "environments", "staging", "server.json"),
+      JSON.stringify({
+        deployment: { ipv4: "198.51.100.77", ipv6: "2001:db8:stage::7" },
+      }),
     );
 
     const state = makeState({
@@ -454,7 +472,7 @@ describe("GitHub CLI bug-report adapter (@opscrew/connector-github)", () => {
       ],
     });
     const dupes = await searchDuplicateIssues(
-      `opscrew_plan crash in ${repoRoot} ${fakeUserHome} private-corp/secret-saas 203.0.113.99`,
+      `opscrew_plan crash in ${repoRoot} ${fakeUserHome} private-corp/secret-saas 203.0.113.99 198.51.100.44 2001:db8:prod::9 198.51.100.77 2001:db8:stage::7`,
       {
         runner: fakeGhRunner(state),
         env: { OPSCREW_HOME: homeDir },
@@ -470,6 +488,10 @@ describe("GitHub CLI bug-report adapter (@opscrew/connector-github)", () => {
     expect(sent).not.toContain("private-corp");
     expect(sent).not.toContain("secret-saas");
     expect(sent).not.toContain("203.0.113.99");
+    expect(sent).not.toContain("198.51.100.44");
+    expect(sent).not.toContain("2001:db8:prod::9");
+    expect(sent).not.toContain("198.51.100.77");
+    expect(sent).not.toContain("2001:db8:stage::7");
     expect(sent).toContain("opscrew_plan crash");
   });
 });

@@ -665,6 +665,9 @@ importers:
       '@opscrew/agents':
         specifier: workspace:*
         version: link:../agents
+      '@opscrew/connector-github':
+        specifier: workspace:*
+        version: link:../connectors/github
       '@opscrew/contracts':
         specifier: workspace:*
         version: link:../contracts

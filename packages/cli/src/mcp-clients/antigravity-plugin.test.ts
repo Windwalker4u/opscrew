@@ -92,7 +92,9 @@ describe("the Google Antigravity plugin (051)", () => {
       "Only in Google Antigravity; in any other app, don't offer a public report.",
     );
     expect(bugDoc).toContain(".github/ISSUE_TEMPLATE/bug-report.yml");
-    expect(bugDoc).toContain("--approve <reviewHash>");
+    expect(bugDoc).toContain("opscrew_bug_report_publish");
+    expect(bugDoc).toContain("Never run `opscrew bug-report publish` in a shell");
+    expect(bugDoc).toContain("reviewHash");
     expect(bugDoc).toContain("gh auth login --hostname github.com");
     expect(bugDoc).toContain("~/.opscrew/settings.json");
 
