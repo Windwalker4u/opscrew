@@ -910,10 +910,12 @@ resource "aws_launch_template" "ecs" {
     security_groups             = [aws_security_group.app.id]
   }
 
-  # IMDSv2 only. Its default hop limit (1) keeps the bridge-mode containers off the instance role.
+  # IMDSv2 only, one hop: a bridge-mode container is a hop away, so it never gets the instance
+  # role. Set here, since an unset limit comes from the account default or the AMI (often 2).
   metadata_options {
-    http_endpoint = "enabled"
-    http_tokens   = "required"
+    http_endpoint               = "enabled"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 1
   }
 
   # The AMI's root volume (/dev/xvda, 30 GiB), encrypted.

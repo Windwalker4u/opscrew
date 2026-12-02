@@ -82,6 +82,7 @@ describe("034 ECS on EC2 has the capacity the design priced (#87)", () => {
     expect(attr(lt, "instance_type")).toBe('"t4g.medium"');
     expect(lt).toContain('echo "ECS_CLUSTER=${aws_ecs_cluster.app.name}" >> /etc/ecs/ecs.config');
     expect(attr(lt, "http_tokens")).toBe('"required"');
+    expect(attr(lt, "http_put_response_hop_limit")).toBe("1");
     expect(attr(lt, "arn")).toBe("aws_iam_instance_profile.ecs_instance.arn");
     expect(attr(lt, "device_name")).toBe('"/dev/xvda"');
     expect(attr(lt, "volume_size")).toBe("30");
