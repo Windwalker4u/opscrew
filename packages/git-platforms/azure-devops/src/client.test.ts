@@ -277,7 +277,9 @@ describe("environments", () => {
     const error = await caught(old.client.environmentCapability(server));
     expect(error.code).toBe("PHASE_PRECONDITION");
     expect(error.message).toContain("no pipeline environments API");
-    expect(error.message).toContain("Azure DevOps Server, the release in support since December 2025");
+    expect(error.message).toContain(
+      "Azure DevOps Server, the release in support since December 2025",
+    );
     const current = setup({ remote: server, base: "https://tfs.corp.example/Coll" });
     expect((await current.client.environmentCapability(server)).available).toBe(true);
   });
