@@ -27,6 +27,7 @@ import {
 } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PhaseDeps } from "../context";
+import { fakeManagedZone } from "../shared/__fixtures__/cloudflare-zone";
 import {
   planAzureRetarget,
   runAzureAdvise,
@@ -352,6 +353,7 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
         githubRepo: "acme/shop",
         connector,
         allowWorkspaceFallback: true,
+        cloudflare: fakeManagedZone().managed,
       }),
     ).rejects.toThrow(/Blocked Azure plan due to/);
 
@@ -359,7 +361,7 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
     expect(audit.entries.some((e) => e.kind === "iac" && e.decision === "refused")).toBe(true);
   });
 
-  it("provisions with hash-bound approval, writes Key Vault secrets out-of-band, and wires Cloudflare asuid TXT proxied=false", async () => {
+  it("provisions with hash-bound approval, writes Key Vault secrets out-of-band, writes the asuid TXT and the domain's CNAME through an approved Cloudflare plan, then binds the domain", async () => {
     const { deps, audit, root } = await createTestDeps();
     const designed = await runAzureDesign(deps, {
       optionId: "azure-lean",
@@ -370,10 +372,12 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
         asuid_validation_records: [
           { name: "asuid.shop.example.com", value: "VERIFICATION-TOKEN-123" },
         ],
+        app_fqdn: "opscrew-shop-api-prod.blueriver-1a2b3c.westeurope.azurecontainerapps.io",
       },
     });
     const connector = fakeConnector();
-    const cfRecords: unknown[] = [];
+    const cloudflare = fakeManagedZone();
+    const request = vi.spyOn(deps.approvals, "request");
 
     const result = await runAzureProvision(deps, {
       plan: designed.plan,
@@ -382,11 +386,7 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
       connector,
       allowWorkspaceFallback: true,
       secrets: [{ store: "key-vault", name: "APP-SECRET", value: "super-secret-azure-xyz" }],
-      cloudflare: {
-        upsertDnsRecord: async (rec) => {
-          cfRecords.push(rec);
-        },
-      },
+      cloudflare: cloudflare.managed,
     });
 
     expect(result.applied).toBe(true);
@@ -394,10 +394,28 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
     expect(result.renderedFiles.some((f) => f.endsWith("iam.tf"))).toBe(true);
     expect(result.renderedFiles.some((f) => f.endsWith("opscrew-deploy.yml"))).toBe(true);
     expect(result.writtenSecretNames).toEqual(["APP-SECRET"]);
-    expect(result.asuidRecordsWired).toEqual([
-      { name: "asuid.shop.example.com", content: "VERIFICATION-TOKEN-123", proxied: false },
+    // Both kinds of records, DNS only, and nothing else.
+    expect(cloudflare.records()).toEqual([
+      "CNAME shop.example.com opscrew-shop-api-prod.blueriver-1a2b3c.westeurope.azurecontainerapps.io",
+      'TXT asuid.shop.example.com "VERIFICATION-TOKEN-123"',
     ]);
-    expect(cfRecords).toHaveLength(1);
+    // The infrastructure plan, the Cloudflare records plan, then the domain's binding.
+    expect(request.mock.calls.map(([r]) => r.kind)).toEqual([
+      "iac-apply",
+      "cloudflare-apply",
+      "iac-apply",
+    ]);
+    expect(request.mock.calls[1]?.[0].details).not.toContain("VERIFICATION-TOKEN-123");
+    expect(engine.applyCalls).toBe(2);
+    expect(result.domainBound).toBe(true);
+    const binding = await readFile(
+      path.join(root, designed.plan.infra.dir, "custom-domain.tf"),
+      "utf8",
+    );
+    expect(binding).toContain('resource "azurerm_container_app_custom_domain" "app"');
+    expect(binding).toContain(
+      'resource "azurerm_container_app_environment_managed_certificate" "app"',
+    );
 
     expect(JSON.stringify(audit.entries)).not.toContain("super-secret-azure-xyz");
     const iamTf = await readFile(path.join(root, designed.plan.infra.dir, "iam.tf"), "utf8");
@@ -548,6 +566,71 @@ describe("Azure apply result ok=false fails closed (issue #87)", () => {
     );
   }
 
+  it("binds the domain in the first plan when the zone already holds its records, and asks nothing for them", async () => {
+    const { deps, root } = await createTestDeps();
+    const designed = await runAzureDesign(deps, {
+      optionId: "azure-lean",
+      allowWorkspaceFallback: true,
+    });
+    const fqdn = "opscrew-shop-api-prod.blueriver-1a2b3c.westeurope.azurecontainerapps.io";
+    const engine = fakeEngine({
+      outputs: {
+        asuid_validation_records: [
+          { name: "asuid.shop.example.com", value: "VERIFICATION-TOKEN-123" },
+        ],
+        app_fqdn: fqdn,
+      },
+    });
+    const cloudflare = fakeManagedZone();
+    cloudflare.fake.addRecord(cloudflare.zone, {
+      type: "TXT",
+      name: "asuid.shop.example.com",
+      content: '"VERIFICATION-TOKEN-123"',
+    });
+    cloudflare.fake.addRecord(cloudflare.zone, {
+      type: "CNAME",
+      name: "shop.example.com",
+      content: fqdn,
+    });
+    const request = vi.spyOn(deps.approvals, "request");
+
+    const result = await runAzureProvision(deps, {
+      plan: designed.plan,
+      engine,
+      githubRepo: "acme/shop",
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+      cloudflare: cloudflare.managed,
+    });
+
+    expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["iac-apply"]);
+    expect(engine.applyCalls).toBe(1);
+    expect(cloudflare.writes()).toEqual([]);
+    expect(result.domainBound).toBe(true);
+    await expect(
+      readFile(path.join(root, designed.plan.infra.dir, "custom-domain.tf"), "utf8"),
+    ).resolves.toContain("azurerm_container_app_custom_domain");
+  });
+
+  it("stops before planning when the domain is on Cloudflare and there is no zone", async () => {
+    const { deps } = await createTestDeps();
+    const designed = await runAzureDesign(deps, {
+      optionId: "azure-lean",
+      allowWorkspaceFallback: true,
+    });
+    const engine = fakeEngine();
+    await expect(
+      runAzureProvision(deps, {
+        plan: designed.plan,
+        engine,
+        githubRepo: "acme/shop",
+        connector: fakeConnector(),
+        allowWorkspaceFallback: true,
+      }),
+    ).rejects.toThrow(/shop\.example\.com is on Cloudflare, but OpsCrew has no access/);
+    expect(engine.plan).not.toHaveBeenCalled();
+  });
+
   it("rejects Azure provision after a failed hash-bound apply and writes no Key Vault secrets or asuid records", async () => {
     const { deps, audit } = await createTestDeps();
     const designed = await runAzureDesign(deps, {
@@ -558,7 +641,7 @@ describe("Azure apply result ok=false fails closed (issue #87)", () => {
     vi.mocked(deps.reporter.success).mockClear();
     const engine = fakeEngine({ applyResult: FAILED_APPLY });
     const connector = fakeConnector();
-    const upsertDnsRecord = vi.fn(async () => undefined);
+    const cloudflare = fakeManagedZone();
     const request = vi.spyOn(deps.approvals, "request");
 
     const error = await rejectionOf(
@@ -569,7 +652,7 @@ describe("Azure apply result ok=false fails closed (issue #87)", () => {
         connector,
         allowWorkspaceFallback: true,
         secrets: [{ store: "key-vault", name: "APP-SECRET", value: FAKE_SECRET_VALUE }],
-        cloudflare: { upsertDnsRecord },
+        cloudflare: cloudflare.managed,
       }),
     );
 
@@ -586,7 +669,7 @@ describe("Azure apply result ok=false fails closed (issue #87)", () => {
       expect.anything(),
     );
     expect(connector.writeSecrets).not.toHaveBeenCalled();
-    expect(upsertDnsRecord).not.toHaveBeenCalled();
+    expect(cloudflare.writes()).toEqual([]);
     expect(deps.reporter.success).not.toHaveBeenCalled();
     expect(audit.entries.some((e) => e.kind === "secret-set")).toBe(false);
     expect((error as OpsCrewError).message).toMatch(/failed part-way/);

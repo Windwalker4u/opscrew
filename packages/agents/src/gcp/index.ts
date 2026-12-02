@@ -23,7 +23,6 @@ export {
   runGcpVerify,
 } from "./operations";
 export {
-  type GcpCloudflareDnsWriter,
   type GcpProvisionResult,
   type RunGcpProvisionOptions,
   runGcpProvision,

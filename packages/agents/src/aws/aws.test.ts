@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type {
@@ -27,6 +27,8 @@ import {
 } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PhaseDeps } from "../context";
+import { runProvision } from "../provision";
+import { fakeManagedZone } from "../shared/__fixtures__/cloudflare-zone";
 import {
   planAwsRetarget,
   runAwsAdvise,
@@ -369,6 +371,7 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
         githubRepo: "acme/shop",
         connector,
         allowWorkspaceFallback: true,
+        cloudflare: fakeManagedZone().managed,
       }),
     ).rejects.toThrow(/Blocked AWS plan due to/);
 
@@ -376,7 +379,7 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
     expect(audit.entries.some((e) => e.kind === "iac" && e.decision === "refused")).toBe(true);
   });
 
-  it("provisions with hash-bound approval, writes secrets out-of-band without leaking values, and wires Cloudflare ACM proxied=false", async () => {
+  it("provisions with hash-bound approval, writes secrets out-of-band without leaking values, and writes the domain's records through an approved Cloudflare plan", async () => {
     const { deps, audit, root } = await createTestDeps();
     const designed = await runAwsDesign(deps, {
       optionId: "aws-balanced",
@@ -385,12 +388,14 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
     const engine = fakeEngine({
       outputs: {
         acm_validation_records: [
-          { name: "_abc.shop.example.com", value: "_xyz.acm-validations.aws." },
+          { name: "_abc.shop.example.com.", type: "CNAME", value: "_xyz.acm-validations.aws." },
         ],
+        app_endpoint: "opscrew-shop-api-prod-123.eu-central-1.elb.amazonaws.com",
       },
     });
     const connector = fakeConnector();
-    const cloudflareRecords: unknown[] = [];
+    const cloudflare = fakeManagedZone();
+    const request = vi.spyOn(deps.approvals, "request");
 
     const result = await runAwsProvision(deps, {
       plan: designed.plan,
@@ -405,11 +410,7 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
           value: "super-secret-value-xyz",
         },
       ],
-      cloudflare: {
-        upsertDnsRecord: async (rec) => {
-          cloudflareRecords.push(rec);
-        },
-      },
+      cloudflare: cloudflare.managed,
     });
 
     expect(result.applied).toBe(true);
@@ -417,14 +418,15 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
     expect(result.renderedFiles.some((f) => f.endsWith("acm.tf"))).toBe(true);
     expect(result.renderedFiles.some((f) => f.endsWith("opscrew-deploy.yml"))).toBe(true);
     expect(result.writtenSecretNames).toEqual(["/opscrew/shop-api/prod/APP_SECRET"]);
-    expect(result.acmRecordsWired).toEqual([
-      {
-        name: "_abc.shop.example.com",
-        content: "_xyz.acm-validations.aws.",
-        proxied: false,
-      },
+    // Both kinds of records, DNS only, and nothing else.
+    expect(cloudflare.records()).toEqual([
+      "CNAME _abc.shop.example.com _xyz.acm-validations.aws",
+      "CNAME shop.example.com opscrew-shop-api-prod-123.eu-central-1.elb.amazonaws.com",
     ]);
-    expect(cloudflareRecords).toHaveLength(1);
+    // The infrastructure plan, then the Cloudflare records plan, each approved by its own hash.
+    expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["iac-apply", "cloudflare-apply"]);
+    expect(request.mock.calls[1]?.[0].planHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(request.mock.calls[1]?.[0].planHash).not.toBe(PLAN_HASH);
 
     // Ensure secret value NEVER appears in audit log or rendered HCL!
     const allAudit = JSON.stringify(audit.entries);
@@ -440,6 +442,126 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
       "utf8",
     );
     expect(iamOidcTf).toContain("repo:acme/shop:environment:prod");
+  });
+
+  it("writes no record in Cloudflare when the records plan's hash is not approved", async () => {
+    const { deps } = await createTestDeps();
+    const designed = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    const engine = fakeEngine({
+      outputs: {
+        acm_validation_records: [
+          { name: "_abc.shop.example.com.", value: "_xyz.acm-validations.aws." },
+        ],
+        app_endpoint: "lb-1.eu-central-1.elb.amazonaws.com",
+      },
+    });
+    const cloudflare = fakeManagedZone();
+    const original = deps.approvals.request.bind(deps.approvals);
+    vi.spyOn(deps.approvals, "request").mockImplementation(async (req) =>
+      req.kind === "cloudflare-apply"
+        ? {
+            id: "refused",
+            kind: req.kind,
+            title: req.title,
+            approved: false,
+            approver: "tester",
+            decidedAt: "2026-11-27T12:00:00.000Z",
+          }
+        : original(req),
+    );
+
+    await expect(
+      runAwsProvision(deps, {
+        plan: designed.plan,
+        engine,
+        githubRepo: "acme/shop",
+        connector: fakeConnector(),
+        allowWorkspaceFallback: true,
+        cloudflare: cloudflare.managed,
+      }),
+    ).rejects.toThrow(/Cloudflare records plan was not approved/);
+    expect(engine.applyCalls).toBe(1);
+    expect(cloudflare.writes()).toEqual([]);
+  });
+
+  it("opscrew provision stops before anything changes when the domain is on Cloudflare and no token is set", async () => {
+    const { deps } = await createTestDeps();
+    await runAwsDesign(deps, { optionId: "aws-balanced", allowWorkspaceFallback: true });
+    const engine = fakeEngine();
+    await expect(runProvision(deps, { services: { engine: async () => engine } })).rejects.toThrow(
+      /Cloudflare.*Nothing was changed/s,
+    );
+    expect(engine.plan).not.toHaveBeenCalled();
+  });
+
+  it("stops before planning when the domain is on Cloudflare and there is no zone", async () => {
+    const { deps } = await createTestDeps();
+    const designed = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    const engine = fakeEngine();
+    await expect(
+      runAwsProvision(deps, {
+        plan: designed.plan,
+        engine,
+        githubRepo: "acme/shop",
+        connector: fakeConnector(),
+        allowWorkspaceFallback: true,
+      }),
+    ).rejects.toThrow(/shop\.example\.com is on Cloudflare, but OpsCrew has no access/);
+    expect(engine.plan).not.toHaveBeenCalled();
+    expect(engine.applied).toBe(false);
+  });
+
+  it("status and verify read the app's address from the app_endpoint output", async () => {
+    const fetched: string[] = [];
+    const { deps, root } = await createTestDeps({
+      fetch: (async (url: string) => {
+        fetched.push(String(url));
+        return new Response("ok", { status: 200 });
+      }) as unknown as PhaseDeps["fetch"],
+    });
+    const designed = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    const lb = "opscrew-shop-api-prod-123.eu-central-1.elb.amazonaws.com";
+    const engine = fakeEngine({ outputs: { app_endpoint: lb } });
+    const infraDir = path.join(root, designed.plan.infra.dir);
+    await mkdir(infraDir, { recursive: true });
+    await writeFile(path.join(infraDir, "terraform.tfstate"), '{"version":4}', "utf8");
+
+    const status = await runAwsStatus(deps, {
+      plan: designed.plan,
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+      engine,
+    });
+    expect(status.address).toBe(lb);
+    expect(status.lines).toContain(`App address: ${lb}`);
+
+    const { domain: _domain, ...dns } = designed.plan.dns;
+    // The real AWS connector reports no endpoint for ECS.
+    const connector = fakeConnector({
+      readStatus: vi.fn(async () => ({
+        healthy: true,
+        region: "eu-central-1",
+        compute: { kind: "ecs-fargate", status: "ACTIVE" },
+        services: [],
+      })),
+    });
+    const verify = await runAwsVerify(deps, {
+      plan: { ...designed.plan, dns },
+      connector,
+      allowWorkspaceFallback: true,
+      engine,
+    });
+    expect(verify.ok).toBe(true);
+    expect(fetched).toEqual([`http://${lb}${designed.plan.app.healthPath}`]);
   });
 
   it("runs status, logs, verify, drift, snapshot list/take/drill, rotate, advise, and retarget", async () => {
@@ -617,7 +739,7 @@ describe("AWS apply result ok=false fails closed (issue #87)", () => {
     vi.mocked(deps.reporter.success).mockClear();
     const engine = fakeEngine({ applyResult: FAILED_APPLY });
     const connector = fakeConnector();
-    const upsertDnsRecord = vi.fn(async () => undefined);
+    const cloudflare = fakeManagedZone();
     const request = vi.spyOn(deps.approvals, "request");
 
     const error = await rejectionOf(
@@ -634,7 +756,7 @@ describe("AWS apply result ok=false fails closed (issue #87)", () => {
             value: FAKE_SECRET_VALUE,
           },
         ],
-        cloudflare: { upsertDnsRecord },
+        cloudflare: cloudflare.managed,
       }),
     );
 
@@ -651,7 +773,7 @@ describe("AWS apply result ok=false fails closed (issue #87)", () => {
       expect.anything(),
     );
     expect(connector.writeSecrets).not.toHaveBeenCalled();
-    expect(upsertDnsRecord).not.toHaveBeenCalled();
+    expect(cloudflare.writes()).toEqual([]);
     expect(deps.reporter.success).not.toHaveBeenCalled();
     expect(audit.entries.some((e) => e.kind === "secret-set")).toBe(false);
     expect((error as OpsCrewError).message).toMatch(/failed part-way/);

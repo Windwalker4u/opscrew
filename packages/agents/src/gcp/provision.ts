@@ -1,8 +1,10 @@
 /**
  * GCP provision phase orchestration (Feature 039, T3906).
  * Enforces credential check, vendored HCL/WIF workflow rendering, fail-closed GCP SecOps gate,
- * SHA-256 plan-hash-bound approval, out-of-band Secret Manager version writes, and Cloudflare
- * Certificate Manager DNS-01 CNAME records (`proxied: false`).
+ * SHA-256 plan-hash-bound approval, out-of-band Secret Manager version writes, and the domain's
+ * records (Certificate Manager's DNS authorization CNAME and the domain's A record at the load
+ * balancer or the server) written in its Cloudflare zone through a records plan approved by its
+ * hash.
  */
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -20,28 +22,27 @@ import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
+  type ManagedDnsRecord,
+  type ManagedDnsZone,
+  planChangesNothing,
+  requireManagedZone,
+  syncManagedDns,
+  validationPairs,
+} from "../shared/managed-dns";
+import {
   type GcpPluginOptions,
   loadGcpPlugin,
   requireGcpTarget,
   resolveGcpConnector,
 } from "./loader";
 
-export interface GcpCloudflareDnsWriter {
-  upsertDnsRecord(input: {
-    readonly domain: string;
-    readonly type: "CNAME";
-    readonly name: string;
-    readonly content: string;
-    readonly proxied: false;
-  }): Promise<void>;
-}
-
 export interface RunGcpProvisionOptions extends GcpPluginOptions {
   readonly engine: IacEngine;
   readonly githubRepo: string;
   readonly plan?: DeployPlan;
   readonly secrets?: readonly ManagedCloudSecretWrite[];
-  readonly cloudflare?: GcpCloudflareDnsWriter;
+  /** The domain's Cloudflare zone, required when the plan's DNS is on Cloudflare. */
+  readonly cloudflare?: ManagedDnsZone;
   readonly planOnly?: boolean;
 }
 
@@ -53,16 +54,10 @@ export interface GcpProvisionResult {
   readonly applied: boolean;
   readonly applyResult?: IacApplyResult;
   readonly writtenSecretNames: readonly string[];
-  readonly acmeRecordsWired: readonly {
-    readonly name: string;
-    readonly content: string;
-    readonly proxied: false;
-  }[];
-  readonly acmeRecordsPending: readonly {
-    readonly name: string;
-    readonly content: string;
-    readonly proxied: false;
-  }[];
+  /** The records the domain needs (validation, then the app's), as far as the outputs tell. */
+  readonly dnsRecords: readonly ManagedDnsRecord[];
+  /** The Cloudflare records plan's hash while it waits for approval (`planOnly`). */
+  readonly dnsPlanHash?: string;
 }
 
 function safeRepoPath(root: string, rel: string): string {
@@ -84,34 +79,62 @@ function safeRepoPath(root: string, rel: string): string {
   return resolved;
 }
 
-function extractAcmeValidationRecords(
-  outputs: Record<string, unknown>,
-): Array<{ readonly name: string; readonly value: string }> {
-  const raw = outputs.acme_validation_records;
-  if (!Array.isArray(raw)) return [];
-  const records: Array<{ name: string; value: string }> = [];
-  for (const item of raw) {
-    if (
-      typeof item === "object" &&
-      item !== null &&
-      typeof (item as Record<string, unknown>).name === "string" &&
-      typeof (item as Record<string, unknown>).value === "string"
-    ) {
-      records.push({
-        name: String((item as Record<string, unknown>).name),
-        value: String((item as Record<string, unknown>).value),
-      });
-    }
-  }
-  return records;
+/**
+ * The domain's records from the outputs: Certificate Manager's DNS authorization CNAME, and the
+ * address the domain points at: the global load balancer's IP (`alb_ip`), else a Compute Engine
+ * server's (`app_endpoint`). Cloud Run without the load balancer serves only its `run.app` address.
+ */
+function syncGcpDns(
+  deps: PhaseDeps,
+  input: {
+    plan: DeployPlan;
+    compute: string;
+    zone: ManagedDnsZone | undefined;
+    outputs: Record<string, unknown>;
+    planOnly: boolean;
+  },
+) {
+  const { outputs, plan, compute } = input;
+  const address =
+    typeof outputs.alb_ip === "string"
+      ? outputs.alb_ip
+      : compute === "compute-engine" && typeof outputs.app_endpoint === "string"
+        ? outputs.app_endpoint
+        : undefined;
+  return syncManagedDns(deps, {
+    plan,
+    provider: "Google Cloud",
+    zone: input.zone,
+    validation: validationPairs(outputs.acme_validation_records).map((pair) => ({
+      type: "CNAME",
+      name: pair.name,
+      content: pair.value,
+      purpose:
+        "Google Certificate Manager checks this record before it issues the domain's certificate.",
+    })),
+    address,
+    noAddress:
+      compute === "cloud-run"
+        ? `Cloud Run without the global load balancer serves only its run.app address, so OpsCrew wrote no record for ${plan.dns.domain}: the domain does not reach the app. Choose the load balancer with \`opscrew design --set edge.service=global-alb-cloud-cdn\`, then run \`opscrew provision\` again.`
+        : `The Google Cloud ${compute} setup has no address for ${plan.dns.domain} to point at, so OpsCrew wrote no record for the domain itself: the domain does not reach the app yet.`,
+    planOnly: input.planOnly,
+  });
 }
 
+/**
+ * Renders the GCP HCL and WIF workflow, plans, runs the GCP policies, applies after the plan-hash
+ * approval (a plan without changes is neither asked nor applied), writes Secret Manager versions
+ * out-of-band, then writes the domain's records in its Cloudflare zone through a records plan
+ * approved by its own hash. With the domain on Cloudflare and no zone, stops before anything
+ * changes.
+ */
 export async function runGcpProvision(
   deps: PhaseDeps,
   options: RunGcpProvisionOptions,
 ): Promise<GcpProvisionResult> {
   const plan = options.plan ?? (await readArtifact("plan", deps.paths.files.plan));
   const target = requireGcpTarget(plan);
+  requireManagedZone(plan, options.cloudflare, "Google Cloud");
   const plugin = await loadGcpPlugin(deps, options);
   const connector = resolveGcpConnector(plugin, deps, options);
 
@@ -204,7 +227,14 @@ export async function runGcpProvision(
     );
   }
 
+  const dnsInput = { plan, compute: target.compute, zone: options.cloudflare };
   if (options.planOnly === true) {
+    // The records plan of what an earlier apply left in the state, so a script can approve it too.
+    const dns = await syncGcpDns(deps, {
+      ...dnsInput,
+      outputs: await options.engine.output(infraDir, { env: deps.env }),
+      planOnly: true,
+    });
     return {
       ...(identity.accountId === undefined ? {} : { accountId: identity.accountId }),
       renderedFiles,
@@ -212,8 +242,26 @@ export async function runGcpProvision(
       policyResults,
       applied: false,
       writtenSecretNames: [],
-      acmeRecordsWired: [],
-      acmeRecordsPending: [],
+      dnsRecords: dns.records,
+      ...(dns.pendingHash === undefined ? {} : { dnsPlanHash: dns.pendingHash }),
+    };
+  }
+
+  if (planChangesNothing(planSummary)) {
+    deps.reporter.success(`The Google Cloud infrastructure of ${plan.app.name} is up to date.`);
+    const dns = await syncGcpDns(deps, {
+      ...dnsInput,
+      outputs: await options.engine.output(infraDir, { env: deps.env }),
+      planOnly: false,
+    });
+    return {
+      ...(identity.accountId === undefined ? {} : { accountId: identity.accountId }),
+      renderedFiles,
+      planSummary,
+      policyResults,
+      applied: false,
+      writtenSecretNames: [],
+      dnsRecords: dns.records,
     };
   }
 
@@ -275,38 +323,15 @@ export async function runGcpProvision(
     });
   }
 
-  const acmeRecordsWired: Array<{ name: string; content: string; proxied: false }> = [];
-  const acmeRecordsPending: Array<{ name: string; content: string; proxied: false }> = [];
-  const records = extractAcmeValidationRecords(applyResult.outputs);
-  if (
-    records.length > 0 &&
-    target.pins.keepCloudflareDns !== false &&
-    plan.dns.provider === "cloudflare" &&
-    plan.dns.domain !== undefined &&
-    options.cloudflare !== undefined
-  ) {
-    for (const rec of records) {
-      await options.cloudflare.upsertDnsRecord({
-        domain: plan.dns.domain,
-        type: "CNAME",
-        name: rec.name,
-        content: rec.value,
-        proxied: false,
-      });
-      acmeRecordsWired.push({ name: rec.name, content: rec.value, proxied: false });
-    }
-  } else if (records.length > 0) {
-    for (const rec of records) {
-      acmeRecordsPending.push({ name: rec.name, content: rec.value, proxied: false });
-    }
-    deps.reporter.warn(
-      `Certificate Manager DNS-01 CNAME record(s) must be added by hand as DNS-only (proxied = false): ${records.map((r) => `${r.name} -> ${r.value}`).join(", ")}`,
-    );
-  }
-
   deps.reporter.success(
     `Applied GCP plan for ${plan.app.name} in ${target.region} (plan hash ${planSummary.planHash.slice(0, 12)}).`,
   );
+
+  const dns = await syncGcpDns(deps, {
+    ...dnsInput,
+    outputs: applyResult.outputs,
+    planOnly: false,
+  });
 
   return {
     ...(identity.accountId === undefined ? {} : { accountId: identity.accountId }),
@@ -316,7 +341,6 @@ export async function runGcpProvision(
     applied: true,
     applyResult,
     writtenSecretNames,
-    acmeRecordsWired,
-    acmeRecordsPending,
+    dnsRecords: dns.records,
   };
 }

@@ -22,7 +22,6 @@ export {
   runAzureVerify,
 } from "./operations";
 export {
-  type AzureCloudflareDnsWriter,
   type AzureProvisionResult,
   type RunAzureProvisionOptions,
   runAzureProvision,

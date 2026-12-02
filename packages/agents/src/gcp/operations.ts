@@ -25,6 +25,7 @@ import {
   readArtifact,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   type GcpPluginOptions,
@@ -50,10 +51,14 @@ function gcpDbInstanceName(appName: string, environment: string): string {
   return `opscrew-${appName}-${environment}-db`.slice(0, 63);
 }
 
+/** The outputs that hold the app's address, in order. */
+const ADDRESS_OUTPUTS = ["alb_ip", "app_endpoint"];
+
+/** `opscrew status` for Google Cloud targets: compute health, the app's address and managed services. */
 export async function runGcpStatus(
   deps: PhaseDeps,
-  options: GcpPlanInput = {},
-): Promise<{ status: ManagedCloudStatusSummary; lines: string[] }> {
+  options: GcpPlanInput & { readonly engine?: IacEngine } = {},
+): Promise<{ status: ManagedCloudStatusSummary; lines: string[]; address?: string }> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadGcpPlugin(deps, options);
   const connector = resolveGcpConnector(plugin, deps, options);
@@ -63,11 +68,13 @@ export async function runGcpStatus(
     region: target.region,
     computeKind: target.compute,
   });
+  const address = await readManagedAddress(deps, plan, ADDRESS_OUTPUTS, options.engine);
   const lines = [
     `GCP ${target.preset} (${target.compute}) in ${status.region}: ${status.healthy ? "healthy" : "unhealthy"}`,
     `Compute: ${status.compute.kind} — ${status.compute.status}${status.compute.endpoint === undefined ? "" : ` (${status.compute.endpoint})`}`,
+    ...(address === undefined ? [] : [`App address: ${address}`]),
   ].map((line) => deps.redactor.redact(line));
-  return { status, lines };
+  return { status, lines, ...(address === undefined ? {} : { address }) };
 }
 
 export async function runGcpLogs(
@@ -94,9 +101,13 @@ export async function runGcpLogs(
   return { serviceName, lines };
 }
 
+/**
+ * `opscrew verify` for Google Cloud targets: checks credentials, compute health and the app over
+ * HTTP(S): at `url`, else the compute's endpoint, the domain, or the app's address.
+ */
 export async function runGcpVerify(
   deps: PhaseDeps,
-  options: GcpPlanInput & { readonly url?: string } = {},
+  options: GcpPlanInput & { readonly url?: string; readonly engine?: IacEngine } = {},
 ): Promise<{
   readonly ok: boolean;
   readonly checks: readonly {
@@ -132,12 +143,19 @@ export async function runGcpVerify(
     detail: `${status.compute.kind}: ${status.compute.status}`,
   });
 
+  const healthPath = plan.app.healthPath ?? "/";
+  const address =
+    (options.url ?? status.compute.endpoint ?? plan.dns.domain) !== undefined
+      ? undefined
+      : await readManagedAddress(deps, plan, ADDRESS_OUTPUTS, options.engine);
   const probeUrl =
     options.url ??
     status.compute.endpoint ??
-    (plan.dns.domain === undefined
-      ? undefined
-      : `https://${plan.dns.domain}${plan.app.healthPath ?? "/"}`);
+    (plan.dns.domain !== undefined
+      ? `https://${plan.dns.domain}${healthPath}`
+      : address === undefined
+        ? undefined
+        : addressUrl(address, healthPath, "http"));
   if (probeUrl !== undefined) {
     try {
       const response = await deps.fetch(probeUrl, { method: "GET" });

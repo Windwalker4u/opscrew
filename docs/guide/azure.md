@@ -55,7 +55,34 @@ Guardrails cannot be disabled silently — relaxing one requires an explicit rea
 
 ## 5. Custom domains with Cloudflare
 
-When your domain stays on Cloudflare (`dns.provider: cloudflare`), OpsCrew writes the Azure Container Apps `asuid.<domain>` TXT verification record with `proxied: false` (DNS-only) so Azure can validate ownership cleanly.
+When your domain stays on Cloudflare (`dns.provider: cloudflare`), `npx opscrew provision` needs a
+Cloudflare token that can edit DNS in the domain's zone (`CLOUDFLARE_API_TOKEN`). Without the token,
+or when the token can't see the zone, it stops before it changes anything.
+
+After the infrastructure apply, OpsCrew shows a **Cloudflare records plan** with the two records your
+domain needs, both DNS only (not proxied):
+
+- the `asuid.<domain>` TXT record, which Azure checks to confirm you own the domain (the plan names
+  it but leaves its value out);
+- the domain's `CNAME` to the app's Azure host name (the `app_fqdn` output). On VM + Compose,
+  `app_fqdn` is the server's IP, so the record is an `A` record.
+
+OpsCrew writes them only after you approve that plan's hash. If anything in the zone changes between
+the plan and your approval, it writes nothing. It changes only records it created itself. If a record
+it didn't create is already at one of these names, it stops and names that record.
+
+On Container Apps and App Service, Azure binds the domain only once both records are in DNS. So in the
+same run, OpsCrew plans a second infrastructure change that binds the domain to the app and adds the
+free managed certificate Azure issues and renews (`custom-domain.tf`). You approve it by its own hash.
+Later runs see the records in the zone and keep the binding in the first plan. If your DNS isn't on
+Cloudflare, OpsCrew lists the records for you to create yourself. Once they're in place, turn on the
+binding with `npx opscrew design --set compute.customDomain=true`.
+
+In a script, run `npx opscrew provision --plan-only` first. After the first apply, it also prints the
+Cloudflare records plan's hash, which you pass as one more `--approve`. `--yes` never approves it.
+
+`npx opscrew status` shows the app's address (`app_fqdn`). `npx opscrew verify` checks the domain, or
+that address when there's no domain.
 
 ## 6. Day-2 operations & destroy
 

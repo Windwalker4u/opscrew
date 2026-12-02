@@ -13,6 +13,8 @@
  *   private endpoints + RBAC for Azure Managed Redis and Blob Storage
  * - Complete Azure Front Door origin group + origin + route when `azure-front-door` is selected
  * - `asuid_validation_records` (`sensitive = true`) for both Container Apps and App Service
+ * - The domain's binding and managed certificate on Container Apps or App Service
+ *   (`custom-domain.tf`) once `compute.config.customDomain` is set
  */
 import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
 import type { AzureTarget } from "@opscrew/plan-schema";
@@ -865,6 +867,65 @@ resource "azurerm_cdn_frontdoor_route" "app" {
 `;
 }
 
+/**
+ * The domain's binding on the Container App or App Service, with the certificate Azure issues and
+ * renews for it, once `compute.config.customDomain` is set. Azure refuses the binding until the
+ * domain's `asuid` TXT record and its CNAME to the app are in DNS, so OpsCrew sets it only after it
+ * wrote them (or the user does, with the records in place). None on vm-compose.
+ */
+function renderCustomDomainTf(ctx: RenderAzureHclContext): string | undefined {
+  const domain = ctx.domain?.trim();
+  if (!domain || ctx.target.components.compute?.config.customDomain !== true) return undefined;
+  if (ctx.target.compute === "app-service") {
+    return `# ${domain} on the App Service, with an App Service managed certificate (free, renewed by Azure).
+# Azure checks the asuid TXT record and the CNAME to the app before it accepts the binding.
+resource "azurerm_app_service_custom_hostname_binding" "app" {
+  hostname            = ${hclString(domain)}
+  app_service_name    = azurerm_linux_web_app.app.name
+  resource_group_name = azurerm_resource_group.app.name
+
+  lifecycle {
+    # The certificate binding below sets these.
+    ignore_changes = [ssl_state, thumbprint]
+  }
+}
+
+resource "azurerm_app_service_managed_certificate" "app" {
+  custom_hostname_binding_id = azurerm_app_service_custom_hostname_binding.app.id
+}
+
+resource "azurerm_app_service_certificate_binding" "app" {
+  hostname_binding_id = azurerm_app_service_custom_hostname_binding.app.id
+  certificate_id      = azurerm_app_service_managed_certificate.app.id
+  ssl_state           = "SniEnabled"
+}
+`;
+  }
+  if (ctx.target.compute !== "container-apps") return undefined;
+  const name = azureAppResourceName(ctx.appName, ctx.environment);
+  return `# ${domain} on the Container App, with a Container Apps managed certificate (free, renewed by Azure).
+# Azure checks the asuid TXT record and the CNAME to the app before it accepts the domain.
+resource "azurerm_container_app_custom_domain" "app" {
+  name             = ${hclString(domain)}
+  container_app_id = azurerm_container_app.app.id
+
+  lifecycle {
+    # Azure binds the managed certificate itself, outside OpenTofu.
+    ignore_changes = [certificate_binding_type, container_app_environment_certificate_id]
+  }
+}
+
+resource "azurerm_container_app_environment_managed_certificate" "app" {
+  name                         = ${hclString(`mc-${name}`)}
+  container_app_environment_id = azurerm_container_app_environment.app.id
+  subject_name                 = ${hclString(domain)}
+  domain_control_validation    = "CNAME"
+
+  depends_on = [azurerm_container_app_custom_domain.app]
+}
+`;
+}
+
 function renderOutputsTf(ctx: RenderAzureHclContext): string {
   const hasDomain = ctx.domain !== undefined && ctx.domain.length > 0;
   const verificationExpr =
@@ -927,6 +988,11 @@ export function renderAzureHcl(ctx: RenderAzureHclContext): readonly ManagedClou
     { path: "compute.tf", content: renderComputeTf(ctx), kind: "iac" },
     { path: "secrets.tf", content: renderSecretsTf(ctx), kind: "iac" },
   ];
+
+  const customDomain = renderCustomDomainTf(ctx);
+  if (customDomain !== undefined) {
+    files.push({ path: "custom-domain.tf", content: customDomain, kind: "iac" });
+  }
 
   const db = renderDatabaseTf(ctx);
   if (db !== undefined) files.push({ path: "database.tf", content: db, kind: "iac" });
