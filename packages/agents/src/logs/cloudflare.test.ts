@@ -110,9 +110,13 @@ describe("readLogs on Cloudflare's hosting, a server-rendered app", () => {
     expect(first).toBe(
       "Cloudflare keeps a Worker's logs 3 days on Workers Free, up to 200,000 events a day, and 7 days on Workers Paid, up to 20 million a month; each request and each console line is one event (Cloudflare's prices as of 2026-10-28). On the Free plan, lines past the allowance are not kept, and Cloudflare does not say when that happens. Requests from the last half-minute may not show yet (`--follow` shows them at once).",
     );
-    const after = await cloudflare({ now: "2026-12-02T08:00:00.000Z" });
-    expect((await readLogs(after.deps, SSR, { services: after.services })).first).toContain(
-      "Cloudflare keeps a Worker's logs 7 days, up to 0.5 GB a day on the Free plan (then none until 00:00 UTC) and 50 GB a month on a paid plan (then $0.25 per GB)",
+    const lastBefore = await cloudflare({ now: "2026-11-30T23:59:59.999Z" });
+    expect(
+      (await readLogs(lastBefore.deps, SSR, { services: lastBefore.services })).first,
+    ).toContain("3 days on Workers Free, up to 200,000 events a day");
+    const firstAfter = await cloudflare({ now: "2026-12-01T00:00:00.000Z" });
+    expect((await readLogs(firstAfter.deps, SSR, { services: firstAfter.services })).first).toBe(
+      "Cloudflare keeps a Worker's logs 7 days. Workers Logs has no allowance of its own: it shares one ingestion allowance and one storage allowance per account with Cloudflare's other covered logs and traces, such as Workers Traces, Containers logs and AI Gateway logs. On the Free plan, up to 0.5 GB a day is ingested; past it, Cloudflare keeps no new lines until 00:00 UTC, charges nothing extra, and does not say when that happens. On the Paid plan, 50 GB ingested and 10 GB-month stored per billing cycle are included, then $0.25 per extra GB ingested and $0.10 per extra GB-month stored (Cloudflare's prices as of 2026-12-02). Requests from the last half-minute may not show yet (`--follow` shows them at once).",
     );
   });
 
