@@ -15,8 +15,11 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { onAppServer } from "../design/placement";
+import { replicaWorld } from "../replica/__fixtures__/world";
 import { appMemoryMb } from "../shared/memory";
-import { SERVER_IPV4 } from "../testing";
+import type { FirstApp } from "../shares/first-app";
+import { freshFacts, MemoryReporter, SERVER_IPV4, testPlan } from "../testing";
 import {
   everythingSeen,
   inventoryPlan,
@@ -24,6 +27,7 @@ import {
   secondAppProject,
 } from "./__fixtures__/second-app";
 import { runProvision } from "./run";
+import { requireServerFit } from "./server-fit";
 
 /** The server's memory as inspection reports it: 3789 MB, as design rounds it. */
 const SERVER_BYTES = 3789 * 1024 ** 2;
@@ -218,5 +222,46 @@ describe("provision's memory check and PostgreSQL's pooler (050)", () => {
 
     expect(warnings(s).join("\n")).toContain("the memory limits of this app (1568 MB)");
     await expectNoLeak(s);
+  });
+});
+
+describe("provision's memory check and a PostgreSQL standby on the app's server (057)", () => {
+  /** The refusal on a server too small for this app beside a first app, with `plan`. */
+  function refusal(plan: DeployPlan): string {
+    const facts = structuredClone(freshFacts());
+    facts.memoryBytes = 1024 ** 3;
+    const first = { plan: testPlan() } as FirstApp;
+    try {
+      requireServerFit(
+        { reporter: new MemoryReporter() },
+        plan,
+        { facts, first },
+        "opscrew provision",
+      );
+    } catch (error) {
+      return (error as OpsCrewError).message;
+    }
+    throw new Error("the memory check let the plan through");
+  }
+
+  it("counts the standby's memory, and its pooler's 32 MB, on its server", async () => {
+    const w = await replicaWorld({ removed: true });
+    const db = w.plan.services.find((s) => s.name === "db");
+    if (db === undefined) throw new Error("no db");
+    const without = appMemoryMb(onAppServer(w.plan));
+    const onApp = (options: Record<string, string>) =>
+      DeployPlanSchema.parse({
+        ...w.plan,
+        services: w.plan.services.map((s) =>
+          s.name === "db" ? { ...s, replica: { server: "app" }, options } : s,
+        ),
+      });
+    expect(refusal(w.plan)).toContain(`this app's containers have ${without} MB of memory limits`);
+    expect(refusal(onApp({}))).toContain(
+      `this app's containers have ${without + db.memoryMb} MB of memory limits`,
+    );
+    expect(refusal(onApp({ logins: "separate", pooler: "pgbouncer" }))).toContain(
+      `this app's containers have ${without + db.memoryMb + 32} MB of memory limits`,
+    );
   });
 });

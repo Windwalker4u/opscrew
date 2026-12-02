@@ -1,7 +1,7 @@
 import { otherActiveApps, tunnelOf } from "@opscrew/connector-ssh-host";
 import { OpsCrewError } from "@opscrew/core";
 import { AGENT_SERVICE, edgeMemoryMb, edgeProxy } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan, replicasOn } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { onAppServer } from "../design/placement";
 import { ownServerMemory, type ServerApp } from "../design/sizing";
@@ -17,6 +17,7 @@ import type { OwnServerInspection } from "./own";
  * other OpsCrew apps there (a second app's first app, from its plan, and the active records of
  * every other app, this app's own left out), the edge and the system's reserve. Only a server that
  * holds other apps is checked, so a limit raised by hand in opscrew/plan.yaml can't overcommit it.
+ * A PostgreSQL standby there (057) counts with its pooler's 32 MB, as its primary would.
  * Below 15% free it warns and goes on. With OpsCrew's agent (`agent`), this app's limits include its
  * 96 MB (FR-4020), and so do another app's where its containers there show its agent.
  * @throws OpsCrewError `PHASE_PRECONDITION` in design's words, ending "Nothing was changed.",
@@ -56,9 +57,12 @@ export function requireServerFit(
     })),
   ];
   if (others.length === 0) return;
+  const here = onAppServer(plan);
+  const standbys = replicasOn(plan, APP_SERVER);
   const memory = ownServerMemory(
     ownServerFacts(facts).memoryGb * 1024,
-    appMemoryMb(onAppServer(plan)) + (agent ? AGENT_TOTAL_MEMORY_MB : 0),
+    appMemoryMb({ ...here, services: [...here.services, ...standbys] }) +
+      (agent ? AGENT_TOTAL_MEMORY_MB : 0),
     others,
     edgeMemoryMb(edgeProxy(plan)),
     undefined,

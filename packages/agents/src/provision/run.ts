@@ -76,6 +76,7 @@ import { provisionHosting } from "../hosting/provision";
 import { localPlanFile } from "../localhost/plan";
 import { provisionLocalhost } from "../localhost/provision";
 import { finishMove, recordSwitchedMove, runMove } from "../move";
+import { moveShell } from "../move/shells";
 import { cloudConnectorRemoval } from "../portainer/run";
 import { appZoneDomain, requireAppZonePreviews, waitForPreviewsPack } from "../previews/app-zone";
 import {
@@ -256,6 +257,7 @@ import {
   readRequirements,
   recordedEdge,
 } from "./render";
+import { planReplicas, provisionReplicas } from "./replica";
 import {
   buildAppEnvironment,
   deploySecrets,
@@ -1168,6 +1170,25 @@ async function provisionFlow(
     if (lift !== undefined) approvals.push(approvalEntry(lift));
   }
 
+  // 3e. A PostgreSQL standby (057): its slot's cap filled in from the primary's disk and written
+  // into the plan, and what the plan says of a standby added or removed (read-only on a deployed
+  // primary). Nothing is read without one.
+  const reachable = beforeApply(plan);
+  const replicas = await planReplicas(deps, plan, {
+    catalogFor: async (provider, location) =>
+      (await resolveCatalog(deps, provider, location)).catalog,
+    ownShell: (server) =>
+      server === APP_SERVER
+        ? ownRun?.session.remote
+        : extraOwn.find((run) => run.name === server)?.session.remote,
+    shell: (server) => moveShell(deps, reachable, services, server),
+  });
+  if (replicas.plan !== plan) {
+    plan = replicas.plan;
+    await writePlanIfChanged(deps, persisted(plan));
+  }
+  for (const line of replicas.lines) deps.reporter.info(line);
+
   // 4. Render
   const keyLine = await renderedCheckKeyLine(deps, plan, repository);
   const knownServer =
@@ -1303,7 +1324,12 @@ async function provisionFlow(
   // The server's proxy switch, said now and in the infrastructure approval; CAA records of the
   // user's next to OpsCrew's, and a client certificate near its end.
   for (const note of edgeNotes) deps.reporter.warn(note);
-  const approvalNotes = [...(extras.approvalNotes ?? []), ...edgeNotes, ...restarts];
+  const approvalNotes = [
+    ...(extras.approvalNotes ?? []),
+    ...edgeNotes,
+    ...restarts,
+    ...replicas.lines,
+  ];
   const warnings = previews ? [] : tlsWarnings(plan, cloudflare, shared?.main?.plan, deps.clock);
   for (const warning of warnings) deps.reporter.warn(warning);
 
@@ -2097,7 +2123,10 @@ async function provisionFlow(
     );
   }
   // A service moving between the app's servers continues once everything else is set up.
-  if (plan.move !== undefined) await runMove(deps, { plan, services });
+  if (plan.move !== undefined) plan = await runMove(deps, { plan, services });
+  // A PostgreSQL standby's first copy once the deploy turned replication on, or a removed one's
+  // slot, each after its own approval (057); `opscrew dns` leaves them to provision.
+  if (phase === "provision") plan = await provisionReplicas(deps, { plan, services });
   // Previews below the app's zone answer once Cloudflare issues their pack (FR-2232).
   if (belowZone !== undefined && cloudflare !== undefined) {
     await waitForPreviewsPack(
