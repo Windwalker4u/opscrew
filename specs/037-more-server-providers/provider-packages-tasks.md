@@ -61,7 +61,7 @@ breaks the rule goes back to its task.
 ## Phase 2: Wave 1 (parallel)
 
 - [ ] T3713 [P] Each built-in provider's declaration and samples
-  - Owns: `packages/providers/{hetzner,digitalocean,contabo,ovhcloud,kamatera,linode,vultr}/src/**`
+  - Owns: `packages/providers/{hetzner,digitalocean,contabo,ovhcloud,kamatera,linode,vultr}/src/**` and each one's `declaration.json` (ADR 0041 D13)
   - Reads: ADR 0041 D1, D5, D6, D8, D10; `packages/core/src/{env,redact,policy}.ts`; `packages/plan-schema/src/plan.ts` (`DEFAULT_IMAGES`); `packages/agents/src/testing/{deploy,destroy,move}.ts`; `packages/agents/src/verify/__fixtures__/plan.ts`; `packages/iac-templates/src/__fixtures__/plans.ts`
   - Depends: T3712
   - Accept:
