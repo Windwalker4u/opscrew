@@ -131,7 +131,7 @@ breaks the rule goes back to its task.
 
 ## Phase 3: Wave 2, the first generation (lead)
 
-- [ ] T3715 Generate, derive the contracts' ids, and make the new parts required (lead)
+- [x] T3715 Generate, derive the contracts' ids, and make the new parts required (lead)
   - Owns: `packages/contracts/src/**`, `packages/providers/registry/package.json`, `packages/providers/registry/src/generated/**`, `pnpm-lock.yaml`
   - Reads: ADR 0041 D4, D5
   - Depends: T3713, T3714
