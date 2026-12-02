@@ -8,7 +8,7 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { primaryScript, READING_MARK, readingCommand } from "../replica/readings";
 import { withoutDeploys } from "./__fixtures__/deploys";
-import { DATA_HOST, type SplitWorld, splitWorld } from "./__fixtures__/split";
+import { APP_HOST, DATA_HOST, type SplitWorld, splitWorld } from "./__fixtures__/split";
 import { componentStatusReport } from "./run";
 
 /** psql's tuples-only answer: fields split by a zero byte, a mark after each query's rows. */
@@ -176,6 +176,22 @@ describe("status of a database with a replica", () => {
     expect(lines[at + 1]).toBe(
       "    replica on app (hetzner): unknown. OpsCrew could not read the replication state: psql failed (exit code 255). Check that the database runs on its server (`docker compose ps` in the app's folder), then try again.",
     );
+  });
+
+  it("lists the standby's container on its server as the standby, not as one to remove", async () => {
+    const w = await replicaWorld();
+    const app = w.servers[APP_HOST];
+    if (app !== undefined) app.ps = "shop-app-1|running\nshop-db-1|running\n";
+    const lines = await statusOf(w);
+    const at = lines.indexOf("Components on server app:");
+    expect(lines.slice(at, lines.indexOf("", at))).toEqual([
+      "Components on server app:",
+      "  The web process (app): running",
+      "  PostgreSQL standby (db): running",
+    ]);
+    expect(lines.join("\n")).not.toContain("no component in opscrew/plan.yaml");
+    // The replica's line stays under the primary's line only.
+    expect(lines.filter((line) => line.includes("replica on app"))).toHaveLength(1);
   });
 
   it("is unchanged without a replica", async () => {
