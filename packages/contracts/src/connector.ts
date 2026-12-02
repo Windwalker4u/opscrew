@@ -149,6 +149,12 @@ export interface ServerSnapshot {
   sizeGb?: number;
 }
 
+/** Optional non-fatal warnings returned when a whole-server rebuild completed on the restored disk. */
+export interface RebuildResult {
+  /** Actionable cleanup warnings (for example a retired root volume that could not be deleted). */
+  warnings?: readonly string[];
+}
+
 /**
  * Server lookup, snapshots and rebuilds: a snapshot before a teardown, and whole-server snapshots
  * taken, listed, deleted and restored by command. Taking one only adds a resource.
@@ -170,10 +176,12 @@ export interface ServerSnapshotApi {
   deleteSnapshot(snapshotId: string): Promise<void>;
   /**
    * Rebuilds the server in place from the snapshot, keeping its id and addresses, and resolves
-   * when the provider reports it done. Destroy-grade: the server's disk is replaced. Any password
-   * the provider answers with is dropped, never returned or logged.
+   * when the provider reports it done (optionally returning non-fatal cleanup warnings).
+   * Destroy-grade: the server's disk is replaced. Any password the provider answers with is
+   * dropped, never returned or logged.
    */
-  rebuild(serverId: string, snapshotId: string): Promise<void>;
+  // biome-ignore lint/suspicious/noConfusingVoidType: existing provider connectors return Promise<void>.
+  rebuild(serverId: string, snapshotId: string): Promise<RebuildResult | void>;
   /**
    * Shuts the server down gracefully (ACPI) and resolves when the provider reports it off. Fails
    * plainly when it is not off within the wait; it never forces the power off.

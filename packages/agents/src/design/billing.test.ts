@@ -70,6 +70,31 @@ describe("design's billing of each cost item", () => {
     ]);
   });
 
+  it("bills Scaleway's DEV1-S (compute + 20 GB local SSD) and routed IPv4 hourly in EUR", async () => {
+    const { offer, extras } = await offerOf("scaleway", "DEV1-S", "fr-par-2");
+    const cost = costFor(offer, extras, { backups: false });
+    expect(offer.monthly).toEqual({ amount: 7.27, currency: "EUR" });
+    expect(extras.ipv4Monthly).toEqual({ amount: 3.65, currency: "EUR" });
+    expect(cost.monthly).toEqual({ amount: 10.92, currency: "EUR" });
+    expect(cost.breakdown).toEqual([
+      {
+        item: "Server DEV1-S (fr-par-2)",
+        provider: "scaleway",
+        monthly: { amount: 7.27, currency: "EUR" },
+        billing: "hourly",
+        hourly: offer.hourly,
+      },
+      {
+        item: "Primary IPv4 address",
+        provider: "scaleway",
+        monthly: { amount: 3.65, currency: "EUR" },
+        billing: "hourly",
+        hourly: extras.ipv4Hourly,
+      },
+    ]);
+    expect(CostEstimateSchema.parse(cost)).toEqual(cost);
+  });
+
   it("leaves an hourly offer's line without billing when its hourly price is unknown", async () => {
     const { offer, extras } = await offerOf("hetzner", "cx23", "nbg1");
     const { hourly: _hourly, ...unpriced } = offer;

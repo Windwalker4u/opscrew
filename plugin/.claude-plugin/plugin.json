@@ -21,6 +21,7 @@
     "kamatera",
     "linode",
     "vultr",
+    "scaleway",
     "cloudflare",
     "security",
     "supabase"

@@ -1,0 +1,20 @@
+{
+  "name": "@opscrew/provider-scaleway",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Scaleway cloud server provider for OpsCrew (ADR 0029): definition, typed Instance & Product Catalog API client, live EUR pricing and zonal availability catalog, server snapshot/restore connector, and vendored Terraform module.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@opscrew/contracts": "workspace:*",
+    "@opscrew/core": "workspace:*",
+    "zod": "^4.6.5"
+  }
+}

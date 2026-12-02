@@ -329,7 +329,8 @@
                 "ovhcloud",
                 "kamatera",
                 "linode",
-                "vultr"
+                "vultr",
+                "scaleway"
               ]
             },
             "mode": {
@@ -405,7 +406,8 @@
                     "ovhcloud",
                     "kamatera",
                     "linode",
-                    "vultr"
+                    "vultr",
+                    "scaleway"
                   ]
                 }
               },
@@ -1513,7 +1515,8 @@
                       "ovhcloud",
                       "kamatera",
                       "linode",
-                      "vultr"
+                      "vultr",
+                      "scaleway"
                     ]
                   },
                   "mode": {
@@ -3618,7 +3621,8 @@
                         "ovhcloud",
                         "kamatera",
                         "linode",
-                        "vultr"
+                        "vultr",
+                        "scaleway"
                       ]
                     },
                     "mode": {
@@ -3694,7 +3698,8 @@
                             "ovhcloud",
                             "kamatera",
                             "linode",
-                            "vultr"
+                            "vultr",
+                            "scaleway"
                           ]
                         }
                       },

@@ -1,0 +1,62 @@
+import type { PlannedResourceJson } from "@opscrew/contracts";
+import { describe, expect, it } from "vitest";
+import { definition } from "./definition";
+
+describe("scaleway provider definition", () => {
+  it("exposes contract v1 metadata, keyless vendored module files, and SecOps rules/attachment checks", () => {
+    expect(definition.contractVersion).toBe(1);
+    expect(definition.id).toBe("scaleway");
+    expect(definition.offering.currency).toBe("EUR");
+    expect(definition.offering.defaultImage).toBe("ubuntu_noble");
+    expect(definition.terraform.connectorFirewall).toBe(false);
+    expect(definition.terraform.firewallResourceType).toBe("scaleway_instance_security_group");
+    expect(definition.terraform.module.files["main.tf"]).toContain(
+      'resource "scaleway_instance_server"',
+    );
+    expect(definition.terraform.module.files["main.tf"]).toContain(
+      'resource "scaleway_instance_security_group"',
+    );
+    expect(definition.terraform.module.files["main.tf"]).not.toContain(
+      'resource "scaleway_iam_ssh_key"',
+    );
+    expect(definition.terraform.extraShared).toEqual({
+      resources: [],
+      sshKeyId: "var.deploy_ssh_public_key",
+    });
+
+    const securityGroup: PlannedResourceJson = {
+      address: "module.server.scaleway_instance_security_group.this",
+      type: "scaleway_instance_security_group",
+      name: "this",
+      values: {
+        inbound_default_policy: "drop",
+        outbound_default_policy: "accept",
+        inbound_rule: [
+          { action: "accept", protocol: "TCP", port: 22, ip_range: "203.0.113.10/32" },
+          { action: "accept", protocol: "TCP", port: 443, ip_range: "173.245.48.0/20" },
+          { action: "drop", protocol: "TCP", port: 5432, ip_range: "0.0.0.0/0" },
+        ],
+      },
+      unknown: {},
+    };
+    const server: PlannedResourceJson = {
+      address: "module.server.scaleway_instance_server.this",
+      type: "scaleway_instance_server",
+      name: "this",
+      values: {
+        id: "fr-par-1/11111111-2222-4333-8444-555555555555",
+        security_group_id: "fr-par-1/sg-1",
+        cloud_init: "#cloud-config\nusers:\n  - name: deploy",
+      },
+      unknown: {},
+    };
+
+    const rules = definition.texts.secops.rules(securityGroup);
+    expect(rules).toEqual([
+      { direction: "in", protocol: "tcp", port: "22", source_ips: ["203.0.113.10/32"] },
+      { direction: "in", protocol: "tcp", port: "443", source_ips: ["173.245.48.0/20"] },
+    ]);
+    expect(definition.texts.secops.attached(server, [securityGroup], {})).toBe(true);
+    expect(definition.texts.secops.sshKeyAttribute).toBe("cloud_init");
+  });
+});

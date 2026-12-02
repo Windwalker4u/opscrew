@@ -197,7 +197,7 @@ class FakeGitHub {
 }
 
 /** The provider of `shop-staging` (42) and `shop-staging-data` (43), its rebuilds logged. */
-function provider(log: string[]): ServerSnapshotApi {
+function provider(log: string[], rebuildWarnings?: readonly string[]): ServerSnapshotApi {
   const servers: AppServer[] = [
     { id: "42", name: "shop-staging", status: "running" },
     { id: "43", name: "shop-staging-data", status: "running" },
@@ -212,6 +212,7 @@ function provider(log: string[]): ServerSnapshotApi {
     deleteSnapshot: unused,
     rebuild: async (id, snapshot) => {
       log.push(`rebuild ${id} ${snapshot}`);
+      return rebuildWarnings ? { warnings: rebuildWarnings } : {};
     },
     powerOff: unused,
     powerOn: unused,
@@ -243,6 +244,8 @@ async function world(
     dotenv?: string;
     /** The app answers once the log has this event (always by default). */
     healthyAfter?: string;
+    /** Non-fatal post-rebuild warnings returned by the provider connector. */
+    rebuildWarnings?: readonly string[];
   },
 ): Promise<World> {
   const base = await snapshotWorld(plan);
@@ -291,7 +294,7 @@ async function world(
   }
   const github = new FakeGitHub(log);
   const byHost: Record<string, RestoredServer> = { [SERVER_IPV4]: app, [DATA_IPV4]: data };
-  const api = provider(log);
+  const api = provider(log, o.rebuildWarnings);
   // Time moves only when OpsCrew waits, so a wait that runs out ends at once.
   let clock = 0;
   return {
@@ -403,6 +406,44 @@ describe("opscrew restore --server after a rotation", () => {
     expect(request?.details).toContain("OPSCREW_DEPLOY_PAUSED");
     expect(run?.args).toBe(request?.planHash);
     expect(w.deps.reporter.text()).toContain("gave db its current values again");
+    expectNoValue(w);
+  });
+
+  it("still runs reloginRestoredServer and appHealth when rebuild reconciles with post-restore cleanup warnings", async () => {
+    const warning =
+      "Restored Scaleway instance fr-par-1/srv-1 is running on replacement volume fr-par-1/vol-new, but OpsCrew could not delete retired original root volume fr-par-1/vol-old (volume still busy).";
+    const w = await world(stagingPlan([{ kind: "postgres", name: "db" }]), {
+      rotated: { db: 2 },
+      generated: {
+        dbPassword: DB.g2,
+        generations: { db: 2 },
+        history: { db: { "1": { password: DB.g1 }, "2": { password: DB.g2 } } },
+      },
+      appEnv: { dbPassword: DB.g1 },
+      rebuildWarnings: [warning],
+    });
+    w.app.accepts.add(DB.g1);
+    const restored = await w.restore();
+
+    expect(restored.checked).toBe(true);
+    expect(restored.warnings).toEqual([warning]);
+    expect(w.log).toEqual([
+      "github pause",
+      "rebuild 42 770011",
+      "app up",
+      "app rotate",
+      "github resume",
+    ]);
+    expect([...w.app.accepts]).toEqual([DB.g2]);
+    expect(w.github.variable).toBeUndefined();
+    expect(w.deps.reporter.text()).toContain("fr-par-1/vol-old");
+    expect(w.deps.reporter.text()).toContain("gave db its current values again");
+    expect(w.deps.audit.entries).toContainEqual(
+      expect.objectContaining({
+        action: "rebuild warning",
+        detail: expect.stringContaining("fr-par-1/vol-old"),
+      }),
+    );
     expectNoValue(w);
   });
 

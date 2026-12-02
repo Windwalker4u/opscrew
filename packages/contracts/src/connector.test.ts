@@ -10,7 +10,8 @@ type BuiltIn =
   | "ovhcloud"
   | "kamatera"
   | "linode"
-  | "vultr";
+  | "vultr"
+  | "scaleway";
 
 describe("provider ids", () => {
   it("equal the unions kept by hand before the generated list", () => {
@@ -27,6 +28,7 @@ describe("provider ids", () => {
       "kamatera",
       "linode",
       "vultr",
+      "scaleway",
     ]);
   });
 });

@@ -143,6 +143,8 @@ export interface TakenServerSnapshot extends ServerSnapshotResult {
 export interface RestoredServer extends ServerSnapshotResult {
   /** False when this computer does not know the server's address, so the app was not checked. */
   checked: boolean;
+  /** Non-fatal post-restore cleanup warnings reported by the provider connector. */
+  warnings?: readonly string[];
 }
 
 /**
@@ -749,14 +751,25 @@ export async function restoreServerSnapshot(
       `Rebuilding the ${noun} ${server.name} from the snapshot ${id} (this can take several minutes)`,
     );
     await audit("rebuild server", `${server.name} from snapshot ${id} (${hash})`);
+    let rebuildWarnings: readonly string[] = [];
     try {
-      await found.api.rebuild(server.id, id);
+      const rebuilt = await found.api.rebuild(server.id, id);
+      rebuildWarnings = rebuilt?.warnings ?? [];
     } catch (error) {
       await audit("rebuild failed", `${server.name} from snapshot ${id}: ${errorText(error)}`);
       throw error;
     }
     await audit("server rebuilt", `${server.name} from snapshot ${id}`);
-    const result = { id, where: found.entry.where, server };
+    for (const warning of rebuildWarnings) {
+      deps.reporter.warn(deps.redactor.redact(warning));
+      await audit("rebuild warning", `${server.name}: ${warning}`);
+    }
+    const result = {
+      id,
+      where: found.entry.where,
+      server,
+      ...(rebuildWarnings.length > 0 ? { warnings: rebuildWarnings } : {}),
+    };
     // The services first: the app may not answer before they take its current values again.
     const given =
       relogin === undefined

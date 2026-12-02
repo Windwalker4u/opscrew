@@ -11,6 +11,7 @@ export const CLOUD_PROVIDER_IDS = [
   "kamatera",
   "linode",
   "vultr",
+  "scaleway",
 ] as const;
 
 /** The id of a built-in cloud server provider. */
@@ -122,6 +123,26 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
     agentPolicy: {
       commands: ["vultr-cli"],
       configDirs: [],
+    },
+  },
+  {
+    contractVersion: 1,
+    id: "scaleway",
+    order: 80,
+    defaultImage: "ubuntu_noble",
+    credentials: {
+      envPrefixes: ["SCW"],
+      redaction: [
+        {
+          id: "scaleway-access-key",
+          pattern: /(?<![A-Za-z0-9])SCW[A-Z0-9]{17}(?![A-Za-z0-9])/g,
+          sample: "SCW{{upper:17}}",
+        },
+      ],
+    },
+    agentPolicy: {
+      commands: ["scw"],
+      configDirs: ["scw"],
     },
   },
 ];
