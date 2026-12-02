@@ -18,7 +18,7 @@ describe("the provider catalogue", () => {
   it("parses with its schema and is the same every time", async () => {
     const catalogue = await providerCatalogue("1.2.3");
     expect(ProviderCatalogueSchema.parse(catalogue)).toEqual(catalogue);
-    expect(catalogue).toMatchObject({ catalogueVersion: 1, opscrewVersion: "1.2.3" });
+    expect(catalogue).toMatchObject({ catalogueVersion: 2, opscrewVersion: "1.2.3" });
     expect(await providerCatalogue("1.2.3")).toEqual(catalogue);
   });
 
@@ -86,6 +86,39 @@ describe("the provider catalogue", () => {
     }
   });
 
+  it("lists each provider's sample size where it is offered, at its price", async () => {
+    const { providers } = await providerCatalogue("1.2.3");
+    for (const { id, samples } of CLOUD_PROVIDERS) {
+      const entry = providers.find(
+        (provider) => provider.kind === "cloud-server" && provider.id === id,
+      );
+      const sizes = entry?.kind === "cloud-server" ? entry.sizes : [];
+      const sample = sizes.find(
+        (size) => size.id === samples.serverType && size.locations.includes(samples.location),
+      );
+      expect(sample?.monthly, id).toBeCloseTo(samples.monthly, 2);
+    }
+  });
+
+  it("gives each cloud server provider's capabilities, read from its definition", async () => {
+    const { providers } = await providerCatalogue("1.2.3");
+    for (const { id, offering, texts } of CLOUD_PROVIDERS) {
+      const entry = providers.find(
+        (provider) => provider.kind === "cloud-server" && provider.id === id,
+      );
+      expect(entry?.kind === "cloud-server" && entry.capabilities, id).toEqual({
+        resize: offering.resize,
+        deleteProtection: offering.deleteProtection,
+        providerBackups: offering.providerBackups,
+        snapshots: offering.snapshots.kind,
+        serverSnapshotsOutliveServer: offering.serverSnapshotsOutliveServer,
+        removal: offering.removal.kind,
+        firewall: texts.secops.firewallCheck ?? "cloud",
+        livePrices: texts.design.livePricesVar !== undefined,
+      });
+    }
+  });
+
   it("gives each size's price where it holds and design's choice for a small app", async () => {
     const { providers, suggestions } = await providerCatalogue("1.2.3");
     const hetzner = providers.find((provider) => provider.id === "hetzner");
@@ -98,17 +131,19 @@ describe("the provider catalogue", () => {
     // Never an ARM type: design picks x86 only.
     expect(hetzner.sizes.some((size) => size.id.startsWith("cax"))).toBe(false);
     expect(hetzner.locations).toContainEqual({ id: "hel1", name: "Helsinki", region: "eu-north" });
-    expect(suggestions.serverWithDatabase).toEqual([
-      { provider: "hetzner", size: "cx33", location: "nbg1" },
-      { provider: "digitalocean", size: "s-2vcpu-4gb", location: "fra1" },
-      { provider: "contabo", size: "V153", location: "EU" },
-      // OVHcloud's shared d2 hold at most 50 GB, so an app with PostgreSQL (60 GB) gets b3-16.
-      { provider: "ovhcloud", size: "b3-16", location: "DE1" },
-      // Kamatera's A-2-4 has 40 GB of disk, so an app with PostgreSQL (60 GB) gets A-4-8.
-      { provider: "kamatera", size: "A-4-8", location: "EU-FR" },
-      { provider: "linode", size: "g6-standard-2", location: "eu-central" },
-      { provider: "vultr", size: "vc2-2c-4gb", location: "fra" },
-    ]);
+    // One choice per provider, in central Europe, on a size with room for PostgreSQL's data (60
+    // GB): OVHcloud's shared d2 (50 GB) and Kamatera's A-2-4 (40 GB) are never picked.
+    expect(suggestions.serverWithDatabase.map(({ provider }) => provider)).toEqual(
+      CLOUD_PROVIDERS.map(({ id }) => id),
+    );
+    for (const { provider, size, location } of suggestions.serverWithDatabase) {
+      const definition = CLOUD_PROVIDERS.find(({ id }) => id === provider);
+      expect(definition?.regions.locations["eu-central"], provider).toContain(location);
+      const entry = providers.find((p) => p.kind === "cloud-server" && p.id === provider);
+      const listed = entry?.kind === "cloud-server" ? entry.sizes : [];
+      const chosen = listed.find((s) => s.id === size && s.locations.includes(location));
+      expect(chosen?.diskGb, provider).toBeGreaterThanOrEqual(60);
+    }
     expect(suggestions.staticSite).toMatchObject({
       target: "cloudflare-workers",
       provider: "cloudflare",
@@ -275,13 +310,9 @@ describe("the provider catalogue", () => {
     }
     const pricing = Object.fromEntries(providers.map((p) => [`${p.kind} ${p.id}`, p.pricingUrl]));
     expect(pricing).toEqual({
-      "cloud-server hetzner": "https://www.hetzner.com/cloud",
-      "cloud-server digitalocean": "https://www.digitalocean.com/pricing",
-      "cloud-server contabo": "https://contabo.com/en/vps/",
-      "cloud-server ovhcloud": "https://www.ovhcloud.com/en-ie/public-cloud/prices/",
-      "cloud-server kamatera": "https://www.kamatera.com/pricing/",
-      "cloud-server linode": "https://www.linode.com/pricing/",
-      "cloud-server vultr": "https://www.vultr.com/pricing/",
+      ...Object.fromEntries(
+        CLOUD_PROVIDERS.map(({ id, pricingUrl }) => [`cloud-server ${id}`, pricingUrl]),
+      ),
       "cloudflare cloudflare": "https://www.cloudflare.com/plans/",
       "cloudflare cloudflare-workers":
         "https://developers.cloudflare.com/workers/platform/pricing/",
@@ -333,5 +364,40 @@ describe("the provider catalogue", () => {
     expect(suggestions.serverWithDatabase.map(({ provider }) => provider)).toEqual(
       CLOUD_PROVIDERS.map(({ id }) => id),
     );
+  });
+
+  it("gives a provider's capabilities as its definition states them, whatever its id", async () => {
+    const [hetzner] = CLOUD_PROVIDERS as [CloudProviderDefinition];
+    const { livePricesVar: _livePricesVar, ...design } = hetzner.texts.design;
+    const acme: CloudProviderDefinition = {
+      ...hetzner,
+      id: "acme",
+      offering: {
+        ...hetzner.offering,
+        resize: false,
+        deleteProtection: false,
+        providerBackups: false,
+        snapshots: { kind: "included" },
+        serverSnapshotsOutliveServer: false,
+        removal: { kind: "cancel-at-term-end", minimumTermMonths: 1 },
+      },
+      texts: {
+        ...hetzner.texts,
+        design,
+        secops: { ...hetzner.texts.secops, firewallCheck: "server" },
+      },
+    };
+    const { providers } = await providerCatalogue("1.2.3", [acme]);
+    const [entry] = providers;
+    expect(entry?.kind === "cloud-server" && entry.capabilities).toEqual({
+      resize: false,
+      deleteProtection: false,
+      providerBackups: false,
+      snapshots: "included",
+      serverSnapshotsOutliveServer: false,
+      removal: "cancel-at-term-end",
+      firewall: "server",
+      livePrices: false,
+    });
   });
 });

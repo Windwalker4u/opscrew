@@ -187,7 +187,7 @@ interface Size {
   locations: string[];
 }
 
-/** A cloud server provider's entry, read from its definition and its built-in price list. */
+/** A cloud server provider's entry, read from its definition (its capabilities too) and its built-in price list. */
 async function cloudServer(definition: CloudProviderDefinition, catalog: ComputeCatalog) {
   const { credentials, regions, offering, texts } = definition;
   const offered = [...new Set(Object.values(regions.locations).flat())];
@@ -252,6 +252,16 @@ async function cloudServer(definition: CloudProviderDefinition, catalog: Compute
     sizes: [...sizes.values()],
     // Validated as OpsCrew's dated list: never a price read live.
     priceSource: { kind: first?.source, asOf: first?.asOf },
+    capabilities: {
+      resize: offering.resize,
+      deleteProtection: offering.deleteProtection,
+      providerBackups: offering.providerBackups,
+      snapshots: offering.snapshots.kind,
+      serverSnapshotsOutliveServer: offering.serverSnapshotsOutliveServer,
+      removal: offering.removal.kind,
+      firewall: texts.secops.firewallCheck ?? "cloud",
+      livePrices: texts.design.livePricesVar !== undefined,
+    },
   };
 }
 
@@ -373,7 +383,7 @@ export async function providerCatalogue(
     }),
   );
   return ProviderCatalogueSchema.parse({
-    catalogueVersion: 1,
+    catalogueVersion: 2,
     opscrewVersion,
     providers: [
       ...clouds.map(({ entry }) => entry),

@@ -74,6 +74,55 @@ const entry = {
   guideUrl: HttpsUrlSchema,
 };
 
+/**
+ * What OpsCrew can do with a cloud server provider's servers, read from its definition, so a tool
+ * offers only the actions that work there. Each field is described in the JSON schema too.
+ */
+const CapabilitiesSchema = z
+  .strictObject({
+    resize: z
+      .boolean()
+      .describe(
+        "True when a size change resizes the running server in place (at the next `opscrew provision`); false when OpsCrew refuses it there and offers a move to a new server instead.",
+      ),
+    deleteProtection: z
+      .boolean()
+      .describe(
+        "True when the server can be protected against deletion at the provider (OpsCrew lifts the protection before a teardown).",
+      ),
+    providerBackups: z
+      .boolean()
+      .describe("True when OpsCrew can turn on the provider's automated daily backups."),
+    snapshots: z
+      .enum(["per-gb", "included"])
+      .describe(
+        "How whole-server snapshots are priced: `per-gb`, billed per GB a month; `included`, included in the server's price.",
+      ),
+    serverSnapshotsOutliveServer: z
+      .boolean()
+      .describe(
+        "True when a whole-server snapshot outlives the server's removal, so one is worth taking before a teardown.",
+      ),
+    removal: z
+      .enum(["delete", "cancel-at-term-end"])
+      .describe(
+        "How a server leaves: `delete`, deleted at once and billed no further; `cancel-at-term-end`, its contract is cancelled and it is billed to the end of its term.",
+      ),
+    firewall: z
+      .enum(["cloud", "server"])
+      .describe(
+        "Where the server's firewall is: `cloud`, the provider's own firewall in front of the server; `server`, nftables on the server itself (the provider has no cloud firewall).",
+      ),
+    livePrices: z
+      .boolean()
+      .describe(
+        "True when design reads the provider's live prices and availability once its credentials are set; false when it uses only the built-in price list. The catalogue's own prices are always the built-in list's (`priceSource`).",
+      ),
+  })
+  .describe(
+    "What OpsCrew can do with this provider's servers, so a tool offers only the actions that work there.",
+  );
+
 /** A cloud server provider: where OpsCrew creates the app's server. */
 const CloudServerEntrySchema = z.strictObject({
   kind: z.literal("cloud-server"),
@@ -117,6 +166,7 @@ const CloudServerEntrySchema = z.strictObject({
     .min(1),
   /** Where the sizes' prices come from. */
   priceSource: PriceSourceSchema,
+  capabilities: CapabilitiesSchema,
 });
 
 /** Cloudflare: the app's DNS, its HTTPS rules, and Cloudflare's hosting for a site. */
@@ -154,7 +204,8 @@ const SuggestionsSchema = z.strictObject({
 
 /** The catalogue `opscrew providers --json` prints. */
 export const ProviderCatalogueSchema = z.strictObject({
-  catalogueVersion: z.literal(1),
+  /** 2 since each cloud server provider has `capabilities`. */
+  catalogueVersion: z.literal(2),
   /** The OpsCrew version that printed it: the same version always prints the same catalogue. */
   opscrewVersion: z.string().min(1),
   providers: z
