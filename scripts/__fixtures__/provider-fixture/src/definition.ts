@@ -11,7 +11,7 @@ import {
   FIXTURECLOUD_TOKEN_URL,
   fixtureCloudConnector,
 } from "./connector";
-import { declaration } from "./declaration";
+import declaration from "../declaration.json";
 import { MODULE_FILES } from "./generated/module";
 import {
   BACKUP_PERCENT,
@@ -24,7 +24,6 @@ const CONSOLE_URL = "https://console.fixturecloud.example/";
 const PRICING_URL = "https://fixturecloud.example/pricing";
 const CONSOLE = "the FixtureCloud console";
 const TOKEN_HINT = `Create an API token at ${FIXTURECLOUD_TOKEN_URL} and set it as ${FIXTURECLOUD_TOKEN_ENV}.`;
-const [TOKEN] = declaration.credentials.redaction;
 const LABELS = '{ "managed-by" = "opscrew", app = var.app_name }';
 
 /** The server's name: the app's, or `<app>-<name>` for an extra server. */
@@ -69,17 +68,16 @@ export const definition: CloudProviderDefinition = {
     labels: { [FIXTURECLOUD_TOKEN_ENV]: "FixtureCloud API token" },
     mode: "any",
     createUrl: FIXTURECLOUD_TOKEN_URL,
-    tokenRules: [
-      {
-        id: TOKEN.id,
-        title: "FixtureCloud API token",
-        severity: "critical",
-        pattern: TOKEN.pattern,
-        description:
-          "A FixtureCloud API token is written in this file. It could create and delete servers in your FixtureCloud account.",
-        sample: TOKEN.sample,
-      },
-    ],
+    // The declaration's token formats, each pattern built from its JSON (ADR 0041, D13).
+    tokenRules: declaration.credentials.redaction.map(({ id, pattern, sample }) => ({
+      id,
+      title: "FixtureCloud API token",
+      severity: "critical",
+      pattern: new RegExp(pattern.source, pattern.flags),
+      description:
+        "A FixtureCloud API token is written in this file. It could create and delete servers in your FixtureCloud account.",
+      sample,
+    })),
     envPrefixes: declaration.credentials.envPrefixes,
     apiPattern: /api\.fixturecloud\.example|fixturecloud_/i,
   },

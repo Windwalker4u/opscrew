@@ -1,0 +1,17 @@
+{
+  "contractVersion": 1,
+  "id": "fixturecloud",
+  "order": 9000,
+  "defaultImage": "ubuntu-24.04",
+  "credentials": {
+    "envPrefixes": ["FIXTURECLOUD"],
+    "redaction": [
+      {
+        "id": "fixturecloud-token",
+        "pattern": { "source": "\\bfxc_[A-Za-z0-9]{40}\\b", "flags": "g" },
+        "sample": "fxc_{{alnum:40}}"
+      }
+    ]
+  },
+  "agentPolicy": { "commands": ["fxcloud"], "configDirs": ["fxcloud"] }
+}

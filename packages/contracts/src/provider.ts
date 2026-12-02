@@ -440,12 +440,19 @@ export interface ProviderTexts {
   secops: ProviderSecOps;
 }
 
+/** A regular expression as JSON holds it: what `new RegExp(source, flags)` takes. */
+export interface RegExpJson {
+  source: string;
+  flags: string;
+}
+
 /**
- * The facts about a cloud server provider that the layers below the registry need (ADR 0041 D1):
- * plain data only, in `src/declaration.ts`, which may use `import type` and nothing else. The
- * generator (`pnpm gen:providers`) copies every declaration into `@opscrew/contracts`.
+ * The facts about a cloud server provider that the layers below the registry need (ADR 0041 D1,
+ * D13): plain data in `declaration.json` at the package's root, which OpsCrew reads and never
+ * runs. There each `pattern` is a {@link RegExpJson}; the generator (`pnpm gen:providers`) builds
+ * them and copies every declaration into `@opscrew/contracts` as `CloudProviderDeclaration<RegExp>`.
  */
-export interface CloudProviderDeclaration {
+export interface CloudProviderDeclaration<Pattern = RegExpJson> {
   /** {@link CLOUD_PROVIDER_CONTRACT_VERSION} at the time the package was built. */
   contractVersion: 1;
   /** Its id in plans and commands, for example `hetzner`. */
@@ -460,7 +467,7 @@ export interface CloudProviderDeclaration {
     /** Redaction rules for its credential formats, in order; `pattern` is a global expression. */
     redaction: readonly {
       id: string;
-      pattern: RegExp;
+      pattern: Pattern;
       group?: number;
       /** A template the pattern matches once filled, as {@link ProviderTokenRule.sample}. */
       sample: string;
