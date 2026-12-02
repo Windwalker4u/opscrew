@@ -30,7 +30,7 @@
     }
   },
   "scripts": {
-    "build": "tsup src/index.ts --format esm --dts --clean --external @opscrew/contracts",
+    "build": "tsup src/index.ts --format esm --clean --external @opscrew/contracts && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run --passWithNoTests"
   },
