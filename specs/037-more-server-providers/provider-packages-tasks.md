@@ -240,7 +240,7 @@ breaks the rule goes back to its task.
   - Verify: `pnpm turbo run typecheck test --filter=@opscrew/providers && pnpm lint`
   - Effort: high
 
-- [ ] T3720 [P] agents: the shared fakes and tests read the definitions
+- [x] T3720 [P] agents: the shared fakes and tests read the definitions
   - Owns: `packages/agents/src/**` except `src/providers/catalogue.ts`, `src/providers/catalogue.test.ts`
   - Reads: ADR 0041 D10
   - Depends: T3715, T3718
