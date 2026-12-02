@@ -1,6 +1,16 @@
-import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  type DeployPlan,
+  hasRemoteAppCopies,
+  poolerName,
+  postgresPooler,
+} from "@opscrew/plan-schema";
+import { serviceSpec } from "../catalog";
+import { POOLER_PORT } from "../catalog/pooler";
 import { APP_KAMAL_PROXY_SERVICE } from "../edge";
 import { publishedOnNetwork } from "../runtime";
+import { standbysOn } from "../runtime/move";
+import { privateAddress } from "../runtime/network";
 import { shellQuote } from "../runtime/services";
 
 /**
@@ -63,4 +73,28 @@ export function portRepair(plan: DeployPlan, server: string): string[] {
       ];
     }),
   ];
+}
+
+/**
+ * Each port the PostgreSQL standbys on `server` (057) are published on there, in the plan's order,
+ * as the server's Compose file publishes them: the standby on the server's private address and its
+ * primary's port, then its pooler's ({@link POOLER_PORT}) when it has one, except on the app's
+ * server without the app's copies elsewhere, where nothing reaches that pooler over the network.
+ * {@link publishedOnNetwork}, and so {@link portRepair}, leaves every standby out: only the deploy's
+ * own rule for it (`standbyStart`) starts one. The network filter admits these beside those.
+ */
+export function standbysPublished(
+  plan: DeployPlan,
+  server: string,
+): { service: string; port: number; address: string }[] {
+  const pooled = server !== APP_SERVER || hasRemoteAppCopies(plan);
+  return standbysOn(plan, server).flatMap((service) => {
+    const address = privateAddress(plan, server);
+    return [
+      { service: service.name, port: serviceSpec(service.kind).port, address },
+      ...(postgresPooler(service) && pooled
+        ? [{ service: poolerName(service), port: POOLER_PORT, address }]
+        : []),
+    ];
+  });
 }

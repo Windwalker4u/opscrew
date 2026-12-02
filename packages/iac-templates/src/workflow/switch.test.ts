@@ -2,15 +2,16 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { testContext, testPlan } from "../__fixtures__/plans";
+import { standbyStart } from "../catalog/replica";
 import { localhostHostname, localhostTlsUpload, renderEdgeCompose } from "../edge";
 import { localhostPlan } from "../edge/__fixtures__/localhost";
 import { FAILED_DEPLOY_DIR } from "../index";
 import { renderCompose, renderEdgeSite, renderRuntimeFiles } from "../runtime";
 import { runtimeDir } from "../runtime-dir";
-import { NIGHTLY, withPlan, withProcesses } from "./__fixtures__/plans";
+import { NIGHTLY, splitPlan, withPlan, withProcesses } from "./__fixtures__/plans";
 import { COMPOSE_PROLOGUE, fakeBin, runSh, shWorks, write } from "./__fixtures__/sh";
 import {
   type EdgeFiles,
@@ -505,3 +506,49 @@ describe.skipIf(!shWorks())(
     });
   },
 );
+
+describe("the app's server start with a PostgreSQL standby there (057, T5711)", () => {
+  /**
+   * {@link splitPlan} with PgBouncer beside `db` and its standby on `server` (none without):
+   * `app` after a promotion, where the old primary is the standby.
+   */
+  const withStandby = (server?: string) => {
+    const plan = splitPlan();
+    return DeployPlanSchema.parse({
+      ...plan,
+      services: plan.services.map((s) =>
+        s.name === "db"
+          ? {
+              ...s,
+              options: { logins: "separate", pooler: "pgbouncer" },
+              ...(server === undefined ? {} : { replica: { server } }),
+            }
+          : s,
+      ),
+    });
+  };
+
+  it("starts the standby by its own rule, after the pull and before the services' up", () => {
+    const plan = withStandby("app");
+    const script = switchCommands(plan, []);
+    const rule = standbyStart(plan, APP_SERVER);
+    expect(rule.length).toBeGreaterThan(0);
+    const at = script.indexOf(rule[0] ?? "");
+    expect(script.slice(at, at + rule.length)).toEqual(rule);
+    expect(script[at - 1]).toBe("docker compose pull");
+    expect(script.slice(at + rule.length).find((line) => line.includes("up -d"))).toMatch(
+      /^docker compose up -d --no-deps --wait /,
+    );
+    // Only the rule names the standby: the services' up, the port repair and the setup don't.
+    const others = [...script.slice(0, at), ...script.slice(at + rule.length)].join("\n");
+    expect(others).not.toMatch(/\bdb\b|db-pooler|standby\.signal/);
+  });
+
+  it("has no rule on the app's server while the standby is elsewhere, nor without one", () => {
+    for (const plan of [withStandby("box-2"), withStandby()]) {
+      const script = switchCommands(plan, []).join("\n");
+      expect(script).not.toContain("standby.signal");
+    }
+    expect(switchCommands(withStandby("box-2"), [])).toEqual(switchCommands(withStandby(), []));
+  });
+});

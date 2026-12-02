@@ -12,6 +12,7 @@
 import type { PlanService } from "@opscrew/plan-schema";
 import { shellQuote } from "../runtime/services";
 import { OWNER_PASSWORD_ENV, POSTGRES_RUNTIME, RUNTIME_PASSWORD_ENV } from "./postgres-logins";
+import { REPLICATOR_PASSWORD_ENV } from "./replica";
 import type { ServiceHealthcheck } from "./types";
 
 /** Where the app reaches the pooler: PgBouncer's own port. */
@@ -62,14 +63,16 @@ function settings(service: PlanService): string[] {
  * passwords in its environment. The password is written by the shell's own `printf`, so it is in
  * no process's arguments. Its environment has {@link RUNTIME_PASSWORD_ENV}: on a server from the
  * database's env file, which also holds the other two passwords; in a Portainer stack alone.
+ * `replicated`: the database has a standby (057), so that env file, beside the primary and the
+ * standby, also holds {@link REPLICATOR_PASSWORD_ENV}, which goes too.
  */
-export function poolerStart(service: PlanService): string[] {
+export function poolerStart(service: PlanService, replicated = false): string[] {
   const script = [
     "set -eu",
     "umask 077",
     `printf '%s\\n' ${settings(service).map(shellQuote).join(" ")} > ${INI}`,
     `printf '"%s" "%s"\\n' ${POSTGRES_RUNTIME} "$${RUNTIME_PASSWORD_ENV}" > ${USERLIST}`,
-    `unset POSTGRES_PASSWORD ${OWNER_PASSWORD_ENV} ${RUNTIME_PASSWORD_ENV}`,
+    `unset POSTGRES_PASSWORD ${OWNER_PASSWORD_ENV} ${RUNTIME_PASSWORD_ENV}${replicated ? ` ${REPLICATOR_PASSWORD_ENV}` : ""}`,
     `exec pgbouncer ${INI}`,
   ];
   return ["/bin/sh", "-c", script.join("; ")];

@@ -10,10 +10,12 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { testContext } from "../__fixtures__/plans";
+import { POOLER_PORT } from "../catalog/pooler";
+import { renderCompose } from "../runtime";
 import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
 import { inEnvironment, jobYaml, serverPlan, splitPlan } from "./__fixtures__/plans";
 import { DEPLOY_SECRETS, deploySecretNamesFor, serverDeploySecrets } from "./index";
-import { portRepair } from "./servers";
+import { portRepair, standbysPublished } from "./servers";
 
 type Step = { id?: string; name?: string; run?: string; env?: Record<string, string> };
 
@@ -434,5 +436,71 @@ describe.skipIf(spawnSync("sh", ["-c", "exit 0"]).status !== 0)("the published-p
       "::error::The db service on the server data is still not published on 10.200.4.2:5432 after OpsCrew recreated it, so the deploy stopped before the app changed.",
     );
     expect(output).not.toContain("done");
+  });
+});
+
+describe("a PostgreSQL standby on the app's servers (057, T5711)", () => {
+  /** {@link splitPlan} with `db`'s standby on `server` (beside `orders` on `box-2`), `fields` on db. */
+  const withStandby = (server: string, fields: Record<string, unknown> = {}) => {
+    const plan = splitPlan();
+    return DeployPlanSchema.parse({
+      ...plan,
+      services: plan.services.map((s) =>
+        s.name === "db" ? { ...s, ...fields, replica: { server } } : s,
+      ),
+    });
+  };
+  const POOLER = { options: { logins: "separate", pooler: "pgbouncer" } };
+
+  it("never repairs a standby's port, which only its own start rule starts", () => {
+    const standby = withStandby("box-2", POOLER);
+    const repair = portRepair(standby, "box-2").join("\n");
+    expect(repair).toContain("published orders 3306 10.200.4.3:3306");
+    expect(repair).not.toMatch(/\bdb\b|db-pooler|5432|6432/);
+    expect(portRepair(standby, "box-2")).toEqual(portRepair(splitPlan(), "box-2"));
+    // After a promotion the old primary on the app's server is the standby.
+    const app = portRepair(withStandby("app", POOLER), "app").join("\n");
+    expect(app).toContain("published cache 6379 10.200.4.1:6379");
+    expect(app).not.toMatch(/\bdb\b|db-pooler|5432|6432/);
+  });
+
+  it("lists each standby a server publishes, with its pooler's port when it has one", () => {
+    expect(standbysPublished(withStandby("box-2"), "box-2")).toEqual([
+      { service: "db", port: 5432, address: "10.200.4.3" },
+    ]);
+    expect(standbysPublished(withStandby("box-2", POOLER), "box-2")).toEqual([
+      { service: "db", port: 5432, address: "10.200.4.3" },
+      { service: "db-pooler", port: POOLER_PORT, address: "10.200.4.3" },
+    ]);
+    // The primary's server and the others publish no standby.
+    expect(standbysPublished(withStandby("box-2", POOLER), "data")).toEqual([]);
+    expect(standbysPublished(withStandby("box-2", POOLER), "app")).toEqual([]);
+  });
+
+  it("publishes a standby's pooler on the app's server only beside the app's copies elsewhere, as its Compose file does", () => {
+    const standby = withStandby("app", POOLER);
+    expect(standbysPublished(standby, "app")).toEqual([
+      { service: "db", port: 5432, address: "10.200.4.1" },
+    ]);
+    const ports = parse(renderCompose(standby).content).services.db.ports;
+    expect(ports).toEqual(["10.200.4.1:5432:5432"]);
+    expect(parse(renderCompose(standby).content).services["db-pooler"].ports).toBeUndefined();
+    const copies = DeployPlanSchema.parse({
+      ...standby,
+      app: { ...standby.app, servers: ["box-2"] },
+    });
+    expect(standbysPublished(copies, "app")).toEqual([
+      { service: "db", port: 5432, address: "10.200.4.1" },
+      { service: "db-pooler", port: POOLER_PORT, address: "10.200.4.1" },
+    ]);
+    expect(parse(renderCompose(copies).content).services["db-pooler"].ports).toEqual([
+      "10.200.4.1:6432:6432",
+    ]);
+  });
+
+  it("lists none without a standby", () => {
+    for (const server of ["app", "data", "box-2"]) {
+      expect(standbysPublished(splitPlan(), server)).toEqual([]);
+    }
   });
 });

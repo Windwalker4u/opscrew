@@ -9,6 +9,7 @@ import {
   postgresPooler,
   servicesOn,
 } from "@opscrew/plan-schema";
+import { standbyStart } from "../catalog/replica";
 import {
   APP_COPY_PROXY_PORT,
   APP_KAMAL_PROXY_SERVICE,
@@ -1598,9 +1599,11 @@ function databaseStep(plan: DeployPlan, others: boolean, agent: boolean): string
  * or `rollback`), in this order:
  * 1. pull the app's images;
  * 2. the shared edge with the app's site and the `edgeFiles` the upload left ({@link edgeCommands});
- * 3. start the plan's services when they are not running (Compose recreates one only when its own
- *    configuration changed; nothing forces it), then recreate any of them published on the
- *    server's private address that came up without its port ({@link portRepair});
+ * 3. a PostgreSQL standby there (057, after a promotion) by its own rule ({@link standbyStart}),
+ *    then start the plan's services when they are not running (Compose recreates one only when
+ *    its own configuration changed; nothing forces it), then recreate any of them published on
+ *    the server's private address that came up without its port ({@link portRepair}), which
+ *    never names a standby;
  * 4. the services' one-time setup, `init` (the catalog's steps, see {@link ServiceInitStep}); in
  *    mode `deploy` while a move's marker is in the app's folder, the script ends here, successfully
  *    ({@link moveWaiting}); then the deploy user's crontab line for scheduled snapshots, written or
@@ -1712,6 +1715,8 @@ export function switchCommands(
     ...keepFailed(plan),
     EDGE_FUNCTION,
     agent ? AGENT_PULL : "docker compose pull",
+    // A standby there (after a promotion) starts only by its own rule, before the other services.
+    ...standbyStart(plan, APP_SERVER),
     ...(steady.length === 0 ? [] : [`docker compose up -d --no-deps --wait ${steady.join(" ")}`]),
     ...portRepair(plan, APP_SERVER),
     ...serviceInit(plan, init, initLog(plan)),
