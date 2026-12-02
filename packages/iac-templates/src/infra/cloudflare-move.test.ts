@@ -2,7 +2,7 @@
 // Feature 028 (T2807): which of a root's resources are Cloudflare's and whose, the account's ids
 // among its variables, and the DNS names its records and custom domains hold.
 import { posix } from "node:path";
-import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { CloudProviderSchema, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { CF_RANGES, testCloudflareAccount, testContext, testPlan } from "../__fixtures__/plans";
 import { BESZEL_SUBDOMAIN, observabilityPlan } from "../addons/__fixtures__/plans";
@@ -127,7 +127,7 @@ interface Case {
 const main = (plan: DeployPlan) => (ctx: RenderContext) => renderInfra(plan, ctx);
 
 const CASES: Case[] = [
-  ...(["hetzner", "digitalocean", "contabo"] as const).map((provider) => {
+  ...CloudProviderSchema.options.map((provider) => {
     const plan = testPlan({ provider, domain: ZONE, www: true });
     return { name: `a ${provider} server`, plan, render: main(plan) };
   }),

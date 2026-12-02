@@ -1,14 +1,22 @@
-import { type DeployPlan, DeployPlanSchema, type DeployTarget } from "@opscrew/plan-schema";
-import { testTarget } from "../../__fixtures__/layouts";
+import {
+  type CloudProvider,
+  type DeployPlan,
+  DeployPlanSchema,
+  type DeployTarget,
+} from "@opscrew/plan-schema";
+import { SNAPSHOT_PROVIDERS, testTarget } from "../../__fixtures__/layouts";
 import { testPlan } from "../../__fixtures__/plans";
 import { portainerTestPlan } from "../../portainer-target/__fixtures__/plans";
 
 /** The server targets a move goes between. */
-export type SideName = "hetzner" | "digitalocean" | "own" | "portainer";
+export type SideName = CloudProvider | "own" | "portainer";
 
-export const SIDES: readonly SideName[] = ["hetzner", "digitalocean", "own", "portainer"];
+/** The sides the move tests render: the snapshots' two cloud providers, own and Portainer. */
+export const SIDES: readonly SideName[] = [...SNAPSHOT_PROVIDERS, "own", "portainer"];
 
-const isCloud = (side: SideName) => side === "hetzner" || side === "digitalocean";
+/** True for a side that is a cloud server provider's server module. */
+export const isCloud = (side: SideName): side is CloudProvider =>
+  side !== "own" && side !== "portainer";
 
 /** Every move between two sides, `[from, to]`: never from a cloud provider to itself. */
 export const PAIRS: readonly (readonly [SideName, SideName])[] = SIDES.flatMap((from) =>
@@ -54,5 +62,5 @@ export function movePlan(to: SideName, o: MovePlanOptions = {}): DeployPlan {
 
 /** The target of side `name`, as `plan.target` (the new side) or `plan.retarget.from.target`. */
 export function sideTarget(name: SideName, o: MovePlanOptions = {}): DeployTarget {
-  return isCloud(name) ? testTarget(name as "hetzner" | "digitalocean") : movePlan(name, o).target;
+  return isCloud(name) ? testTarget(name) : movePlan(name, o).target;
 }

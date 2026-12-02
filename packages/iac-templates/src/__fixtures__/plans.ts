@@ -1,7 +1,6 @@
 import {
   type AppBuild,
   type CloudProvider,
-  DEFAULT_IMAGES,
   type DeployPlan,
   DeployPlanSchema,
   type PlanService,
@@ -53,74 +52,18 @@ export interface TestPlanOptions {
   postgres?: boolean;
 }
 
-/** Each provider's fixture server, its monthly price and whether the price includes VAT. */
-const TARGETS = {
-  hetzner: {
-    location: "nbg1",
-    serverType: "cx23",
-    image: "ubuntu-24.04",
-    amount: 7.09,
-    currency: "EUR",
-    pricesIncludeVat: false,
-  },
-  digitalocean: {
-    location: "fra1",
-    serverType: "s-1vcpu-2gb",
-    image: "ubuntu-24-04-x64",
-    amount: 15.6,
-    currency: "USD",
-    pricesIncludeVat: false,
-  },
-  contabo: {
-    location: "EU",
-    serverType: "V153",
-    image: DEFAULT_IMAGES.contabo,
-    amount: 5.5,
-    currency: "EUR",
-    // As Contabo's catalog: its prices include VAT.
-    pricesIncludeVat: true,
-  },
-  ovhcloud: {
-    location: "GRA11",
-    serverType: "d2-4",
-    image: DEFAULT_IMAGES.ovhcloud,
-    amount: 15.04,
-    currency: "EUR",
-    pricesIncludeVat: false,
-  },
-  kamatera: {
-    location: "EU-FR",
-    serverType: "A-2-4",
-    image: DEFAULT_IMAGES.kamatera,
-    amount: 19,
-    currency: "USD",
-    pricesIncludeVat: false,
-  },
-  linode: {
-    location: "eu-central",
-    serverType: "g6-standard-1",
-    image: DEFAULT_IMAGES.linode,
-    amount: 12,
-    currency: "USD",
-    pricesIncludeVat: false,
-  },
-  vultr: {
-    location: "fra",
-    serverType: "vc2-1c-2gb",
-    image: DEFAULT_IMAGES.vultr,
-    amount: 10,
-    currency: "USD",
-    pricesIncludeVat: false,
-  },
-  scaleway: {
-    location: "fr-par-1",
-    serverType: "DEV1-S",
-    image: DEFAULT_IMAGES.scaleway,
-    amount: 7.27,
-    currency: "EUR",
-    pricesIncludeVat: false,
-  },
-} as const satisfies Record<CloudProvider, unknown>;
+/** The provider's fixture server, its monthly price and whether the price includes VAT. */
+function fixtureTarget(provider: CloudProvider) {
+  const { samples, offering } = cloudProvider(provider);
+  return {
+    location: samples.location,
+    serverType: samples.serverType,
+    image: offering.defaultImage,
+    amount: samples.monthly,
+    currency: offering.currency,
+    pricesIncludeVat: samples.pricesIncludeVat,
+  };
+}
 
 /** The services design writes for an app on PostgreSQL (`db`) and one on Redis (`cache`). */
 export function testServices(o: { postgres?: boolean; redis?: boolean }): PlanService[] {
@@ -159,7 +102,7 @@ export function testServices(o: { postgres?: boolean; redis?: boolean }): PlanSe
 /** A valid deploy plan for `shop` on the given provider (Hetzner by default). */
 export function testPlan(o: TestPlanOptions = {}): DeployPlan {
   const provider = o.provider ?? "hetzner";
-  const t = TARGETS[provider === "own" ? "hetzner" : provider];
+  const t = fixtureTarget(provider === "own" ? "hetzner" : provider);
   return DeployPlanSchema.parse({
     schemaVersion: 1,
     createdAt: "2026-10-11T12:00:00.000Z",

@@ -12,6 +12,7 @@ import { testCloudflare, testContext } from "../__fixtures__/plans";
 import type { RenderContext, RenderedFile, ServerModule } from "../types";
 import {
   ADDRESS_PAIRS,
+  isCloud,
   type MovePlanOptions,
   movePlan,
   PAIRS,
@@ -27,7 +28,6 @@ import {
   tfvars,
 } from "./index";
 
-const isCloud = (side: SideName) => side === "hetzner" || side === "digitalocean";
 const ZONE_ID = testCloudflare().zoneId;
 // Cloudflare record ids are 32 hex digits; these are made up.
 const RECORD_IDS = { a: "a".repeat(32), aaaa: "b".repeat(32), www: "c".repeat(32) };

@@ -125,15 +125,15 @@ describe("target guards and move layouts (package root)", () => {
     ]);
     for (const name of templates.MOVE_LAYOUTS) {
       expect(templates.moveLayout(name, hetzner, droplet).providers).toEqual([
-        "hetzner",
-        "digitalocean",
+        hetzner.provider,
+        droplet.provider,
       ]);
     }
     expect(templates.moveLayout("both", hetzner, droplet)).toEqual({
       server: droplet,
       previous: hetzner,
       live: "server_previous",
-      providers: ["hetzner", "digitalocean"],
+      providers: [hetzner.provider, droplet.provider],
     });
   });
 });

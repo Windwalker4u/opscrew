@@ -12,10 +12,10 @@ import { describe, expect, it } from "vitest";
 import { testCloudflare, testContext } from "../__fixtures__/plans";
 import type { RenderedFile } from "../types";
 import { splitPlan, type TestExtraServer, testWireGuardKey } from "./__fixtures__/servers";
-import { sideTarget } from "./__fixtures__/sides";
+import { type SideName, sideTarget } from "./__fixtures__/sides";
 import { MOVE_LAYOUTS, type MoveLayoutName, moveLayout, renderInfra } from "./index";
 
-type Side = "hetzner" | "digitalocean" | "own";
+type Side = Exclude<SideName, "portainer">;
 
 /**
  * `shop` with Postgres on extra servers `servers`, its app server moving from `from` to `to`: the

@@ -6,17 +6,22 @@ export function testWireGuardKey(n: number): string {
   return Buffer.alloc(32, n).toString("base64");
 }
 
-/** An extra cloud server of {@link splitPlan}: `db` runs on the first, `cache` on the second. */
-export interface TestExtraServer {
-  name: string;
-  provider: "hetzner" | "digitalocean" | "contabo";
-}
-
+/**
+ * The extra servers' locations and sizes, each other than the provider's `samples` (the app
+ * server's), so a test tells the two apart: the runbook's network table and the servers' snapshots
+ * show them. A hand-kept table: `samples` has one location and size per provider.
+ */
 const EXTRA_TARGETS = {
   hetzner: { location: "hel1", serverType: "cx33", backups: false },
   digitalocean: { location: "ams3", serverType: "s-2vcpu-4gb", backups: false },
   contabo: { location: "EU", serverType: "V153", backups: false },
 } as const;
+
+/** An extra cloud server of {@link splitPlan}: `db` runs on the first, `cache` on the second. */
+export interface TestExtraServer {
+  name: string;
+  provider: keyof typeof EXTRA_TARGETS;
+}
 
 /**
  * {@link testPlan} with a private network (`10.200.4.0/24`, every member on port 51820), the

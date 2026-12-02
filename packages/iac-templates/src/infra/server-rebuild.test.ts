@@ -14,6 +14,38 @@ function lifecycle(body: string, type: string): string {
   return block[1];
 }
 
+/**
+ * The attribute of a server resource's `body` that reads the module's `image` variable, itself
+ * (`image`, Contabo's `image_id`) or through the locals and data sources of `main` built from it
+ * (OVHcloud's `local.image_id`, the `kamatera_image` data source's id).
+ */
+function imageAttribute(main: string, body: string): string | undefined {
+  const definitions: [string, string][] = [
+    ...[...main.matchAll(/^locals \{\n([\s\S]*?)^\}$/gm)].flatMap((block) =>
+      [...(block[1] ?? "").matchAll(/^ {2}(\w+) += (.*)$/gm)].map((m): [string, string] => [
+        `local.${m[1]}`,
+        m[2] ?? "",
+      ]),
+    ),
+    ...[...main.matchAll(/^data "(\w+)" "(\w+)" \{\n([\s\S]*?)^\}$/gm)].map(
+      (m): [string, string] => [`data.${m[1]}.${m[2]}`, m[3] ?? ""],
+    ),
+  ];
+  const references = new Set(["var.image"]);
+  const reads = (text: string) =>
+    [...references].some((ref) => new RegExp(`\\b${ref.replaceAll(".", "\\.")}\\b`).test(text));
+  for (let grown = true; grown; ) {
+    grown = false;
+    for (const [name, text] of definitions) {
+      if (!references.has(name) && reads(text)) {
+        references.add(name);
+        grown = true;
+      }
+    }
+  }
+  return [...body.matchAll(/^ {2}(\w+) += (.*)$/gm)].find((m) => reads(m[2] ?? ""))?.[1];
+}
+
 // `opscrew restore --server` rebuilds the server in place from a snapshot through the provider's
 // API (024 D5), so the state's image no longer matches the server's: the next provision must
 // plan no replacement for it.
@@ -25,16 +57,7 @@ describe("the server modules after a rebuild from a snapshot", () => {
     ]),
   )("%s ignores changes to the server's image", (file, type) => {
     const body = resourceBody(MODULE_FILES[file] ?? "", type);
-    // The attribute the module sets from its `image` variable (`image`, Contabo's `image_id`), or
-    // the `image_id` OVHcloud and Kamatera look up by that name (`local.image_id`, the
-    // `kamatera_image` data source's id).
-    const sources: Record<string, string> = {
-      ovh_cloud_instance: "local\\.image_id",
-      kamatera_server: "data\\.kamatera_image\\.this\\.id",
-      vultr_instance: "tonumber\\(var\\.image\\)",
-    };
-    const source = sources[type] ?? "var\\.image";
-    const image = new RegExp(`^ {2}(\\w+) += ${source}$`, "m").exec(body)?.[1];
+    const image = imageAttribute(MODULE_FILES[file] ?? "", body);
     expect(image).toBeDefined();
     const ignored = /ignore_changes = \[([^\]]*)\]/.exec(lifecycle(body, type));
     expect(ignored?.[1]?.split(",").map((name) => name.trim())).toContain(image);

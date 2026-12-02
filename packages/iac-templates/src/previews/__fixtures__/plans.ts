@@ -1,4 +1,4 @@
-import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { type CloudProvider, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { testPlan, testServices } from "../../__fixtures__/plans";
 import { initStepsFor } from "../../catalog";
 import { renderCompose, renderEdgeSite, renderRuntimeFiles } from "../../runtime";
@@ -17,7 +17,7 @@ export const REPOSITORY = "example-org/example-app";
 
 export interface PreviewPlanOptions {
   /** The server's provider (default Hetzner). */
-  provider?: "hetzner" | "digitalocean" | "own";
+  provider?: CloudProvider | "own";
   /** A further app's key (default none: the first app). */
   key?: string;
   /** `environment.secrets` (default none). */
