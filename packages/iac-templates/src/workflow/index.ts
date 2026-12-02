@@ -45,6 +45,7 @@ import { siteEnvSecret } from "../serverless/site";
 import { homeMode, sshHostname, tunnelMode } from "../tunnel";
 import type { RenderedFile } from "../types";
 import { agentUploadEnv, agentUploadLines, WITH_RUN_ID } from "./agent";
+import { REGISTRY_USER_SECRET, renderAzurePipeline } from "./azure-pipelines";
 import { buildReads } from "./build";
 import {
   CLOUDFLARE_DEPLOY_SECRETS,
@@ -132,6 +133,12 @@ import {
   switchCommands,
 } from "./switch";
 
+export {
+  azureSecureFileName,
+  azureVariableGroupName,
+  REGISTRY_USER_SECRET,
+  renderAzurePipeline,
+} from "./azure-pipelines";
 export {
   CLOUDFLARE_DEPLOY_SECRETS,
   CLOUDFLARE_DEPLOY_SECRETS_NEW,
@@ -1935,6 +1942,10 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
  * ({@link RELEASE_SIGNING_KEY_SECRET}): no credential of the account is in GitHub (ADR 0030). On an
  * SFTP-only host, its reach and the key that logs in there ({@link SFTP_DEPLOY_SECRETS}).
  *
+ * Forgejo and Gitea Actions also read the registry's token ({@link FORGE_REGISTRY_TOKEN_SECRET});
+ * Azure Pipelines its user ({@link REGISTRY_USER_SECRET}) and token, since Azure DevOps has no
+ * registry of its own.
+ *
  * Never the `_NEW` names a move to another Cloudflare account sets beside them for its duration,
  * which the workflows read only while they are set.
  */
@@ -1984,7 +1995,9 @@ export function deploySecretNamesFor(plan: DeployPlan): string[] {
   const forgeRegistry =
     plan.cicd.provider === "forgejo-actions" || plan.cicd.provider === "gitea-actions"
       ? [FORGE_REGISTRY_TOKEN_SECRET]
-      : [];
+      : plan.cicd.provider === "azure-pipelines"
+        ? [REGISTRY_USER_SECRET, FORGE_REGISTRY_TOKEN_SECRET]
+        : [];
   return [
     ...connection,
     ...extra,
@@ -2076,6 +2089,7 @@ export function renderWorkflowFiles(
   ctx: RuntimeContext,
 ): [RenderedFile, ...RenderedFile[]] {
   if (plan.cicd.provider === "gitlab-ci") return [renderGitLabPipeline(plan, ctx)];
+  if (plan.cicd.provider === "azure-pipelines") return [renderAzurePipeline(plan, ctx)];
   if (plan.cicd.provider === "forgejo-actions" || plan.cicd.provider === "gitea-actions") {
     const inline = (input: DeployPlan, context: RuntimeContext) =>
       renderVpsFiles(input, context, false)[0];

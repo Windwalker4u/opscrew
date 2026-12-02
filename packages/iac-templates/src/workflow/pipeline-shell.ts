@@ -1,0 +1,418 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell syntax, not JavaScript templates.
+import { APP_SERVER, type DeployPlan, servicesOn, snapshotOffsiteOf } from "@opscrew/plan-schema";
+import { initStepsFor } from "../catalog";
+import { additionsPath, appDir, EDGE_DIR } from "../edge";
+import { certbotHosts, type RuntimeContext, renderRuntimeFiles } from "../runtime";
+import { shellQuote } from "../runtime/services";
+import { runtimeDir } from "../runtime-dir";
+import { tunnelMode } from "../tunnel";
+import {
+  DEPLOY_SECRETS,
+  deploySecretName,
+  hasReleaseDbEnv,
+  hasWorkerDbEnv,
+  provisionCommand,
+  RELEASE_DB_ENV,
+  serviceEnvSecret,
+  WORKER_DB_ENV,
+} from "./shared";
+import { OFFSITE_ENV_FILE, OFFSITE_ENV_SECRET } from "./snapshot-script";
+import { snapshotParts } from "./snapshots";
+import { dockerConfig, type EdgeFiles, START_OUTCOME, switchCommands } from "./switch";
+
+/**
+ * The shell of the pipelines OpsCrew writes for platforms other than GitHub (GitLab CI, Azure
+ * Pipelines): the steps that build the image and deploy it to the server, without any platform's
+ * CI syntax. Each platform's renderer wraps them in its own jobs and passes in its own variables.
+ */
+
+/**
+ * The shell functions a job defines before any value reaches the server's shell, where it is
+ * parsed again: a pipeline variable can replace even a platform's predefined variables on a project
+ * that allows them. `safe_word NAME VALUE` refuses an empty value, one starting with `-`, and any
+ * character outside an image reference's or a host's (letters, digits, `./:@_-`, spelt out so no
+ * locale widens a range); `image_digest NAME VALUE BASE` refuses anything but
+ * `BASE@sha256:<64 lower-case hex>`. Either stops the job before anything changes.
+ */
+export const GUARD_FUNCTIONS = [
+  'refuse_value() { echo "The value of $1 is not one OpsCrew passes on to the server, so nothing changed. Start the pipeline without pipeline variables." >&2; exit 1; }',
+  'safe_word() { case "$2" in "" | -* | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789./:@_-]*) refuse_value "$1" ;; esac; }',
+  'image_digest() { case "$2" in "$3"@sha256:*) ;; *) refuse_value "$1" ;; esac; _hex="${2#"$3"@sha256:}"; case "$_hex" in "" | *[!0123456789abcdef]*) refuse_value "$1" ;; esac; if [ "${#_hex}" -ne 64 ]; then refuse_value "$1"; fi; }',
+].join("\n");
+
+/** Prints the variable `varName`'s value, or the file's content when it names a file. */
+export function readVar(varName: string): string {
+  return `if [ -f "\${${varName}:-}" ]; then cat "\${${varName}}"; else printf '%s\\n' "\${${varName}:-}"; fi`;
+}
+
+/**
+ * The SSH connection to the server: `before`, then the deploy key and the known hosts (each a
+ * value or a file) in `dir` (`~/.ssh`, or a folder of the job's own: a shell word without spaces),
+ * `$SSH_OPTS`, and `$DEPLOY_HOST`.
+ */
+export function sshPreamble(
+  plan: DeployPlan,
+  sshPort: number,
+  o: { dir?: string; before?: string[] } = {},
+): string[] {
+  const dir = o.dir ?? "~/.ssh";
+  const hostVar = deploySecretName(plan, DEPLOY_SECRETS.host);
+  const keyVar = deploySecretName(plan, DEPLOY_SECRETS.sshKey);
+  const knownVar = deploySecretName(plan, DEPLOY_SECRETS.knownHosts);
+  return [
+    "set -eu",
+    ...(o.before ?? []),
+    `mkdir -p ${dir} && chmod 700 ${dir}`,
+    `if [ -f "\${${keyVar}:-}" ]; then cp "\${${keyVar}}" ${dir}/id_deploy; else printf '%s\\n' "\${${keyVar}:-}" > ${dir}/id_deploy; fi`,
+    `chmod 600 ${dir}/id_deploy`,
+    `if [ -f "\${${knownVar}:-}" ]; then cp "\${${knownVar}}" ${dir}/known_hosts; else printf '%s\\n' "\${${knownVar}:-}" > ${dir}/known_hosts; fi`,
+    `chmod 644 ${dir}/known_hosts`,
+    `SSH_OPTS="-i ${dir}/id_deploy -p ${sshPort} -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${dir}/known_hosts"`,
+    `DEPLOY_HOST="$(${readVar(hostVar)} | tr -d '\\r\\n')"`,
+  ];
+}
+
+/** An env file the deploy writes on the server, and the secret it comes from. */
+export interface PipelineEnvFile {
+  file: string;
+  variable: string;
+}
+
+/**
+ * The env files the deploy writes in the app's folder: `app.env`, `release.db.env` and
+ * `worker.db.env` when the plan has them, each service's, and `offsite.env` beside offsite
+ * snapshots.
+ */
+export function pipelineEnvFiles(plan: DeployPlan): PipelineEnvFile[] {
+  const files: PipelineEnvFile[] = [
+    { file: "app.env", variable: deploySecretName(plan, DEPLOY_SECRETS.appEnv) },
+  ];
+  if (hasReleaseDbEnv(plan)) {
+    files.push({
+      file: RELEASE_DB_ENV.file,
+      variable: deploySecretName(plan, RELEASE_DB_ENV.secret),
+    });
+  }
+  if (hasWorkerDbEnv(plan)) {
+    files.push({
+      file: WORKER_DB_ENV.file,
+      variable: deploySecretName(plan, WORKER_DB_ENV.secret),
+    });
+  }
+  for (const service of servicesOn(plan, APP_SERVER)) {
+    files.push({
+      file: `${service.name}.env`,
+      variable: deploySecretName(plan, serviceEnvSecret(service.name)),
+    });
+  }
+  if (snapshotOffsiteOf(plan) !== undefined && snapshotParts(plan, APP_SERVER).length > 0) {
+    files.push({
+      file: OFFSITE_ENV_FILE,
+      variable: deploySecretName(plan, OFFSITE_ENV_SECRET),
+    });
+  }
+  return files;
+}
+
+function runtimeUploadPaths(plan: DeployPlan, includeAdditions: boolean): string[] {
+  const dir = runtimeDir(plan);
+  const top = renderRuntimeFiles(plan).map(
+    (file) => `${dir}/${file.path.slice(dir.length + 1).split("/")[0]}`,
+  );
+  return [
+    `${dir}/compose.yaml`,
+    ...new Set(top),
+    ...(includeAdditions ? [additionsPath(plan)] : []),
+  ];
+}
+
+/**
+ * The image's build, tagged `imageTag`: `OPSCREW_BUILD_ENV`'s lines as build arguments and
+ * `OPSCREW_BUILD_SECRETS`' as BuildKit secret mounts, from files that are removed on exit, when
+ * `onExit` runs too (the exit has one trap).
+ */
+export function dockerBuildLines(plan: DeployPlan, imageTag: string, onExit?: string): string[] {
+  const dockerfile = plan.app.dockerfile || "Dockerfile";
+  const context = plan.app.buildContext || ".";
+  const buildEnvVar = deploySecretName(plan, DEPLOY_SECRETS.buildEnv);
+  const buildSecretsVar = deploySecretName(plan, DEPLOY_SECRETS.buildSecrets);
+  const lines = [
+    "export DOCKER_BUILDKIT=1",
+    'BUILD_SECRETS_DIR="$(umask 077 && mktemp -d)"',
+    'chmod 700 "$BUILD_SECRETS_DIR"',
+    `cleanup_build_secrets() { rm -rf "$BUILD_SECRETS_DIR";${onExit === undefined ? "" : ` ${onExit};`} }`,
+    "trap cleanup_build_secrets EXIT",
+    "set --",
+    `if [ -n "\${${buildEnvVar}:-}" ]; then`,
+    `  (umask 077 && (${readVar(buildEnvVar)}) > "$BUILD_SECRETS_DIR/_env")`,
+    '  while IFS= read -r line || [ -n "$line" ]; do',
+    '    case "$line" in',
+    '      "" | "#"*) continue ;;',
+    "      *=*)",
+    '        arg_key="${line%%=*}"',
+    '        case "$arg_key" in',
+    '          "" | [0-9]* | *[!A-Za-z0-9_]*) echo "Invalid build arg name: $arg_key" >&2; exit 1 ;;',
+    "        esac",
+    '        set -- "$@" --build-arg "$line"',
+    "        ;;",
+    "    esac",
+    '  done < "$BUILD_SECRETS_DIR/_env"',
+    "fi",
+    `if [ -n "\${${buildSecretsVar}:-}" ]; then`,
+    `  (umask 077 && (${readVar(buildSecretsVar)}) > "$BUILD_SECRETS_DIR/_secrets")`,
+    '  while IFS= read -r line || [ -n "$line" ]; do',
+    '    case "$line" in',
+    '      "" | "#"*) continue ;;',
+    "      *=*)",
+    '        secret_key="${line%%=*}"',
+    '        secret_val="${line#*=}"',
+    '        case "$secret_key" in',
+    '          "" | [0-9]* | *[!A-Za-z0-9_]*) echo "Invalid build secret name: $secret_key" >&2; exit 1 ;;',
+    "        esac",
+    '        (umask 077 && printf \'%s\' "$secret_val" > "$BUILD_SECRETS_DIR/$secret_key")',
+    '        chmod 600 "$BUILD_SECRETS_DIR/$secret_key"',
+    '        set -- "$@" --secret "id=$secret_key,src=$BUILD_SECRETS_DIR/$secret_key"',
+    "        ;;",
+    "    esac",
+    '  done < "$BUILD_SECRETS_DIR/_secrets"',
+    "fi",
+    `docker build --pull -f ${shellQuote(dockerfile)} "$@" -t "${imageTag}" ${shellQuote(context)}`,
+  ];
+  return [lines.join("\n")];
+}
+
+function releaseDbEnvCheckLines(plan: DeployPlan): string[] {
+  if (!hasReleaseDbEnv(plan)) return [];
+  const variable = deploySecretName(plan, RELEASE_DB_ENV.secret);
+  return [
+    [
+      `RELEASE_DB_ENV_CONTENT="$(${readVar(variable)})"`,
+      'case "$RELEASE_DB_ENV_CONTENT" in',
+      "  *[![:space:]]*) ;;",
+      `  *) echo "Missing or empty ${variable}: stopped before replacing any credential files. Run \\\`${provisionCommand(plan)}\\\` again to restore it, then deploy again." >&2; exit 1 ;;`,
+      "esac",
+      "unset RELEASE_DB_ENV_CONTENT",
+    ].join("\n"),
+  ];
+}
+
+function originTlsWriteLines(plan: DeployPlan, on: (cmd: string) => string): string[] {
+  const originVar = deploySecretName(plan, DEPLOY_SECRETS.originTls);
+  const tlsDir = `${EDGE_DIR}/tls/${plan.app.name}`;
+  return [
+    [
+      `ORIGIN_TLS_CONTENT="$(${readVar(originVar)})"`,
+      'case "$ORIGIN_TLS_CONTENT" in',
+      '  *"-----BEGIN CERTIFICATE-----"*"PRIVATE KEY-----"*) ;;',
+      `  *) echo "Missing or invalid ${originVar} (expected origin certificate and private key PEM)" >&2; exit 1 ;;`,
+      "esac",
+      `printf '%s\\n' "$ORIGIN_TLS_CONTENT" | sed '/-BEGIN [A-Z ]*PRIVATE KEY-/,$d' | ${on(`umask 077 && mkdir -p ${tlsDir} && chmod 700 ${tlsDir} && cat > ${tlsDir}/origin.pem.new`)}`,
+      `printf '%s\\n' "$ORIGIN_TLS_CONTENT" | sed -n '/-BEGIN [A-Z ]*PRIVATE KEY-/,$p' | ${on(`umask 077 && cat > ${tlsDir}/origin.key.new`)}`,
+    ].join("\n"),
+  ];
+}
+
+/** How a pipeline's deploy reaches the server and the registry. */
+export interface ServerStepsOptions {
+  /** The deploy runs on the server itself (a runner there), with no SSH. */
+  onServer: boolean;
+  /** The shell variables holding the registry's user and its token (or password). */
+  registryUser: string;
+  registryToken: string;
+  /** The folder of the deploy key and known hosts ({@link sshPreamble}); `~/.ssh` without. */
+  sshDir?: string;
+  /** A command the exit's cleanup runs after the registry's logout (removing `sshDir`). */
+  onExit?: string;
+}
+
+/** The deploy's and the rollback's steps on the server ({@link serverSteps}). */
+export interface ServerSteps {
+  /** Whether the deploy writes the origin certificate (configured, and not behind a tunnel). */
+  originTls: boolean;
+  /**
+   * The deploy of an image to the server: `before`, the SSH connection (none on the server
+   * itself), the release database login's check, the `guards`, `checks`, then the server's
+   * registry login and `pulled` (a rollback's check that the registry keeps its image; a deploy's
+   * image is pulled by the switch script), all before anything of the app changes; then the
+   * upload, the env files and the switch with `args`, after which `SWITCHED=yes` goes into the
+   * `report` file when the switch finished there ({@link START_OUTCOME}), never when a move's
+   * marker held the app. The registry's logout runs on exit.
+   */
+  toServer(o: {
+    before?: string[];
+    guards: string[];
+    checks: string[];
+    pulled: string[];
+    args: string;
+    report: string;
+  }): string[];
+  /**
+   * A deploy's checks of the image `$APP_IMAGE` (the build's digest of `$APP_IMAGE_BASE`); then
+   * the image the server runs now goes into `report` as `PREVIOUS_IMAGE`.
+   */
+  deployChecks(report: string): string[];
+  /**
+   * A rollback's checks of `$OPSCREW_ROLLBACK_TO`, its pipeline's `noun` (`input`, `parameter`):
+   * a digest, of an image the server doesn't run now; `$TARGET_IMAGE` is then that image.
+   */
+  rollbackChecks(noun: string): string[];
+  /** The rollback's check that the registry keeps `$TARGET_IMAGE`, then its images in `report`. */
+  rollbackPulled(report: string): string[];
+}
+
+/** {@link ServerSteps} for the plan's deploy to its server. */
+export function serverSteps(
+  plan: DeployPlan,
+  ctx: RuntimeContext,
+  o: ServerStepsOptions,
+): ServerSteps {
+  const { onServer } = o;
+  const sshDir = o.sshDir ?? "~/.ssh";
+  const onExit = o.onExit === undefined ? "" : ` ${o.onExit};`;
+  const user = `$${o.registryUser}`;
+  const token = `$${o.registryToken}`;
+  const sshPort = ctx.sshPort ?? 22;
+  const hosts = certbotHosts(plan, ctx);
+  const edgeFiles: EdgeFiles = {
+    originTls: ctx.originTls !== undefined && !tunnelMode(plan),
+    additions: ctx.additions === true,
+    certbot: hosts.length > 0 ? { hosts, email: ctx.acmeEmail } : undefined,
+    localhost: ctx.localhost,
+  };
+  const initSteps = initStepsFor(plan);
+  const startScript = switchCommands(plan, initSteps, edgeFiles).join("\n");
+  const targetDir = appDir(plan);
+  const targetDockerConfig = dockerConfig(plan);
+  const uploadPaths = runtimeUploadPaths(plan, edgeFiles.additions);
+  const envFiles = pipelineEnvFiles(plan);
+
+  // Spaced: `$((` would start an arithmetic expansion where a command substitution holds it.
+  const onLocal = (cmd: string) => `( ${cmd} )`;
+  const onSsh = (cmd: string) => `ssh $SSH_OPTS "deploy@$DEPLOY_HOST" '${cmd}'`;
+  const onTarget = onServer ? onLocal : onSsh;
+
+  const envWriteLines = envFiles.map(
+    ({ file, variable }) =>
+      `(${readVar(variable)}) | ${onTarget(`umask 077 && cat > ${targetDir}/${file}`)}`,
+  );
+  const originTlsLines = edgeFiles.originTls ? originTlsWriteLines(plan, onTarget) : [];
+  const savePreviousLine = onTarget(
+    `cd ${targetDir} && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi`,
+  );
+  /** `$RUNNING_IMAGE`: the image the server runs now (empty before the first deploy). */
+  const runningImageLine = `RUNNING_IMAGE="$( ${onTarget(`cat ${targetDir}/.env 2> /dev/null || true`)} | sed -n 's/^APP_IMAGE=//p')"`;
+  const serverLoginLine = onServer
+    ? `umask 077 && mkdir -p ${targetDockerConfig} && chmod 700 ${targetDockerConfig} && printf '%s\\n' "${token}" | DOCKER_CONFIG=${targetDockerConfig} docker login "$REGISTRY_HOST" -u "${user}" --password-stdin`
+    : `printf '%s\\n' "${token}" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p ${targetDockerConfig} && chmod 700 ${targetDockerConfig} && DOCKER_CONFIG=${targetDockerConfig} docker login '$REGISTRY_HOST' -u '${user}' --password-stdin"`;
+  const serverLogoutFunc = onServer
+    ? `cleanup_logout() { DOCKER_CONFIG=${targetDockerConfig} docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true;${onExit} }`
+    : `cleanup_logout() { ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=${targetDockerConfig} docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true;${onExit} }`;
+  const switchLine = (args: string) =>
+    onServer
+      ? `cat <<'OPSCREW_SWITCH_EOF' | sh -s -- ${args}\n${startScript}\nOPSCREW_SWITCH_EOF`
+      : `cat <<'OPSCREW_SWITCH_EOF' | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- ${args}\n${startScript}\nOPSCREW_SWITCH_EOF`;
+  const upload = onServer
+    ? [
+        `mkdir -p ${shellQuote(targetDir)}`,
+        `cp -r ${uploadPaths.map(shellQuote).join(" ")} ${shellQuote(`${targetDir}/`)}`,
+      ]
+    : [
+        onSsh(`mkdir -p ${targetDir}`),
+        `scp -P ${sshPort} -i ${sshDir}/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${sshDir}/known_hosts -r ${uploadPaths.map(shellQuote).join(" ")} "deploy@$DEPLOY_HOST:${targetDir}/"`,
+      ];
+  const pullTarget = onServer
+    ? `DOCKER_CONFIG=${targetDockerConfig} docker pull -q "$TARGET_IMAGE" > /dev/null`
+    : `ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=${targetDockerConfig} docker pull -q '$TARGET_IMAGE' > /dev/null"`;
+
+  return {
+    originTls: edgeFiles.originTls,
+    toServer: ({ before = [], guards, checks, pulled, args, report }) => [
+      ...(onServer ? ["set -eu", ...before] : sshPreamble(plan, sshPort, { dir: sshDir, before })),
+      ...releaseDbEnvCheckLines(plan),
+      ...guards,
+      ...checks,
+      serverLogoutFunc,
+      serverLoginLine,
+      "trap cleanup_logout EXIT",
+      ...pulled,
+      ...upload,
+      ...envWriteLines,
+      ...originTlsLines,
+      savePreviousLine,
+      switchLine(args),
+      `OUTCOME="$( ${onTarget(`cat ${targetDir}/${START_OUTCOME} 2> /dev/null || true`)})"`,
+      `if [ "$OUTCOME" = finished ]; then printf 'SWITCHED=yes\\n' >> ${report}; fi`,
+    ],
+    deployChecks: (report) => [
+      'image_digest APP_IMAGE "${APP_IMAGE:-}" "$APP_IMAGE_BASE"',
+      runningImageLine,
+      `printf 'PREVIOUS_IMAGE=%s\\n' "$RUNNING_IMAGE" > ${report}`,
+    ],
+    rollbackChecks: (noun) => [
+      // The whole value, never line by line: the image reaches the server's shell, and the
+      // platform's own check (GitLab's input regex) may be bypassed (a pipeline variable).
+      [
+        `refuse_digest() { echo ${shellQuote(`The rollback_to ${noun} is not an image digest (sha256: and 64 hexadecimal digits), so nothing changed. Run the pipeline again with the digest of the version to roll back to.`)} >&2; exit 1; }`,
+        'case "${OPSCREW_ROLLBACK_TO:-}" in sha256:*) ;; *) refuse_digest ;; esac',
+        'ROLLBACK_HEX="${OPSCREW_ROLLBACK_TO#sha256:}"',
+        'case "$ROLLBACK_HEX" in "" | *[!0123456789abcdef]*) refuse_digest ;; esac',
+        'if [ "${#ROLLBACK_HEX}" -ne 64 ]; then refuse_digest; fi',
+      ].join("\n"),
+      'TARGET_IMAGE="${APP_IMAGE_BASE}@${OPSCREW_ROLLBACK_TO}"',
+      [
+        'case "$TARGET_IMAGE" in *[!A-Za-z0-9./:@_-]*)',
+        '  echo "The image name $TARGET_IMAGE has characters no image name has, so nothing changed." >&2',
+        "  exit 1 ;;",
+        "esac",
+      ].join("\n"),
+      runningImageLine,
+      [
+        'if [ "${RUNNING_IMAGE##*@}" = "$OPSCREW_ROLLBACK_TO" ]; then',
+        '  echo "The server already runs $OPSCREW_ROLLBACK_TO, so this rollback would change nothing. Choose an earlier version." >&2',
+        "  exit 1",
+        "fi",
+      ].join("\n"),
+    ],
+    rollbackPulled: (report) => [
+      [
+        `if ! ${pullTarget}; then`,
+        '  echo "The registry keeps no image $TARGET_IMAGE (image retention removed it, or this project never built it), so nothing changed. Choose a version the registry still keeps." >&2',
+        "  exit 1",
+        "fi",
+      ].join("\n"),
+      `printf 'APP_IMAGE=%s\\nPREVIOUS_IMAGE=%s\\n' "$TARGET_IMAGE" "$RUNNING_IMAGE" > ${report}`,
+    ],
+  };
+}
+
+/**
+ * The label step's checks and tags, after a deploy or a rollback: nothing when `$SWITCHED` isn't
+ * `yes` (the switch didn't finish), a refusal when `$APP_IMAGE` is no digest of
+ * `$APP_IMAGE_BASE`; then `$APP_IMAGE` is tagged `label` and `$PREVIOUS_IMAGE`, when it is another
+ * digest of the image, `<label>-previous`, keeping their digests.
+ */
+export function labelLines(label: string): { switched: string; image: string; tags: string[] } {
+  return {
+    switched: [
+      'if [ "${SWITCHED:-}" != yes ]; then',
+      `  echo ${shellQuote("The deploy did not switch the server to this image (a move to the server waits for the app's data), so OpsCrew tagged nothing.")}`,
+      "  exit 0",
+      "fi",
+    ].join("\n"),
+    image: [
+      'case "${APP_IMAGE:-}" in',
+      '  "$APP_IMAGE_BASE"@sha256:*) ;;',
+      `  *) echo "The deploy gave no image digest of $APP_IMAGE_BASE, so OpsCrew tagged nothing." >&2; exit 1 ;;`,
+      "esac",
+    ].join("\n"),
+    tags: [
+      "# Tag-only: the image keeps its digest. The running label first, so a failed previous label never leaves it stale.",
+      `docker buildx imagetools create --tag "$APP_IMAGE_BASE:${label}" "$APP_IMAGE"`,
+      [
+        'case "${PREVIOUS_IMAGE:-}" in',
+        `  "$APP_IMAGE_BASE"@sha256:*) if [ "$PREVIOUS_IMAGE" != "$APP_IMAGE" ]; then docker buildx imagetools create --tag "$APP_IMAGE_BASE:${label}-previous" "$PREVIOUS_IMAGE"; fi ;;`,
+        "esac",
+      ].join("\n"),
+    ],
+  };
+}
