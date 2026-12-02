@@ -80,10 +80,14 @@ Scaleway Instances are not resized in place by OpsCrew (`resize: false`; see
 - **Move to another provider** with `npx opscrew retarget --to <provider>` (controlled move with a
   short maintenance window; `retarget` moves between providers, not within the same provider — see
   [Moving your app somewhere else](retarget.md)).
-- **Move to another size on Scaleway** with a short downtime: take a data snapshot with an encrypted
-  offsite copy (`npx opscrew snapshot`), run `npx opscrew destroy`, update the size in
-  `opscrew/plan.yaml` and run `npx opscrew design` + `npx opscrew provision`, then restore the data
-  with `npx opscrew restore <id> --from offsite --key-file <path>`.
+- **A new Scaleway server of the size you want**, with downtime:
+  1. Take a snapshot of the app's data with its encrypted copy off the server: `npx opscrew snapshot`
+     (first `npx opscrew snapshot offsite on --to <provider>` and `npx opscrew provision` if the
+     copy is off).
+  2. Remove the old server with `npx opscrew destroy`.
+  3. Choose the new size with `npx opscrew design`, then `npx opscrew provision`.
+  4. Put the data back from the copy: `npx opscrew restore <id> --from offsite --key-file <path>`
+     (see [Snapshots and restores](snapshots.md)).
 
 ## Rotating credentials
 

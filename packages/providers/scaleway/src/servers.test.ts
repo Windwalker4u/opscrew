@@ -300,7 +300,8 @@ describe("scalewayServerApi", () => {
       const err = await api.rebuild("fr-par-1/srv-1", "fr-par-1/snap-1").catch((e: unknown) => e);
       expect(err).toBeInstanceOf(OpsCrewError);
       expect((err as OpsCrewError).message).toContain(`state "${transitionalState}"`);
-      expect((err as OpsCrewError).hint).toContain("Wait for");
+      expect((err as OpsCrewError).hint).toContain("wait for it to finish starting or stopping");
+      expect((err as OpsCrewError).hint).toContain('"stopped in place" or "locked"');
       expect((err as OpsCrewError).hint).toContain("retry");
       expect(mutations).toEqual([]);
     },

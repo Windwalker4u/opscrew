@@ -324,7 +324,7 @@ export function scalewayServerApi(
           "PROVIDER_ERROR",
           `Scaleway instance ${serverId} is in state "${initialServer.state}" (expected "running" or "stopped"); refusing to rebuild.`,
           {
-            hint: `Wait for Scaleway instance ${serverId} to finish transitioning to "running" or "stopped", then retry \`opscrew restore --server\`.`,
+            hint: `Bring Scaleway instance ${serverId} to "running" or "stopped" (wait for it to finish starting or stopping, or start or stop it in the Scaleway Console if it is "stopped in place" or "locked"), then retry \`opscrew restore --server\`.`,
           },
         );
       }
