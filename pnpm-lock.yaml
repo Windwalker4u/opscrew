@@ -580,6 +580,9 @@ importers:
       '@opscrew/core':
         specifier: workspace:*
         version: link:../../core
+      '@opscrew/git-azure-devops':
+        specifier: workspace:*
+        version: link:../azure-devops
       '@opscrew/git-forgejo-gitea':
         specifier: workspace:*
         version: link:../forgejo-gitea

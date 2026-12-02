@@ -11,7 +11,13 @@ import {
 
 describe("@opscrew/git-platforms registry conformance", () => {
   it("registers unique valid platform ids, cicd providers, and registry ids", () => {
-    expect(GIT_PLATFORMS.length).toBeGreaterThanOrEqual(2);
+    expect(GIT_PLATFORMS.map((p) => p.id)).toEqual([
+      "github",
+      "gitlab",
+      "forgejo",
+      "gitea",
+      "azure-devops",
+    ]);
     expect(new Set(GIT_PLATFORMS.map((p) => p.id)).size).toBe(GIT_PLATFORMS.length);
     expect(new Set(GIT_PLATFORMS.map((p) => p.cicdProvider)).size).toBe(GIT_PLATFORMS.length);
     expect(new Set(GIT_PLATFORMS.map((p) => p.registryId)).size).toBe(GIT_PLATFORMS.length);
@@ -36,6 +42,33 @@ describe("@opscrew/git-platforms registry conformance", () => {
     });
     expect(overridden?.platform.id).toBe("gitlab");
     expect(overridden?.remote.fullPath).toBe("team/api");
+  });
+
+  it("detects Azure DevOps for spec US1's remotes, and every other platform for theirs", () => {
+    for (const [url, owner] of [
+      ["https://dev.azure.com/acme/Shop/_git/web", "acme/Shop"],
+      ["https://acme@dev.azure.com/acme/Shop/_git/web", "acme/Shop"],
+      ["https://acme.visualstudio.com/Shop/_git/web", "acme/Shop"],
+      ["https://acme.visualstudio.com/DefaultCollection/Shop/_git/web", "acme/Shop"],
+      ["git@ssh.dev.azure.com:v3/acme/Shop/web", "acme/Shop"],
+      ["https://tfs.corp.example/DefaultCollection/Shop/_git/web", "DefaultCollection/Shop"],
+      [
+        "https://tfs.corp.example/tfs/DefaultCollection/Shop/_git/web",
+        "tfs/DefaultCollection/Shop",
+      ],
+    ] as const) {
+      const found = detectGitPlatform(url);
+      expect(found?.platform.id, url).toBe("azure-devops");
+      expect(found?.remote, url).toMatchObject({ owner, repo: "web", fullPath: `${owner}/web` });
+    }
+    for (const [url, id] of [
+      ["https://github.com/acme/shop.git", "github"],
+      ["git@gitlab.com:acme/sub/shop.git", "gitlab"],
+      ["https://codeberg.org/acme/shop.git", "forgejo"],
+      ["https://gitea.com/acme/shop.git", "gitea"],
+    ] as const) {
+      expect(detectGitPlatform(url)?.platform.id, url).toBe(id);
+    }
   });
 
   it("matches plan-schema's cicd.provider and cicd.registry enums", () => {
@@ -64,7 +97,13 @@ describe("@opscrew/git-platforms registry conformance", () => {
         codeChanges: [],
         infra: {},
         dns: { provider: "none", proxied: false },
-        cicd: { provider: platform.cicdProvider, registry: platform.registryId, branch: "main" },
+        // Azure Pipelines needs the registry host; every platform accepts this one.
+        cicd: {
+          provider: platform.cicdProvider,
+          registry: platform.registryId,
+          registryHost: "acmeshop.azurecr.io",
+          branch: "main",
+        },
         security: {},
       });
       expect(parsed.success, JSON.stringify(parsed.error?.issues)).toBe(true);

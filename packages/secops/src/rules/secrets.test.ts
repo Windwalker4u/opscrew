@@ -199,6 +199,25 @@ describe("createSecretsScanner", () => {
     expectNoFakeValues(findings, [token, oauth, refresh]);
   });
 
+  it("flags an Azure DevOps PAT through the git platforms' rules, masked", async () => {
+    fixture = await materialize("secrets/app");
+    const token = fakeSecret("azure-devops-token", "scan");
+    await writeFile(
+      path.join(fixture.dir, "azure.sh"),
+      `export AZURE_DEVOPS_TOKEN=${token}\nnot: ${token}x\n`,
+    );
+    const findings = (await scanWith(createSecretsScanner(), await contextFor(fixture.dir))).filter(
+      (f) => f.file === "azure.sh",
+    );
+    expect(keys(findings.filter((f) => f.ruleId === "secrets/azure-devops-token"))).toEqual([
+      "secrets/azure-devops-token@azure.sh:1",
+    ]);
+    const found = find(findings, "secrets/azure-devops-token", "azure.sh");
+    expect(found.severity).toBe("critical");
+    expect(found.evidence).toBe(`${token.slice(0, 4)}…(84 chars)`);
+    expectNoFakeValues(findings, [token]);
+  });
+
   it("gives the same id for the same match on rescans", async () => {
     const first = await scanFixture();
     await fixture?.cleanup();

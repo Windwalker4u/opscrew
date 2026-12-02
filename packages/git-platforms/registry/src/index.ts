@@ -4,6 +4,7 @@
  */
 import type { GitPlatformDefinition, GitPlatformRemote } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";
+import { definition as azureDevOps } from "@opscrew/git-azure-devops";
 import { forgejoDefinition, giteaDefinition } from "@opscrew/git-forgejo-gitea";
 import { definition as github } from "@opscrew/git-github";
 import { definition as gitlab } from "@opscrew/git-gitlab";
@@ -17,6 +18,7 @@ export const GIT_PLATFORMS: readonly GitPlatformDefinition[] = [
   gitlab,
   forgejoDefinition,
   giteaDefinition,
+  azureDevOps,
 ].map(validateGitPlatform);
 
 /** The definition of git platform `id`; throws `INVALID_INPUT` for any unknown id. */
