@@ -88,29 +88,51 @@ describe("GitLabClient REST API v4", () => {
       [
         "PUT",
         "/projects/acme%2Fsub%2Fshop",
-        { ci_pipeline_variables_minimum_override_role: "no_one_allowed" },
+        {
+          restrict_user_defined_variables: true,
+          ci_pipeline_variables_minimum_override_role: "no_one_allowed",
+        },
       ],
     ]);
 
-    const refused = fakeFetch(
-      { [path]: { status: 403, body: { message: "403 Forbidden" } } },
-      { base: "https://gitlab.com/api/v4" },
-    );
-    await expect(
-      new GitLabClient({ token, fetch: refused.fetch }).restrictPipelineVariables(remote),
-    ).rejects.toMatchObject({
-      code: "CREDENTIALS_INVALID",
-      message: expect.stringContaining(
-        "Settings > CI/CD > Variables > Minimum role to use pipeline variables",
-      ),
-      hint: expect.stringContaining("Maintainer"),
-    });
+    // 403 for a token without the role; 400 when the setting is locked to a role above it.
+    for (const [status, message] of [
+      [403, "403 Forbidden"],
+      [400, "Changing the ci_pipeline_variables_minimum_override_role is not allowed"],
+    ] as const) {
+      const refused = fakeFetch(
+        { [path]: { status, body: { message } } },
+        { base: "https://gitlab.com/api/v4" },
+      );
+      await expect(
+        new GitLabClient({ token, fetch: refused.fetch }).restrictPipelineVariables(remote),
+      ).rejects.toMatchObject({
+        code: "CREDENTIALS_INVALID",
+        message: expect.stringContaining(
+          "Settings > CI/CD > Variables > Minimum role to use pipeline variables",
+        ),
+        hint: expect.stringContaining("Maintainer"),
+      });
+    }
 
-    // A GitLab before 17.1 ignores the setting: the project keeps its pipeline variables.
-    const old = fakeFetch({ [path]: { body: { id: 42 } } }, { base: "https://gitlab.com/api/v4" });
-    await expect(
-      new GitLabClient({ token, fetch: old.fetch }).restrictPipelineVariables(remote),
-    ).rejects.toMatchObject({ code: "PROVIDER_ERROR", message: expect.stringContaining("17.11") });
+    // A GitLab without the setting (before 17.1) leaves it out of the reply, and GitLab 17.1 to
+    // 17.7 ignore it while restrict_user_defined_variables stays off: both keep pipeline variables.
+    for (const body of [
+      { id: 42 },
+      {
+        id: 42,
+        ci_pipeline_variables_minimum_override_role: "no_one_allowed",
+        restrict_user_defined_variables: false,
+      },
+    ]) {
+      const old = fakeFetch({ [path]: { body } }, { base: "https://gitlab.com/api/v4" });
+      await expect(
+        new GitLabClient({ token, fetch: old.fetch }).restrictPipelineVariables(remote),
+      ).rejects.toMatchObject({
+        code: "PROVIDER_ERROR",
+        message: expect.stringContaining("17.11"),
+      });
+    }
   });
 
   it("handles Free-tier protected environments gracefully and sets masked vs file variables", async () => {

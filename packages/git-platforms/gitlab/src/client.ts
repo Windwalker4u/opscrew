@@ -428,6 +428,8 @@ export class GitLabClient implements GitPlatformClient {
    * https://docs.gitlab.com/ci/variables/#restrict-pipeline-variables): a pipeline variable
    * overrides every other variable, GitLab's predefined ones too, and OpsCrew's pipelines take
    * inputs. Changing it needs the Maintainer role (Owner when it is `owner` or `no_one_allowed`).
+   * GitLab 17.1 to 17.7 apply it only with `restrict_user_defined_variables` on, so both go in one
+   * request, and a reply showing that flag off is refused (only Owners and admins see the flag).
    */
   async restrictPipelineVariables(remote: GitPlatformRemote): Promise<void> {
     const setting = "Settings > CI/CD > Variables > Minimum role to use pipeline variables";
@@ -437,28 +439,38 @@ export class GitLabClient implements GitPlatformClient {
       "turn off pipeline variables",
       {
         host: remote.host,
-        body: { ci_pipeline_variables_minimum_override_role: "no_one_allowed" },
-        ok: [401, 403],
+        body: {
+          restrict_user_defined_variables: true,
+          ci_pipeline_variables_minimum_override_role: "no_one_allowed",
+        },
+        // GitLab answers 400 when the setting is locked to a role above the token's.
+        ok: [400, 401, 403],
       },
     );
-    if (status === 401 || status === 403) {
+    if (status === 400 || status === 401 || status === 403) {
       throw new OpsCrewError(
         "CREDENTIALS_INVALID",
-        `GitLab refused to set ${setting} to "No one allowed" on ${remote.fullPath}, so no deploy secrets were stored: with pipeline variables, anyone who can start a pipeline could change what OpsCrew's deploy runs.`,
+        `GitLab refused to set ${setting} to "No one allowed" on ${remote.fullPath}, so no new deploy secrets were stored: with pipeline variables, anyone who can start a pipeline could change what OpsCrew's deploy runs.`,
         {
-          hint: `Use a GITLAB_TOKEN of a Maintainer of ${remote.fullPath} (an Owner when the setting is Owner or No one allowed), or set it to "No one allowed" yourself, then run \`opscrew provision\` again.`,
+          hint: `Use a GITLAB_TOKEN of a Maintainer of ${remote.fullPath} (an Owner when the setting is Owner or No one allowed), or set it to "No one allowed" yourself, then run \`opscrew provision\` again. Check the project's CI/CD variables for any an earlier run stored.`,
         },
       );
     }
-    const role = this.#parse(
-      z.looseObject({ ci_pipeline_variables_minimum_override_role: z.string().optional() }),
+    const reply = this.#parse(
+      z.looseObject({
+        ci_pipeline_variables_minimum_override_role: z.string().optional(),
+        restrict_user_defined_variables: z.boolean().optional(),
+      }),
       json,
       "turn off pipeline variables",
-    ).ci_pipeline_variables_minimum_override_role;
-    if (role !== "no_one_allowed") {
+    );
+    if (
+      reply.ci_pipeline_variables_minimum_override_role !== "no_one_allowed" ||
+      reply.restrict_user_defined_variables === false
+    ) {
       throw new OpsCrewError(
         "PROVIDER_ERROR",
-        `GitLab kept pipeline variables allowed on ${remote.fullPath}, so no deploy secrets were stored. OpsCrew's pipelines need GitLab 17.11 or later.`,
+        `GitLab kept pipeline variables allowed on ${remote.fullPath}, so no new deploy secrets were stored. OpsCrew's pipelines need GitLab 17.11 or later.`,
         {
           hint: `Update GitLab, or set ${setting} to "No one allowed", then run \`opscrew provision\` again.`,
         },
