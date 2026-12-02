@@ -258,7 +258,7 @@ and "design N." for its Design sections), [research.md](research.md). Issue #83.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && npx vitest run --root packages/agents src/replica src/snapshot && pnpm lint`
   - **Effort:** xhigh
 
-- [ ] T5709 [US4] The guide
+- [x] T5709 [US4] The guide
   - **Owns:** `docs/guide/databases.md` (a section).
   - **Reads:** design 9.; research 7 and 9; spec's edge cases; the names in T5702's and T5704's
     code.
