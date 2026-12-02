@@ -208,13 +208,24 @@ function recordText(record: ManagedDnsRecord): string {
 /** An EC2 instance's public DNS name: it carries the instance's IP, which AWS gives out again. */
 const EC2_PUBLIC_DNS = /^ec2-\d+-\d+-\d+-\d+\.(?:[a-z0-9-]+\.)?compute(?:-1)?\.amazonaws\.com$/;
 
-/** True when `record` points at an address the cloud can give to someone else. */
+/**
+ * Azure names anyone can create again once their resource is deleted: a public IP's DNS label
+ * (`<label>.<region>.cloudapp.azure.com`), an App Service's and a Container App's default name.
+ */
+const AZURE_REUSABLE = /\.(?:cloudapp\.azure\.com|azurewebsites\.net|azurecontainerapps\.io)$/;
+
+/** True when `record` points at an address or name the cloud can give to someone else. */
 function pointsAtAddress(record: ManagedDnsRecord): boolean {
   if (record.type === "A" || record.type === "AAAA") return true;
-  return record.type === "CNAME" && EC2_PUBLIC_DNS.test(normalizeHostName(record.content));
+  if (record.type !== "CNAME") return false;
+  const target = normalizeHostName(record.content);
+  return EC2_PUBLIC_DNS.test(target) || AZURE_REUSABLE.test(target);
 }
 
-/** Why records left behind matter: an address can be given to someone else; a host name dangles. */
+/**
+ * Why records left behind matter: an address or a reusable name can be given to someone else;
+ * another host name dangles.
+ */
 function leftRisk(records: readonly ManagedDnsRecord[], domain: string, provider: string): string {
   return records.some(pointsAtAddress)
     ? `Until they go, ${domain} points at an address ${provider} no longer holds for you and may give to another customer, who could then serve their own site at ${domain}.`

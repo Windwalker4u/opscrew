@@ -371,7 +371,7 @@ describe("removeManagedDns", () => {
     expect(cf.fake.calls).toEqual([]);
   });
 
-  it("says a host name target is left dangling, and lists a root record as the alternative", async () => {
+  it("lists a hidden TXT record without its content, and a Container App name as one another customer may be given", async () => {
     const deps = await createTestPhaseDeps();
 
     const { left } = await removeManagedDns(deps, {
@@ -392,8 +392,7 @@ describe("removeManagedDns", () => {
 
     expect(left).toContain(`TXT asuid.${DOMAIN};`);
     expect(left).not.toContain("VERIFICATION-ID");
-    expect(left).toContain("left dangling");
-    expect(left).not.toContain("another customer");
+    expect(left).toContain("another customer");
   });
 
   it("with no zone for the domain, deletes nothing and lists the records to delete by hand", async () => {
@@ -514,6 +513,37 @@ describe("removeManagedDns", () => {
 
     expect(left).toContain("another customer");
     expect(left).not.toContain("left dangling");
+  });
+
+  it.each([
+    "shop-vm.westeurope.cloudapp.azure.com",
+    "shop-api.azurewebsites.net",
+    "shop-api.blueriver-1a2b3c.westeurope.azurecontainerapps.io",
+  ])(
+    "tells an Azure name anyone can create again (%s) as one another customer may be given",
+    async (target) => {
+      const deps = await createTestPhaseDeps();
+
+      const { left } = await removeManagedDns(deps, {
+        plan: plan(),
+        provider: "Azure",
+        domain: DOMAIN,
+        records: [appRecord(DOMAIN, target, "x")],
+      });
+
+      expect(left).toContain("another customer");
+      expect(left).not.toContain("left dangling");
+    },
+  );
+
+  it("tells a host name no one else can take as left dangling", async () => {
+    const deps = await createTestPhaseDeps();
+
+    const { left } = await remove(deps, [
+      appRecord(DOMAIN, "opscrew-shop-api-prod-123.eu-central-1.elb.amazonaws.com", "x"),
+    ]);
+
+    expect(left).toContain("left dangling");
   });
 
   it("before the zone is known, lists the root record only as the alternative in a failure's hint", async () => {
