@@ -38,8 +38,10 @@ the `plugin/` folder directly under `<workspace>/.agents/plugins/opscrew/` for a
 
 > **Multi-tool repository warnings:** Because `plugin/` also ships manifests for Claude Code
 > (`.claude-plugin/plugin.json`, `.mcp.json`) and Codex (`.codex-plugin/plugin.json`),
-> `agy plugin validate` prints non-fatal warnings that `.mcp.json` is ignored in favor of
-> `mcp_config.json`. This is expected per Antigravity's multi-tool repository guidance.
+> `agy plugin validate` prints a single expected non-fatal warning that `.mcp.json` is ignored in
+> favor of `mcp_config.json`. Every skill's `SKILL.md` body stays within Antigravity's 24,000-byte
+> UTF-8 limit (with longer deploy guidance in bundled `references/*.md` files), so no skill
+> truncation warning should appear.
 
 ### MCP server only (`opscrew mcp install`)
 
@@ -116,6 +118,30 @@ English ("deploy my app", "scan my repo for security issues").
   in your own terminal and go directly to your CI platform's encrypted secret store.
 - **Destructive removal stays in your terminal:** `npx opscrew destroy` requires typed confirmation
   of the server name in your terminal.
+
+## Reporting an OpsCrew bug from Antigravity
+
+When an OpsCrew command or tool produces concrete evidence of a likely OpsCrew product bug (not a
+normal configuration error or an existing open issue), the plugin can help you draft and publish a
+redacted bug report to `opscrew-hub/opscrew` using `.github/ISSUE_TEMPLATE/bug-report.yml` and the
+`bug` label:
+
+- **GitHub CLI checks:** If `gh` is missing or blocked under Antigravity's permissions, OpsCrew
+  skips the public publishing offer. If `gh` is installed but signed out of `github.com`, OpsCrew
+  keeps your draft and offers `gh auth login --hostname github.com`.
+- **Account selection and username-only memory:** On first use with multiple signed-in
+  `github.com` accounts, OpsCrew asks which account should post (or lets you sign in to another).
+  After a successful post, OpsCrew stores **only** the `github.com` username in local per-user
+  settings (`~/.opscrew/settings.json` or `$OPSCREW_HOME/settings.json`, never tokens) and reuses it
+  on the next report when still available. If that account signs out or becomes unavailable,
+  OpsCrew retains the draft and asks you to pick an available account or sign in again — it never
+  silently switches accounts.
+- **Explicit approval and identity recheck:** Before posting, OpsCrew shows the selected
+  `@username`, the complete redacted report, and the public destination (`opscrew-hub/opscrew`)
+  with options to change accounts or sign in to another account. Right before submission, it
+  rechecks the effective GitHub identity (`gh api user`) and pauses with the draft unposted on any
+  mismatch. If your account cannot apply labels through `gh`, OpsCrew gives you a prefilled link to
+  the repository's bug form so the form applies the `bug` label.
 
 ## Data and privacy
 

@@ -75,7 +75,15 @@ if (lock) {
   }
 }
 
-// skills/<name>/SKILL.md, among them the three FR-111 names
+// skills/<name>/SKILL.md, among them the three FR-111 names, each within Antigravity's 24,000-byte
+// UTF-8 body budget with every bundled relative reference file present on disk.
+const ANTIGRAVITY_SKILL_BODY_MAX_BYTES = 24_000;
+const REQUIRED_DEPLOY_REFERENCES = [
+  "references/targets-and-providers.md",
+  "references/provisioning-plans.md",
+  "references/day2-and-operations.md",
+  "references/bug-reporting.md",
+];
 const skillsDir = join(pluginDir, "skills");
 const skills = existsSync(skillsDir)
   ? readdirSync(skillsDir).filter((d) => statSync(join(skillsDir, d)).isDirectory())
@@ -84,14 +92,14 @@ for (const required of ["opscrew-deploy", "opscrew-scan", "opscrew-adapt"]) {
   if (!skills.includes(required)) errors.push(`skills/${required}: missing (FR-111)`);
 }
 for (const skill of skills) {
-  const file = join(skillsDir, skill, "SKILL.md");
+  const skillRoot = join(skillsDir, skill);
+  const file = join(skillRoot, "SKILL.md");
   if (!existsSync(file)) {
     errors.push(`skills/${skill}: missing SKILL.md`);
     continue;
   }
-  const frontmatter = /^---\n([\s\S]*?)\n---\n/.exec(
-    readFileSync(file, "utf8").replace(/\r\n/g, "\n"),
-  );
+  const raw = readFileSync(file, "utf8").replace(/\r\n/g, "\n");
+  const frontmatter = /^---\n([\s\S]*?)\n---\n/.exec(raw);
   if (!frontmatter) {
     errors.push(`skills/${skill}/SKILL.md: missing YAML frontmatter`);
     continue;
@@ -101,6 +109,41 @@ for (const skill of skills) {
     errors.push(`skills/${skill}/SKILL.md: \`name\` must equal the directory name`);
   }
   if (!field("description")) errors.push(`skills/${skill}/SKILL.md: missing \`description\``);
+
+  const body = raw.slice(frontmatter[0].length);
+  const bodyBytes = Buffer.byteLength(body, "utf8");
+  if (bodyBytes > ANTIGRAVITY_SKILL_BODY_MAX_BYTES) {
+    errors.push(
+      `skills/${skill}/SKILL.md: body is ${bodyBytes} UTF-8 bytes (max ${ANTIGRAVITY_SKILL_BODY_MAX_BYTES} for Antigravity)`,
+    );
+  }
+
+  const referenced = new Set(
+    [...body.matchAll(/\b(references\/[A-Za-z0-9._/-]+\.md)\b/g)].map((m) => m[1]),
+  );
+  if (skill === "opscrew-deploy") {
+    for (const reqRef of REQUIRED_DEPLOY_REFERENCES) {
+      if (!referenced.has(reqRef)) {
+        errors.push(`skills/${skill}/SKILL.md: must reference bundled file \`${reqRef}\``);
+      }
+      referenced.add(reqRef);
+    }
+    for (const marker of ["opscrew_verify", "opscrew_secure", "opscrew rollback"]) {
+      if (!body.includes(marker)) {
+        errors.push(`skills/${skill}/SKILL.md: missing core guidance for \`${marker}\``);
+      }
+    }
+  }
+  for (const rel of referenced) {
+    if (rel.split("/").includes("..")) {
+      errors.push(`skills/${skill}/SKILL.md: unsafe reference path \`${rel}\``);
+      continue;
+    }
+    const target = join(skillRoot, ...rel.split("/"));
+    if (!existsSync(target) || !statSync(target).isFile() || statSync(target).size === 0) {
+      errors.push(`skills/${skill}/${rel}: referenced file is missing or empty`);
+    }
+  }
 }
 
 // .claude-plugin/marketplace.json at the repository root

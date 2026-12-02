@@ -1,4 +1,5 @@
-import { readdir, readFile } from "node:fs/promises";
+import { cp, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Redactor } from "@opscrew/core";
@@ -8,6 +9,46 @@ import { antigravityEntry, CREDENTIAL_VARIABLES, SERVER_NAME } from "./entry";
 
 /** The repository's root, where `plugin/` and `docs/` live. */
 const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
+/** Antigravity truncates skill bodies beyond 24,000 UTF-8 bytes. */
+const ANTIGRAVITY_SKILL_BODY_MAX_BYTES = 24_000;
+const REQUIRED_DEPLOY_REFERENCES = [
+  "references/targets-and-providers.md",
+  "references/provisioning-plans.md",
+  "references/day2-and-operations.md",
+  "references/bug-reporting.md",
+] as const;
+
+/** Checks one skill's UTF-8 body byte budget and that every referenced relative file exists. */
+async function skillBudgetProblems(skillDir: string, skillText: string): Promise<string[]> {
+  const problems: string[] = [];
+  const normalized = skillText.replace(/\r\n/g, "\n");
+  const frontmatter = /^---\n([\s\S]*?)\n---\n/.exec(normalized);
+  if (!frontmatter) return ["missing YAML frontmatter"];
+  const body = normalized.slice(frontmatter[0].length);
+  const bytes = Buffer.byteLength(body, "utf8");
+  if (bytes > ANTIGRAVITY_SKILL_BODY_MAX_BYTES) {
+    problems.push(`body is ${bytes} UTF-8 bytes (max ${ANTIGRAVITY_SKILL_BODY_MAX_BYTES})`);
+  }
+  const refs = new Set(
+    [...body.matchAll(/\b(references\/[A-Za-z0-9._/-]+\.md)\b/g)]
+      .map((m) => m[1])
+      .filter((rel): rel is string => rel !== undefined),
+  );
+  for (const rel of refs) {
+    if (rel.split("/").includes("..")) {
+      problems.push(`unsafe reference ${rel}`);
+      continue;
+    }
+    const target = path.join(skillDir, ...rel.split("/"));
+    try {
+      const info = await stat(target);
+      if (!info.isFile() || info.size === 0) problems.push(`missing or empty reference ${rel}`);
+    } catch {
+      problems.push(`missing reference ${rel}`);
+    }
+  }
+  return problems;
+}
 
 /** Top-level fields allowed by https://antigravity.google/schemas/v1/plugin.json (`additionalProperties: false`). */
 const ALLOWED_MANIFEST_FIELDS = new Set([
@@ -124,7 +165,7 @@ describe("the Google Antigravity plugin (051)", () => {
     expect(width).toBe(height);
   });
 
-  it("reads the single shared copy of plugin/skills/, each with matching frontmatter", async () => {
+  it("reads the single shared copy of plugin/skills/, each within Antigravity's 24,000-byte UTF-8 body limit with bundled references", async () => {
     const ag = await readJson("plugin/.antigravity-plugin/plugin.json");
     expect(ag.skills).toBe("./skills/");
     const folder = path.join(ROOT, "plugin", "skills");
@@ -133,11 +174,67 @@ describe("the Google Antigravity plugin (051)", () => {
       expect.arrayContaining(["opscrew-deploy", "opscrew-scan", "opscrew-adapt"]),
     );
     for (const skill of skills) {
-      const text = await readFile(path.join(folder, skill.name, "SKILL.md"), "utf8");
+      const skillDir = path.join(folder, skill.name);
+      const text = await readFile(path.join(skillDir, "SKILL.md"), "utf8");
       const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(text)?.[1] ?? "";
       expect(frontmatter, skill.name).toMatch(new RegExp(`^name: ${skill.name}\\r?$`, "m"));
       expect(frontmatter, skill.name).toMatch(/^description: \S/m);
+      expect(await skillBudgetProblems(skillDir, text), skill.name).toEqual([]);
     }
+
+    // opscrew-deploy keeps Step 8 (opscrew_verify, opscrew_secure), rollback guidance, and early
+    // pointers to all bundled reference files within the 24,000-byte body.
+    const deployDir = path.join(folder, "opscrew-deploy");
+    const deployText = (await readFile(path.join(deployDir, "SKILL.md"), "utf8")).replace(
+      /\r\n/g,
+      "\n",
+    );
+    const deployBody = deployText.replace(/^---\n[\s\S]*?\n---\n/, "");
+    expect(Buffer.byteLength(deployBody, "utf8")).toBeLessThanOrEqual(
+      ANTIGRAVITY_SKILL_BODY_MAX_BYTES,
+    );
+    expect(deployBody).toContain("opscrew_verify");
+    expect(deployBody).toContain("opscrew_secure");
+    expect(deployBody).toContain("opscrew rollback");
+    for (const ref of REQUIRED_DEPLOY_REFERENCES) {
+      expect(deployBody).toContain(ref);
+      const refContent = await readFile(path.join(deployDir, ...ref.split("/")), "utf8");
+      expect(refContent.trim().length).toBeGreaterThan(100);
+    }
+
+    // Bug-reporting reference follows the repository's bug-report.yml form and account-memory policy.
+    const bugDoc = await readFile(path.join(deployDir, "references", "bug-reporting.md"), "utf8");
+    expect(bugDoc).toContain(".github/ISSUE_TEMPLATE/bug-report.yml");
+    expect(bugDoc).toContain("gh auth login --hostname github.com");
+    expect(bugDoc).toContain("~/.opscrew/settings.json");
+
+    // Installing plugin/ into a target plugin directory preserves all bundled skill references.
+    const installRoot = await mkdtemp(path.join(tmpdir(), "opscrew-agy-install-"));
+    try {
+      const dest = path.join(installRoot, "opscrew");
+      await cp(path.join(ROOT, "plugin"), dest, { recursive: true });
+      for (const ref of REQUIRED_DEPLOY_REFERENCES) {
+        const installed = await readFile(
+          path.join(dest, "skills", "opscrew-deploy", ...ref.split("/")),
+          "utf8",
+        );
+        const source = await readFile(path.join(deployDir, ...ref.split("/")), "utf8");
+        expect(installed).toBe(source);
+      }
+    } finally {
+      await rm(installRoot, { recursive: true, force: true });
+    }
+
+    // The budget check deterministically catches oversized UTF-8 bodies and missing references.
+    const oversized = `---\nname: opscrew-deploy\ndescription: test\n---\n${"é".repeat(12_001)}\n`;
+    expect(await skillBudgetProblems(deployDir, oversized)).toContainEqual(
+      expect.stringMatching(/24003 UTF-8 bytes \(max 24000\)/),
+    );
+    const brokenRef =
+      "---\nname: opscrew-deploy\ndescription: test\n---\nSee references/does-not-exist.md.\n";
+    expect(await skillBudgetProblems(deployDir, brokenRef)).toEqual([
+      "missing reference references/does-not-exist.md",
+    ]);
   });
 
   it("catches version drift, floating @latest, unknown schema fields, and extra servers", async () => {
