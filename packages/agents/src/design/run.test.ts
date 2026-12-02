@@ -652,6 +652,41 @@ describe("runDesign", () => {
     expect(result.plan.updatedAt).toBe("2026-10-12T08:00:00.000Z");
   });
 
+  it("keeps Azure Pipelines' agent pool on a later design and in a new environment (059 D14)", async () => {
+    const deps = await setup();
+    const designed = (await runDesign(deps, { catalog: euCatalog() })).plan;
+    const azure = {
+      ...designed.cicd,
+      provider: "azure-pipelines" as const,
+      registry: "acr" as const,
+      registryHost: "acmeshop.azurecr.io",
+      pool: "linux-docker",
+      workflowPath: ".azure-pipelines/opscrew-deploy.yml",
+    };
+    await writeArtifact("plan", deps.paths.files.plan, { ...designed, cicd: azure });
+    // A changed answer: the plan is designed and written anew.
+    await writeArtifact(
+      "requirements",
+      deps.paths.files.requirements,
+      makeRequirements({ answeredAt: "2026-10-12T07:00:00.000Z", signImages: true }),
+    );
+    const again = await runDesign(deps, { catalog: euCatalog() });
+    expect(again.plan.cicd).toMatchObject({ provider: "azure-pipelines", pool: "linux-docker" });
+
+    const staging = await createTestPhaseDeps({
+      root: deps.paths.root,
+      env: deps.env,
+      environment: "staging",
+    });
+    const added = await runDesign(staging, { catalog: euCatalog() });
+    expect(added.plan.cicd).toMatchObject({
+      provider: "azure-pipelines",
+      registryHost: "acmeshop.azurecr.io",
+      pool: "linux-docker",
+      workflowPath: ".azure-pipelines/opscrew-deploy-staging.yml",
+    });
+  });
+
   it("keeps the renewal of a domain OpsCrew bought when it designs again (031 FR-3113)", async () => {
     const deps = await setup();
     const designed = (await runDesign(deps, { catalog: euCatalog() })).plan;
