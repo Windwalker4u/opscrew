@@ -257,4 +257,44 @@ describe("bug-report user settings persistence", () => {
       bugReport: { githubAccount: "octocat" },
     });
   });
+
+  it("redacts own.home.sshFrom entries (both full CIDR and base address) from server.json", async () => {
+    const repoDir = path.join(tempRoot, "home-ssh-from-repo");
+    await mkdir(path.join(repoDir, ".opscrew"), { recursive: true });
+    await writeFile(
+      path.join(repoDir, ".opscrew", "server.json"),
+      JSON.stringify({
+        own: {
+          host: "home.internal.example",
+          home: {
+            sshFrom: ["198.51.100.42/32", "2001:db8:cafe::/48"],
+          },
+        },
+      }),
+      "utf8",
+    );
+
+    const personal = await collectBugReportPersonalRedactions({ cwd: repoDir });
+    expect(personal.names).toEqual(
+      expect.arrayContaining([
+        "home.internal.example",
+        "198.51.100.42/32",
+        "198.51.100.42",
+        "2001:db8:cafe::/48",
+        "2001:db8:cafe::",
+      ]),
+    );
+
+    const prepared = prepareBugReport(
+      sampleDraft({
+        actual: "SSH rule blocked 198.51.100.42/32 (client 198.51.100.42) and 2001:db8:cafe::/48.",
+      }),
+      { personal },
+    );
+    expect(prepared.body).not.toContain("198.51.100.42");
+    expect(prepared.body).not.toContain("2001:db8:cafe::");
+    expect(
+      redactBugReportQuery("ssh allowlist 198.51.100.42/32 2001:db8:cafe::", { personal }),
+    ).not.toMatch(/198\.51\.100\.42|2001:db8:cafe::/);
+  });
 });

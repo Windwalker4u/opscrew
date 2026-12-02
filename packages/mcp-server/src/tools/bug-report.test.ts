@@ -152,7 +152,7 @@ describe("opscrew_bug_report_publish", () => {
     const prepared = prepareBugReport(draft, { personal });
     const goodHash = computeReviewHash("personal-user", prepared.title, prepared.body);
 
-    // 1. Non-matching reviewHash -> error result, NEVER calls gh.
+    // 1. Non-matching reviewHash -> error result, NEVER calls gh, and NEVER mutates deps.redactor.
     const badHashRes = (await client.callTool({
       name: "opscrew_bug_report_publish",
       arguments: {
@@ -166,6 +166,8 @@ describe("opscrew_bug_report_publish", () => {
     expect(badHashRes.isError).toBe(true);
     expect(ghState.created).toHaveLength(0);
     expect(ghState.calls).toEqual([]);
+    expect(deps.redactor.redact("198.51.100.88")).toBe("198.51.100.88");
+    expect(deps.redactor.redact("203.0.113.200")).toBe("203.0.113.200");
 
     // 2. Top-level title disagrees with draft.title -> INVALID_INPUT, NEVER calls gh.
     const badTitleRes = (await client.callTool({
@@ -199,6 +201,8 @@ describe("opscrew_bug_report_publish", () => {
     expect(ghState.created[0]?.body).not.toContain("198.51.100.88");
     expect(ghState.created[0]?.body).not.toContain("203.0.113.200");
     expect(ghState.accounts.find((acc) => acc.active)?.username).toBe("work-user");
+    expect(deps.redactor.redact("198.51.100.88")).toBe("198.51.100.88");
+    expect(deps.redactor.redact("203.0.113.200")).toBe("203.0.113.200");
     expect(JSON.parse(await readFile(userSettingsFile({ env }), "utf8"))).toEqual({
       schemaVersion: 1,
       bugReport: { githubAccount: "personal-user" },

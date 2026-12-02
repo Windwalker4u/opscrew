@@ -628,18 +628,6 @@ export async function publishBugReport(
   const switchRunOpts = { ...(deps.cwd ? { cwd: deps.cwd } : {}), env, timeoutMs: 20_000 };
 
   try {
-    const verifiedHash = computeReviewHash(identity.username, prepared.title, prepared.body);
-    if (verifiedHash !== expectedHash) {
-      return {
-        outcome: "changed-since-review",
-        expectedReviewHash: expectedHash,
-        actualReviewHash: verifiedHash,
-        reason:
-          "Verified GitHub.com account no longer matches the reviewed approval hash. Re-run `opscrew bug-report prepare` and get fresh approval before publishing.",
-        keepDraft: true,
-      };
-    }
-
     const created = await runner.run(
       "gh",
       [

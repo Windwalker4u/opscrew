@@ -177,6 +177,18 @@ function pushAddressValue(out: Set<string>, key: string, val: unknown): void {
   }
 }
 
+function pushCidrOrAddress(out: Set<string>, val: unknown): void {
+  if (typeof val !== "string") return;
+  const trimmed = val.trim();
+  if (trimmed.length < 3) return;
+  out.add(trimmed);
+  const slash = trimmed.indexOf("/");
+  if (slash > 0) {
+    const base = trimmed.slice(0, slash).trim();
+    if (base.length >= 3) out.add(base);
+  }
+}
+
 function walkServerJson(value: unknown, out: Set<string>, seen: Set<object>): void {
   if (!value || typeof value !== "object") return;
   if (seen.has(value)) return;
@@ -188,6 +200,12 @@ function walkServerJson(value: unknown, out: Set<string>, seen: Set<object>): vo
   for (const [key, nested] of Object.entries(value)) {
     if (SERVER_ADDRESS_KEYS.has(key)) {
       pushAddressValue(out, key, nested);
+    } else if (key === "sshFrom") {
+      if (Array.isArray(nested)) {
+        for (const entry of nested) pushCidrOrAddress(out, entry);
+      } else {
+        pushCidrOrAddress(out, nested);
+      }
     }
     if (nested && typeof nested === "object") {
       walkServerJson(nested, out, seen);

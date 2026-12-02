@@ -5,6 +5,8 @@ import {
   BUG_REPORT_TITLE_PREFIX,
   BugReportDraftSchema,
   OpsCrewError,
+  Redactor,
+  registerEnvSecrets,
 } from "@opscrew/core";
 import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
@@ -57,6 +59,8 @@ export function registerBugReportTool(server: McpServer, deps: ResolvedMcpDeps):
             },
           );
         }
+        const redactor = new Redactor();
+        registerEnvSecrets(redactor, deps.env);
         const result = await publishBugReport(
           {
             draft: { ...draft, title },
@@ -64,7 +68,7 @@ export function registerBugReportTool(server: McpServer, deps: ResolvedMcpDeps):
             approveHash: reviewHash,
             redactOptions: {
               ...(privateValues === undefined ? {} : { privateValues }),
-              redactor: deps.redactor,
+              redactor,
             },
           },
           {
