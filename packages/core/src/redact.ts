@@ -15,6 +15,8 @@ export interface RedactionRule {
 }
 
 const PLACEHOLDER_PREFIX = "[REDACTED:";
+/** A placeholder an earlier step or rule left, such as `[REDACTED:google-api-key]`. */
+const PLACEHOLDER = /\[REDACTED:[^\]]*\]/g;
 const LABELLED_FORBIDDEN = /[.(){}$<>]/;
 
 /** Shannon entropy of `value` in bits per character. */
@@ -130,8 +132,13 @@ function applyRule(text: string, { rule, pattern }: CompiledRule): string {
     const secret = match[group];
     const span = match.indices?.[group];
     if (secret === undefined || span === undefined || secret.length === 0) continue;
-    if (secret.includes(PLACEHOLDER_PREFIX)) continue;
-    if (rule.validate && !rule.validate(secret)) continue;
+    if (secret.includes(PLACEHOLDER_PREFIX)) {
+      // Part of the value is already masked. Leave it when only separators are left beside the
+      // placeholders; otherwise the rest is part of the same secret, so mask the whole value.
+      if (!/[A-Za-z0-9]/.test(secret.replace(PLACEHOLDER, ""))) continue;
+    } else if (rule.validate && !rule.validate(secret)) {
+      continue;
+    }
     spans.push(span);
   }
   if (spans.length === 0) return text;

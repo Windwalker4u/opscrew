@@ -125,9 +125,12 @@ describe("redaction corpus (SC-002)", () => {
   });
 });
 
-describe("redaction output stays byte for byte the same (ADR 0041 D6)", () => {
-  // The golden files were written by the redactor before the provider patterns moved into the
-  // declarations. They hold no secret: every inserted value is masked (checked below).
+describe("redaction output changes only to mask more (ADR 0041 D6)", () => {
+  // The golden files were first written by the redactor before the provider patterns moved into
+  // the declarations. Since then a line has changed only to mask more: providers.txt's two dash
+  // samples (lines 7 and 8) were added with the Google key's dash boundary, and secrets.txt's
+  // git remote line masks its whole value once part of it is masked. They hold no secret: every
+  // inserted value is masked (checked below).
   const golden = (name: string) => `../test/fixtures/redaction/golden/${name}`;
 
   it.each(["secrets.txt", "providers.txt"])(
@@ -196,6 +199,37 @@ describe("Redactor", () => {
       for (const text of [`x${key}`, `_${key}`, `${key}x`, `${key}_`, `${key.slice(0, 38)}ab`]) {
         expect(r.redact(text)).toBe(text);
       }
+    });
+
+    it.each([
+      ["-", key],
+      [".", key],
+      ["+", key],
+      ["-", fakeSecret("digitalocean-token")],
+      [".", fakeSecret("digitalocean-token")],
+      ["+", fakeSecret("digitalocean-token")],
+    ])("masks the whole value when a token is joined by %s to the rest", (sep, token) => {
+      const r = new Redactor();
+      const rest = "abcdefgh1234";
+      for (const value of [`${rest}${sep}${token}`, `${token}${sep}${rest}`]) {
+        expect(r.redact(`password=${value} end`)).toBe("password=[REDACTED:labelled-secret] end");
+        expect(r.redact(`https://u:${value}@db.example.com/x`)).toBe(
+          "https://u:[REDACTED:url-password]@db.example.com/x",
+        );
+      }
+    });
+
+    it("leaves a value that is only placeholders and separators as it is", () => {
+      const r = new Redactor();
+      const other = fakeSecret("digitalocean-token");
+      for (const text of [`password=${key}`, `password=${key}-${other}`, `token=${key}.`]) {
+        const once = r.redact(text);
+        expect(once).not.toContain("labelled-secret");
+        expect(r.redact(once)).toBe(once);
+      }
+      expect(r.redact(`https://u:${key}@db.example.com/`)).toBe(
+        `https://u:${masked}@db.example.com/`,
+      );
     });
 
     it("leaves a JWT holding a key-shaped part to the JWT rule, which masks it whole", () => {

@@ -364,10 +364,13 @@ describe("Grafana Alloy", () => {
     expect(text).toContain('    target_label  = "service"');
   });
 
-  it("masks with OpsCrew's token patterns, then the known values, then loki.secretfilter", () => {
+  it("masks the known values, then with OpsCrew's token patterns, then loki.secretfilter", () => {
     const text = config();
+    const known = text.indexOf('    replace    = "<opscrew:known-value>"');
+    expect(known).toBeGreaterThan(0);
     for (const id of [...Object.keys(TOKEN_PATTERNS), ...DECLARED.map((entry) => entry.id)]) {
-      expect(text).toContain(`    replace    = "<opscrew:${id}>"`);
+      // As core's redactor does: the registered values first, then the patterns.
+      expect(text.indexOf(`    replace    = "<opscrew:${id}>"`), id).toBeGreaterThan(known);
     }
     expect(text).toContain(
       [
@@ -380,12 +383,18 @@ describe("Grafana Alloy", () => {
     );
     expect(text).toContain(
       [
+        'loki.process "mask" {',
+        "  // The app's known values first, as the masking file lists them.",
         "  stage.replace {",
         "    expression = convert.nonsensitive(local.file.mask.content)",
         '    replace    = "<opscrew:known-value>"',
         "  }",
-        "  forward_to = [loki.secretfilter.default.receiver]",
+        "  // Values shaped like known kinds of token (OpsCrew's own patterns).",
+        "  stage.replace {",
       ].join("\n"),
+    );
+    expect(text).toContain(
+      ["  }", "  forward_to = [loki.secretfilter.default.receiver]"].join("\n"),
     );
     expect(text).toContain("  forward_to  = [loki.write.grafana_cloud.receiver]");
     expect(text).not.toContain("stage.sampling");
@@ -531,6 +540,15 @@ describe("OpsCrew's token patterns in RE2", () => {
       }
     },
   );
+
+  it("masks a Google API key with a dash on either side", () => {
+    const { expression } = patterns.find((p) => p.id === "google-api-key") ?? {};
+    const { secret } = sampleOf("google-api-key");
+    for (const line of [`x-${secret}`, `${secret}-x`]) {
+      const masked = alloyReplace(expression ?? "", line, "<opscrew:google-api-key>");
+      expect(masked).toBe(line.replace(secret, "<opscrew:google-api-key>"));
+    }
+  });
 
   it("compiles every expression with Go's regexp (RE2), when Go is installed", async (test) => {
     const runner = new NodeCommandRunner();

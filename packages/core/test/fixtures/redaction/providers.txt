@@ -1,7 +1,7 @@
 # Samples whose rules move with ADR 0041 (one per line): a cloud provider's token patterns now come
 # from its declaration, and provider keys such as hcloud_token are matched by the generic `token`
 # keyword. {{FAKE:<kind>[:<seed>]}} markers are expanded with expandFakeSecrets(). Their redacted
-# output, in golden/providers.txt, must stay byte for byte the same.
+# output is in golden/providers.txt, and a line there may change only to mask more.
 Authorization: Bearer {{FAKE:digitalocean-token}}
 DIGITALOCEAN_TOKEN={{FAKE:digitalocean-token:env}}
 {"token":"{{FAKE:digitalocean-token:json}}"}
