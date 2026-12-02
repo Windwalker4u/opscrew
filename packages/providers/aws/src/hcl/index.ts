@@ -14,8 +14,8 @@
  */
 import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
 import type { AwsTarget } from "@opscrew/plan-schema";
+import { awsComputeArchitecture } from "../architecture";
 import { AwsProviderError } from "../connector";
-import { awsComputeArchitecture } from "../design";
 
 /** Pinned AWS Terraform provider constraint (verified v6.74.0 in `specs/034-aws/research.md` R5). */
 export const AWS_PROVIDER_VERSION = "~> 6.0" as const;
@@ -340,7 +340,8 @@ function renderDeployPolicyStatements(ctx: RenderAwsHclContext): string {
           "lightsail:PushContainerImage",
           "lightsail:GetContainerImages",
           "lightsail:CreateContainerServiceDeployment",
-          "lightsail:GetContainerServices"
+          "lightsail:GetContainerServices",
+          "lightsail:GetContainerServiceDeployments"
         ]
         Resource = "arn:\${local.partition}:lightsail:\${var.aws_region}:\${local.account_id}:ContainerService/*"
       }`;
@@ -567,6 +568,21 @@ function containerPortOf(ctx: RenderAwsHclContext): number {
 }
 
 /**
+ * The app's health route for a Lightsail deployment's health check (default `/health`), checked
+ * against what a Lightsail tag value holds (letters, digits, spaces and `+ - = . _ : / @`).
+ */
+function lightsailHealthPath(ctx: RenderAwsHclContext): string {
+  const path = ctx.healthPath ?? "/health";
+  if (!/^\/[A-Za-z0-9 +\-=._:/@]{0,255}$/.test(path)) {
+    throw new AwsProviderError(
+      "INVALID_INPUT",
+      `The app's health route "${path}" can't be used on Lightsail Containers: it must start with / and hold only letters, digits and + - = . _ : / @ (no query string). Fix app.healthPath in opscrew/plan.yaml and try again.`,
+    );
+  }
+  return path;
+}
+
+/**
  * Whether the load balancer serves HTTPS: only with the domain's ACM certificate, and only once
  * the user says it is issued (`--set edge.httpsListener=true`). OpsCrew writes the validation
  * records after the first apply, so an HTTPS listener there would wait on a certificate that
@@ -698,10 +714,17 @@ function renderComputeTf(ctx: RenderAwsHclContext): string {
     const power = hclString(typeof cfg.power === "string" ? cfg.power : "nano");
     const scale = typeof cfg.scale === "number" ? cfg.scale : 1;
     return `${renderAppSecurityGroupBlock()}
+# Each deploy (the workflow) opens the app's port and serves it as the public endpoint, health-
+# checked on the app's route: both recorded here, so a later apply never touches a deployment.
 resource "aws_lightsail_container_service" "app" {
   name  = "opscrew-\${var.app_name}-\${var.environment}"
   power = "${power}"
   scale = ${scale}
+
+  tags = {
+    "opscrew-app-port"    = "${containerPortOf(ctx)}"
+    "opscrew-health-path" = "${hclString(lightsailHealthPath(ctx))}"
+  }
 }
 `;
   }

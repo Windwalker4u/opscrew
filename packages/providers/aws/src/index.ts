@@ -14,6 +14,7 @@ import { applyAwsOverrides, parseAwsSetFlag } from "./overrides";
 import { AWS_REGIONS } from "./pricing";
 import { renderAwsDeployWorkflow } from "./workflow";
 
+export { type AwsCpuArchitecture, awsComputeArchitecture } from "./architecture";
 export {
   type AwsCredentials,
   AwsProviderError,
@@ -21,8 +22,6 @@ export {
   signAwsV4Request,
 } from "./connector";
 export {
-  type AwsCpuArchitecture,
-  awsComputeArchitecture,
   type DesignAwsInput,
   type DesignAwsResult,
   defaultAwsPreset,

@@ -11,7 +11,7 @@
  */
 import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
 import type { AwsTarget } from "@opscrew/plan-schema";
-import { awsComputeArchitecture } from "./design";
+import { awsComputeArchitecture } from "./architecture";
 
 /** Commit-pinned official GitHub Actions (avoiding mutable tags). */
 const ACTIONS_CHECKOUT = "actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd"; // v6.0.2
@@ -111,10 +111,39 @@ export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedC
             --label app \\
             --image "$IMAGE_URI"
           LIGHTSAIL_IMG=$(aws lightsail get-container-images --service-name "$SERVICE_NAME" --query 'containerImages[0].image' --output text)
-          jq -n --arg img "$LIGHTSAIL_IMG" '{app: {image: $img}}' > containers.json
-          aws lightsail create-container-service-deployment \\
+          # The app's port and health route, which OpsCrew's infrastructure records on the service.
+          aws lightsail get-container-services --service-name "$SERVICE_NAME" --query 'containerServices[0].tags' --output json > tags.json
+          APP_PORT=$(jq -r '.[] | select(.key == "opscrew-app-port") | .value' tags.json)
+          HEALTH_PATH=$(jq -r '.[] | select(.key == "opscrew-health-path") | .value' tags.json)
+          if [ -z "$APP_PORT" ] || [ -z "$HEALTH_PATH" ]; then
+            echo "::error::The Lightsail service $SERVICE_NAME doesn't record the app's port and health route, so nothing was deployed. Run OpsCrew's provision (apply) again, then rerun this deploy."
+            exit 1
+          fi
+          jq -n --arg img "$LIGHTSAIL_IMG" --arg port "$APP_PORT" '{app: {image: $img, ports: {($port): "HTTP"}}}' > containers.json
+          jq -n --arg port "$APP_PORT" --arg path "$HEALTH_PATH" '{containerName: "app", containerPort: ($port | tonumber), healthCheck: {path: $path, successCodes: "200-399"}}' > public-endpoint.json
+          VERSION=$(aws lightsail create-container-service-deployment \\
             --service-name "$SERVICE_NAME" \\
-            --containers file://containers.json`
+            --containers file://containers.json \\
+            --public-endpoint file://public-endpoint.json \\
+            --query 'containerService.nextDeployment.version' --output text)
+          # Waits up to 15 minutes for the new version to pass its health check.
+          for _ in $(seq 1 90); do
+            STATE=$(aws lightsail get-container-service-deployments --service-name "$SERVICE_NAME" --output json \\
+              | jq -r --argjson v "$VERSION" '.deployments[] | select(.version == $v) | .state')
+            case "$STATE" in
+              ACTIVE)
+                echo "Deployment $VERSION is live."
+                exit 0
+                ;;
+              FAILED)
+                echo "::error::Deployment $VERSION failed its health check on $HEALTH_PATH (port $APP_PORT), so it takes no traffic. See the container logs in the Lightsail console."
+                exit 1
+                ;;
+            esac
+            sleep 10
+          done
+          echo "::error::Deployment $VERSION is not live after 15 minutes. Check its state in the Lightsail console."
+          exit 1`
       : target.compute === "lambda-web"
         ? `      - name: Update Lambda Web Function revision with built image
         env:

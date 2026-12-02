@@ -1,0 +1,138 @@
+import { describe, expect, it } from "vitest";
+import { applyAwsOverrides, designAwsTarget } from "./index";
+
+/**
+ * The compute's price follows the architecture it runs (#87): Fargate and Lambda at their x86_64
+ * or Arm rates, EC2 at the instance type's own price. Rates are AWS's us-east-1 list prices
+ * (Fargate: aws.amazon.com/fargate/pricing; Lambda and EC2: AWS's price list), written out here
+ * so the test checks the catalog against the documented numbers.
+ */
+
+const SECONDS_PER_MONTH = 730 * 3600;
+const FARGATE = {
+  arm64: { vcpu: 0.0000089944, gb: 0.0000009889 },
+  x86_64: { vcpu: 0.000011244, gb: 0.000001235 },
+};
+const LAMBDA_GB_SECOND = { arm64: 0.0000133334, x86_64: 0.0000166667 };
+const EC2_HOURLY = { "t4g.micro": 0.0084, "t4g.small": 0.0168, "t3.small": 0.0208 };
+const GP3_GB_MONTH = 0.08;
+const IPV4_MONTH = 3.65;
+
+const requirements = {
+  region: "us-east" as const,
+  expectedMonthlyUsers: "1k-10k" as const,
+  uptime: "standard" as const,
+  dataCriticality: "important" as const,
+  budgetMonthly: { amount: 500, currency: "USD" as const },
+};
+
+function designed(preset: "lean" | "balanced" | "production-ha", computeOverride?: string) {
+  return designAwsTarget({
+    facts: { appKind: "fullstack", languages: ["typescript"], services: [], cronJobs: [] },
+    requirements,
+    preset,
+    ...(computeOverride === undefined
+      ? {}
+      : { computeOverride: computeOverride as "lambda-event" | "ecs-ec2" }),
+  }).target;
+}
+
+function computeUsd(target: ReturnType<typeof designed>): number {
+  return target.components.compute?.monthlyCostUsd ?? Number.NaN;
+}
+
+function fargateTaskUsd(arch: "arm64" | "x86_64", vcpu: number, gb: number): number {
+  return (vcpu * FARGATE[arch].vcpu + gb * FARGATE[arch].gb) * SECONDS_PER_MONTH;
+}
+
+describe("034 AWS compute pricing follows the architecture (#87)", () => {
+  it("Fargate: x86_64 costs the documented x86 rate more per task than arm64", () => {
+    const arm = designed("balanced");
+    const x86 = applyAwsOverrides(arm, ["compute.architecture=x86_64"]);
+    const expected = fargateTaskUsd("x86_64", 0.25, 0.5) - fargateTaskUsd("arm64", 0.25, 0.5);
+    expect(x86.deltaMonthlyUsd).toBeCloseTo(expected, 1);
+    expect(computeUsd(x86.target) - computeUsd(arm)).toBeCloseTo(expected, 1);
+  });
+
+  it("Fargate: production-ha's two 0.5 vCPU / 1 GB tasks reprice together", () => {
+    const arm = designed("production-ha");
+    const x86 = applyAwsOverrides(arm, ["compute.architecture=x86_64"]);
+    const expected = 2 * (fargateTaskUsd("x86_64", 0.5, 1) - fargateTaskUsd("arm64", 0.5, 1));
+    expect(x86.deltaMonthlyUsd).toBeCloseTo(expected, 1);
+  });
+
+  it("Fargate: the arm64 task is priced at the Arm rate, not a rounded figure", () => {
+    const lean = designed("balanced");
+    // One 0.25 vCPU / 0.5 GB task + the ALB ($18) + two public IPv4 addresses.
+    expect(computeUsd(lean)).toBeCloseTo(
+      fargateTaskUsd("arm64", 0.25, 0.5) + 18 + 2 * IPV4_MONTH,
+      1,
+    );
+  });
+
+  it("Lambda event functions: x86_64 at the x86 duration rate", () => {
+    const arm = designed("lean", "lambda-event");
+    const x86 = applyAwsOverrides(arm, ["compute.architecture=x86_64"]).target;
+    expect(computeUsd(x86) / computeUsd(arm)).toBeCloseTo(
+      LAMBDA_GB_SECOND.x86_64 / LAMBDA_GB_SECOND.arm64,
+      2,
+    );
+  });
+
+  it("Lambda web functions: says plainly that AWS lists no x86_64 price instead of showing Arm's", () => {
+    const arm = applyAwsOverrides(designed("balanced"), ["compute.service=lambda-web"]);
+    expect(computeUsd(arm.target)).toBeGreaterThan(0);
+    expect(arm.warnings.join(" ")).not.toMatch(/x86_64 price/);
+
+    const x86 = applyAwsOverrides(arm.target, ["compute.architecture=x86_64"]);
+    expect(computeUsd(x86.target)).toBe(0);
+    expect(x86.warnings.join(" ")).toMatch(
+      /no x86_64 price for Lambda Web Functions[\s\S]*leaves the function out/,
+    );
+  });
+
+  it("EC2 + Compose: the design's t4g.micro is its instance, disk and IPv4 address", () => {
+    const lean = applyAwsOverrides(designed("lean"), ["compute.service=ec2-compose"]).target;
+    expect(computeUsd(lean)).toBeCloseTo(
+      EC2_HOURLY["t4g.micro"] * 730 + 20 * GP3_GB_MONTH + IPV4_MONTH,
+      1,
+    );
+  });
+
+  it("EC2 + Compose: a non-Graviton instance type is priced as that type", () => {
+    const graviton = applyAwsOverrides(designed("lean"), [
+      "compute.service=ec2-compose",
+      "compute.instanceType=t4g.small",
+    ]);
+    const intel = applyAwsOverrides(graviton.target, ["compute.instanceType=t3.small"]);
+    expect(intel.deltaMonthlyUsd).toBeCloseTo(
+      (EC2_HOURLY["t3.small"] - EC2_HOURLY["t4g.small"]) * 730,
+      1,
+    );
+  });
+
+  it("ECS on EC2: each instance is priced as the set type", () => {
+    const graviton = applyAwsOverrides(designed("balanced", "ecs-ec2"), [
+      "compute.instanceType=t4g.small",
+    ]);
+    const intel = applyAwsOverrides(graviton.target, ["compute.instanceType=t3.small"]);
+    const count = Number(graviton.target.components.compute?.config.desiredCount);
+    expect(count).toBe(2);
+    expect(intel.deltaMonthlyUsd).toBeCloseTo(
+      count * (EC2_HOURLY["t3.small"] - EC2_HOURLY["t4g.small"]) * 730,
+      1,
+    );
+  });
+
+  it("an instance type with no known price is said plainly and left out of the estimate", () => {
+    const set = applyAwsOverrides(designed("lean"), [
+      "compute.service=ec2-compose",
+      "compute.instanceType=x9z.mega",
+    ]);
+    expect(computeUsd(set.target)).toBeCloseTo(20 * GP3_GB_MONTH + IPV4_MONTH, 2);
+    expect(set.warnings.join(" ")).toMatch(
+      /no price for the instance type x9z\.mega[\s\S]*leaves the instance out/,
+    );
+    expect(set.warnings.join(" ")).toContain("https://aws.amazon.com/ec2/pricing/on-demand/");
+  });
+});
