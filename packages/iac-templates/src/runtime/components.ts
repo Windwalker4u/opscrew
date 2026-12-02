@@ -12,6 +12,7 @@ import {
   poolerName,
   postgresGenerationFolder,
   postgresPooler,
+  replicasOn,
 } from "@opscrew/plan-schema";
 import {
   checkServiceVersion,
@@ -33,7 +34,7 @@ import type { RenderContext, RenderedFile } from "../types";
 import { BUILDPACKS_RUN_USER, RAILPACK_USER } from "../workflow/build";
 import { filesFolder, planFilePath, sqliteFolder } from "../workflow/shared";
 import { RUBY_WITHOUT_RUBYOPT } from "./healthcheck";
-import { servicesRunningOn } from "./move";
+import { placedReplica, servicesRunningOn } from "./move";
 import { dashboardAddress, privateAddress, publishedAddress } from "./network";
 import { composeLiteral, hardened, scriptLiteral, shellQuote } from "./services";
 
@@ -233,6 +234,12 @@ function sysctlService(plan: DeployPlan, server: string): object {
  * service is published only on a private address ({@link publishedAddress}): on an extra server
  * always, on the app's server for a device's grant. A changed settings file changes the service's
  * label, so Compose recreates only that service.
+ *
+ * Then each PostgreSQL standby there (057, {@link placedReplica}): its primary's service under the
+ * same name, with the same image, command, settings files (rendered with the primary's), env file
+ * and data folder `/srv/data/<app>/<db>`, published on this server's private address, and its
+ * pooler beside it. Both are in the Compose profile `standby`, so only the deploy's own rule
+ * (`standbyStart`) starts them, and nothing waits for them.
  * @throws OpsCrewError `INVALID_INPUT` for a version OpsCrew does not pin, a kind it cannot run, or
  * two services published on one address with the same port.
  */
@@ -252,9 +259,15 @@ export function renderServices(
   if (sysctl) rendered.services[SYSCTL_SERVICE] = sysctlService(plan, server);
   /** The service published on each port. */
   const published = new Map<number, string>();
-  for (const service of servicesRunningOn(plan, server)) {
+  const standbys = replicasOn(plan, server).filter(
+    (service) => placedReplica(plan, service) !== undefined,
+  );
+  for (const [service, standby] of [
+    ...servicesRunningOn(plan, server).map((service) => [service, false] as const),
+    ...standbys.map((service) => [service, true] as const),
+  ]) {
     const spec = serviceSpec(service.kind);
-    const address = publishedAddress(plan, service);
+    const address = standby ? privateAddress(plan, server) : publishedAddress(plan, service);
     if (address !== undefined) {
       const other = published.get(spec.port);
       if (other !== undefined) {
@@ -278,11 +291,14 @@ export function renderServices(
         configs.push({ source, target: file.target });
       } else {
         const path = `services/${service.name}/${file.name}`;
-        rendered.files.push({
-          path: `${runtimeDir(plan)}/${path}`,
-          content: file.content,
-          kind: "runtime",
-        });
+        // A standby mounts the file its primary's server renders: the same on both.
+        if (!standby) {
+          rendered.files.push({
+            path: `${runtimeDir(plan)}/${path}`,
+            content: file.content,
+            kind: "runtime",
+          });
+        }
         mounts.push(`./${path}:${file.target}:ro`);
       }
     }
@@ -290,6 +306,7 @@ export function renderServices(
     const command = spec.command?.(ctx);
     rendered.services[service.name] = {
       image: serviceImageRef(service),
+      ...(standby ? { profiles: [STANDBY_PROFILE] } : {}),
       restart: "unless-stopped",
       ...(spec.hostname ? { hostname: service.name } : {}),
       ...(entrypoint === undefined ? {} : { entrypoint: entrypoint.map(composeLiteral) }),
@@ -318,11 +335,15 @@ export function renderServices(
         ? { depends_on: { [SYSCTL_SERVICE]: { condition: "service_completed_successfully" } } }
         : {}),
     };
-    rendered.dependsOn[service.name] = { condition: "service_healthy" };
+    if (!standby) rendered.dependsOn[service.name] = { condition: "service_healthy" };
     if (postgresPooler(service)) {
       const name = poolerName(service);
-      rendered.services[name] = poolerService(plan, service, spec, target);
-      rendered.dependsOn[name] = { condition: "service_healthy" };
+      rendered.services[name] = standby
+        ? poolerService(plan, service, spec, target, {
+            address: standbyPoolerAddress(plan, server),
+          })
+        : poolerService(plan, service, spec, target);
+      if (!standby) rendered.dependsOn[name] = { condition: "service_healthy" };
     }
   }
   // Named from the plan alone, so destroy can list them even when the plan cannot be rendered.
@@ -344,21 +365,36 @@ function poolerAddress(plan: DeployPlan, service: PlanService): string | undefin
 }
 
 /**
+ * The private address a standby's pooler is published on (057): that of the standby's `server`,
+ * as an extra server's pooler is, but none on the app's server without copies elsewhere.
+ */
+function standbyPoolerAddress(plan: DeployPlan, server: string): string | undefined {
+  return server === APP_SERVER && !hasRemoteAppCopies(plan)
+    ? undefined
+    : privateAddress(plan, server);
+}
+
+/** The Compose profile of a standby and its pooler, which only the deploy's own rule starts (057). */
+const STANDBY_PROFILE = "standby";
+
+/**
  * The PostgreSQL `service`'s pooler (`pooler: pgbouncer`, 050, plan 2.): the pinned PgBouncer
  * beside it, started once the database is healthy, with the database's restart policy, its own
  * start command and health check ({@link poolerStart}), a memory limit and no capabilities. On a
  * server it reads the database's env file; in a Portainer stack it gets the runtime login's
- * password alone.
+ * password alone. A standby's (057) has the `standby` address given, and is in its profile.
  */
 function poolerService(
   plan: DeployPlan,
   service: PlanService,
   spec: ServiceSpec,
   target: ComponentTarget,
+  standby?: { address: string | undefined },
 ): object {
-  const address = poolerAddress(plan, service);
+  const address = standby === undefined ? poolerAddress(plan, service) : standby.address;
   return {
     image: IMAGES.pgbouncer.ref,
+    ...(standby === undefined ? {} : { profiles: [STANDBY_PROFILE] }),
     restart: "unless-stopped",
     entrypoint: poolerStart(service).map(composeLiteral),
     ...(target.kind === "server"

@@ -19,7 +19,7 @@ import {
   postgresLogins,
   postgresPooler,
 } from "@opscrew/plan-schema";
-import { appServerOf } from "../runtime/move";
+import { appServerOf, placedReplica } from "../runtime/move";
 import { privateAddress } from "../runtime/network";
 import { shellQuote } from "../runtime/services";
 import { planFilePath } from "../workflow/shared";
@@ -35,6 +35,13 @@ import {
   POSTGRES_RUNTIME,
   RUNTIME_PASSWORD_ENV,
 } from "./postgres-logins";
+import {
+  hbaFile,
+  REPLICATOR_PASSWORD_ENV,
+  REPLICATOR_SECRET,
+  replicaCommand,
+  replicatorSetup,
+} from "./replica";
 import type {
   DatabaseSettings,
   GeneratedSecret,
@@ -314,6 +321,31 @@ export function postgresDirect(
 }
 
 /**
+ * What the app's own containers read from with a standby (057, plan 2.): PostgreSQL itself (port
+ * 5432, never the pooler) with {@link postgresAppLogin}'s login, on the standby once
+ * `deployment.replicas` records it streaming and not fenced (its Compose name on its own server,
+ * else its server's private address), and on the primary otherwise. Undefined without a placed
+ * standby.
+ */
+export function postgresReplicaApp(
+  ctx: ServiceContext,
+): { address: string; settings: DatabaseSettings } | undefined {
+  const replica = placedReplica(ctx.plan, ctx.service);
+  if (replica === undefined) return undefined;
+  const record = ctx.plan.deployment.replicas?.[ctx.service.name];
+  const streams = record !== undefined && record.fencedAt === undefined;
+  const consumer = ctx.consumerServer ?? APP_SERVER;
+  const standby =
+    replica.server === consumer ? ctx.service.name : privateAddress(ctx.plan, replica.server);
+  return postgresLogin(
+    ctx,
+    postgresAppLogin(ctx.service),
+    5432,
+    streams ? standby : serviceHost(ctx),
+  );
+}
+
+/**
  * What `logins: separate` adds to PostgreSQL's entry (047): the two logins' passwords, generated
  * like `password`, and their rotations, each a swap in the container that sets the login's
  * password over its socket (`loginPassword`), so the database never restarts.
@@ -341,7 +373,8 @@ const LOOPBACK = "127.0.0.1";
 function postgresInit(ctx: ServiceContext): ServiceInitStep[] {
   const extensions = postgresExtensions(ctx.service);
   const logins = postgresLogins(ctx.service);
-  if (!logins && extensions.length === 0) return [];
+  const replica = placedReplica(ctx.plan, ctx.service) !== undefined;
+  if (!logins && extensions.length === 0 && !replica) return [];
   const portainer = ctx.plan.target.provider === "portainer";
   const host = portainer ? LOOPBACK : undefined;
   const prefix = portainer ? `export PGHOST=${LOOPBACK}; ` : "";
@@ -362,6 +395,8 @@ function postgresInit(ctx: ServiceContext): ServiceInitStep[] {
       run: sh(`${prefix}${loginsSetup(ctx.service.name)}`),
     });
   }
+  // The standby's login (057), made on the primary only: it reaches the standby by replication.
+  if (replica) steps.push(replicatorSetup(ctx.service));
   return steps;
 }
 
@@ -376,8 +411,17 @@ const POSTGRES: ServiceSpec = {
   memory: { defaultMb: 512, minimumMb: 256, smallestServerMb: 1024 },
   port: 5432,
   dataDir: "/var/lib/postgresql/data",
+  // With a standby (057): OpsCrew's pg_hba.conf and the replication settings, on both servers.
+  configFiles: (ctx) => {
+    const replica = placedReplica(ctx.plan, ctx.service);
+    return replica === undefined ? [] : [hbaFile(ctx.plan, ctx.service, replica)];
+  },
+  command: (ctx) => {
+    const replica = placedReplica(ctx.plan, ctx.service);
+    return replica === undefined ? undefined : replicaCommand(replica);
+  },
   // With `logins: separate`, the two logins' passwords too: the setup reads them only to make a
-  // missing login.
+  // missing login. With a standby, the replication login's, which the setup and the copy read.
   environment: (ctx) => ({
     POSTGRES_USER: "app",
     POSTGRES_DB: "app",
@@ -388,10 +432,14 @@ const POSTGRES: ServiceSpec = {
           [RUNTIME_PASSWORD_ENV]: ctx.secretRef(RUNTIME_LOGIN.secret),
         }
       : {}),
+    ...(placedReplica(ctx.plan, ctx.service) === undefined
+      ? {}
+      : { [REPLICATOR_PASSWORD_ENV]: ctx.secretRef(REPLICATOR_SECRET.name) }),
   }),
   healthcheck: () => ({ test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"] }),
   init: postgresInit,
-  // `logins: separate` adds POSTGRES_LOGINS' secrets (the catalog's `serviceSecrets`).
+  // `logins: separate` adds POSTGRES_LOGINS' secrets and a standby the replication login's (the
+  // catalog's `serviceSecrets`); no rotation changes the latter (057, plan 23.).
   secrets: [PASSWORD],
   address: (ctx) => postgresApp(ctx).address,
   conventionalVariables: (_ctx, url) => ({ DATABASE_URL: url }),

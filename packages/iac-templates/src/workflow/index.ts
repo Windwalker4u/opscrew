@@ -15,7 +15,7 @@ import {
   servicesOn,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
-import { enabledServices, initStepsFor } from "../catalog";
+import { enabledServices, initStepsFor, standbyStart } from "../catalog";
 import {
   additionsPath,
   appDir,
@@ -37,7 +37,7 @@ import {
   renderRuntimeFiles,
   serverComposePath,
 } from "../runtime";
-import { servicesRunningOn } from "../runtime/move";
+import { servicesRunningOn, standbysOn } from "../runtime/move";
 import { privateAddress } from "../runtime/network";
 import { shellQuote } from "../runtime/services";
 import { artefactsFolder, runtimeDir } from "../runtime-dir";
@@ -105,8 +105,10 @@ import {
   runningServers,
   SNAPSHOT_SCRIPT,
   snapshotParts,
+  snapshotScheduleLines,
 } from "./snapshots";
 import {
+  appFolder,
   appHoldCommands,
   copyServerPrepullCommands,
   copyServerRollbackCommands,
@@ -124,6 +126,7 @@ import {
   RESTORE_HELD,
   rollbackCommands,
   runningCommands,
+  SCRIPT_ROOTS,
   serverCommands,
   serverRollbackCommands,
   switchCommands,
@@ -782,7 +785,7 @@ export function maskFileScript(
     server === APP_SERVER
       ? appEnvFiles(plan)
       : [
-          ...serviceEnvFiles(servicesRunningOn(plan, server)),
+          ...serviceEnvFiles([...servicesRunningOn(plan, server), ...standbysOn(plan, server)]),
           ...(appCopyServers(plan).includes(server) ? copyServerEnvFiles(plan, server) : []),
         ];
   const lines = maskFileWrite(plan, server, envFiles, dir, HERE);
@@ -1577,10 +1580,10 @@ function runningStep(
 
 /**
  * The deploy's steps for the app's extra servers (`plan.servers`) that have something to run (a
- * service placed there, or a moving service's old copy until its switch), in plan order, before
- * the app's own upload and switch, so a failure ends the job before the app changes; none without
- * them. A server left with nothing to run is skipped: its stopped old copy goes with
- * `opscrew provision --finish-move`.
+ * service placed there, a moving service's old copy until its switch, or a PostgreSQL standby),
+ * in plan order but each standby's server first (057, plan 24.), before the app's own upload and
+ * switch, so a failure ends the job before the app changes; none without them. A server left with
+ * nothing to run is skipped: its stopped old copy goes with `opscrew provision --finish-move`.
  * 1. the app's deploy key and those servers' known hosts into the job's temp folder
  *    ({@link serversFile}), with an SSH config of its own, which leaves the machine user's alone;
  * 2. per server, over SSH as `deploy` ({@link extraServerHost}, on its port from
@@ -1590,9 +1593,10 @@ function runningStep(
  *    service's old copy's too, until its switch), its own `snapshot.sh` ({@link snapshotUpload}),
  *    then {@link serverCommands} (pull, the server's part of the release snapshot, start and wait,
  *    the published-port repair, the services' one-time setup, the scheduled snapshots' crontab
- *    line). A server among `snapshotting`, which holds part of the release snapshot
- *    ({@link releaseSnapshotServers}), gets the new image, the mode and the one the app's server
- *    runs ({@link outgoingStep}) as its arguments, each checked first.
+ *    line) and the standbys' own start rule ({@link standbyStart}); on a server that runs only
+ *    standbys, that rule and the crontab line alone. A server among `snapshotting`, which holds
+ *    part of the release snapshot ({@link releaseSnapshotServers}), gets the new image, the mode
+ *    and the one the app's server runs ({@link outgoingStep}) as its arguments, each checked first.
  */
 function extraServerSteps(
   plan: DeployPlan,
@@ -1600,11 +1604,17 @@ function extraServerSteps(
   snapshotting: readonly string[],
 ): string[] {
   const copies = appCopyServers(plan);
+  /** What runs on `name`: its services, a moving service's old copy, and its standbys. */
+  const running = (name: string) => [...servicesRunningOn(plan, name), ...standbysOn(plan, name)];
   const active = (plan.servers ?? []).filter(
-    (server) => servicesRunningOn(plan, server.name).length > 0 || copies.includes(server.name),
+    (server) => running(server.name).length > 0 || copies.includes(server.name),
   );
   if (active.length === 0) return [];
-  const serviceServers = active.filter((server) => servicesRunningOn(plan, server.name).length > 0);
+  // A standby's server first: an image update never leaves it on an older minor than its primary.
+  const hasStandby = (server: ExtraServer) => standbysOn(plan, server.name).length > 0;
+  const serviceServers = active
+    .filter((server) => running(server.name).length > 0)
+    .sort((a, b) => Number(hasStandby(b)) - Number(hasStandby(a)));
   const knownHosts = active.map((server) => serverDeploySecrets(server.name).knownHosts);
   const dir = appDir(plan);
   const rendered = renderRuntimeFiles(plan).map((file) => file.path);
@@ -1624,12 +1634,12 @@ function extraServerSteps(
       const port = ctx.serverSshPorts?.[server.name];
       checkSshPort(port);
       const isCopy = copies.includes(server.name);
-      const services = servicesOn(plan, server.name);
+      const services = [...servicesOn(plan, server.name), ...standbysOn(plan, server.name)];
       const offsite = offsiteEnvFiles(plan, server.name);
       const copyEnv = isCopy ? copyServerEnvFiles(plan, server.name) : [];
       const envFiles = [...serviceEnvFiles(services), ...copyEnv, ...offsite];
       // The mask also holds a moving service's old copy's values while it still runs there.
-      const maskFiles = [...serviceEnvFiles(servicesRunningOn(plan, server.name)), ...copyEnv];
+      const maskFiles = [...serviceEnvFiles(running(server.name)), ...copyEnv];
       const mask = maskFileWrite(plan, server.name, maskFiles, dir, OVER_SSH);
       const folders = services
         .map((service) => `${runtimeDir(plan)}/services/${service.name}`)
@@ -1679,7 +1689,20 @@ function extraServerSteps(
           : isCopy
             ? `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" <<'REMOTE'`
             : `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s <<'REMOTE'`,
-        ...remote(serverCommands(plan, server.name, initStepsFor(plan, server.name))),
+        ...remote(
+          servicesRunningOn(plan, server.name).length === 0 && !isCopy
+            ? [
+                ...SCRIPT_ROOTS,
+                "set -eu",
+                `cd ${appFolder(plan)}`,
+                ...standbyStart(plan, server.name),
+                ...snapshotScheduleLines(plan, server.name),
+              ]
+            : [
+                ...serverCommands(plan, server.name, initStepsFor(plan, server.name)),
+                ...standbyStart(plan, server.name),
+              ],
+        ),
       ];
     }),
   ];
@@ -1702,7 +1725,8 @@ function copyPrepullSteps(
     if (server === undefined) return [];
     const port = ctx.serverSshPorts?.[name];
     checkSshPort(port);
-    const hasServices = servicesRunningOn(plan, name).length > 0;
+    const hasServices =
+      servicesRunningOn(plan, name).length > 0 || standbysOn(plan, name).length > 0;
     const envFiles = hasServices ? [] : copyServerEnvFiles(plan, name);
     const mask = hasServices ? [] : maskFileWrite(plan, name, envFiles, dir, OVER_SSH);
     return [
