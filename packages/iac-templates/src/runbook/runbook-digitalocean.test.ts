@@ -1,3 +1,4 @@
+import { cloudProvider } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { testContext, testPlan } from "../__fixtures__/plans";
 import { renderRunbook } from "./index";
@@ -12,7 +13,7 @@ describe("renderRunbook for DigitalOcean", () => {
     expect(content).not.toMatch(/hetzner/i);
     expect(content).toContain("shop — DigitalOcean Droplet s-1vcpu-2gb in fra1");
     expect(content).toContain(
-      "$15.60 per month (excl. tax, estimate from DigitalOcean's price list of 2026-10-12)",
+      `$${cloudProvider("digitalocean").samples.monthly.toFixed(2)} per month (excl. tax, estimate from DigitalOcean's price list of 2026-10-12)`,
     );
     expect(content).toContain("https://cloud.digitalocean.com/");
     expect(content).toContain("DigitalOcean daily backups are on");

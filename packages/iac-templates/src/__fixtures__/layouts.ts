@@ -12,11 +12,17 @@ export const DIRECTIONS: readonly (readonly [CloudProvider, CloudProvider])[] =
   );
 
 /**
- * The move directions between Hetzner and DigitalOcean, whose rendered files the snapshots hold
- * (SC-2602); the other directions are checked by the tests that iterate {@link DIRECTIONS}.
+ * The two cloud providers whose moves' rendered files the snapshots hold (SC-2602): the first two
+ * in the registry's order. The other providers are checked by the tests that iterate
+ * `CLOUD_PROVIDERS` or {@link DIRECTIONS}.
  */
+export const SNAPSHOT_PROVIDERS: readonly CloudProvider[] = CLOUD_PROVIDERS.slice(0, 2).map(
+  ({ id }) => id as CloudProvider,
+);
+
+/** The move directions between the {@link SNAPSHOT_PROVIDERS}. */
 export const SNAPSHOT_DIRECTIONS = DIRECTIONS.filter(([from, to]) =>
-  [from, to].every((provider) => provider === "hetzner" || provider === "digitalocean"),
+  [from, to].every((provider) => SNAPSHOT_PROVIDERS.includes(provider)),
 );
 
 /** The fixture target of a provider (the same values `testPlan` uses). */

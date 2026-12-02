@@ -1,4 +1,5 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: HCL interpolation, not JavaScript templates.
+import { CloudProviderSchema, VpsProviderSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { testCloudflare, testContext } from "../__fixtures__/plans";
 import { APP_ZONE_BASE, previewPlan } from "../previews/__fixtures__/plans";
@@ -16,7 +17,7 @@ function dnsBlock(main: string): string {
 }
 
 describe("the preview environment's root", () => {
-  for (const provider of ["hetzner", "digitalocean", "own"] as const) {
+  for (const provider of VpsProviderSchema.options) {
     it(`points the previews' wildcard at the ${provider} server through Cloudflare's proxy, without www. or CAA`, () => {
       const files = renderInfra(previewPlan({ provider }), context());
       const main = file(files, "main.tf");
@@ -55,7 +56,7 @@ describe("the preview environment's root", () => {
 
   it("opens the server's web ports to Cloudflare only, as a proxied app's root does", () => {
     const ranges = ["173.245.48.0/20", "2400:cb00::/32"];
-    for (const provider of ["hetzner", "digitalocean"] as const) {
+    for (const provider of CloudProviderSchema.options) {
       const files = renderInfra(
         previewPlan({ provider }),
         testContext({ cloudflare: testCloudflare(), cloudflareRanges: ranges }),
@@ -103,7 +104,7 @@ describe("the preview environment's root", () => {
   });
 
   it("orders the advanced certificate pack for the zone and *.<domain> below the app's zone", () => {
-    for (const provider of ["hetzner", "digitalocean", "own"] as const) {
+    for (const provider of VpsProviderSchema.options) {
       const files = renderInfra(previewPlan({ provider, appZone: true }), context());
       const main = file(files, "main.tf");
       expect(main).toContain(

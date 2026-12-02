@@ -430,27 +430,42 @@ describe("cloud-init template", () => {
   });
 });
 
+/**
+ * The server resource's attribute or block in `main` that takes the rendered first boot: the one
+ * that reads a template file, itself or through a local (`user_data`, a startup script, Linode's
+ * `metadata`, Scaleway's `cloud_init`).
+ */
+function firstBootAttribute(main: string, resourceType: string): string | undefined {
+  const readsTemplate = (text: string) =>
+    text.includes("templatefile(") ||
+    [...text.matchAll(/\blocal\.(\w+)/g)].some((m) =>
+      new RegExp(`^ {2}${m[1]} += .*templatefile\\(`, "m").test(main),
+    );
+  const block = new RegExp(`^resource "${resourceType}" "[^"]+" \\{\\n([\\s\\S]*?)^\\}$`, "m");
+  return (main.match(block)?.[1] ?? "")
+    .split(/\n(?= {2}\w)/)
+    .map((entry) => entry.replace(/^ *#.*$/gm, ""))
+    .find(readsTemplate)
+    ?.match(/^ {2}(\w+)/)?.[1];
+}
+
 describe.each(
   CLOUD_PROVIDERS.map(
     ({ id, terraform }) =>
       [
         terraform.module.name,
         id as CloudProvider,
-        // The first boot as user data, as a startup script (Kamatera's), in metadata (Linode's),
-        // or in cloud_init (Scaleway's).
-        terraform.firstBoot === "script"
-          ? "startup_script"
-          : id === "linode"
-            ? "metadata"
-            : id === "scaleway"
-              ? "cloud_init"
-              : "user_data",
+        firstBootAttribute(
+          MODULE_FILES[`${terraform.module.name}/main.tf`] ?? "",
+          terraform.serverResourceType,
+        ),
       ] as const,
   ),
 )("%s module", (module, provider, firstBoot) => {
   it("uses the shared template and never rebuilds an existing server for it", () => {
     expect(MODULE_FILES[`${module}/cloud-init.yaml.tftpl`]).toBe(template);
     const main = MODULE_FILES[`${module}/main.tf`] ?? "";
+    expect(firstBoot).toBeDefined();
     expect(main).toMatch(new RegExp(`ignore_changes = \\[[^\\]]*\\b${firstBoot}\\b`));
   });
 

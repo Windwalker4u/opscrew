@@ -181,8 +181,12 @@ describe("renderInfra", () => {
   it("leaves the zone's rules out of every root: OpsCrew changes them outside Terraform", () => {
     const context = testContext({ cloudflare: testCloudflareAccount() });
     const roots = {
-      hetzner: testPlan({ domain: "example.com", www: true }),
-      digitalocean: testPlan({ provider: "digitalocean", domain: "example.com", www: true }),
+      ...Object.fromEntries(
+        CLOUD_PROVIDERS.map(({ id }) => [
+          id,
+          testPlan({ provider: id as CloudProvider, domain: "example.com", www: true }),
+        ]),
+      ),
       "own server": testPlan({ provider: "own", domain: "example.com", www: true }),
       "own server (tunnel)": testPlan({
         provider: "own",
@@ -289,16 +293,11 @@ const PORTAINER_SUBDOMAIN = {
   hostname: "portainer.example.com",
   allowedEmails: ["ops@example.com", "dev@example.com"],
 } as const;
+/** A cloud provider's plain root, with a domain. */
+const cloudPlan = (provider: CloudProvider) => () =>
+  testPlan({ provider, domain: "example.com", www: true });
 const validatedPlans = {
-  hetzner: () => plan({ domain: "example.com", www: true }),
-  digitalocean: () =>
-    testPlan({ provider: "digitalocean", domain: "example.com", www: true, backups: true }),
-  contabo: () => testPlan({ provider: "contabo", domain: "example.com", www: true }),
-  ovhcloud: () => testPlan({ provider: "ovhcloud", domain: "example.com", www: true }),
-  kamatera: () => testPlan({ provider: "kamatera", domain: "example.com", www: true }),
-  linode: () => testPlan({ provider: "linode", domain: "example.com", www: true }),
-  vultr: () => testPlan({ provider: "vultr", domain: "example.com", www: true }),
-  scaleway: () => testPlan({ provider: "scaleway", domain: "example.com", www: true }),
+  ...Object.fromEntries(CLOUD_PROVIDERS.map(({ id }) => [id, cloudPlan(id as CloudProvider)])),
   "hetzner with a Portainer subdomain": () =>
     testPlan({ domain: "shop.example.com", portainer: PORTAINER_SUBDOMAIN }),
   "own server (public)": () => testPlan({ provider: "own", domain: "example.com", www: true }),
@@ -492,13 +491,7 @@ describe.skipIf(!runIt)("rendered HCL validates (integration)", () => {
           const root = await mkdtemp(join(tmpdir(), `opscrew-infra-${name}-${provider}-check-`));
           const checkKeyLine = `restrict,command="df -P -B1 /" ${PUBLIC_KEY} opscrew-check:acme/shop`;
           const context = { ...validatedContext(), checkKeyLine };
-          await initAndValidate(
-            test,
-            name,
-            bin,
-            root,
-            renderInfra(validatedPlans[provider](), context),
-          );
+          await initAndValidate(test, name, bin, root, renderInfra(cloudPlan(provider)(), context));
         },
         300_000,
       );

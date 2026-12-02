@@ -14,31 +14,11 @@ import {
   tfvars,
 } from "./index";
 
-const MODULE_DIRS: Record<CloudProvider, string> = {
-  hetzner: "hetzner-vps",
-  digitalocean: "digitalocean-droplet",
-  contabo: "contabo-vps",
-  ovhcloud: "ovhcloud-instance",
-  kamatera: "kamatera-instance",
-  linode: "linode-instance",
-  vultr: "vultr-instance",
-  scaleway: "scaleway-instance",
-};
-const CREDENTIALS_COMMENTS: Record<CloudProvider, string> = {
-  hetzner: "# Token from the HCLOUD_TOKEN environment variable (never stored in files or state).",
-  digitalocean:
-    "# Token from the DIGITALOCEAN_TOKEN environment variable (never stored in files or state).",
-  contabo:
-    "# Credentials from the CNTB_OAUTH2_CLIENT_ID, CNTB_OAUTH2_CLIENT_SECRET, CNTB_OAUTH2_USER and CNTB_OAUTH2_PASS environment variables (never stored in files or state).",
-  ovhcloud:
-    "# Credentials from the OVH_ENDPOINT, OVH_CLIENT_ID and OVH_CLIENT_SECRET environment variables (never stored in files or state); the Public Cloud project's id from TF_VAR_ovhcloud_project_id.",
-  kamatera:
-    "# Credentials from the KAMATERA_API_CLIENT_ID and KAMATERA_API_SECRET environment variables (never stored in files or state). At plan time the provider checks the server's configuration against Kamatera's public price list, so a plan needs the network.",
-  linode: "# Token from the LINODE_TOKEN environment variable (never stored in files or state).",
-  vultr: "# API key from the VULTR_API_KEY environment variable (never stored in files or state).",
-  scaleway:
-    "# Credentials from the SCW_ACCESS_KEY, SCW_SECRET_KEY and SCW_DEFAULT_PROJECT_ID environment variables (never stored in files or state).",
-};
+/** The folder of a provider's server module under `modules/`. */
+const moduleDir = (provider: CloudProvider) => cloudProvider(provider).terraform.module.name;
+/** The comment above a provider's block in a root's `main.tf`. */
+const credentialsComment = (provider: CloudProvider) =>
+  `# ${cloudProvider(provider).terraform.credentialsComment}`;
 const CLOUD_IDS = CLOUD_PROVIDERS.map(({ id }) => id as CloudProvider);
 const MOVES_ONLY: readonly LayoutName[] = ["rename", "abort-rename"];
 
@@ -174,14 +154,14 @@ describe("renderInfra move layouts", () => {
         const previousBlock = moduleBlock(main, "server_previous");
         if (server) {
           expect(serverBlock, label).toContain(
-            `source = "../modules/${MODULE_DIRS[providers[server]]}"`,
+            `source = "../modules/${moduleDir(providers[server])}"`,
           );
         } else {
           expect(serverBlock, label).toBeUndefined();
         }
         if (previous) {
           expect(previousBlock, label).toContain(
-            `source = "../modules/${MODULE_DIRS[providers[previous]]}"`,
+            `source = "../modules/${moduleDir(providers[previous])}"`,
           );
         } else {
           expect(previousBlock, label).toBeUndefined();
@@ -264,7 +244,7 @@ describe("renderInfra move layouts", () => {
         const main = content(files, "prod/main.tf");
         const versions = content(files, "prod/versions.tf");
         for (const provider of [from, to]) {
-          expect(main, label).toContain(CREDENTIALS_COMMENTS[provider]);
+          expect(main, label).toContain(credentialsComment(provider));
           expect(versions, label).toContain(
             `source  = "${cloudProvider(provider).terraform.provider.source}"`,
           );
@@ -280,7 +260,7 @@ describe("renderInfra move layouts", () => {
             .map((f) => f.path.split("/")[3]),
         );
         expect(vendored, label).toEqual(
-          new Set(["cloudflare-dns", MODULE_DIRS[from], MODULE_DIRS[to]]),
+          new Set(["cloudflare-dns", moduleDir(from), moduleDir(to)]),
         );
       }
     }
@@ -468,7 +448,7 @@ describe("renderInfra move layouts", () => {
     const plan = movePlan("digitalocean");
     const attempt = (layout: InfraLayout) => () =>
       renderInfra(plan, testContext({ cloudflare: testCloudflare(), layout }));
-    const providers = ["hetzner", "digitalocean"] as const;
+    const providers = [from.provider, to.provider];
     expect(attempt({ previous: from, live: "server", providers })).toThrow(/module "server"/);
     expect(attempt({ live: "server", providers })).toThrow(/module "server"/);
     expect(

@@ -99,14 +99,16 @@ describe("a provider's root variables", () => {
   });
 
   it("are declared for the previous server during a move", () => {
+    const server = testTarget("hetzner");
+    const previous = testTarget("contabo");
     const files = renderInfra(
-      testPlan({ provider: "hetzner" }),
+      testPlan({ provider: server.provider }),
       testContext({
         layout: {
-          server: testTarget("hetzner"),
-          previous: testTarget("contabo"),
+          server,
+          previous,
           live: "server",
-          providers: ["hetzner", "contabo"],
+          providers: [server.provider, previous.provider],
         },
       }),
     );
