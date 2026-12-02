@@ -1,0 +1,1068 @@
+import type {
+  FetchLike,
+  GitPlatformChangeRequest,
+  GitPlatformClient,
+  GitPlatformEnvironmentCapability,
+  GitPlatformPipelineRun,
+  GitPlatformRemote,
+  GitPlatformRepoInfo,
+  GitPlatformRunnerInfo,
+  GitPlatformRunnerToken,
+  GitPlatformSecretOptions,
+  ProviderRedactor,
+} from "@opscrew/contracts";
+import { OpsCrewError, Redactor } from "@opscrew/core";
+import { z } from "zod";
+import { apiBase, isAzureDevOpsServices, projectOf } from "./remote";
+
+/** The PAT scopes OpsCrew needs, as Azure DevOps's token page names them (spec FR-5903). */
+const SCOPES = {
+  code: "Code (Read & write)",
+  build: "Build (Read & execute)",
+  groups: "Variable Groups (Read, create & manage)",
+  files: "Secure Files (Read, create & manage)",
+  environments: "Environment (Read & manage)",
+  resources: "Pipeline Resources (Use & manage)",
+  project: "Project and Team (Read & write)",
+} as const;
+
+/** Every PAT scope OpsCrew needs on Azure DevOps (spec FR-5903). */
+export const AZURE_DEVOPS_TOKEN_SCOPES: readonly string[] = Object.values(SCOPES);
+
+const API = "7.1";
+// Environments are published only at 7.2-preview.1:
+// https://learn.microsoft.com/en-us/rest/api/azure/devops/environments/environments/list?view=azure-devops-rest-7.2
+const ENVIRONMENTS_API = "7.2-preview.1";
+// Secure files are published only at 7.2-preview.1:
+// https://learn.microsoft.com/en-us/rest/api/azure/devops/distributedtask/securefiles?view=azure-devops-rest-7.2
+const SECURE_FILES_API = "7.2-preview.1";
+// Pipeline permissions and checks are published at 7.1-preview.1:
+// https://learn.microsoft.com/en-us/rest/api/azure/devops/approvalsandchecks/pipeline-permissions/update-pipeline-permisions-for-resource?view=azure-devops-rest-7.1
+// https://learn.microsoft.com/en-us/rest/api/azure/devops/approvalsandchecks/check-configurations/add?view=azure-devops-rest-7.1
+const CHECKS_API = "7.1-preview.1";
+
+/** OpsCrew's pipelines live in this folder, which marks them as OpsCrew's (D17). */
+const PIPELINE_FOLDER = "\\OpsCrew";
+/** The deploy key goes to a secure file, never a variable (D15). */
+const DEPLOY_KEY_PREFIX = "-----BEGIN OPENSSH PRIVATE KEY-----";
+/**
+ * The Branch control check: a "Task Check" (its type id is in the Add page's "Task Check" example)
+ * running the `evaluatebranchProtection` check. Microsoft Learn doesn't list that definition's id;
+ * it is the one Azure DevOps's web page writes, which the live pass confirms.
+ */
+const TASK_CHECK = { id: "fe1de3ee-a436-41b4-bb20-f6eb4cb879a7", name: "Task Check" };
+const BRANCH_CONTROL = {
+  id: "86b05a0c-73e6-4f7d-b3cf-e38f3b39a75b",
+  name: "evaluatebranchProtection",
+  version: "0.0.1",
+};
+
+const groupName = (environment: string) => `opscrew-${environment}`;
+const secureFileName = (environment: string) => `opscrew-${environment}-ssh-key`;
+/** OpsCrew's ownership marker, in the description of what it creates (D17). */
+const marker = (environment: string) => `Managed by OpsCrew (opscrew-${environment}); do not edit.`;
+
+const List = <T extends z.ZodType>(item: T) => z.looseObject({ value: z.array(item) });
+const ConnectionSchema = z.looseObject({
+  authenticatedUser: z.looseObject({
+    id: z.string(),
+    providerDisplayName: z.string().optional(),
+    customDisplayName: z.string().optional(),
+  }),
+});
+const RepoSchema = z.looseObject({
+  id: z.string(),
+  name: z.string(),
+  defaultBranch: z.string().optional(),
+  webUrl: z.string(),
+  project: z.looseObject({
+    id: z.string(),
+    name: z.string(),
+    visibility: z.string().optional(),
+  }),
+});
+const PullRequestSchema = z.looseObject({
+  pullRequestId: z.number(),
+  title: z.string(),
+  sourceRefName: z.string(),
+  targetRefName: z.string(),
+  repository: z.looseObject({ webUrl: z.string().optional() }).optional(),
+});
+const SettingsSchema = z.looseObject({ enforceSettableVar: z.boolean().optional() });
+const VariableSchema = z.looseObject({
+  value: z.string().nullable().optional(),
+  isSecret: z.boolean().optional(),
+});
+const GroupSchema = z.looseObject({
+  id: z.number(),
+  name: z.string(),
+  description: z.string().nullable().optional(),
+  variables: z.record(z.string(), VariableSchema).nullable().optional(),
+  variableGroupProjectReferences: z.array(z.unknown()).nullable().optional(),
+});
+const SecureFileSchema = z.looseObject({
+  id: z.string(),
+  name: z.string(),
+  properties: z.record(z.string(), z.string()).nullable().optional(),
+});
+const EnvironmentSchema = z.looseObject({
+  id: z.number(),
+  name: z.string(),
+  description: z.string().nullable().optional(),
+});
+const DefinitionSchema = z.looseObject({ id: z.number(), name: z.string() });
+const PermissionsSchema = z.looseObject({
+  allPipelines: z.looseObject({ authorized: z.boolean() }).nullable().optional(),
+  pipelines: z
+    .array(z.looseObject({ id: z.number(), authorized: z.boolean() }))
+    .nullable()
+    .optional(),
+});
+const CheckSchema = z.looseObject({
+  id: z.number(),
+  type: z.looseObject({ id: z.string() }).optional(),
+  settings: z
+    .looseObject({
+      definitionRef: z.looseObject({ id: z.string() }).optional(),
+      inputs: z.looseObject({ allowedBranches: z.string().optional() }).optional(),
+    })
+    .nullable()
+    .optional(),
+});
+const WebLinks = z.looseObject({ web: z.looseObject({ href: z.string() }).optional() }).optional();
+const BuildSchema = z.looseObject({
+  id: z.number(),
+  status: z.string().optional(),
+  result: z.string().nullable().optional(),
+  sourceBranch: z.string().optional(),
+  sourceVersion: z.string().optional(),
+  queueTime: z.string().optional(),
+  definition: z.looseObject({ id: z.number() }),
+  templateParameters: z.record(z.string(), z.string()).nullable().optional(),
+  _links: WebLinks,
+});
+const RunSchema = z.looseObject({
+  id: z.number(),
+  state: z.string().optional(),
+  result: z.string().nullable().optional(),
+  createdDate: z.string().optional(),
+  resources: z
+    .looseObject({
+      repositories: z
+        .looseObject({ self: z.looseObject({ refName: z.string().optional() }).optional() })
+        .optional(),
+    })
+    .optional(),
+  _links: WebLinks,
+});
+
+type Group = z.infer<typeof GroupSchema>;
+type Variable = z.infer<typeof VariableSchema>;
+type Resource = { type: "variablegroup" | "environment" | "securefile"; id: string; name: string };
+
+/**
+ * A group's variables but `except`, to send back in an update, which replaces the whole group:
+ * secrets go without their values, which keeps them (D16), and those this client stored earlier in
+ * this run go with theirs.
+ */
+function kept(
+  group: Group | undefined,
+  written: Map<string, string>,
+  except: string,
+): Record<string, Variable> {
+  const variables: Record<string, Variable> = {};
+  for (const [key, variable] of Object.entries(group?.variables ?? {})) {
+    if (key === except) continue;
+    const again = written.get(key);
+    if (again !== undefined) variables[key] = { value: again, isSecret: true };
+    else if (variable.isSecret) variables[key] = { isSecret: true };
+    else variables[key] = { value: variable.value ?? "", isSecret: false };
+  }
+  return variables;
+}
+
+const branchOf = (ref: string) => ref.replace(/^refs\/heads\//, "");
+const refOf = (branch: string) => (branch.startsWith("refs/") ? branch : `refs/heads/${branch}`);
+/** The pipeline's name: the file's base name without `.yml` (D18). */
+const pipelineName = (file: string) => (file.split("/").at(-1) as string).replace(/\.ya?ml$/i, "");
+
+function resultStatus(result: string | null | undefined): GitPlatformPipelineRun["status"] {
+  switch (result) {
+    case "succeeded":
+      return "success";
+    case "failed":
+    case "partiallySucceeded":
+      return "failed";
+    case "canceled":
+      return "cancelled";
+    default:
+      return "unknown";
+  }
+}
+
+/** A build's status, as plan "Run statuses" maps it. */
+function buildStatus(status?: string, result?: string | null): GitPlatformPipelineRun["status"] {
+  switch (status) {
+    case "notStarted":
+    case "postponed":
+      return "queued";
+    case "inProgress":
+      return "running";
+    case "cancelling":
+      return "cancelled";
+    case "completed":
+      return resultStatus(result);
+    default:
+      return "unknown";
+  }
+}
+
+/** A pipeline run's state (the Runs API's `unknown | inProgress | canceling | completed`). */
+function runStatus(state?: string, result?: string | null): GitPlatformPipelineRun["status"] {
+  switch (state) {
+    case "inProgress":
+      return "running";
+    case "canceling":
+      return "cancelled";
+    case "completed":
+      return resultStatus(result);
+    default:
+      return "unknown";
+  }
+}
+
+export interface AzureDevOpsClientOptions {
+  token: string;
+  /** The repository the client is for; `whoAmI` needs its organisation (or collection). */
+  remote?: GitPlatformRemote;
+  fetch: FetchLike;
+  redactor?: ProviderRedactor;
+  version?: string;
+}
+
+interface Operation {
+  what: string;
+  scope?: string;
+}
+
+/**
+ * Azure DevOps Services and Server REST client (`api-version=7.1`, a PAT as Basic auth)
+ * implementing {@link GitPlatformClient}. Secrets live in one OpsCrew-owned variable group per
+ * environment, the deploy key in a secure file; only OpsCrew's pipeline, from the deploy branch,
+ * may use them (plan "The client").
+ */
+export class AzureDevOpsClient implements GitPlatformClient {
+  readonly #authorization: string;
+  readonly #remote: GitPlatformRemote | undefined;
+  readonly #fetch: FetchLike;
+  readonly #redactor: ProviderRedactor;
+  readonly #userAgent: string;
+  /** Secret values this client stored, per group, re-sent with every later update (D16). */
+  readonly #written = new Map<string, Map<string, string>>();
+
+  constructor(options: AzureDevOpsClientOptions) {
+    this.#authorization = `Basic ${Buffer.from(`:${options.token}`).toString("base64")}`;
+    this.#remote = options.remote;
+    this.#fetch = options.fetch;
+    this.#redactor = options.redactor ?? new Redactor();
+    this.#redactor.addLiteral(options.token, "azure-devops-token");
+    this.#userAgent = `opscrew/${options.version ?? "0.1.0"}`;
+  }
+
+  #url(
+    remote: GitPlatformRemote,
+    path: string,
+    version: string,
+    query: Record<string, string> = {},
+  ): string {
+    const params = new URLSearchParams({ ...query, "api-version": version });
+    return `${apiBase(remote)}/${encodeURIComponent(projectOf(remote))}/_apis/${path}?${params}`;
+  }
+
+  #orgUrl(remote: GitPlatformRemote, path: string): string {
+    return `${apiBase(remote)}/_apis/${path}?api-version=${API}`;
+  }
+
+  #refused(what: string): OpsCrewError {
+    return new OpsCrewError(
+      "CREDENTIALS_INVALID",
+      `Azure DevOps refused the token in AZURE_DEVOPS_TOKEN while OpsCrew tried to ${what}; it may have expired.`,
+      {
+        hint: `Create a new organisation-scoped personal access token with a short lifetime and these scopes: ${AZURE_DEVOPS_TOKEN_SCOPES.join(", ")}. Set it as AZURE_DEVOPS_TOKEN, then run the command again.`,
+      },
+    );
+  }
+
+  async #request(
+    method: string,
+    url: string,
+    op: Operation,
+    options: { body?: unknown; file?: string; ok?: readonly number[] } = {},
+  ): Promise<{ status: number; json: unknown }> {
+    const headers: Record<string, string> = {
+      Authorization: this.#authorization,
+      "User-Agent": this.#userAgent,
+      Accept: "application/json",
+    };
+    const init: RequestInit = { method, headers };
+    if (options.file !== undefined) {
+      headers["Content-Type"] = "application/octet-stream";
+      init.body = options.file;
+    } else if (options.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(options.body);
+    }
+    const response = await this.#fetch(url, init);
+    const text = await response.text();
+    let json: unknown;
+    let isJson = true;
+    if (text.length > 0) {
+      try {
+        json = JSON.parse(text);
+      } catch {
+        isJson = false;
+      }
+    }
+    if (response.status !== 203 && (options.ok?.includes(response.status) ?? false)) {
+      return { status: response.status, json };
+    }
+    // A bad PAT is a 401, or a 203 or 200 with the HTML sign-in page instead of JSON.
+    if (response.status === 401 || response.status === 203 || (response.ok && !isJson)) {
+      throw this.#refused(op.what);
+    }
+    if (response.ok) return { status: response.status, json };
+    const detail = this.#redactor.redact(
+      typeof json === "object" && json !== null && "message" in json
+        ? String((json as { message: unknown }).message)
+        : `HTTP ${response.status}`,
+    );
+    if (response.status === 403) {
+      throw new OpsCrewError(
+        "CREDENTIALS_INVALID",
+        `Azure DevOps refused to ${op.what}: ${detail}.`,
+        {
+          hint: `Give AZURE_DEVOPS_TOKEN the ${op.scope ?? AZURE_DEVOPS_TOKEN_SCOPES.join(", ")} scope (a new organisation-scoped token with a short lifetime), and check that your account may do this in the project, then run the command again.`,
+        },
+      );
+    }
+    throw new OpsCrewError("PROVIDER_ERROR", `Azure DevOps could not ${op.what}: ${detail}.`);
+  }
+
+  #parse<T>(schema: z.ZodType<T>, json: unknown, what: string): T {
+    const parsed = schema.safeParse(json);
+    if (parsed.success) return parsed.data;
+    throw new OpsCrewError(
+      "PROVIDER_ERROR",
+      `Azure DevOps sent an unexpected response while OpsCrew tried to ${what}.`,
+    );
+  }
+
+  async #get<T>(url: string, op: Operation, schema: z.ZodType<T>): Promise<T> {
+    const { json } = await this.#request("GET", url, op);
+    return this.#parse(schema, json, op.what);
+  }
+
+  #foreign(kind: string, name: string, remote: GitPlatformRemote, where: string): OpsCrewError {
+    return new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The ${kind} ${name} in ${remote.owner} was not created by OpsCrew (its description lacks "Managed by OpsCrew"), so OpsCrew left it unchanged.`,
+      { hint: `Rename or delete it in ${where}, then run \`opscrew provision\` again.` },
+    );
+  }
+
+  #environmentOf(options: { environment?: string } | undefined, what: string): string {
+    if (options?.environment) return options.environment;
+    throw new OpsCrewError(
+      "INTERNAL",
+      `Azure DevOps keeps OpsCrew's secrets per environment, so OpsCrew needs the environment to ${what}.`,
+    );
+  }
+
+  async #repo(remote: GitPlatformRemote) {
+    return this.#get(
+      this.#url(remote, `git/repositories/${encodeURIComponent(remote.repo)}`, API),
+      { what: `read ${remote.fullPath}`, scope: SCOPES.code },
+      RepoSchema,
+    );
+  }
+
+  async whoAmI(): Promise<string> {
+    const remote = this.#remote;
+    if (remote === undefined) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        "OpsCrew needs the repository's Azure DevOps organisation to check AZURE_DEVOPS_TOKEN.",
+        { hint: "Run the command in a clone whose origin is an Azure DevOps repository." },
+      );
+    }
+    // connectionData answers the signed-in identity (`authenticatedUser`, a trimmed Identity:
+    // https://learn.microsoft.com/en-us/javascript/api/azure-devops-extension-api/connectiondata).
+    const reply = await this.#get(
+      `${apiBase(remote)}/_apis/connectionData`,
+      { what: "check your Azure DevOps token" },
+      ConnectionSchema,
+    );
+    const user = reply.authenticatedUser;
+    return user.customDisplayName || user.providerDisplayName || user.id;
+  }
+
+  async getRepo(remote: GitPlatformRemote): Promise<GitPlatformRepoInfo> {
+    const repo = await this.#repo(remote);
+    // Public projects are retired (research R3); only an explicit "public" is public.
+    const visibility = repo.project.visibility === "public" ? "public" : "private";
+    return {
+      id: repo.id,
+      fullPath: `${remote.owner}/${repo.name}`,
+      defaultBranch: repo.defaultBranch ? branchOf(repo.defaultBranch) : "main",
+      private: visibility !== "public",
+      visibility,
+      webUrl: repo.webUrl,
+    };
+  }
+
+  async #changeRequest(
+    remote: GitPlatformRemote,
+    pr: z.infer<typeof PullRequestSchema>,
+  ): Promise<GitPlatformChangeRequest> {
+    const webUrl = pr.repository?.webUrl ?? (await this.#repo(remote)).webUrl;
+    return {
+      number: pr.pullRequestId,
+      url: `${webUrl}/pullrequest/${pr.pullRequestId}`,
+      title: pr.title,
+      head: branchOf(pr.sourceRefName),
+      base: branchOf(pr.targetRefName),
+    };
+  }
+
+  #pullRequests(
+    remote: GitPlatformRemote,
+    suffix = "",
+    query: Record<string, string> = {},
+  ): string {
+    return this.#url(
+      remote,
+      `git/repositories/${encodeURIComponent(remote.repo)}/pullrequests${suffix}`,
+      API,
+      query,
+    );
+  }
+
+  async findOpenChangeRequest(
+    remote: GitPlatformRemote,
+    head: string,
+    base?: string,
+  ): Promise<GitPlatformChangeRequest | undefined> {
+    const url = this.#pullRequests(remote, "", {
+      "searchCriteria.status": "active",
+      "searchCriteria.sourceRefName": refOf(head),
+      ...(base !== undefined ? { "searchCriteria.targetRefName": refOf(base) } : {}),
+      $top: "1",
+    });
+    const op = { what: "look for an open pull request", scope: SCOPES.code };
+    const first = (await this.#get(url, op, List(PullRequestSchema))).value[0];
+    return first === undefined ? undefined : this.#changeRequest(remote, first);
+  }
+
+  async createChangeRequest(
+    remote: GitPlatformRemote,
+    input: { title: string; body: string; head: string; base: string },
+  ): Promise<GitPlatformChangeRequest> {
+    const op = { what: "open a pull request", scope: SCOPES.code };
+    const { json } = await this.#request("POST", this.#pullRequests(remote), op, {
+      body: {
+        sourceRefName: refOf(input.head),
+        targetRefName: refOf(input.base),
+        title: input.title,
+        description: input.body,
+      },
+    });
+    return this.#changeRequest(remote, this.#parse(PullRequestSchema, json, op.what));
+  }
+
+  async updateChangeRequest(
+    remote: GitPlatformRemote,
+    number: number,
+    input: { title: string; body: string },
+  ): Promise<GitPlatformChangeRequest> {
+    const op = { what: `update pull request ${number}`, scope: SCOPES.code };
+    const { json } = await this.#request("PATCH", this.#pullRequests(remote, `/${number}`), op, {
+      body: { title: input.title, description: input.body },
+    });
+    return this.#changeRequest(remote, this.#parse(PullRequestSchema, json, op.what));
+  }
+
+  async environmentCapability(
+    remote: GitPlatformRemote,
+  ): Promise<GitPlatformEnvironmentCapability> {
+    if (isAzureDevOpsServices(remote)) return { available: true, protectedAvailable: true };
+    const { status } = await this.#request(
+      "GET",
+      this.#url(remote, "pipelines/environments", ENVIRONMENTS_API, { $top: "1" }),
+      { what: "check pipeline environments", scope: SCOPES.environments },
+      { ok: [400, 404] },
+    );
+    if (status === 400 || status === 404) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `The Azure DevOps Server of ${remote.owner} has no pipeline environments API (REST ${ENVIRONMENTS_API}), which OpsCrew's deploy needs for its branch check, so nothing was changed.`,
+        {
+          hint: "Update to the current Azure DevOps Server, then run `opscrew provision` again.",
+        },
+      );
+    }
+    return { available: true, protectedAvailable: true };
+  }
+
+  async #environment(remote: GitPlatformRemote, name: string) {
+    const url = this.#url(remote, "pipelines/environments", ENVIRONMENTS_API, { name });
+    const op = { what: `find environment ${name}`, scope: SCOPES.environments };
+    return (await this.#get(url, op, List(EnvironmentSchema))).value.find((e) => e.name === name);
+  }
+
+  async #ensureEnvironment(remote: GitPlatformRemote, name: string) {
+    const existing = await this.#environment(remote, name);
+    if (existing) return existing;
+    // Created by API before the first run: Azure DevOps fails a run that would create it from a
+    // file pushed from outside its web page (research R5).
+    const op = { what: `create environment ${name}`, scope: SCOPES.environments };
+    const { json } = await this.#request(
+      "POST",
+      this.#url(remote, "pipelines/environments", ENVIRONMENTS_API),
+      op,
+      { body: { name, description: marker(name) } },
+    );
+    return this.#parse(EnvironmentSchema, json, op.what);
+  }
+
+  async ensureEnvironment(remote: GitPlatformRemote, name: string): Promise<void> {
+    await this.#ensureEnvironment(remote, name);
+  }
+
+  async deleteEnvironment(remote: GitPlatformRemote, name: string): Promise<void> {
+    const existing = await this.#environment(remote, name);
+    if (!existing) return;
+    if (!existing.description?.includes(marker(name))) {
+      throw this.#foreign("environment", name, remote, "Pipelines > Environments");
+    }
+    await this.#request(
+      "DELETE",
+      this.#url(remote, `pipelines/environments/${existing.id}`, ENVIRONMENTS_API),
+      { what: `delete environment ${name}`, scope: SCOPES.environments },
+      { ok: [404] },
+    );
+  }
+
+  /** OpsCrew's variable group of `environment`, refused when it lacks OpsCrew's marker (D17). */
+  async #group(remote: GitPlatformRemote, environment: string): Promise<Group | undefined> {
+    const name = groupName(environment);
+    const url = this.#url(remote, "distributedtask/variablegroups", API, { groupName: name });
+    const op = { what: `find variable group ${name}`, scope: SCOPES.groups };
+    const group = (await this.#get(url, op, List(GroupSchema))).value.find((g) => g.name === name);
+    if (group && !group.description?.includes(marker(environment))) {
+      throw this.#foreign("variable group", name, remote, "Pipelines > Library");
+    }
+    return group;
+  }
+
+  async #saveGroup(
+    remote: GitPlatformRemote,
+    environment: string,
+    group: Group | undefined,
+    variables: Record<string, Variable>,
+  ): Promise<Group> {
+    const name = groupName(environment);
+    const references =
+      group?.variableGroupProjectReferences ??
+      (await this.#repo(remote).then((repo) => [
+        {
+          name,
+          description: marker(environment),
+          projectReference: { id: repo.project.id, name: repo.project.name },
+        },
+      ]));
+    const body = {
+      name,
+      description: marker(environment),
+      type: "Vsts",
+      variables,
+      variableGroupProjectReferences: references,
+    };
+    const op = {
+      what: `${group ? "update" : "create"} variable group ${name}`,
+      scope: SCOPES.groups,
+    };
+    const url = group
+      ? this.#orgUrl(remote, `distributedtask/variablegroups/${group.id}`)
+      : this.#orgUrl(remote, "distributedtask/variablegroups");
+    const { json } = await this.#request(group ? "PUT" : "POST", url, op, { body });
+    return this.#parse(GroupSchema, json, op.what);
+  }
+
+  #writtenFor(remote: GitPlatformRemote, environment: string): Map<string, string> {
+    const key = `${remote.host}/${remote.owner}/${groupName(environment)}`;
+    let written = this.#written.get(key);
+    if (!written) {
+      written = new Map();
+      this.#written.set(key, written);
+    }
+    return written;
+  }
+
+  /** OpsCrew's secure file of `environment` (the deploy key), refused without the marker (D17). */
+  async #secureFile(remote: GitPlatformRemote, environment: string) {
+    const name = secureFileName(environment);
+    const url = this.#url(remote, "distributedtask/securefiles", SECURE_FILES_API, {
+      namePattern: name,
+    });
+    const op = { what: `find secure file ${name}`, scope: SCOPES.files };
+    const file = (await this.#get(url, op, List(SecureFileSchema))).value.find(
+      (f) => f.name === name,
+    );
+    if (file && !file.properties?.description?.includes(marker(environment))) {
+      throw this.#foreign("secure file", name, remote, "Pipelines > Library > Secure files");
+    }
+    return file;
+  }
+
+  async setSecret(
+    remote: GitPlatformRemote,
+    name: string,
+    value: string,
+    options?: GitPlatformSecretOptions,
+  ): Promise<void> {
+    const environment = this.#environmentOf(options, `store ${name}`);
+    this.#redactor.addLiteral(value, name);
+    if (value.startsWith(DEPLOY_KEY_PREFIX)) {
+      await this.#storeKeyFile(remote, name, value, environment);
+      return;
+    }
+    const written = this.#writtenFor(remote, environment);
+    written.set(name, value);
+    const group = await this.#group(remote, environment);
+    const variables = kept(group, written, name);
+    variables[name] = { value, isSecret: true };
+    await this.#saveGroup(remote, environment, group, variables);
+  }
+
+  async #storeKeyFile(remote: GitPlatformRemote, name: string, value: string, env: string) {
+    const fileName = secureFileName(env);
+    const existing = await this.#secureFile(remote, env);
+    // A secure file's content can't be updated, only its name and properties: replace it.
+    if (existing) await this.#deleteFile(remote, existing.id, fileName);
+    const upload = { what: `upload secure file ${fileName}`, scope: SCOPES.files };
+    const { json } = await this.#request(
+      "POST",
+      this.#url(remote, "distributedtask/securefiles", SECURE_FILES_API, { name: fileName }),
+      upload,
+      { file: value.endsWith("\n") ? value : `${value}\n` },
+    );
+    const file = this.#parse(SecureFileSchema, json, upload.what);
+    const mark = { what: `mark secure file ${fileName} as OpsCrew's`, scope: SCOPES.files };
+    await this.#request(
+      "PATCH",
+      this.#url(
+        remote,
+        `distributedtask/securefiles/${encodeURIComponent(file.id)}`,
+        SECURE_FILES_API,
+      ),
+      mark,
+      {
+        body: {
+          id: file.id,
+          name: fileName,
+          properties: { description: marker(env), secret: name },
+        },
+      },
+    );
+    // A new file has no permissions: it gets the group's pipeline and branch check.
+    const group = await this.#group(remote, env);
+    if (!group) return;
+    const resource: Resource = { type: "securefile", id: file.id, name: fileName };
+    const groupResource: Resource = {
+      type: "variablegroup",
+      id: String(group.id),
+      name: group.name,
+    };
+    const pipelines = (await this.#permissions(remote, groupResource)).pipelines
+      ?.filter((p) => p.authorized)
+      .map((p) => p.id);
+    if (pipelines && pipelines.length > 0) await this.#authorise(remote, resource, pipelines);
+    for (const branches of await this.#branchChecks(remote, groupResource)) {
+      await this.#ensureBranchCheck(remote, resource, branches);
+    }
+  }
+
+  async #deleteFile(remote: GitPlatformRemote, id: string, name: string) {
+    await this.#request(
+      "DELETE",
+      this.#url(remote, `distributedtask/securefiles/${encodeURIComponent(id)}`, SECURE_FILES_API),
+      { what: `delete secure file ${name}`, scope: SCOPES.files },
+      { ok: [404] },
+    );
+  }
+
+  async secretExists(
+    remote: GitPlatformRemote,
+    name: string,
+    options?: Pick<GitPlatformSecretOptions, "environment">,
+  ): Promise<boolean> {
+    const environment = this.#environmentOf(options, `check ${name}`);
+    const group = await this.#group(remote, environment);
+    if (group?.variables?.[name] !== undefined) return true;
+    const file = await this.#secureFile(remote, environment);
+    return file?.properties?.secret === name;
+  }
+
+  async deleteSecret(
+    remote: GitPlatformRemote,
+    name: string,
+    options?: Pick<GitPlatformSecretOptions, "environment">,
+  ): Promise<void> {
+    const environment = this.#environmentOf(options, `delete ${name}`);
+    const written = this.#writtenFor(remote, environment);
+    written.delete(name);
+    const group = await this.#group(remote, environment);
+    if (group?.variables?.[name] !== undefined) {
+      await this.#saveGroup(remote, environment, group, kept(group, written, name));
+      return;
+    }
+    const file = await this.#secureFile(remote, environment);
+    if (file?.properties?.secret === name) await this.#deleteFile(remote, file.id, file.name);
+  }
+
+  /**
+   * Turns on the project's "Limit variables that can be set at queue time"
+   * (`PATCH {project}/_apis/build/generalsettings` with `enforceSettableVar: true`:
+   * https://learn.microsoft.com/en-us/rest/api/azure/devops/build/general-settings/update?view=azure-devops-rest-7.1),
+   * so no one queueing a run can set a variable OpsCrew's pipeline reads. A refused change reads
+   * the setting back and goes on when it is already on (the organisation enforces it).
+   */
+  async restrictPipelineVariables(remote: GitPlatformRemote): Promise<void> {
+    const url = this.#url(remote, "build/generalsettings", API);
+    const what = "limit the variables that can be set at queue time";
+    const setting =
+      'Project settings > Pipelines > Settings > "Limit variables that can be set at queue time"';
+    const { status, json } = await this.#request(
+      "PATCH",
+      url,
+      { what, scope: SCOPES.project },
+      { body: { enforceSettableVar: true }, ok: [401, 403] },
+    );
+    if (status === 401 || status === 403) {
+      const now = await this.#get(
+        url,
+        { what: `read ${setting}`, scope: SCOPES.project },
+        SettingsSchema,
+      );
+      if (now.enforceSettableVar === true) return;
+      throw new OpsCrewError(
+        "CREDENTIALS_INVALID",
+        `Azure DevOps refused to turn on ${setting} for ${remote.owner}, so no deploy secrets were stored: without it, anyone who can queue a run could set variables OpsCrew's pipeline reads.`,
+        {
+          hint: `Use an AZURE_DEVOPS_TOKEN of a Project Administrator of ${projectOf(remote)} with the ${SCOPES.project} scope, or turn the setting on yourself, then run \`opscrew provision\` again.`,
+        },
+      );
+    }
+    const reply = this.#parse(SettingsSchema, json, what);
+    if (reply.enforceSettableVar !== true) {
+      throw new OpsCrewError(
+        "PROVIDER_ERROR",
+        `Azure DevOps kept queue-time variables allowed on ${remote.owner}, so no deploy secrets were stored.`,
+        { hint: `Turn on ${setting}, then run \`opscrew provision\` again.` },
+      );
+    }
+  }
+
+  async #findDefinition(remote: GitPlatformRemote, name: string): Promise<number | undefined> {
+    const url = this.#url(remote, "build/definitions", API, { name, path: PIPELINE_FOLDER });
+    const op = { what: `find pipeline ${name}`, scope: SCOPES.build };
+    return (await this.#get(url, op, List(DefinitionSchema))).value.find((d) => d.name === name)
+      ?.id;
+  }
+
+  async #permissions(remote: GitPlatformRemote, resource: Resource) {
+    return this.#get(
+      this.#url(
+        remote,
+        `pipelines/pipelinepermissions/${resource.type}/${encodeURIComponent(resource.id)}`,
+        CHECKS_API,
+      ),
+      { what: `read who may use ${resource.name}`, scope: SCOPES.resources },
+      PermissionsSchema,
+    );
+  }
+
+  /** Lets only `pipelines` use `resource`: no open access, every other pipeline off. */
+  async #authorise(remote: GitPlatformRemote, resource: Resource, pipelines: number[]) {
+    const current = await this.#permissions(remote, resource);
+    const others = (current.pipelines ?? []).filter(
+      (p) => p.authorized && !pipelines.includes(p.id),
+    );
+    const op = {
+      what: `let only OpsCrew's pipeline use ${resource.name}`,
+      scope: SCOPES.resources,
+    };
+    const { json } = await this.#request(
+      "PATCH",
+      this.#url(
+        remote,
+        `pipelines/pipelinepermissions/${resource.type}/${encodeURIComponent(resource.id)}`,
+        CHECKS_API,
+      ),
+      op,
+      {
+        body: {
+          resource: { type: resource.type, id: resource.id },
+          allPipelines: { authorized: false },
+          pipelines: [
+            ...pipelines.map((id) => ({ id, authorized: true })),
+            ...others.map((p) => ({ id: p.id, authorized: false })),
+          ],
+        },
+      },
+    );
+    const reply = this.#parse(PermissionsSchema, json, op.what);
+    const allowed = (reply.pipelines ?? []).filter((p) => p.authorized).map((p) => p.id);
+    if (
+      reply.allPipelines?.authorized === true ||
+      allowed.some((id) => !pipelines.includes(id)) ||
+      pipelines.some((id) => !allowed.includes(id))
+    ) {
+      throw new OpsCrewError(
+        "PROVIDER_ERROR",
+        `Azure DevOps did not limit ${resource.name} to OpsCrew's pipeline, so OpsCrew stopped before storing more secrets.`,
+        {
+          hint: `Open ${resource.name}'s Pipeline permissions in Azure DevOps, turn off open access and allow only OpsCrew's pipeline, then run \`opscrew provision\` again.`,
+        },
+      );
+    }
+  }
+
+  /** The allowed branches of each Branch control check on `resource`. */
+  async #branchChecks(remote: GitPlatformRemote, resource: Resource): Promise<string[]> {
+    const url = this.#url(remote, "pipelines/checks/configurations", CHECKS_API, {
+      resourceType: resource.type,
+      resourceId: resource.id,
+      $expand: "settings",
+    });
+    const op = { what: `read the checks on ${resource.name}`, scope: SCOPES.resources };
+    return (await this.#get(url, op, List(CheckSchema))).value
+      .filter(
+        (c) => c.type?.id === TASK_CHECK.id && c.settings?.definitionRef?.id === BRANCH_CONTROL.id,
+      )
+      .map((c) => c.settings?.inputs?.allowedBranches ?? "");
+  }
+
+  /**
+   * Adds a Branch control check allowing only `branches` on `resource`, unless one is there. A check
+   * for another branch stays: a run must then pass both, which fails closed.
+   */
+  async #ensureBranchCheck(remote: GitPlatformRemote, resource: Resource, branches: string) {
+    if ((await this.#branchChecks(remote, resource)).includes(branches)) return;
+    const op = { what: `add a branch check to ${resource.name}`, scope: SCOPES.resources };
+    const { json } = await this.#request(
+      "POST",
+      this.#url(remote, "pipelines/checks/configurations", CHECKS_API),
+      op,
+      {
+        body: {
+          type: TASK_CHECK,
+          settings: {
+            displayName: "Branch control",
+            definitionRef: BRANCH_CONTROL,
+            inputs: {
+              allowedBranches: branches,
+              ensureProtectionOfBranch: "false",
+              allowUnknownStatusBranch: "false",
+            },
+            retryInterval: 5,
+          },
+          timeout: 1440,
+          resource: { type: resource.type, id: resource.id, name: resource.name },
+        },
+      },
+    );
+    this.#parse(CheckSchema, json, op.what);
+  }
+
+  /**
+   * Registers `workflowFile` as the pipeline `\OpsCrew\<file's base name>` (Azure DevOps runs no
+   * file without one), creates the environment's variable group when it is missing, and lets only
+   * that pipeline, from `branch` only, use the group, the deployment environment and the deploy
+   * key's secure file: open access off, every other pipeline off, a Branch control check on each.
+   */
+  async ensurePipeline(
+    remote: GitPlatformRemote,
+    input: { workflowFile: string; environment: string; branch: string },
+  ): Promise<void> {
+    const name = pipelineName(input.workflowFile);
+    let pipeline = await this.#findDefinition(remote, name);
+    if (pipeline === undefined) {
+      const repo = await this.#repo(remote);
+      const op = { what: `register pipeline ${name}`, scope: SCOPES.build };
+      const { json } = await this.#request("POST", this.#url(remote, "pipelines", API), op, {
+        body: {
+          name,
+          folder: PIPELINE_FOLDER,
+          configuration: {
+            type: "yaml",
+            path: input.workflowFile.replace(/^\/+/, ""),
+            repository: { id: repo.id, type: "azureReposGit" },
+          },
+        },
+      });
+      pipeline = this.#parse(DefinitionSchema, json, op.what).id;
+    }
+    const env = input.environment;
+    const group =
+      (await this.#group(remote, env)) ?? (await this.#saveGroup(remote, env, undefined, {}));
+    const environment = await this.#ensureEnvironment(remote, env);
+    const file = await this.#secureFile(remote, env);
+    const resources: Resource[] = [
+      { type: "variablegroup", id: String(group.id), name: group.name },
+      { type: "environment", id: String(environment.id), name: environment.name },
+      ...(file ? [{ type: "securefile" as const, id: file.id, name: file.name }] : []),
+    ];
+    for (const resource of resources) {
+      await this.#authorise(remote, resource, [pipeline]);
+      await this.#ensureBranchCheck(remote, resource, refOf(input.branch));
+    }
+  }
+
+  async #pipelineFor(remote: GitPlatformRemote, workflowFile: string | undefined): Promise<number> {
+    if (workflowFile === undefined) {
+      throw new OpsCrewError(
+        "INTERNAL",
+        "OpsCrew needs the pipeline file to start it on Azure DevOps.",
+      );
+    }
+    const name = pipelineName(workflowFile);
+    const id = await this.#findDefinition(remote, name);
+    if (id === undefined) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `The pipeline ${name} is not registered in Azure DevOps for ${remote.fullPath}.`,
+        { hint: "Run `opscrew provision`, which registers it, then try again." },
+      );
+    }
+    return id;
+  }
+
+  async #run(
+    remote: GitPlatformRemote,
+    pipeline: number,
+    ref: string,
+    parameters: Record<string, string>,
+  ): Promise<GitPlatformPipelineRun> {
+    const op = { what: `start pipeline ${pipeline} on ${branchOf(ref)}`, scope: SCOPES.build };
+    // Runtime parameters only, never `variables`, which the project refuses (research R4).
+    const { json } = await this.#request(
+      "POST",
+      this.#url(remote, `pipelines/${pipeline}/runs`, API),
+      op,
+      {
+        body: {
+          resources: { repositories: { self: { refName: refOf(ref) } } },
+          templateParameters: parameters,
+        },
+      },
+    );
+    const run = this.#parse(RunSchema, json, op.what);
+    const refName = run.resources?.repositories?.self?.refName ?? refOf(ref);
+    return {
+      id: run.id,
+      status: runStatus(run.state, run.result),
+      url: run._links?.web?.href ?? this.#buildUrl(remote, run.id),
+      ref: branchOf(refName),
+      ...(run.createdDate !== undefined ? { createdAt: run.createdDate } : {}),
+    };
+  }
+
+  #buildUrl(remote: GitPlatformRemote, id: number): string {
+    return `${apiBase(remote)}/${encodeURIComponent(projectOf(remote))}/_build/results?buildId=${id}`;
+  }
+
+  #toRun(remote: GitPlatformRemote, build: z.infer<typeof BuildSchema>): GitPlatformPipelineRun {
+    return {
+      id: build.id,
+      status: buildStatus(build.status, build.result),
+      url: build._links?.web?.href ?? this.#buildUrl(remote, build.id),
+      ...(build.sourceBranch !== undefined ? { ref: branchOf(build.sourceBranch) } : {}),
+      ...(build.sourceVersion !== undefined ? { sha: build.sourceVersion } : {}),
+      ...(build.queueTime !== undefined ? { createdAt: build.queueTime } : {}),
+    };
+  }
+
+  async #build(remote: GitPlatformRemote, runId: number) {
+    return this.#get(
+      this.#url(remote, `build/builds/${runId}`, API),
+      { what: `read run ${runId}`, scope: SCOPES.build },
+      BuildSchema,
+    );
+  }
+
+  async triggerPipeline(
+    remote: GitPlatformRemote,
+    input: { ref: string; workflowFile?: string; inputs?: Record<string, string> },
+  ): Promise<GitPlatformPipelineRun | undefined> {
+    const pipeline = await this.#pipelineFor(remote, input.workflowFile);
+    return this.#run(remote, pipeline, input.ref, input.inputs ?? {});
+  }
+
+  async listPipelineRuns(
+    remote: GitPlatformRemote,
+    options?: { ref?: string; workflowFile?: string; limit?: number },
+  ): Promise<GitPlatformPipelineRun[]> {
+    let definition: number | undefined;
+    if (options?.workflowFile !== undefined) {
+      definition = await this.#findDefinition(remote, pipelineName(options.workflowFile));
+      if (definition === undefined) return [];
+    }
+    const url = this.#url(remote, "build/builds", API, {
+      ...(definition !== undefined ? { definitions: String(definition) } : {}),
+      ...(options?.ref !== undefined ? { branchName: refOf(options.ref) } : {}),
+      $top: String(options?.limit ?? 5),
+      queryOrder: "queueTimeDescending",
+    });
+    const op = { what: "list pipeline runs", scope: SCOPES.build };
+    return (await this.#get(url, op, List(BuildSchema))).value.map((b) => this.#toRun(remote, b));
+  }
+
+  async getPipelineRun(remote: GitPlatformRemote, runId: number): Promise<GitPlatformPipelineRun> {
+    return this.#toRun(remote, await this.#build(remote, runId));
+  }
+
+  /** Azure Pipelines has no rerun: this starts a new run on the old run's branch and parameters. */
+  async retryPipelineRun(remote: GitPlatformRemote, runId: number): Promise<void> {
+    const old = await this.#build(remote, runId);
+    if (old.sourceBranch === undefined) {
+      throw new OpsCrewError(
+        "PROVIDER_ERROR",
+        `Azure DevOps did not say which branch run ${runId} ran on, so OpsCrew did not start it again.`,
+      );
+    }
+    await this.#run(remote, old.definition.id, old.sourceBranch, old.templateParameters ?? {});
+  }
+
+  async listRunners(): Promise<GitPlatformRunnerInfo[]> {
+    return [];
+  }
+
+  #noRunners(): OpsCrewError {
+    return new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "Azure DevOps has no short-lived agent registration token, so OpsCrew would have to put a personal access token on the server; it deploys from Microsoft-hosted agents over SSH instead.",
+      {
+        hint: "Remove `environment.runner` from opscrew/plan.yaml (or, on Azure DevOps Server, name an agent pool you already run in `cicd.pool`).",
+      },
+    );
+  }
+
+  async createRunnerToken(): Promise<GitPlatformRunnerToken> {
+    throw this.#noRunners();
+  }
+
+  async deleteRunner(): Promise<void> {
+    throw this.#noRunners();
+  }
+}
