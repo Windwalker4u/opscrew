@@ -108,7 +108,7 @@ https://github.com/user-attachments/assets/fdc8e119-b5ca-4db2-8d8d-fbdfdefa5ec2
 
 ## Quickstart: Deploy from Git to Production
 
-**Prerequisites:** Node.js 22.9+, `git`, OpenTofu or Terraform, a Git repository (GitHub, GitLab, Gitea, or Forgejo), and your cloud provider's API token. Add `CLOUDFLARE_API_TOKEN` for custom domain DNS and a Git token (`GITHUB_TOKEN` / `gh`, or `GITLAB_TOKEN` / `glab`). An LLM key ([`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`](https://docs.opscrew.dev/ai-models/)) is **optional**—pass `--no-ai` to `analyze` and `adapt` to run completely free without AI.
+**Prerequisites:** Node.js 22.9+, `git`, OpenTofu or Terraform, a Git repository (GitHub, GitLab, Gitea, or Forgejo), and your cloud provider's API token. Add `CLOUDFLARE_API_TOKEN` for custom domain DNS and a Git token (`GITHUB_TOKEN` / `gh`, or `GITLAB_TOKEN` / `glab`). An LLM key ([`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`, or an open model on your own server](https://docs.opscrew.dev/ai-models/)) is **optional**—pass `--no-ai` to `analyze` and `adapt` to run completely free without AI.
 
 Run these in your app's repository, in order:
 
