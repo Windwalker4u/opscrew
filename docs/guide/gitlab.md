@@ -102,6 +102,7 @@ since GitLab 17.7.
 | `target` | empty | The GitLab environment to act on (`production`, `staging`, `docs-production`, …); empty deploys every environment that follows the branch; a rollback needs one |
 | `rollback_to` | empty | In a rollback, the digest (`sha256:…`) of the app's image to deploy again |
 | `cloud_job` | empty | Set by OpsCrew's dashboard for its own jobs |
+| `cloud_args` | empty | Set by OpsCrew's dashboard beside `cloud_job`: that job's parameters |
 
 ## Roll back
 

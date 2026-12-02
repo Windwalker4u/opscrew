@@ -102,6 +102,14 @@ const PIPELINE_INPUTS = {
       default: "",
     },
   },
+  cloud_args: {
+    variable: "OPSCREW_CLOUD_ARGS",
+    spec: {
+      description:
+        "Set by OpsCrew's dashboard beside cloud_job: that job's parameters, which only its own file reads.",
+      default: "",
+    },
+  },
 } as const;
 
 /** The files `.gitlab-ci.yml` includes: the other apps' and environments' pipelines. */
