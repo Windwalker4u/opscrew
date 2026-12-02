@@ -191,6 +191,23 @@ manifest at the root of the repo or of a release archive. Three ways, smallest f
   through the generic Chat Completions runtime (R3) for users who prefer it; it is not the Gemini path
   because it lacks Vertex/ADC auth and is beta.
 
+### Confirmed from the installed SDK (`@google/genai` 3.6.1 types and source, 2026-12-02, T5203)
+- `usageMetadata`: `promptTokenCount` (includes cached), `cachedContentTokenCount`,
+  `candidatesTokenCount`, `thoughtsTokenCount`, `toolUsePromptTokenCount`, `totalTokenCount`; the
+  total is prompt + candidates + toolUse + thoughts, so thinking tokens are separate from candidates
+  and are added as output.
+- Structured output: `responseMimeType` + `responseJsonSchema`. Thinking: `thinkingConfig.thinkingLevel`
+  (MINIMAL, LOW, MEDIUM, HIGH, XHIGH).
+- Automatic function calling runs only with callable tools; `automaticFunctionCalling: { disable: true }`
+  is set anyway. Thought signatures arrive as `Part.thoughtSignature` (base64), thought text as parts
+  with `thought: true`; both go back unchanged.
+- `automaticContinuation` (on by default) re-sends on finish reason `CONTINUATION` and sums the usage.
+- Errors are `ApiError` with `status`; retries only with `retryOptions`. The key travels in the
+  `x-goog-api-key` header. The constructor reads `process.env` as a fallback; OpsCrew passes explicit
+  values, so its own resolution wins.
+- Still to confirm live (T5209): a bad key's response shape (assumed HTTP 400 `API_KEY_INVALID`
+  besides 401/403) and the summed cost of continued requests.
+
 ## R3. Open models: which servers speak what
 
 | Server | Chat Completions tools + `response_format` | Responses API | Anthropic Messages | Default port / auth |
