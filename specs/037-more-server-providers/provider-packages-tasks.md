@@ -466,3 +466,5 @@ breaks the rule goes back to its task.
    in its own follow-up.
 7. **Contract version:** new required `samples` and `sample` parts keep `contractVersion` 1, since
    every implementation is in this workspace.
+
+8. **Samples vs the shared fakes (T3713):** samples follow each provider's own static price list. Three fakes carried stale prices (Hetzner cx23/nbg1, DigitalOcean s-1vcpu-2gb/fra1, Contabo V153 VAT); when T3720/T3721 switch the fakes to read samples, the snapshot lines showing those prices change, and that is accepted (test data, not behaviour). Monthly prices compare to the cent.
