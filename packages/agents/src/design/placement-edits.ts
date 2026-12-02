@@ -10,6 +10,8 @@ import {
   type Network,
   NetworkSchema,
   parseArtifact,
+  type Replica,
+  ReplicaSchema,
   type Scaling,
   ScalingSchema,
   ServerNameSchema,
@@ -59,6 +61,11 @@ export interface PlacementEdits {
   servers: EditedServer[];
   /** The server each service names (`services[].server`), by the service's name. */
   placed: Record<string, string>;
+  /**
+   * The standby each PostgreSQL names (`services[].replica`, 057), by the service's name: it names
+   * an extra server and the network, so it is read with them and put back once they are designed.
+   */
+  replicas?: Record<string, Replica>;
   /** Extra servers running copies of the web process (`app.servers`, 033). */
   appServers?: string[];
   /** Extra servers running copies of each worker (`processes.workers[].servers`, 033), by worker name. */
@@ -87,8 +94,8 @@ export type PreviewAddon = (typeof PREVIEW_ADDONS)[number];
 /** {@link readPlanWithEdits}'s result. */
 export interface PlanWithEdits {
   /**
-   * The plan without its placement (`servers`, `services[].server`, `network`, `move`) and its
-   * monitoring.
+   * The plan without its placement (`servers`, `services[].server` and `replica`, `network`,
+   * `move`) and its monitoring.
    */
   plan: DeployPlan;
   /** The plan as the file holds it, when the file is valid as a whole. */
@@ -101,6 +108,7 @@ export function hasPlacement(edits: PlacementEdits): boolean {
   return (
     edits.servers.length > 0 ||
     Object.keys(edits.placed).length > 0 ||
+    Object.keys(edits.replicas ?? {}).length > 0 ||
     (edits.appServers?.length ?? 0) > 0 ||
     Object.keys(edits.workerServers ?? {}).length > 0 ||
     edits.scaling !== undefined ||
@@ -204,18 +212,32 @@ export async function readPlanWithEdits(file: string): Promise<PlanWithEdits | u
     });
     processes = { ...rest.processes, workers };
   }
+  const replicas: Record<string, Replica> = {};
   const services = Array.isArray(rest.services)
     ? rest.services.map((service: unknown, i) => {
-        if (!isRecord(service) || service.server === undefined) return service;
-        const { server, ...others } = service;
-        const name = ServerNameSchema.safeParse(server);
-        if (!name.success) {
-          issues.push({
-            path: `services.${i}.server`,
-            message: name.error.issues[0]?.message ?? "",
-          });
-        } else if (typeof others.name === "string") {
-          placed[others.name] = name.data;
+        if (!isRecord(service)) return service;
+        const { server, replica, ...others } = service;
+        if (server !== undefined) {
+          const name = ServerNameSchema.safeParse(server);
+          if (!name.success) {
+            issues.push({
+              path: `services.${i}.server`,
+              message: name.error.issues[0]?.message ?? "",
+            });
+          } else if (typeof others.name === "string") {
+            placed[others.name] = name.data;
+          }
+        }
+        if (replica !== undefined) {
+          const parsed = ReplicaSchema.safeParse(replica);
+          if (!parsed.success) {
+            for (const issue of parsed.error.issues) {
+              const suffix = issue.path.length > 0 ? `.${issue.path.map(String).join(".")}` : "";
+              issues.push({ path: `services.${i}.replica${suffix}`, message: issue.message });
+            }
+          } else if (typeof others.name === "string") {
+            replicas[others.name] = parsed.data;
+          }
         }
         return others;
       })
@@ -252,6 +274,7 @@ export async function readPlanWithEdits(file: string): Promise<PlanWithEdits | u
     edits: {
       servers: edits.data.servers ?? [],
       placed,
+      ...(Object.keys(replicas).length === 0 ? {} : { replicas }),
       ...(appServers === undefined ? {} : { appServers }),
       ...(Object.keys(workerServers).length === 0 ? {} : { workerServers }),
       ...(edits.data.scaling === undefined ? {} : { scaling: edits.data.scaling }),

@@ -16,7 +16,9 @@ import {
   monitoringOf,
   type PlanService,
   type ProjectFacts,
+  postgresReplica,
   type Requirements,
+  replicasOn,
   servicesOn,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -61,6 +63,7 @@ import {
   totalCost,
   totalLine,
 } from "./servers";
+import { designWording } from "./wording";
 
 /** Where a server is, for the delay estimate. */
 function placeOf(target: DeployTarget | ExtraServer["target"]): ServerPlace {
@@ -123,6 +126,8 @@ export function onAppServer<T extends Pick<DeployPlan, "services">>(plan: T): T 
  * - each extra server kept from the edits: one OpsCrew creates gets the app server's provider and
  *   location and the smallest type that holds its services, unless the user set them (a deployed
  *   one keeps its type rather than get a smaller disk), and its price; one the user owns is reached and inspected as an own app server is;
+ * - a PostgreSQL's standby (`services[].replica`, 057) put back, its server sized for it as for
+ *   its primary, and a line when it is at another provider than its primary;
  * - the move a changed `services[].server` asks for on a deployed app;
  * - the private network, allocated or kept, its members following the servers;
  * - the cost: one line per server, and the total, with a warning over the budget;
@@ -177,7 +182,12 @@ export async function designPlacement(
   }
   const placedServices = baseWithEdits.services.map((service) => {
     const server = edits.placed[service.name];
-    return server === undefined ? service : { ...service, server };
+    const replica = edits.replicas?.[service.name];
+    return {
+      ...service,
+      ...(server === undefined ? {} : { server }),
+      ...(replica === undefined ? {} : { replica }),
+    };
   });
   // Enable/recommend PgBouncer before sizing servers so its memory limit is counted on the DB server.
   const pgbouncer = pgBouncerScaling(
@@ -210,7 +220,8 @@ export async function designPlacement(
     edits.servers.map((server) => server.name),
   );
   for (const edited of edits.servers) {
-    const placed = on(edited.name);
+    // A standby is sized and checked as its primary is (057).
+    const placed = [...on(edited.name), ...replicasOn({ services }, edited.name)];
     const addons = [...copyServerLimits(base, edited.name), ...monitoringLimits(base, edited.name)];
     if (edited.target?.provider === "own") {
       const own = await designOwnServer(
@@ -284,6 +295,7 @@ export async function designPlacement(
     ...(servers.length === 0 ? [] : serverLines(plan, input, designed)),
     ...pgbouncer.lines,
     ...hopLines(plan, designed, warnings),
+    ...replicaLines(plan),
     ...(await moveLines(deps, plan, moved.move)),
   ];
   return { plan, privateKeys: allocated?.privateKeys ?? {}, lines, warnings };
@@ -388,7 +400,9 @@ function hopLines(
   warnings: string[],
 ): string[] {
   const app = placeOf(plan.target);
-  return designed.flatMap(({ server, services }) => {
+  return designed.flatMap(({ server, services: all }) => {
+    // The app's queries go to a primary; a standby there serves only the reads the app sends it.
+    const services = all.filter((s) => s.server === server.name);
     if (services.length === 0) return [];
     const delay = hopDelay(
       app,
@@ -398,6 +412,30 @@ function hopLines(
     );
     if (delay.warning !== undefined) warnings.push(delay.warning);
     return [delay.text, ...services.flatMap((service) => noLoginLine(service, server.name))];
+  });
+}
+
+/**
+ * For each standby at another provider than its primary (057): the replication traffic leaves the
+ * primary's provider, and provision shows how much.
+ */
+function replicaLines(plan: DeployPlan): string[] {
+  // The plan's rules keep a standby to servers of the plan.
+  const providerOf = (server: string) => {
+    const extra = plan.servers?.find((s) => s.name === server);
+    return placeOf(extra === undefined ? plan.target : extra.target).provider;
+  };
+  return plan.services.flatMap((service) => {
+    const replica = postgresReplica(service);
+    if (replica === undefined || !service.enabled) return [];
+    const primaryServer = service.server ?? APP_SERVER;
+    const primary = providerOf(primaryServer);
+    const standby = providerOf(replica.server);
+    if (primary === standby) return [];
+    const from = designWording(primary).name;
+    return [
+      `The standby of ${service.name} on server ${replica.server} is at ${designWording(standby).name}, and ${service.name} on server ${primaryServer} at ${from}: the replication traffic leaves ${from}, and \`opscrew provision\` shows how much it moves (${service.name}'s size and its daily changes).`,
+    ];
   });
 }
 

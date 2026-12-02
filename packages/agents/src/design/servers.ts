@@ -50,7 +50,7 @@ type EditedCloudTarget = Exclude<NonNullable<EditedServer["target"]>, { provider
 export interface DesignedServer {
   /** The plan's entry (`servers[]`). */
   server: ExtraServer;
-  /** The enabled services placed on it. */
+  /** The enabled services placed on it, and the PostgreSQL standbys on it (`replicasOn`). */
   services: PlanService[];
   vcpus: number;
   memoryGb: number;
