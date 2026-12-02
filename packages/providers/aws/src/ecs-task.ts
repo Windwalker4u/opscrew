@@ -79,17 +79,20 @@ export type EcsContainerValue<T> =
  * The app's container, in ECS's container definition shape: the one source of the HCL's
  * `container_definitions` and of the task definition the deploy workflow registers, so the two
  * never differ (#87). Each secret becomes an environment variable ECS reads at task start with the
- * execution role, by reference only: no value is ever in the task definition.
+ * execution role, by reference only: no value is ever in the task definition. `command` is the
+ * HCL placeholder's only (#87): the deploy registers the app's image with its own command.
  */
 export function ecsAppContainer<T>(
   task: AwsEcsTaskSettings,
   refs: EcsContainerRefs<T>,
   secretNames: readonly string[],
+  command?: readonly string[],
 ): { readonly [key: string]: EcsContainerValue<T> } {
   return {
     name: "app",
     image: refs.image,
     essential: true,
+    ...(command === undefined ? {} : { command }),
     ...(task.port === undefined
       ? {}
       : { portMappings: [{ containerPort: task.port, protocol: "tcp" }] }),

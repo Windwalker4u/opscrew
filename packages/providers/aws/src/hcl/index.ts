@@ -225,10 +225,40 @@ variable "environment" {
 
 variable "app_image" {
   type        = string
-  description = "Container image reference (pinned by digest on deploy)."
-  default     = "public.ecr.aws/docker/library/nginx:alpine"
+  description = "The placeholder image the infrastructure starts with; each deploy registers the release's own image."
+  default     = "${PLACEHOLDER_IMAGE}"
 }
 `;
+}
+
+/**
+ * The image ECS runs before the first deploy (#87): busybox, multi-arch (arm64 and amd64) on ECR
+ * Public, whose httpd answers the load balancer's health check (see `placeholderCommand`).
+ */
+const PLACEHOLDER_IMAGE = "public.ecr.aws/docker/library/busybox:1.37";
+
+/** `value` single-quoted for `sh`. */
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+/**
+ * The placeholder's command (#87): busybox httpd on the app's port, serving a file at the app's
+ * health route (an `index.html` for a route ending in `/`; httpd ignores the query string), so the
+ * target group sees a healthy task from the first apply. A worker's (no port) only stays up. Only
+ * the HCL's task definition has it: the deploy registers the app's image with its own command.
+ */
+function placeholderCommand(port: number | undefined, healthPath: string): string[] {
+  if (port === undefined) return ["sh", "-c", "exec sleep 2147483647"];
+  const path = healthPath.split("?")[0] ?? "";
+  const route = path.startsWith("/") ? path : `/${path}`;
+  const file = `/www${route.endsWith("/") ? `${route}index.html` : route}`;
+  const dir = file.slice(0, file.lastIndexOf("/"));
+  return [
+    "sh",
+    "-c",
+    `mkdir -p ${shellQuote(dir)} && echo ok > ${shellQuote(file)} && exec httpd -f -p ${port} -h /www`,
+  ];
 }
 
 function renderVpcTf(ctx: RenderAwsHclContext): string {
@@ -1067,6 +1097,7 @@ resource "aws_lambda_function_url" "app" {
           ),
       },
       secrets.names,
+      placeholderCommand(task.port, ctx.healthPath ?? "/health"),
     );
     // The execution role reads the app's secrets as each task starts, and only those.
     const secretsPolicy =
@@ -1145,6 +1176,8 @@ resource "aws_iam_role_policy_attachment" "ecs_task_execution" {
   policy_arn = "arn:\${local.partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
 }
 ${secretsPolicy}
+# Until the first deploy, the task runs the placeholder (var.app_image and its command), which
+# ${web ? "answers the load balancer's health check on the app's port" : "only stays up"}.
 resource "aws_ecs_task_definition" "app" {
   family                   = "opscrew-\${var.app_name}-\${var.environment}"
   network_mode             = "awsvpc"

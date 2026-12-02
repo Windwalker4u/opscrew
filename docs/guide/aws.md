@@ -118,6 +118,10 @@ leaves the app without a running copy. The `app_endpoint` output is the load bal
 your app's address, and the `CNAME` target for your domain. A worker app with no web port gets no
 load balancer.
 
+Until the first deploy, ECS runs a small placeholder (busybox from Amazon ECR Public) that answers
+on your app's port and health route, so the service is healthy from the first apply. The first
+deploy replaces it with your image, which runs its own command.
+
 With `pins.existingVpcId`, OpsCrew uses your VPC's subnets: a subnet is public when its route table
 (its own, or the VPC's main route table when it has none) has a `0.0.0.0/0` route to an internet
 gateway, and private otherwise. It takes one subnet of each kind per Availability Zone, the one
