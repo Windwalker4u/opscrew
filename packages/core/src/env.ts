@@ -6,6 +6,7 @@
  * like a secret. Model credentials the agent SDK needs are kept. Names are compared
  * case-insensitively because Windows environment variables are case-insensitive.
  */
+import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 
 /** Secrets whose names have no secret-looking suffix, matched by name. */
 const SECRET_NAMES = new Set(["TF_ENCRYPTION", "OPSCREW_STATE_PASSPHRASE", "OPSCREW_RECOVERY_KEY"]);
@@ -27,8 +28,8 @@ const SECRET_INFIXES = ["_TOKEN_", "_SECRET_", "_PASSWORD_", "_PRIVATE_KEY_"];
 /**
  * True when the variable `name` holds a secret (compared case-insensitively): `TF_ENCRYPTION`,
  * `OPSCREW_STATE_PASSPHRASE`, and names ending in `_TOKEN`, `_SECRET`, `_PASSWORD`, `_PASSWD`,
- * `_PASS` (Contabo's `CNTB_OAUTH2_PASS`), `_PRIVATE_KEY`, `_API_KEY`, `_SECRET_KEY`, `_ACCESS_KEY` or `_AUTHTOKEN` or containing `_TOKEN_`,
- * `_SECRET_`, `_PASSWORD_` or `_PRIVATE_KEY_`. The redactor masks the values of these variables
+ * `_PASS`, `_PRIVATE_KEY`, `_API_KEY`, `_SECRET_KEY`, `_ACCESS_KEY` or `_AUTHTOKEN` or containing
+ * `_TOKEN_`, `_SECRET_`, `_PASSWORD_` or `_PRIVATE_KEY_`. The redactor masks the values of these variables
  * and the agent environment leaves them out.
  */
 export function isSecretEnvName(name: string): boolean {
@@ -53,16 +54,13 @@ const CREDENTIAL_PARTS = new Set([
   "VSCODE_GIT_IPC_HANDLE",
 ]);
 
-/** Always removed, whatever model provider is configured. */
+/**
+ * Always removed, whatever model provider is configured: Terraform's variables, Azure Resource
+ * Manager's credentials, the editor's credential prompt, and the model runtimes that run in
+ * OpsCrew's own process. The cloud server providers' prefixes follow, from their declarations.
+ */
 const ALWAYS_PREFIXES = [
   "TF_VAR_",
-  "CONTABO_",
-  "CNTB_",
-  "OVH_",
-  "KAMATERA_",
-  "LINODE_",
-  "VULTR_",
-  "CLOUDCLI_",
   "ARM_",
   "VSCODE_GIT_ASKPASS_",
   // The Gemini and OpenAI-compatible runtimes run in OpsCrew's own process, never in the agent's.
@@ -70,6 +68,11 @@ const ALWAYS_PREFIXES = [
   "GOOGLE_GENAI_",
   "OPSCREW_COMPATIBLE_",
 ];
+
+/** Each cloud server provider's variables, by its declaration's prefixes (ADR 0041 D5). */
+const PROVIDER_PREFIXES = CLOUD_PROVIDER_DECLARATIONS.flatMap((declaration) =>
+  declaration.credentials.envPrefixes.map((prefix) => `${prefix}_`),
+);
 
 /** Model credentials the agent SDK needs; never removed. */
 const MODEL_CREDENTIALS = new Set(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]);
@@ -101,6 +104,7 @@ function isRemoved(name: string, env: Record<string, string | undefined>): boole
   const upper = name.toUpperCase();
   if (CREDENTIAL_PARTS.has(upper)) return true;
   if (ALWAYS_PREFIXES.some((prefix) => upper.startsWith(prefix))) return true;
+  if (PROVIDER_PREFIXES.some((prefix) => upper.startsWith(prefix))) return true;
   if (MODEL_CREDENTIALS.has(upper)) return false;
   for (const family of CLOUD_FAMILIES) {
     if (family.matches(upper)) return env[family.flag] !== "1";
@@ -110,8 +114,9 @@ function isRemoved(name: string, env: Record<string, string | undefined>): boole
 
 /**
  * Returns a new environment for the agent subprocess without secrets ({@link isSecretEnvName}),
- * `TF_VAR_*`, `ARM_*`, `CONTABO_*`, `CNTB_*` (Contabo's credentials), `OVH_*` (OVHcloud's), `KAMATERA_*` and `CLOUDCLI_*` (Kamatera's), the account names of provider credentials (`CLOUDFLARE_EMAIL`,
- * `NAMECHEAP_API_USER`), credential channels such as `SSH_AUTH_SOCK`, and the Gemini and
+ * `TF_VAR_*`, `ARM_*`, every variable under a cloud server provider's declared prefixes (its
+ * credentials, API address and CLI settings), the account names of provider credentials
+ * (`CLOUDFLARE_EMAIL`, `NAMECHEAP_API_USER`), credential channels such as `SSH_AUTH_SOCK`, and the Gemini and
  * OpenAI-compatible runtimes' variables (`GEMINI_*`, `GOOGLE_GENAI_*`, `OPSCREW_COMPATIBLE_*`).
  * `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are kept; `AWS_*`, Google
  * credentials/`GOOGLE_CLOUD_PROJECT`/`GOOGLE_CLOUD_LOCATION`/`CLOUDSDK_*` and `AZURE_*` (plus

@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_REDACTION_RULES,
@@ -10,7 +11,7 @@ import {
   shannonEntropy,
   TOKEN_PATTERNS,
 } from "./redact";
-import { expandFakeSecrets, fakeSecret } from "./testing";
+import { expandFakeSecrets, fakeSecret, fakeToken } from "./testing";
 
 // No secret-shaped literal may live on disk (GitHub push protection). Every secret-like value in
 // this file is assembled at runtime from harmless pieces or generated with `fakeSecret()`.
@@ -121,6 +122,32 @@ describe("redaction corpus (SC-002)", () => {
     expect(new Redactor().redact(`a\r\n${block}\r\nb`)).toBe(
       "a\r\n[REDACTED:pem-private-key]\r\nb",
     );
+  });
+});
+
+describe("redaction output stays byte for byte the same (ADR 0041 D6)", () => {
+  // The golden files were written by the redactor before the provider patterns moved into the
+  // declarations. They hold no secret: every inserted value is masked (checked below).
+  const golden = (name: string) => `../test/fixtures/redaction/golden/${name}`;
+
+  it.each(["secrets.txt", "providers.txt"])(
+    "redacts every sample of %s as before",
+    async (name) => {
+      const lines = readSamples(name).map((sample) => {
+        const { text, secrets: values } = expandSample(sample);
+        const out = new Redactor().redact(text);
+        for (const value of values) expect(out, sample).not.toContain(value);
+        return out;
+      });
+      await expect(`${lines.join("\n")}\n`).toMatchFileSnapshot(golden(name));
+    },
+  );
+
+  it("redacts the private key fixture as before", async () => {
+    const { text, secrets: values } = expandSample(readFixture("private-key-pem.txt"));
+    const out = new Redactor().redact(text);
+    for (const value of values) expect(out).not.toContain(value);
+    await expect(out).toMatchFileSnapshot(golden("private-key-pem.txt"));
   });
 });
 
@@ -537,6 +564,38 @@ describe("DEFAULT_REDACTION_RULES", () => {
       expect(DEFAULT_REDACTION_RULES.find((rule) => rule.id === id)?.pattern).toBe(pattern);
     }
     expect(Object.keys(TOKEN_PATTERNS)).toContain("github-token");
+  });
+
+  const declared = CLOUD_PROVIDER_DECLARATIONS.flatMap((d) => d.credentials.redaction);
+
+  it("puts the cloud providers' declared rules, in order, just before url-password", () => {
+    const ids = DEFAULT_REDACTION_RULES.map((rule) => rule.id);
+    const at = ids.indexOf("url-password");
+    expect(declared.length).toBeGreaterThan(0);
+    expect(ids.slice(at - declared.length, at)).toEqual(declared.map((entry) => entry.id));
+    expect(ids.slice(at)).toEqual(["url-password", "labelled-secret"]);
+    for (const entry of declared) {
+      const rule = DEFAULT_REDACTION_RULES.find((r) => r.id === entry.id);
+      expect(rule?.pattern).toBe(entry.pattern);
+      expect(rule?.group).toBe(entry.group);
+      expect(Object.hasOwn(TOKEN_PATTERNS, entry.id), entry.id).toBe(false);
+    }
+  });
+
+  it.each(declared)("masks the filled sample of $id with its own rule", ({ id, sample }) => {
+    expect(new Redactor().redact(`value ${fakeToken(sample)} end`)).toBe(
+      `value [REDACTED:${id}] end`,
+    );
+  });
+
+  it("masks a JWT around a declared token whole, never less than the token", () => {
+    // Moving the declared rules after `jwt` can only mask more: a JWT holding a token-shaped run
+    // is masked whole, where the run alone was masked before.
+    for (const { sample } of declared) {
+      const jwt = fakeSecret("supabase-anon-jwt");
+      const inside = `${jwt.slice(0, jwt.lastIndexOf("."))}.${fakeToken(sample)}`;
+      expect(new Redactor().redact(`t=${inside};`)).toBe("t=[REDACTED:jwt];");
+    }
   });
 });
 

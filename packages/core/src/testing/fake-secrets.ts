@@ -141,6 +141,30 @@ export function fakeSecret(kind: FakeSecretKind, seed = "opscrew"): string {
   }
 }
 
+/** The alphabets of a token template's placeholders. */
+const TEMPLATE_ALPHABETS: Record<string, string> = {
+  hex: HEX,
+  alnum: ALNUM,
+  upper: "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+  digits: DIGITS,
+  base64url: BASE64URL,
+};
+const TEMPLATE_PLACEHOLDER = /\{\{(hex|alnum|upper|digits|base64url):(\d+)\}\}/g;
+
+/**
+ * Fills a token template, such as a provider's token rule `sample` (`dop_v1_{{hex:64}}`): each
+ * `{{hex:N}}`, `{{alnum:N}}`, `{{upper:N}}`, `{{digits:N}}` and `{{base64url:N}}` becomes N
+ * characters of that alphabet, from the same deterministic filler as {@link fakeSecret} (starting
+ * with `FAKE` where the alphabet allows), and the text around them is kept. Same `template` +
+ * `seed` → same value.
+ */
+export function fakeToken(template: string, seed = "opscrew"): string {
+  let index = 0;
+  return template.replace(TEMPLATE_PLACEHOLDER, (_, kind: string, length: string) =>
+    filler(`${template}:${seed}:${index++}`, Number(length), TEMPLATE_ALPHABETS[kind]),
+  );
+}
+
 const MARKER = /\{\{FAKE:([a-z0-9-]+)(?::([A-Za-z0-9_-]+))?\}\}/g;
 
 /** Replaces `{{FAKE:<kind>}}` and `{{FAKE:<kind>:<seed>}}` markers with generated fake secrets. */

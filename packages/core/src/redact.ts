@@ -1,3 +1,4 @@
+import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { isSecretEnvName } from "./env";
 import { escapeRegExp } from "./text";
 
@@ -40,6 +41,7 @@ function isPlaceholder(value: string): boolean {
  * the secret scanner reports them. Each has the global flag; `aws-secret-access-key` captures the
  * key in group 1 (the match includes its label). Use them with `matchAll` or `replace`, or copy
  * them (`new RegExp(pattern)`) before calling `exec` or `test`, which keep state in `lastIndex`.
+ * A cloud server provider's token patterns are in its declaration's `credentials.redaction`.
  */
 export const TOKEN_PATTERNS = {
   "github-token": /(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9]{36,251}(?![A-Za-z0-9])/g,
@@ -55,13 +57,14 @@ export const TOKEN_PATTERNS = {
     /aws_?secret_?access_?key["']?\s*[=:]\s*["']?([A-Za-z0-9/+=]{40})(?![A-Za-z0-9/+=])/gi,
   "stripe-secret-key": /(?<![A-Za-z0-9_])(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}/g,
   "slack-token": /(?<![A-Za-z0-9_-])xox[abposr]-[A-Za-z0-9-]{10,}/g,
-  /** DigitalOcean personal access (`dop_`), OAuth (`doo_`) and refresh (`dor_`) tokens. */
-  "digitalocean-token": /(?<![A-Za-z0-9_])do[por]_v1_[0-9a-f]{64}(?![A-Za-z0-9_])/g,
   "google-api-key": /(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g,
   jwt: /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])/g,
 } as const satisfies Record<string, RegExp>;
 
-/** Built-in rules (spec FR-007). Order matters: specific prefixes first, generic rules last. */
+/**
+ * Built-in rules (spec FR-007). Order matters: specific prefixes first, then each cloud server
+ * provider's declared rules in the providers' order (ADR 0041 D5), generic rules last.
+ */
 export const DEFAULT_REDACTION_RULES: readonly RedactionRule[] = [
   {
     id: "pem-private-key",
@@ -79,9 +82,9 @@ export const DEFAULT_REDACTION_RULES: readonly RedactionRule[] = [
   { id: "aws-secret-access-key", pattern: TOKEN_PATTERNS["aws-secret-access-key"], group: 1 },
   { id: "stripe-secret-key", pattern: TOKEN_PATTERNS["stripe-secret-key"] },
   { id: "slack-token", pattern: TOKEN_PATTERNS["slack-token"] },
-  { id: "digitalocean-token", pattern: TOKEN_PATTERNS["digitalocean-token"] },
   { id: "google-api-key", pattern: TOKEN_PATTERNS["google-api-key"] },
   { id: "jwt", pattern: TOKEN_PATTERNS.jwt },
+  ...CLOUD_PROVIDER_DECLARATIONS.flatMap((declaration) => declaration.credentials.redaction),
   {
     id: "url-password",
     pattern: /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^\s:/?#@]*:([^\s/?#@]+)@/gi,
@@ -95,7 +98,7 @@ export const DEFAULT_REDACTION_RULES: readonly RedactionRule[] = [
       // identifier runs cannot cause backtracking or quadratic rescans. A key that ends in `file`,
       // `path`, `dir` or `exists` (`passwordFile`, `token_path`, `SECRET_KEY_FILE`) names where a
       // secret is, not the secret: the short lookbehind after the whole key skips it.
-      /(?:token|secret|password|passwd|api_key|apikey|hcloud_token|cloudflare_api_token)(?=([A-Za-z0-9_.-]{0,64}))\1(?<!file|path|dir|exists)["']?\s*(?::=|=>|[=:])\s*["']?([^\s"'`,;]+)/gi,
+      /(?:token|secret|password|passwd|api_key|apikey|cloudflare_api_token)(?=([A-Za-z0-9_.-]{0,64}))\1(?<!file|path|dir|exists)["']?\s*(?::=|=>|[=:])\s*["']?([^\s"'`,;]+)/gi,
     group: 2,
     validate: (secret) =>
       secret.length >= 12 && !LABELLED_FORBIDDEN.test(secret) && shannonEntropy(secret) >= 3.0,

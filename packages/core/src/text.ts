@@ -89,7 +89,7 @@ export function durationText(ms: number): string {
 
 /**
  * `incl. VAT` or `excl. VAT` for euro prices; `incl. tax` or `excl. tax` for dollar prices
- * (DigitalOcean's USD prices exclude sales tax, which is not VAT).
+ * (a provider's USD prices exclude sales tax, which is not VAT).
  */
 export function taxLabel(currency: Currency, includesVat: boolean): string {
   return `${includesVat ? "incl." : "excl."} ${currency === "EUR" ? "VAT" : "tax"}`;

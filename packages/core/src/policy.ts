@@ -11,6 +11,7 @@ import path from "node:path";
 import {
   BUILTIN_TOOLS,
   type BuiltinTool,
+  CLOUD_PROVIDER_DECLARATIONS,
   type ToolCall,
   type ToolDecision,
   type ToolPolicy,
@@ -63,8 +64,15 @@ const SECRET_DIR_SEGMENTS = new Set([
   ".azure",
   ".terraform.d",
 ]);
-/** Tool config directories under `.config/` that hold API tokens. */
-const CONFIG_SECRET_DIRS = new Set(["gh", "hcloud", "gcloud", "doctl"]);
+/**
+ * Tool config directories under `.config/` that hold API tokens, with the cloud server providers'
+ * CLIs' folders from their declarations (ADR 0041 D5).
+ */
+const CONFIG_SECRET_DIRS = new Set([
+  "gh",
+  "gcloud",
+  ...CLOUD_PROVIDER_DECLARATIONS.flatMap((declaration) => declaration.agentPolicy.configDirs),
+]);
 const SECRET_NAMES = new Set([
   ".npmrc",
   ".pypirc",
@@ -785,8 +793,6 @@ addDeny(REASON.infra, [
   "tofu",
   "terragrunt",
   "pulumi",
-  "hcloud",
-  "doctl",
   "aws",
   "gcloud",
   "gsutil",
@@ -803,6 +809,11 @@ addDeny(REASON.infra, [
   "vault",
   "packer",
 ]);
+// The cloud server providers' own CLIs, from their declarations (ADR 0041 D5).
+addDeny(
+  REASON.infra,
+  CLOUD_PROVIDER_DECLARATIONS.flatMap((declaration) => declaration.agentPolicy.commands),
+);
 addDeny(REASON.network, [
   "ssh",
   "scp",

@@ -1,6 +1,11 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import type { ToolCall, ToolDecision, ToolProfile } from "@opscrew/contracts";
+import {
+  CLOUD_PROVIDER_DECLARATIONS,
+  type ToolCall,
+  type ToolDecision,
+  type ToolProfile,
+} from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
 import {
   DefaultToolPolicy,
@@ -183,6 +188,42 @@ describe("DefaultToolPolicy: Bash corpus (SC-003)", () => {
       }
     });
   }
+});
+
+describe("DefaultToolPolicy: the cloud providers' declared agent policy (ADR 0041 D5)", () => {
+  const commands = CLOUD_PROVIDER_DECLARATIONS.flatMap((d) => d.agentPolicy.commands);
+  const configDirs = CLOUD_PROVIDER_DECLARATIONS.flatMap((d) => d.agentPolicy.configDirs);
+  const infra = expect.stringContaining("infrastructure and cloud CLIs are not available");
+
+  it.each([...commands, "linode-cli", "vultr-cli", "hcloud", "doctl"])(
+    "denies %s as an infrastructure CLI in every profile",
+    (command) => {
+      for (const env of PLATFORMS) {
+        for (const profile of PROFILES) {
+          expect(bash(`${command} --help`, profile, env).decision, profile).toBe("deny");
+        }
+        expect(bash(`${command} --help`, "edit-repo", env)).toMatchObject({ reason: infra });
+      }
+      expect(bash(`/usr/local/bin/${command} list`)).toMatchObject({ decision: "deny" });
+      expect(bash(`${command}.exe list`, "edit-repo", WIN)).toMatchObject({ decision: "deny" });
+    },
+  );
+
+  it.each([
+    ...configDirs.map((dir) => `/home/dev/.config/${dir}/cli.toml`),
+    "~/.config/hcloud",
+    "~/.config/hcloud/cli.toml",
+    "~/.config/doctl/config.yaml",
+  ])("treats %s as secret and denies reading it", (file_path) => {
+    expect(isSecretPath(file_path)).toBe(true);
+    expect(decide("Read", { file_path }, "read-only").decision).toBe("deny");
+  });
+
+  it("still treats the other token-holding .config folders as secret", () => {
+    expect(isSecretPath("~/.config/gh/hosts.yml")).toBe(true);
+    expect(isSecretPath("~/.config/gcloud/credentials.db")).toBe(true);
+    expect(isSecretPath("~/.config/git/config")).toBe(false);
+  });
 });
 
 describe("DefaultToolPolicy: Bash parsing rules", () => {
