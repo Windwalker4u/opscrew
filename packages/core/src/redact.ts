@@ -51,6 +51,16 @@ export const TOKEN_PATTERNS = {
   /** GitLab personal/project/group (`glpat-`), runner (`glrt-`), deploy (`gldt-`), and trigger (`glptt-`) tokens. */
   "gitlab-token":
     /(?<![A-Za-z0-9_-])(?:gl(?:pat|rt|dt)-[A-Za-z0-9_-]{20,}|glptt-[0-9a-f]{40})(?![A-Za-z0-9_-])/g,
+  /**
+   * Azure DevOps personal access tokens: "PATs are 84 characters long" with "the fixed `AZDO`
+   * signature at positions 76 through 80"
+   * (https://learn.microsoft.com/en-us/azure/devops/organizations/accounts/use-personal-access-tokens-to-authenticate#pat-format).
+   * Microsoft Purview's definition (https://learn.microsoft.com/en-us/purview/sit-defn-azure-devops-personal-access-token)
+   * names the alphabet (a-z, A-Z, 0-9) and its example has 76 characters, `AZDO`, then 4. A letter
+   * or digit beside it means a longer string. The older 52-character form has no signature to
+   * match on.
+   */
+  "azure-devops-token": /(?<![A-Za-z0-9])[A-Za-z0-9]{76}AZDO[A-Za-z0-9]{4}(?![A-Za-z0-9])/g,
   "anthropic-api-key": /(?<![A-Za-z0-9_-])sk-ant-[A-Za-z0-9_-]{20,}/g,
   "openai-api-key":
     /(?<![A-Za-z0-9_-])sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{32,}(?![A-Za-z0-9_-]))/g,
@@ -83,6 +93,7 @@ export const DEFAULT_REDACTION_RULES: readonly RedactionRule[] = [
   { id: "github-token", pattern: TOKEN_PATTERNS["github-token"] },
   { id: "github-pat", pattern: TOKEN_PATTERNS["github-pat"] },
   { id: "gitlab-token", pattern: TOKEN_PATTERNS["gitlab-token"] },
+  { id: "azure-devops-token", pattern: TOKEN_PATTERNS["azure-devops-token"] },
   { id: "anthropic-api-key", pattern: TOKEN_PATTERNS["anthropic-api-key"] },
   { id: "openai-api-key", pattern: TOKEN_PATTERNS["openai-api-key"] },
   { id: "aws-access-key-id", pattern: TOKEN_PATTERNS["aws-access-key-id"] },

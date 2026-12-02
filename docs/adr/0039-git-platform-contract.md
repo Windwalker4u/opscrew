@@ -50,3 +50,6 @@ strictly scoped to the fields that have live readers today.
 - PR 2 (GitLab) and feature 043 (Forgejo / Gitea) extend `GitPlatformDefinition` only with fields
   and client methods backed by real callers and `fakeFetch` tests, one package per platform and one
   line in `@opscrew/git-platforms`.
+- Feature 059 (Azure DevOps) adds two optional members: `GitPlatformClient.ensurePipeline?`, which
+  registers the workflow file as a pipeline and authorises only it, from one branch, to use the
+  environment's secrets, and `GitPlatformConnectorDeps.remote?`, the repository a connector is for.

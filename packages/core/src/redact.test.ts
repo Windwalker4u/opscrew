@@ -239,6 +239,74 @@ describe("Redactor", () => {
     });
   });
 
+  describe("Azure DevOps PATs (84 characters, AZDO after the first 76)", () => {
+    const pat = fakeSecret("azure-devops-token");
+    const masked = "[REDACTED:azure-devops-token]";
+    const matches = (text: string) => text.match(new RegExp(TOKEN_PATTERNS["azure-devops-token"]));
+
+    it("places AZDO as Microsoft's example does: 76 characters, AZDO, 4 characters", () => {
+      // Microsoft Purview's example value, assembled so no token-shaped literal is on disk.
+      const lower = "abcdefghijklmnopqrstuvwxyz";
+      const upper = lower.toUpperCase();
+      const example = `${lower}012345679${upper}${lower.slice(0, 15)}AZDOabcd`;
+      expect(example).toHaveLength(84);
+      expect(example.indexOf("AZDO")).toBe(76);
+      expect(matches(example)?.[0]).toBe(example);
+      expect(pat).toHaveLength(84);
+      expect(pat.indexOf("AZDO")).toBe(76);
+    });
+
+    it("matches only 84 characters with AZDO at its place", () => {
+      const head = pat.slice(0, 76);
+      const tail = pat.slice(80);
+      for (const text of [
+        `${head.slice(1)}AZDO${tail}`, // 83 characters
+        `${head}AZDO${tail.slice(1)}`, // 83 characters
+        `${head}xAZDO${tail}`, // 85 characters
+        `${head}AZDO${tail}x`, // 85 characters
+        `x${head}AZDO${tail}`, // 85 characters
+        `${head}AZDP${tail}`, // no signature
+        `${head}azdo${tail}`, // the signature in lower case
+        `${head.slice(1)}AZDO${tail}x`, // 84 characters, AZDO one place early
+        `${head}xAZDO${tail.slice(1)}`, // 84 characters, AZDO one place late
+        `${head}AZ-O${tail}`, // a character outside the alphabet
+      ]) {
+        expect(matches(text), text).toBeNull();
+      }
+      expect(matches(`token ${pat}\n`)?.[0]).toBe(pat);
+    });
+
+    it("masks a PAT in text, beside separators", () => {
+      const r = new Redactor();
+      expect(r.redact(`AZURE_DEVOPS_TOKEN=${pat}\n`)).toBe(`AZURE_DEVOPS_TOKEN=${masked}\n`);
+      expect(r.redact(`curl --user ":${pat}" https://dev.azure.com/org`)).toBe(
+        `curl --user ":${masked}" https://dev.azure.com/org`,
+      );
+      expect(r.redact(`x-${pat}-x`)).toBe(`x-${masked}-x`);
+      expect(r.redact(`_${pat}_`)).toBe(`_${masked}_`);
+    });
+
+    it("masks the whole value when a PAT is joined to the rest", () => {
+      const r = new Redactor();
+      const rest = "abcdefgh1234";
+      for (const sep of ["-", ".", "+"]) {
+        for (const value of [`${rest}${sep}${pat}`, `${pat}${sep}${rest}`]) {
+          expect(r.redact(`password=${value} end`)).toBe("password=[REDACTED:labelled-secret] end");
+          expect(r.redact(`https://u:${value}@dev.azure.com/org`)).toBe(
+            "https://u:[REDACTED:url-password]@dev.azure.com/org",
+          );
+        }
+      }
+    });
+
+    it("never re-masks its own placeholder", () => {
+      const r = new Redactor();
+      const once = r.redact(`token=${pat}`);
+      expect(once).toBe(`token=${masked}`);
+      expect(r.redact(once)).toBe(once);
+    });
+  });
+
   it("masks only the secret part of AWS secret assignments and URL passwords", () => {
     const r = new Redactor();
     expect(r.redact(`aws_secret_access_key=${"FAKE".repeat(10)}`)).toBe(

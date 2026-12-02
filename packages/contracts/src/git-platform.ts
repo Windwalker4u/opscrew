@@ -167,6 +167,16 @@ export interface GitPlatformClient {
   /** Lets no one override the project's CI/CD variables with pipeline variables (GitLab: `ci_pipeline_variables_minimum_override_role: no_one_allowed`); absent where a platform has none. */
   restrictPipelineVariables?(remote: GitPlatformRemote): Promise<void>;
 
+  /**
+   * Registers `workflowFile` as a pipeline where pushing the file runs nothing (Azure DevOps), and lets
+   * only that pipeline, and only from `branch`, use `environment`'s secrets and deployment
+   * environment. Absent where pushing the file is enough.
+   */
+  ensurePipeline?(
+    remote: GitPlatformRemote,
+    input: { workflowFile: string; environment: string; branch: string },
+  ): Promise<void>;
+
   triggerPipeline(
     remote: GitPlatformRemote,
     input: { ref: string; workflowFile?: string; inputs?: Record<string, string> },
@@ -194,6 +204,8 @@ export interface GitPlatformConnectorDeps {
   fetch: FetchLike;
   redactor?: ProviderRedactor;
   version?: string;
+  /** The repository the connector is for, when known (Azure DevOps's API needs its organisation). */
+  remote?: GitPlatformRemote;
 }
 
 /** A git platform connector: credential check + optional typed platform client. */
