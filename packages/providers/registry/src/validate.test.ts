@@ -60,6 +60,26 @@ describe("validateCloudProvider", () => {
     );
   });
 
+  it("wants the id, default image and prefixes of its declaration in the generated list", () => {
+    const offering = { ...hetzner.offering, defaultImage: "debian-12" };
+    expect(failure({ ...hetzner, offering })).toContain(
+      'The cloud provider definition "hetzner" is not valid: offering.defaultImage: must be "ubuntu-24.04", as its declaration says',
+    );
+    const envPrefixes = [...credentials.envPrefixes, "EXTRA"];
+    expect(failure({ ...hetzner, credentials: { ...credentials, envPrefixes } })).toContain(
+      'credentials.envPrefixes: must be ["HCLOUD","HETZNER"], as its declaration says',
+    );
+    expect(
+      failure({ ...hetzner, credentials: { ...credentials, envPrefixes: ["HCLOUD"] } }),
+    ).toContain("credentials.envPrefixes:");
+  });
+
+  it("refuses a definition the generated list doesn't declare", () => {
+    expect(failure({ ...hetzner, id: "nosuchcloud" })).toBe(
+      'The cloud provider definition "nosuchcloud" is not valid: id: has no declaration in the generated list; add the package\'s declaration.json and run `pnpm gen:providers`.',
+    );
+  });
+
   it("refuses another contract version", () => {
     const message = failure({ ...hetzner, contractVersion: 2 });
     expect(message).toContain('The cloud provider definition "hetzner" is not valid');

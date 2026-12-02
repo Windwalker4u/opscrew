@@ -1,27 +1,30 @@
-import { OpsCrewError } from "@opscrew/core";
-import { FAKE_SECRET_KINDS, type FakeSecretKind, fakeSecret } from "@opscrew/core/testing";
+import { existsSync } from "node:fs";
+import { BlockList, isIPv4, isIPv6 } from "node:net";
+import { CLOUD_PROVIDER_DECLARATIONS, CLOUD_PROVIDER_IDS } from "@opscrew/contracts";
+import { listText, OpsCrewError } from "@opscrew/core";
+import { fakeToken } from "@opscrew/core/testing";
 import { type CloudProvider, CloudProviderSchema, DEFAULT_IMAGES } from "@opscrew/plan-schema";
-import { definition as contabo } from "@opscrew/provider-contabo";
-import { definition as digitalocean } from "@opscrew/provider-digitalocean";
-import { definition as hetzner } from "@opscrew/provider-hetzner";
-import { definition as kamatera } from "@opscrew/provider-kamatera";
-import { definition as linode } from "@opscrew/provider-linode";
-import { definition as ovhcloud } from "@opscrew/provider-ovhcloud";
-import { definition as vultr } from "@opscrew/provider-vultr";
 import { describe, expect, it } from "vitest";
+import { CLOUD_PROVIDER_DEFINITIONS } from "./generated/definitions";
 import { CLOUD_CREDENTIALS, CLOUD_PROVIDERS, cloudProvider } from "./index";
 import { validateCloudProvider } from "./validate";
 
+/** The guide's folder, where each provider has its page. */
+const GUIDE = new URL("../../../../docs/guide/", import.meta.url);
+
+/** The documentation address ranges a sample's new server is in (RFC 5737, RFC 3849). */
+const DOCUMENTATION = new BlockList();
+DOCUMENTATION.addSubnet("198.51.100.0", 24, "ipv4");
+DOCUMENTATION.addSubnet("2001:db8::", 32, "ipv6");
+
 describe("the registry", () => {
-  it("lists the built-in definitions in order, as their packages export them", () => {
-    expect(CLOUD_PROVIDERS).toHaveLength(7);
-    expect(CLOUD_PROVIDERS[0]).toBe(hetzner);
-    expect(CLOUD_PROVIDERS[1]).toBe(digitalocean);
-    expect(CLOUD_PROVIDERS[2]).toBe(contabo);
-    expect(CLOUD_PROVIDERS[3]).toBe(ovhcloud);
-    expect(CLOUD_PROVIDERS[4]).toBe(kamatera);
-    expect(CLOUD_PROVIDERS[5]).toBe(linode);
-    expect(CLOUD_PROVIDERS[6]).toBe(vultr);
+  it("lists the generated definitions in order, as their packages export them", () => {
+    expect(CLOUD_PROVIDERS).toHaveLength(CLOUD_PROVIDER_DEFINITIONS.length);
+    expect(CLOUD_PROVIDERS).toHaveLength(CLOUD_PROVIDER_IDS.length);
+    for (const [index, definition] of CLOUD_PROVIDER_DEFINITIONS.entries()) {
+      expect(CLOUD_PROVIDERS[index]).toBe(definition);
+    }
+    expect(CLOUD_PROVIDERS.map((provider) => provider.id)).toEqual(CLOUD_PROVIDER_IDS);
   });
 
   it("has the ids of plan-schema's cloud providers, in order", () => {
@@ -29,40 +32,48 @@ describe("the registry", () => {
   });
 
   it("returns a provider's definition itself", () => {
-    expect(cloudProvider("hetzner")).toBe(hetzner);
-    expect(cloudProvider("digitalocean")).toBe(digitalocean);
-    expect(cloudProvider("contabo")).toBe(contabo);
-    expect(cloudProvider("ovhcloud")).toBe(ovhcloud);
-    expect(cloudProvider("kamatera")).toBe(kamatera);
-    expect(cloudProvider("linode")).toBe(linode);
-    expect(cloudProvider("vultr")).toBe(vultr);
+    for (const definition of CLOUD_PROVIDER_DEFINITIONS) {
+      expect(cloudProvider(definition.id)).toBe(definition);
+    }
   });
 
   it("names each provider's credentials: every one of a set, else the first", () => {
     expect(CLOUD_CREDENTIALS).toBe(
-      "HCLOUD_TOKEN for Hetzner Cloud, DIGITALOCEAN_TOKEN for DigitalOcean, CNTB_OAUTH2_CLIENT_ID, CNTB_OAUTH2_CLIENT_SECRET, CNTB_OAUTH2_USER and CNTB_OAUTH2_PASS for Contabo, OVH_ENDPOINT, OVH_CLIENT_ID, OVH_CLIENT_SECRET and OVH_CLOUD_PROJECT_SERVICE for OVHcloud, KAMATERA_API_CLIENT_ID and KAMATERA_API_SECRET for Kamatera, LINODE_TOKEN for Akamai Cloud (Linode), VULTR_API_KEY for Vultr",
+      CLOUD_PROVIDER_DEFINITIONS.map(
+        ({ credentials: { mode, envVars }, displayName }) =>
+          `${mode === "all" ? listText(envVars) : envVars[0]} for ${displayName}`,
+      ).join(", "),
+    );
+    expect(CLOUD_CREDENTIALS).toContain("HCLOUD_TOKEN for Hetzner Cloud");
+    expect(CLOUD_CREDENTIALS).toContain(
+      "CNTB_OAUTH2_CLIENT_ID, CNTB_OAUTH2_CLIENT_SECRET, CNTB_OAUTH2_USER and CNTB_OAUTH2_PASS for Contabo",
     );
   });
 
   it("refuses an unknown provider, naming the known ones", () => {
     let error: unknown;
     try {
-      cloudProvider("scaleway");
+      cloudProvider("no-such-cloud");
     } catch (caught) {
       error = caught;
     }
     expect(error).toBeInstanceOf(OpsCrewError);
     expect(error).toMatchObject({
       code: "INVALID_INPUT",
-      message: 'OpsCrew does not create servers on "scaleway".',
-      hint: "Choose one of its cloud providers: hetzner, digitalocean, contabo, ovhcloud, kamatera, linode and vultr.",
+      message: 'OpsCrew does not create servers on "no-such-cloud".',
+      hint: `Choose one of its cloud providers: ${listText(CLOUD_PROVIDER_IDS)}.`,
     });
   });
 });
 
 describe.each(CLOUD_PROVIDERS.map((provider) => [provider.id, provider] as const))(
   "%s conforms to the contract",
-  (_id, provider) => {
+  (id, provider) => {
+    const declaration = CLOUD_PROVIDER_DECLARATIONS.find((declared) => declared.id === id);
+    const { samples } = provider;
+    // Offline: Kamatera's catalogue reads its public price file when it can.
+    const offline = () => Promise.reject(new Error("offline"));
+
     it("passes validation", () => {
       expect(validateCloudProvider(provider)).toBe(provider);
     });
@@ -84,8 +95,6 @@ describe.each(CLOUD_PROVIDERS.map((provider) => [provider.id, provider] as const
 
     it("prices its offers and extras by its billing facts", async () => {
       const { billing, snapshots, currency } = provider.offering;
-      // Offline: Kamatera's catalogue reads its public price file when it can.
-      const offline = () => Promise.reject(new Error("offline"));
       const catalog = provider.connector({ env: {}, fetch: offline }).catalog();
       const offers = await catalog.listOffers();
       expect(offers.length).toBeGreaterThan(0);
@@ -124,15 +133,42 @@ describe.each(CLOUD_PROVIDERS.map((provider) => [provider.id, provider] as const
       expect(connector.servers).toBeUndefined();
     });
 
-    it("recognises a sample of every token format", () => {
-      for (const rule of provider.credentials.tokenRules) {
-        // Each rule is named after the fakeSecret kind that samples it.
-        expect(FAKE_SECRET_KINDS, rule.id).toContain(rule.id);
-        const token = fakeSecret(rule.id as FakeSecretKind);
-        const sample = `${provider.credentials.envVars[0]}=${token}\n`;
-        const [match] = sample.matchAll(rule.pattern);
-        expect(match?.[rule.group ?? 0], rule.id).toBe(token);
+    it("recognises the filled sample of every token rule and redaction entry", () => {
+      const rules = [
+        ...provider.credentials.tokenRules,
+        ...(declaration?.credentials.redaction ?? []),
+      ];
+      for (const { id: rule, pattern, sample } of rules) {
+        expect(sample, rule).toMatch(/\{\{[a-z0-9]+:\d+\}\}/);
+        expect([...fakeToken(sample).matchAll(pattern)], rule).not.toHaveLength(0);
       }
+    });
+
+    it("samples a server type of its static price list in one of its locations, at its price", async () => {
+      expect(Object.values(provider.regions.locations).flat()).toContain(samples.location);
+      const catalog = provider.connector({ env: {}, fetch: offline }).catalog();
+      const offers = await catalog.listOffers(samples.location);
+      const offer = offers.find(
+        (candidate) =>
+          candidate.id === samples.serverType && candidate.location === samples.location,
+      );
+      expect(offer, `${samples.serverType} in ${samples.location}`).toMatchObject({
+        // To the cent, as plans show it.
+        monthly: { amount: expect.closeTo(samples.monthly, 2) },
+        pricesIncludeVat: samples.pricesIncludeVat,
+      });
+    });
+
+    it("gives its new server documentation addresses", () => {
+      const { ipv4, ipv6 } = samples.newServer;
+      expect(isIPv4(ipv4), ipv4).toBe(true);
+      expect(DOCUMENTATION.check(ipv4, "ipv4"), ipv4).toBe(true);
+      expect(isIPv6(ipv6), ipv6).toBe(true);
+      expect(DOCUMENTATION.check(ipv6, "ipv6"), ipv6).toBe(true);
+    });
+
+    it("has a guide page", () => {
+      expect(existsSync(new URL(`${id}.md`, GUIDE)), `docs/guide/${id}.md`).toBe(true);
     });
   },
 );
