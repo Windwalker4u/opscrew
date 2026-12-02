@@ -248,7 +248,7 @@ export const definition: CloudProviderDefinition = {
   samples: {
     location: "nbg1",
     serverType: "cx23",
-    monthly: 7.09,
+    monthly: 5.49,
     pricesIncludeVat: false,
     server: { id: "4711", status: "running" },
     newServer: { id: "4712", ipv4: "198.51.100.20", ipv6: "2001:db8:20::1" },

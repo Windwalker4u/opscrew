@@ -269,7 +269,7 @@ export const definition: CloudProviderDefinition = {
   samples: {
     location: "fra1",
     serverType: "s-1vcpu-2gb",
-    monthly: 15.6,
+    monthly: 12,
     pricesIncludeVat: false,
     server: { id: "3164444", status: "active" },
     newServer: { id: "3164445", ipv4: "198.51.100.30", ipv6: "2001:db8:30::1" },

@@ -47,12 +47,12 @@ describe("DigitalOcean's declaration", () => {
     }
   });
 
-  it("samples a server type its static price list offers in its location", async () => {
+  it("samples a server type of its static price list at its price", async () => {
     const samples = definition.samples;
     const offers = await new StaticDigitalOceanCatalog().listOffers(samples?.location);
     expect(offers.find((offer) => offer.id === samples?.serverType)).toMatchObject({
-      // Not samples.monthly: the shared fakes price it at 15.6, not the list's 12, and the
-      // snapshots show it (the lead decides between them).
+      // To the cent, as plans show it.
+      monthly: { amount: expect.closeTo(samples?.monthly ?? Number.NaN, 2) },
       pricesIncludeVat: samples?.pricesIncludeVat,
     });
   });

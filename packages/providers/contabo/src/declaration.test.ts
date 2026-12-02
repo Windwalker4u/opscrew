@@ -21,14 +21,13 @@ describe("Contabo's declaration", () => {
     expect(definition.credentials.envPrefixes).toEqual(declaration.credentials.envPrefixes);
   });
 
-  it("samples a server type its static price list offers in its location", async () => {
+  it("samples a server type of its static price list at its price", async () => {
     const samples = definition.samples;
     const offers = await new StaticContaboCatalog().listOffers(samples?.location);
     expect(offers.find((offer) => offer.id === samples?.serverType)).toMatchObject({
       // To the cent, as plans show it.
       monthly: { amount: expect.closeTo(samples?.monthly ?? Number.NaN, 2) },
-      // Not samples.pricesIncludeVat: the shared fakes say Contabo's prices include VAT, the
-      // catalogue says they don't (the lead decides between them).
+      pricesIncludeVat: samples?.pricesIncludeVat,
     });
   });
 });

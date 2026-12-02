@@ -350,7 +350,7 @@ export const definition: CloudProviderDefinition = {
     location: "EU",
     serverType: "V153",
     monthly: 5.5,
-    pricesIncludeVat: true,
+    pricesIncludeVat: false,
     server: { id: "202611001", status: "running" },
     newServer: { id: "202611002", ipv4: "198.51.100.40", ipv6: "2001:db8:40::1" },
     snapshotId: "202611001:snap1762862400",
