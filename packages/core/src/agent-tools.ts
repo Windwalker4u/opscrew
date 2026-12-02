@@ -1,17 +1,28 @@
 /**
  * OpsCrew's local built-in tools (`Read`, `Glob`, `Grep`, `Edit`, `Write`, `Bash`) for agent
  * runtimes that run their own tool loop (OpenAI, Gemini, OpenAI-compatible servers), with their
- * neutral schemas. Each runtime maps {@link builtinToolSchemas} to its own wire format and calls
- * {@link executeBuiltinTool} only after `ToolPolicy` (and `ApprovalHandler` on `ask`) allowed the
- * call (constitution I and IV).
+ * neutral schemas and the one gate around them. Each runtime maps {@link builtinToolSchemas} to
+ * its own wire format and hands every tool call to {@link gateAndRunBuiltinTool}, which runs it
+ * only after `ToolPolicy` (and `ApprovalHandler` on `ask`) allowed it, audits it and redacts what
+ * the model gets back (constitution I and IV).
  */
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { BuiltinTool, CommandRunner } from "@opscrew/contracts";
+import type {
+  ApprovalRequest,
+  AuditLog,
+  BuiltinTool,
+  CommandRunner,
+  PhaseName,
+  RuntimeEvent,
+  ToolPolicy,
+  ToolProfile,
+} from "@opscrew/contracts";
 import { sanitizeAgentEnv } from "./env";
 import { findExecutable } from "./exec";
 import { isSecretPath, nodeRealpath } from "./policy";
+import { isRecord } from "./values";
 
 const MAX_OUTPUT_CHARS = 64_000;
 const MAX_READ_LINES = 2_000;
@@ -223,6 +234,191 @@ export async function executeBuiltinTool(
     const message = error instanceof Error ? error.message : String(error);
     return { ok: false, output: `${tool} failed: ${message}` };
   }
+}
+
+/** How much of a GitHub Actions file's new content an approval request shows. */
+const SHOWN_CONTENT = 4000;
+
+/** Everything {@link gateAndRunBuiltinTool} needs around one runtime's tool calls in a phase. */
+export interface BuiltinToolGate extends ToolExecutionContext {
+  /** Decides every call (normally `DefaultToolPolicy`). */
+  readonly policy: ToolPolicy;
+  readonly audit: AuditLog;
+  /** Applied to approval details, audit targets and details, and the text the model gets back. */
+  readonly redact: (text: string) => string;
+  /** Asked when the policy returns `ask`. Without it, such calls are denied. */
+  readonly approvals?: { request(request: ApprovalRequest): Promise<{ approved: boolean }> };
+  /** The runtime's progress events (the runtime redacts and shortens their messages). */
+  readonly emit: (event: RuntimeEvent) => void;
+  readonly phase: PhaseName;
+  readonly profile: ToolProfile;
+  /** The built-in tools enabled for this phase; any other name is denied before the policy. */
+  readonly enabledTools: ReadonlySet<string>;
+  /** Recorded in the audit entries when the runtime has one. */
+  readonly sessionId?: string;
+}
+
+/**
+ * Constitution I's gate around one built-in tool call, the same for every runtime with its own
+ * tool loop: checks the arguments and that the tool is enabled, asks `ToolPolicy`, asks
+ * `ApprovalHandler` on `ask` (denying when there is none or it doesn't approve), runs the tool,
+ * audits the call or its denial and emits its events. `args` is the call's JSON text or its
+ * already-parsed object. Returns the redacted text the model gets back; `ok` is false for a
+ * denial or a failed run. Never throws on a failed audit write.
+ */
+export async function gateAndRunBuiltinTool(
+  tool: string,
+  args: string | Record<string, unknown>,
+  gate: BuiltinToolGate,
+): Promise<ToolExecResult> {
+  const deny = (target: string | undefined, decision: "deny" | "refused", reason: string) =>
+    denyToolCall(gate, tool, target, decision, reason);
+
+  let input: unknown = args;
+  if (typeof args === "string") {
+    try {
+      input = args.trim() === "" ? {} : JSON.parse(args);
+    } catch {
+      return deny(undefined, "deny", `Invalid JSON arguments for tool \`${tool}\`.`);
+    }
+  }
+  if (!isRecord(input)) {
+    return deny(undefined, "deny", `Tool \`${tool}\` requires a JSON object of arguments.`);
+  }
+
+  const target = describeToolInput(tool, input);
+  if (!gate.enabledTools.has(tool)) {
+    return deny(target, "deny", `${tool} is not enabled for this phase (${gate.profile} profile).`);
+  }
+
+  const decision = gate.policy.evaluate({
+    tool,
+    input,
+    phase: gate.phase,
+    profile: gate.profile,
+    projectRoot: gate.projectRoot,
+  });
+
+  let auditDecision: "allow" | "approved" = "allow";
+  if (decision.decision === "deny") return deny(target, "deny", decision.reason);
+  if (decision.decision === "ask") {
+    if (gate.approvals === undefined) {
+      return deny(
+        target,
+        "deny",
+        `${decision.reason} No one is available to approve it in this run, so it was denied.`,
+      );
+    }
+    let details = gate.redact([target ? `${tool}: ${target}` : tool, decision.reason].join("\n"));
+    const content = actionsFileContent(tool, input, gate.projectRoot);
+    if (content !== undefined) {
+      const shown = gate.redact(content);
+      const left = shown.length - SHOWN_CONTENT;
+      details += `\n\nThe new content:\n${shown.slice(0, SHOWN_CONTENT)}`;
+      if (left > 0) details += `\n… ${left} more characters not shown`;
+    }
+    let approved = false;
+    try {
+      const answer = await gate.approvals.request({
+        kind: "tool-call",
+        title: `Allow the ${gate.phase} agent to use ${tool}?`,
+        details,
+      });
+      approved = answer.approved === true;
+    } catch {
+      approved = false;
+    }
+    if (!approved) {
+      return deny(target, "refused", `${decision.reason} The request was not approved.`);
+    }
+    auditDecision = "approved";
+  }
+
+  gate.emit({ kind: "tool-call", tool, message: target ? `${tool}: ${target}` : tool });
+  const exec = await executeBuiltinTool(tool as BuiltinTool, input, gate);
+  try {
+    await gate.audit.append({
+      kind: "tool-call",
+      actor: "agent",
+      ...toolAuditFields(gate, tool, target),
+      decision: auditDecision,
+      ...(exec.ok ? {} : { detail: gate.redact(`failed: ${shorten(exec.output)}`) }),
+    });
+  } catch {
+    // A failed audit write must not break the agent loop after the tool already ran.
+  }
+  gate.emit({
+    kind: "tool-result",
+    tool,
+    message: exec.ok ? `${tool} finished` : `${tool} failed`,
+  });
+  // Constitution IV: redact every tool output before it is sent back to the model.
+  return { ok: exec.ok, output: gate.redact(exec.output) };
+}
+
+/** Audits and reports a denied call; returns the text the model gets back. */
+async function denyToolCall(
+  gate: BuiltinToolGate,
+  tool: string,
+  target: string | undefined,
+  decision: "deny" | "refused",
+  rawReason: string,
+): Promise<ToolExecResult> {
+  const reason = gate.redact(rawReason);
+  try {
+    await gate.audit.append({
+      kind: "tool-denied",
+      actor: "opscrew",
+      ...toolAuditFields(gate, tool, target),
+      decision,
+      detail: reason,
+    });
+  } catch {
+    // The denial still stands if the audit write fails.
+  }
+  gate.emit({ kind: "tool-denied", tool, message: `${tool} denied: ${reason}` });
+  return { ok: false, output: `Tool call denied: ${reason}` };
+}
+
+function toolAuditFields(gate: BuiltinToolGate, tool: string, target: string | undefined) {
+  return {
+    action: tool,
+    phase: gate.phase,
+    ...(gate.sessionId === undefined ? {} : { sessionId: gate.sessionId }),
+    ...(target === undefined ? {} : { target: shorten(gate.redact(target)) }),
+  };
+}
+
+/** The call's target as audit entries and events show it: a command, a path or a pattern. */
+function describeToolInput(tool: string, input: Record<string, unknown>): string | undefined {
+  const pick = (key: string) =>
+    typeof input[key] === "string" ? (input[key] as string) : undefined;
+  return tool === "Bash" ? pick("command") : (pick("file_path") ?? pick("pattern") ?? pick("path"));
+}
+
+/** The new content of a GitHub Actions file the call writes, shown in its approval request. */
+function actionsFileContent(
+  tool: string,
+  input: Record<string, unknown>,
+  root: string,
+): string | undefined {
+  if (typeof input.file_path !== "string") return undefined;
+  const segments = path
+    .relative(root, path.resolve(root, input.file_path))
+    .toLowerCase()
+    .split(/[\\/]+/);
+  const base = segments.at(-1);
+  if (segments[0] !== ".github" && base !== "action.yml" && base !== "action.yaml") {
+    return undefined;
+  }
+  const text = (value: unknown) => (typeof value === "string" ? value : "");
+  if (tool === "Write") return text(input.content);
+  if (tool === "Edit") return text(input.new_string);
+  return undefined;
+}
+
+function shorten(text: string, max = 300): string {
+  return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 
 type PathCheck =

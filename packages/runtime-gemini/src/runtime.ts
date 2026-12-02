@@ -1,4 +1,3 @@
-import path from "node:path";
 import {
   type Content,
   type GenerateContentConfig,
@@ -26,11 +25,12 @@ import type {
 import {
   builtinToolSchemas,
   errorMessage,
-  executeBuiltinTool,
+  gateAndRunBuiltinTool,
   isRecord,
   modelOutputMismatch,
   NodeCommandRunner,
   PROFILE_TOOLS,
+  type ToolExecResult,
 } from "@opscrew/core";
 import { z } from "zod";
 import { calculateUsageCost, resolveModelPrice } from "./pricing";
@@ -42,7 +42,6 @@ export const DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen";
 export const DEFAULT_GEMINI_ANALYST_MODEL = "gemini-3.8-flash";
 
 const DEFAULT_MAX_TURNS = 40;
-const SHOWN_CONTENT = 4000;
 
 const VERTEX_SETUP =
   "set GOOGLE_GENAI_USE_VERTEXAI=true with GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_LOCATION (such as us-central1 or global) and sign in with `gcloud auth application-default login`";
@@ -329,6 +328,17 @@ class GeminiPhaseRun<T> {
       const response = validated.data;
       if (response.responseId !== undefined) this.#sessionId ??= response.responseId;
       this.#turns += 1;
+      const usage = response.usageMetadata;
+      const noTokenCounts =
+        usage === undefined ||
+        (usage.promptTokenCount == null && usage.candidatesTokenCount == null);
+      if (request.maxBudgetUsd !== undefined && noTokenCounts) {
+        // Fail closed: without usage the turn's cost is unknown, so the limit can't be kept.
+        result = this.#failed(
+          "Gemini did not report token usage (usageMetadata) for a response, so OpsCrew cannot keep to the spending limit. Try again, or run without a spending limit.",
+        );
+        break;
+      }
       this.#costUsd += calculateUsageCost(this.#model, response.usageMetadata, now()).costUsd;
 
       const blockReason = response.promptFeedback?.blockReason;
@@ -420,7 +430,7 @@ class GeminiPhaseRun<T> {
           functionResponse: {
             ...(call.id === undefined ? {} : { id: call.id }),
             name: call.name,
-            response: outcome.ok ? { output: outcome.text } : { error: outcome.text },
+            response: outcome.ok ? { output: outcome.output } : { error: outcome.output },
           },
         });
       }
@@ -490,108 +500,31 @@ class GeminiPhaseRun<T> {
     return { model: this.#model, contents, config };
   }
 
-  async #handleToolCall(
+  /** Hands one function call to core's gate; returns the redacted text the model gets back. */
+  #handleToolCall(
     call: FunctionCall,
     enabledTools: ReadonlySet<string>,
     runner: CommandRunner,
-  ): Promise<{ ok: boolean; text: string }> {
-    const toolName = call.name;
-    const input = call.args ?? {};
-    const target = describeInput(toolName, input);
-    const deny = async (decision: "deny" | "refused", reason: string) => {
-      await this.#deny(toolName, target, decision, reason);
-      return { ok: false, text: `Tool call denied: ${this.#redact(reason)}` };
-    };
-
-    if (!enabledTools.has(toolName)) {
-      return deny(
-        "deny",
-        `${toolName} is not enabled for this phase (${this.request.profile} profile).`,
-      );
-    }
-
-    const decision = this.options.policy.evaluate({
-      tool: toolName,
-      input,
-      phase: this.request.phase,
-      profile: this.request.profile,
-      projectRoot: this.request.projectRoot,
-    });
-
-    let auditDecision: "allow" | "approved";
-    if (decision.decision === "allow") {
-      auditDecision = "allow";
-    } else if (decision.decision === "deny") {
-      return deny("deny", decision.reason);
-    } else {
-      const approvals = this.options.approvals;
-      if (approvals === undefined) {
-        return deny(
-          "deny",
-          `${decision.reason} No one is available to approve it in this run, so it was denied.`,
-        );
-      }
-      let details = this.#redact(
-        [target ? `${toolName}: ${target}` : toolName, decision.reason].join("\n"),
-      );
-      const content = actionsFileContent(toolName, input, this.request.projectRoot);
-      if (content !== undefined) {
-        const shown = this.#redact(content);
-        const left = shown.length - SHOWN_CONTENT;
-        details += `\n\nThe new content:\n${shown.slice(0, SHOWN_CONTENT)}`;
-        if (left > 0) details += `\n… ${left} more characters not shown`;
-      }
-      let approved = false;
-      try {
-        const answer = await approvals.request({
-          kind: "tool-call",
-          title: `Allow the ${this.request.phase} agent to use ${toolName}?`,
-          details,
-        });
-        approved = answer.approved === true;
-      } catch {
-        approved = false;
-      }
-      if (!approved) return deny("refused", `${decision.reason} The request was not approved.`);
-      auditDecision = "approved";
-    }
-
-    this.#emit({
-      kind: "tool-call",
-      tool: toolName,
-      message: target ? `${toolName}: ${target}` : toolName,
-    });
-
-    const exec = await executeBuiltinTool(toolName as BuiltinTool, input, {
-      projectRoot: this.request.projectRoot,
+  ): Promise<ToolExecResult> {
+    const { options, request } = this;
+    return gateAndRunBuiltinTool(call.name, call.args ?? {}, {
+      policy: options.policy,
+      audit: options.audit,
+      redact: (text) => this.#redact(text),
+      ...(options.approvals === undefined ? {} : { approvals: options.approvals }),
+      emit: (event) => this.#emit(event),
+      phase: request.phase,
+      profile: request.profile,
+      enabledTools,
+      ...(this.#sessionId === undefined ? {} : { sessionId: this.#sessionId }),
+      projectRoot: request.projectRoot,
       env: this.env,
       runner,
-      ...(this.request.signal === undefined ? {} : { signal: this.request.signal }),
-      ...(this.options.platform === undefined ? {} : { platform: this.options.platform }),
-      ...(this.options.fileExists === undefined ? {} : { fileExists: this.options.fileExists }),
-      ...(this.options.findBin === undefined ? {} : { findBin: this.options.findBin }),
+      ...(request.signal === undefined ? {} : { signal: request.signal }),
+      ...(options.platform === undefined ? {} : { platform: options.platform }),
+      ...(options.fileExists === undefined ? {} : { fileExists: options.fileExists }),
+      ...(options.findBin === undefined ? {} : { findBin: options.findBin }),
     });
-
-    try {
-      await this.options.audit.append({
-        kind: "tool-call",
-        actor: "agent",
-        ...this.#toolFields(toolName, target),
-        decision: auditDecision,
-        ...(exec.ok ? {} : { detail: this.#redact(`failed: ${shorten(exec.output, 300)}`) }),
-      });
-    } catch {
-      // A failed audit write must not break the agent loop after the tool already ran.
-    }
-
-    this.#emit({
-      kind: "tool-result",
-      tool: toolName,
-      message: exec.ok ? `${toolName} finished` : `${toolName} failed`,
-    });
-
-    // Constitution IV: redact every tool output before it is sent back to the model.
-    return { ok: exec.ok, text: this.#redact(exec.output) };
   }
 
   #finalizeAnswer(text: string): PhaseResult<T> {
@@ -609,36 +542,6 @@ class GeminiPhaseRun<T> {
       };
     }
     return { ...base, ok: true, stopReason: "completed", output: parsed.data };
-  }
-
-  async #deny(
-    tool: string,
-    target: string | undefined,
-    decision: "deny" | "refused",
-    rawReason: string,
-  ): Promise<void> {
-    const reason = this.#redact(rawReason);
-    try {
-      await this.options.audit.append({
-        kind: "tool-denied",
-        actor: "opscrew",
-        ...this.#toolFields(tool, target),
-        decision,
-        detail: reason,
-      });
-    } catch {
-      // Denial still stands if audit append fails.
-    }
-    this.#emit({ kind: "tool-denied", tool, message: `${tool} denied: ${reason}` });
-  }
-
-  #toolFields(tool: string, target: string | undefined) {
-    return {
-      action: tool,
-      phase: this.request.phase,
-      ...(this.#sessionId === undefined ? {} : { sessionId: this.#sessionId }),
-      ...(target === undefined ? {} : { target: shorten(this.#redact(target)) }),
-    };
   }
 
   /**
@@ -766,33 +669,7 @@ function unpricedModelMessage(model: string): string {
   return `OpsCrew does not have a list price for model "${model}", so it cannot enforce the spending limit. Pick a priced Gemini model (such as ${DEFAULT_GEMINI_ANALYST_MODEL} or ${DEFAULT_GEMINI_MODEL}) or run without a budget.`;
 }
 
-function describeInput(tool: string, input: Record<string, unknown>): string | undefined {
-  const pick = (key: string) =>
-    typeof input[key] === "string" ? (input[key] as string) : undefined;
-  return tool === "Bash" ? pick("command") : (pick("file_path") ?? pick("pattern") ?? pick("path"));
-}
-
-function actionsFileContent(
-  tool: string,
-  input: Record<string, unknown>,
-  root: string,
-): string | undefined {
-  if (typeof input.file_path !== "string") return undefined;
-  const segments = path
-    .relative(root, path.resolve(root, input.file_path))
-    .toLowerCase()
-    .split(/[\\/]+/);
-  const base = segments.at(-1);
-  if (segments[0] !== ".github" && base !== "action.yml" && base !== "action.yaml") {
-    return undefined;
-  }
-  const text = (value: unknown) => (typeof value === "string" ? value : "");
-  if (tool === "Write") return text(input.content);
-  if (tool === "Edit") return text(input.new_string);
-  return undefined;
-}
-
-function shorten(text: string, max = 300): string {
+function shorten(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 

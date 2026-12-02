@@ -1,7 +1,9 @@
 export {
+  type BuiltinToolGate,
   type BuiltinToolSchema,
   builtinToolSchemas,
   executeBuiltinTool,
+  gateAndRunBuiltinTool,
   resolveBashCommand,
   resolveGitBashWindows,
   type ToolExecResult,
