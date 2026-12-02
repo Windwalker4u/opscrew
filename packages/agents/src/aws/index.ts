@@ -26,7 +26,6 @@ export {
   runAwsVerify,
 } from "./operations";
 export {
-  type AwsCloudflareDnsWriter,
   type AwsProvisionResult,
   type RunAwsProvisionOptions,
   runAwsProvision,

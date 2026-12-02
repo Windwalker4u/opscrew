@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type {
@@ -27,6 +27,7 @@ import {
 } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PhaseDeps } from "../context";
+import { fakeManagedZone } from "../shared/__fixtures__/cloudflare-zone";
 import {
   gcpStandingRestoreDrillHash,
   planGcpRetarget,
@@ -288,6 +289,19 @@ function fakeEngine(options?: {
   return engine;
 }
 
+/** The engine's plans change nothing (the infrastructure is as the files say). */
+function unchanged<T extends IacEngine>(engine: T): T {
+  const plan = engine.plan.bind(engine);
+  engine.plan = vi.fn(async (...args: Parameters<IacEngine["plan"]>) => ({
+    ...(await plan(...args)),
+    changes: [],
+    counts: { create: 0, update: 0, delete: 0, replace: 0 },
+    hasDestroy: false,
+    planJson: {},
+  }));
+  return engine;
+}
+
 describe("GCP core phase orchestration (Feature 039 T3906)", () => {
   it("fails closed by default when @opscrew/provider-gcp is not installed", async () => {
     const { deps } = await createTestDeps();
@@ -348,6 +362,7 @@ describe("GCP core phase orchestration (Feature 039 T3906)", () => {
         githubRepo: "acme/shop",
         connector,
         allowWorkspaceFallback: true,
+        cloudflare: fakeManagedZone().managed,
       }),
     ).rejects.toThrow(/Blocked GCP plan due to/);
 
@@ -355,24 +370,27 @@ describe("GCP core phase orchestration (Feature 039 T3906)", () => {
     expect(audit.entries.some((e) => e.kind === "iac" && e.decision === "refused")).toBe(true);
   });
 
-  it("provisions with hash-bound approval, writes Secret Manager versions out-of-band, and wires Cloudflare ACME CNAME proxied=false", async () => {
+  it("provisions with hash-bound approval, writes Secret Manager versions out-of-band, and writes the domain's records through an approved Cloudflare plan", async () => {
     const { deps, audit, root } = await createTestDeps();
     const designed = await runGcpDesign(deps, {
-      optionId: "gcp-lean",
+      optionId: "gcp-balanced",
       allowWorkspaceFallback: true,
     });
     const engine = fakeEngine({
       outputs: {
         acme_validation_records: [
           {
-            name: "_acme-challenge.shop.example.com",
+            name: "_acme-challenge.shop.example.com.",
             value: "token.authorize.certificatemanager.goog.",
           },
         ],
+        alb_ip: "34.120.0.10",
+        app_endpoint: "https://shop-api-abc-ew.a.run.app",
       },
     });
     const connector = fakeConnector();
-    const cfRecords: unknown[] = [];
+    const cloudflare = fakeManagedZone();
+    const request = vi.spyOn(deps.approvals, "request");
 
     const result = await runGcpProvision(deps, {
       plan: designed.plan,
@@ -381,11 +399,7 @@ describe("GCP core phase orchestration (Feature 039 T3906)", () => {
       connector,
       allowWorkspaceFallback: true,
       secrets: [{ store: "secret-manager", name: "APP_SECRET", value: "super-secret-gcp-xyz" }],
-      cloudflare: {
-        upsertDnsRecord: async (rec) => {
-          cfRecords.push(rec);
-        },
-      },
+      cloudflare: cloudflare.managed,
     });
 
     expect(result.applied).toBe(true);
@@ -393,14 +407,13 @@ describe("GCP core phase orchestration (Feature 039 T3906)", () => {
     expect(result.renderedFiles.some((f) => f.endsWith("iam.tf"))).toBe(true);
     expect(result.renderedFiles.some((f) => f.endsWith("opscrew-deploy.yml"))).toBe(true);
     expect(result.writtenSecretNames).toEqual(["APP_SECRET"]);
-    expect(result.acmeRecordsWired).toEqual([
-      {
-        name: "_acme-challenge.shop.example.com",
-        content: "token.authorize.certificatemanager.goog.",
-        proxied: false,
-      },
+    // Both kinds of records, DNS only, and nothing else; never the run.app address.
+    expect(designed.plan.dns.proxied).toBe(false);
+    expect(cloudflare.records()).toEqual([
+      "A shop.example.com 34.120.0.10",
+      "CNAME _acme-challenge.shop.example.com token.authorize.certificatemanager.goog",
     ]);
-    expect(cfRecords).toHaveLength(1);
+    expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["iac-apply", "cloudflare-apply"]);
 
     expect(JSON.stringify(audit.entries)).not.toContain("super-secret-gcp-xyz");
     const iamTf = await readFile(path.join(root, designed.plan.infra.dir, "iam.tf"), "utf8");
@@ -574,37 +587,117 @@ describe("GCP core phase orchestration (Feature 039 T3906)", () => {
     expect(drill.snapshotId).toBe("1732752000000");
   });
 
-  it("reports pending ACME records honestly when Cloudflare writer is omitted (B4)", async () => {
+  it("asks for and applies a plan without changes when there are secrets to write, and writes them", async () => {
     const { deps } = await createTestDeps();
     const designed = await runGcpDesign(deps, {
       optionId: "gcp-balanced",
       allowWorkspaceFallback: true,
     });
-    const engine = fakeEngine({
-      outputs: {
-        acme_validation_records: [
-          {
-            name: "_acme-challenge.shop.example.com",
-            value: "token.authorize.certificatemanager.goog.",
-          },
-        ],
-      },
-    });
+    const engine = unchanged(fakeEngine());
+    const connector = fakeConnector();
+    const request = vi.spyOn(deps.approvals, "request");
+
     const result = await runGcpProvision(deps, {
+      plan: designed.plan,
+      engine,
+      githubRepo: "acme/shop",
+      connector,
+      allowWorkspaceFallback: true,
+      cloudflare: fakeManagedZone().managed,
+      secrets: [{ store: "secret-manager", name: "APP_SECRET", value: "changed-value-gcp" }],
+    });
+
+    expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["iac-apply"]);
+    expect(engine.applyCalls).toBe(1);
+    expect(result.writtenSecretNames).toEqual(["APP_SECRET"]);
+    expect(connector.writeSecrets).toHaveBeenCalled();
+  });
+
+  it("status and verify read the app's address from the outputs", async () => {
+    const fetched: string[] = [];
+    const { deps, root } = await createTestDeps({
+      fetch: (async (url: string) => {
+        fetched.push(String(url));
+        return new Response("ok", { status: 200 });
+      }) as unknown as PhaseDeps["fetch"],
+    });
+    const designed = await runGcpDesign(deps, {
+      optionId: "gcp-lean",
+      allowWorkspaceFallback: true,
+    });
+    const runApp = "https://shop-api-abc-ew.a.run.app";
+    const engine = fakeEngine({ outputs: { app_endpoint: runApp } });
+    const infraDir = path.join(root, designed.plan.infra.dir);
+    await mkdir(infraDir, { recursive: true });
+    await writeFile(path.join(infraDir, "terraform.tfstate"), '{"version":4}', "utf8");
+    const connector = fakeConnector({
+      readStatus: vi.fn(async () => ({
+        healthy: true,
+        region: "europe-west1",
+        compute: { kind: "cloud-run", status: "Running" },
+        services: [],
+      })),
+    });
+
+    const status = await runGcpStatus(deps, {
+      plan: designed.plan,
+      connector,
+      allowWorkspaceFallback: true,
+      engine,
+    });
+    expect(status.address).toBe(runApp);
+    expect(status.lines).toContain(`App address: ${runApp}`);
+
+    const { domain: _domain, ...dns } = designed.plan.dns;
+    const verify = await runGcpVerify(deps, {
+      plan: { ...designed.plan, dns },
+      connector,
+      allowWorkspaceFallback: true,
+      engine,
+    });
+    expect(verify.ok).toBe(true);
+    expect(fetched).toEqual([`${runApp}${designed.plan.app.healthPath}`]);
+  });
+
+  it("stops before planning when the domain is on Cloudflare and there is no zone", async () => {
+    const { deps } = await createTestDeps();
+    const designed = await runGcpDesign(deps, {
+      optionId: "gcp-balanced",
+      allowWorkspaceFallback: true,
+    });
+    const engine = fakeEngine();
+    await expect(
+      runGcpProvision(deps, {
+        plan: designed.plan,
+        engine,
+        githubRepo: "acme/shop",
+        connector: fakeConnector(),
+        allowWorkspaceFallback: true,
+      }),
+    ).rejects.toThrow(/shop\.example\.com is on Cloudflare, but OpsCrew has no access/);
+    expect(engine.plan).not.toHaveBeenCalled();
+  });
+
+  it("says plainly that Cloud Run without the load balancer leaves the domain unserved", async () => {
+    const { deps } = await createTestDeps();
+    const designed = await runGcpDesign(deps, {
+      optionId: "gcp-lean",
+      allowWorkspaceFallback: true,
+    });
+    const engine = fakeEngine({ outputs: { app_endpoint: "https://shop-api-abc-ew.a.run.app" } });
+    const cloudflare = fakeManagedZone();
+    await runGcpProvision(deps, {
       plan: designed.plan,
       engine,
       githubRepo: "acme/shop",
       connector: fakeConnector(),
       allowWorkspaceFallback: true,
+      cloudflare: cloudflare.managed,
     });
-    expect(result.acmeRecordsWired).toEqual([]);
-    expect(result.acmeRecordsPending).toEqual([
-      {
-        name: "_acme-challenge.shop.example.com",
-        content: "token.authorize.certificatemanager.goog.",
-        proxied: false,
-      },
-    ]);
+    expect(cloudflare.writes()).toEqual([]);
+    expect(deps.reporter.warn).toHaveBeenCalledWith(
+      expect.stringContaining("Cloud Run without the global load balancer"),
+    );
   });
 
   it("rejects malformed GCP plugin missing required render/design hooks", async () => {
@@ -646,7 +739,7 @@ describe("GCP apply result ok=false fails closed (issue #87)", () => {
     vi.mocked(deps.reporter.success).mockClear();
     const engine = fakeEngine({ applyResult: FAILED_APPLY });
     const connector = fakeConnector();
-    const upsertDnsRecord = vi.fn(async () => undefined);
+    const cloudflare = fakeManagedZone();
     const request = vi.spyOn(deps.approvals, "request");
 
     const error = await rejectionOf(
@@ -657,7 +750,7 @@ describe("GCP apply result ok=false fails closed (issue #87)", () => {
         connector,
         allowWorkspaceFallback: true,
         secrets: [{ store: "secret-manager", name: "APP_SECRET", value: FAKE_SECRET_VALUE }],
-        cloudflare: { upsertDnsRecord },
+        cloudflare: cloudflare.managed,
       }),
     );
 
@@ -674,7 +767,7 @@ describe("GCP apply result ok=false fails closed (issue #87)", () => {
       expect.anything(),
     );
     expect(connector.writeSecrets).not.toHaveBeenCalled();
-    expect(upsertDnsRecord).not.toHaveBeenCalled();
+    expect(cloudflare.writes()).toEqual([]);
     expect(deps.reporter.success).not.toHaveBeenCalled();
     expect(audit.entries.some((e) => e.kind === "secret-set")).toBe(false);
     expect((error as OpsCrewError).message).toMatch(/failed part-way/);

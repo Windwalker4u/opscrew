@@ -26,6 +26,7 @@ import {
   readArtifact,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   type AzurePluginOptions,
@@ -51,10 +52,14 @@ function azureDbServerName(appName: string, environment: string): string {
   return `opscrew-${appName}-${environment}-db`.slice(0, 63);
 }
 
+/** The outputs that hold the app's address, in order. */
+const ADDRESS_OUTPUTS = ["app_fqdn"];
+
+/** `opscrew status` for Azure targets: compute health, the app's address and managed services. */
 export async function runAzureStatus(
   deps: PhaseDeps,
-  options: AzurePlanInput = {},
-): Promise<{ status: ManagedCloudStatusSummary; lines: string[] }> {
+  options: AzurePlanInput & { readonly engine?: IacEngine } = {},
+): Promise<{ status: ManagedCloudStatusSummary; lines: string[]; address?: string }> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadAzurePlugin(deps, options);
   const connector = resolveAzureConnector(plugin, deps, options);
@@ -64,15 +69,17 @@ export async function runAzureStatus(
     region: target.region,
     computeKind: target.compute,
   });
+  const address = await readManagedAddress(deps, plan, ADDRESS_OUTPUTS, options.engine);
   const lines = [
     `Azure ${target.preset} (${target.compute}) in ${status.region}: ${status.healthy ? "healthy" : "unhealthy"}`,
     `Compute: ${status.compute.kind} — ${status.compute.status}${status.compute.endpoint === undefined ? "" : ` (${status.compute.endpoint})`}`,
+    ...(address === undefined ? [] : [`App address: ${address}`]),
     ...status.services.map(
       (s) =>
         `Service ${s.name} (${s.service}): ${s.status}${s.detail === undefined ? "" : ` — ${s.detail}`}`,
     ),
   ].map((line) => deps.redactor.redact(line));
-  return { status, lines };
+  return { status, lines, ...(address === undefined ? {} : { address }) };
 }
 
 export async function runAzureLogs(
@@ -101,9 +108,13 @@ export async function runAzureLogs(
   return { workspaceId, lines };
 }
 
+/**
+ * `opscrew verify` for Azure targets: checks credentials, compute health and the app over
+ * HTTP(S): at `url`, else the compute's endpoint, the domain, or the app's address.
+ */
 export async function runAzureVerify(
   deps: PhaseDeps,
-  options: AzurePlanInput & { readonly url?: string } = {},
+  options: AzurePlanInput & { readonly url?: string; readonly engine?: IacEngine } = {},
 ): Promise<{
   readonly ok: boolean;
   readonly checks: readonly {
@@ -141,12 +152,19 @@ export async function runAzureVerify(
     detail: `${status.compute.kind}: ${status.compute.status}`,
   });
 
+  const healthPath = plan.app.healthPath ?? "/";
+  const address =
+    (options.url ?? status.compute.endpoint ?? plan.dns.domain) !== undefined
+      ? undefined
+      : await readManagedAddress(deps, plan, ADDRESS_OUTPUTS, options.engine);
   const probeUrl =
     options.url ??
     status.compute.endpoint ??
-    (plan.dns.domain === undefined
-      ? undefined
-      : `https://${plan.dns.domain}${plan.app.healthPath ?? "/"}`);
+    (plan.dns.domain !== undefined
+      ? `https://${plan.dns.domain}${healthPath}`
+      : address === undefined
+        ? undefined
+        : addressUrl(address, healthPath, "https"));
   if (probeUrl !== undefined) {
     try {
       const response = await deps.fetch(probeUrl, { method: "GET" });

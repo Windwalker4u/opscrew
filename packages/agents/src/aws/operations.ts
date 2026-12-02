@@ -25,6 +25,7 @@ import {
   readArtifact,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   type AwsPluginOptions,
@@ -46,11 +47,17 @@ async function resolvePlanAndTarget(
   return { plan, target };
 }
 
-/** `opscrew status` for AWS targets: compute health, managed services, and CloudWatch alarms. */
+/** The outputs that hold the app's address: the load balancer's DNS name, or the compute's. */
+const ADDRESS_OUTPUTS = ["app_endpoint"];
+
+/**
+ * `opscrew status` for AWS targets: compute health, the app's address (`app_endpoint`), managed
+ * services, and CloudWatch alarms.
+ */
 export async function runAwsStatus(
   deps: PhaseDeps,
-  options: AwsPlanInput = {},
-): Promise<{ status: ManagedCloudStatusSummary; lines: string[] }> {
+  options: AwsPlanInput & { readonly engine?: IacEngine } = {},
+): Promise<{ status: ManagedCloudStatusSummary; lines: string[]; address?: string }> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadAwsPlugin(deps, options);
   const connector = resolveAwsConnector(plugin, deps, options);
@@ -60,8 +67,10 @@ export async function runAwsStatus(
     region: target.region,
     computeKind: target.compute,
   });
+  const address = await readManagedAddress(deps, plan, ADDRESS_OUTPUTS, options.engine);
   const lines = [
     `AWS ${target.preset} (${target.compute}) in ${status.region}: ${status.healthy ? "healthy" : "unhealthy"}`,
+    ...(address === undefined ? [] : [`App address: ${address}`]),
     `Compute: ${status.compute.kind} — ${status.compute.status}${status.compute.runningCount === undefined ? "" : ` (${status.compute.runningCount}/${status.compute.desiredCount ?? status.compute.runningCount} running)`}`,
     ...status.services.map(
       (s) =>
@@ -71,7 +80,7 @@ export async function runAwsStatus(
       (a) => `Alarm ${a.name}: ${a.state}${a.reason === undefined ? "" : ` — ${a.reason}`}`,
     ),
   ].map((line) => deps.redactor.redact(line));
-  return { status, lines };
+  return { status, lines, ...(address === undefined ? {} : { address }) };
 }
 
 /** `opscrew logs` for AWS targets: reads redacted CloudWatch Logs. */
@@ -98,10 +107,14 @@ export async function runAwsLogs(
   return { logGroup, lines };
 }
 
-/** `opscrew verify` for AWS targets: checks credentials, compute health, alarms, and HTTPS endpoint. */
+/**
+ * `opscrew verify` for AWS targets: checks credentials, compute health, alarms, and the app over
+ * HTTP(S): at `url`, else the compute's endpoint, the domain, or the app's address
+ * (`app_endpoint`).
+ */
 export async function runAwsVerify(
   deps: PhaseDeps,
-  options: AwsPlanInput & { readonly url?: string } = {},
+  options: AwsPlanInput & { readonly url?: string; readonly engine?: IacEngine } = {},
 ): Promise<{
   readonly ok: boolean;
   readonly checks: readonly {
@@ -149,12 +162,19 @@ export async function runAwsVerify(
         : `Alarms firing: ${firingAlarms.map((a) => a.name).join(", ")}`,
   });
 
+  const healthPath = plan.app.healthPath ?? "/";
+  const address =
+    (options.url ?? status.compute.endpoint ?? plan.dns.domain) !== undefined
+      ? undefined
+      : await readManagedAddress(deps, plan, ADDRESS_OUTPUTS, options.engine);
   const probeUrl =
     options.url ??
     status.compute.endpoint ??
-    (plan.dns.domain === undefined
-      ? undefined
-      : `https://${plan.dns.domain}${plan.app.healthPath ?? "/"}`);
+    (plan.dns.domain !== undefined
+      ? `https://${plan.dns.domain}${healthPath}`
+      : address === undefined
+        ? undefined
+        : addressUrl(address, healthPath, "http"));
   if (probeUrl !== undefined) {
     try {
       const response = await deps.fetch(probeUrl, { method: "GET" });

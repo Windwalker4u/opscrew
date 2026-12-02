@@ -1,0 +1,148 @@
+import path from "node:path";
+import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
+import {
+  AwsComputeKindSchema,
+  type AwsTarget,
+  AzureComputeKindSchema,
+  GcpComputeKindSchema,
+} from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { awsHostFiles } from "../aws/host";
+import { loadAwsPlugin } from "../aws/loader";
+import { loadAzurePlugin } from "../azure/loader";
+import { loadGcpPlugin } from "../gcp/loader";
+import { createTestPhaseDeps } from "../testing";
+import { AWS_RENDERED_FILES, AZURE_RENDERED_FILES, GCP_RENDERED_FILES } from "./managed-files";
+
+/** Facts with every service a design can map: a database, a cache, object storage. */
+const facts = {
+  name: "shop",
+  languages: ["typescript"],
+  packageManager: "pnpm",
+  frameworks: [{ name: "nextjs", path: "." }],
+  platformExport: { platform: "none", evidence: [] },
+  build: {},
+  runtimeVersions: { node: "22" },
+  docker: {},
+  monorepo: false,
+  appDir: ".",
+  appKind: "fullstack",
+  port: 3000,
+  healthEndpoint: "/health",
+  envVars: [],
+  services: [
+    { kind: "postgres", evidence: ["DATABASE_URL"], variable: "DATABASE_URL" },
+    { kind: "redis", evidence: ["REDIS_URL"], variable: "REDIS_URL" },
+    { kind: "s3", evidence: ["S3_BUCKET"], variable: "S3_BUCKET" },
+  ],
+  git: { owner: "acme", repo: "shop", defaultBranch: "main" },
+};
+const PRESETS = ["lean", "balanced", "production-ha"] as const;
+const names = (files: readonly ManagedCloudRenderedFile[]) =>
+  files.map((file) => path.basename(file.path));
+
+/** Every file a cloud's renderer emits across its computes, presets and options, by name. */
+function rendered(sets: readonly (readonly ManagedCloudRenderedFile[])[]): string[] {
+  return [...new Set(sets.flatMap(names))].sort();
+}
+
+describe("the lists of files OpsCrew renders into a managed-cloud root", () => {
+  it("name exactly the files the AWS, Azure and Google Cloud renderers emit", async () => {
+    const deps = await createTestPhaseDeps();
+    const options = { allowWorkspaceFallback: true } as const;
+
+    const aws = await loadAwsPlugin(deps, options);
+    const awsSets: ManagedCloudRenderedFile[][] = [];
+    for (const preset of PRESETS) {
+      const base = aws.designTarget?.({
+        facts,
+        requirements: { provider: "aws", region: "eu-central", domain: "shop.example.com" },
+        preset,
+      }).target;
+      // Classic Lambda runs event jobs only and has no web root of its own to render.
+      for (const compute of AwsComputeKindSchema.options.filter((c) => c !== "lambda-event")) {
+        const target = aws.applyOverrides?.({
+          target: base,
+          setFlags: [`compute.service=${compute}`, "edge.httpsListener=true"],
+        }).target as AwsTarget;
+        awsSets.push([
+          ...(aws.renderHcl?.({
+            appName: "shop",
+            environment: "prod",
+            target,
+            domain: "shop.example.com",
+            dnsProvider: "cloudflare",
+            githubRepo: "acme/shop",
+            containerPort: 3000,
+          }) ?? []),
+          ...awsHostFiles(target),
+        ]);
+      }
+    }
+    expect(rendered(awsSets)).toEqual([...AWS_RENDERED_FILES].sort());
+
+    const azure = await loadAzurePlugin(deps, options);
+    const azureSets: ManagedCloudRenderedFile[][] = [];
+    for (const preset of PRESETS) {
+      for (const dnsProvider of ["cloudflare", "none"]) {
+        const base = azure.designTarget?.({
+          facts,
+          requirements: {
+            provider: "azure",
+            region: "eu-central",
+            domain: "shop.example.com",
+            dnsProvider,
+            budgetMonthly: { amount: 900, currency: "USD" },
+          },
+          preset,
+        }).target;
+        for (const compute of AzureComputeKindSchema.options) {
+          const target = azure.applyOverrides?.({
+            target: base,
+            setFlags: [`compute=${compute}`, "compute.customDomain=true"],
+          }).target;
+          azureSets.push([
+            ...(azure.renderHcl?.({
+              appName: "shop",
+              environment: "prod",
+              target,
+              domain: "shop.example.com",
+              dnsProvider,
+              githubRepo: "acme/shop",
+              containerPort: 3000,
+            }) ?? []),
+          ]);
+        }
+      }
+    }
+    expect(rendered(azureSets)).toEqual([...AZURE_RENDERED_FILES].sort());
+
+    const gcp = await loadGcpPlugin(deps, options);
+    const gcpSets: ManagedCloudRenderedFile[][] = [];
+    for (const preset of PRESETS) {
+      const base = gcp.designTarget?.({
+        facts,
+        requirements: { provider: "gcp", region: "eu-central", domain: "shop.example.com" },
+        preset,
+      }).target;
+      for (const compute of GcpComputeKindSchema.options) {
+        const target = gcp.applyOverrides?.({
+          target: base,
+          setFlags: [`compute=${compute}`],
+        }).target;
+        gcpSets.push([
+          ...(gcp.renderHcl?.({
+            appName: "shop",
+            environment: "prod",
+            target,
+            domain: "shop.example.com",
+            dnsProvider: "cloudflare",
+            githubRepo: "acme/shop",
+            containerPort: 3000,
+          }) ?? []),
+        ]);
+      }
+    }
+    expect(rendered(gcpSets)).toEqual([...GCP_RENDERED_FILES].sort());
+  });
+});
