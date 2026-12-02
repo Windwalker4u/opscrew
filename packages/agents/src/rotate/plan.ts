@@ -38,7 +38,7 @@ import {
   serviceFingerprints,
 } from "./app-values";
 import { credentialsRecordFile } from "./record";
-import type { GrantLogin } from "./values";
+import { type GrantLogin, replicatorKept } from "./values";
 import type { RotationValues, ValuePair } from "./values-pending";
 
 /**
@@ -298,12 +298,16 @@ function credentialLines(plan: DeployPlan, input: RotationPlan): string[] {
           `${service.name} (${title}) is off: only the values this computer keeps change, and it starts with the new ones.`,
         ];
       }
-      return steps
-        .filter((step) => step.service.name === service.name && step.device === undefined)
-        .map(
-          (step) =>
-            `${service.name} (${title})${where(step)}, its ${listText([...step.rotation.secrets])}: ${costText(step)}`,
-        );
+      const kept = replicatorKept(service);
+      return [
+        ...steps
+          .filter((step) => step.service.name === service.name && step.device === undefined)
+          .map(
+            (step) =>
+              `${service.name} (${title})${where(step)}, its ${listText([...step.rotation.secrets])}: ${costText(step)}`,
+          ),
+        ...(kept === undefined ? [] : [kept]),
+      ];
     }),
     ...logins,
   ];

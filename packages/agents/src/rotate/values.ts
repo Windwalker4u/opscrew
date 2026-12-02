@@ -7,8 +7,8 @@
  * either side of them. No value is ever shown, logged or audited.
  */
 import { OpsCrewError } from "@opscrew/core";
-import { serviceSecrets, serviceSpec } from "@opscrew/iac-templates";
-import type { DeployPlan, PlanService } from "@opscrew/plan-schema";
+import { REPLICATOR_SECRET, serviceSecrets, serviceSpec } from "@opscrew/iac-templates";
+import { type DeployPlan, type PlanService, postgresReplica } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { serviceEnvFiles, withGrantHashes } from "../provision/secrets";
@@ -63,6 +63,23 @@ function keptValue(values: KeptValues, service: PlanService, secret: string) {
     : values.services?.[service.name]?.[secret];
 }
 
+/**
+ * The secrets of `service` a rotation gives new values: each of its generated ones but a standby's
+ * `replicator-password` (057, plan 23.), which keeps its value ({@link replicatorKept}).
+ */
+function rotatedSecrets(service: PlanService) {
+  return serviceSecrets(service).filter((secret) => secret.name !== REPLICATOR_SECRET.name);
+}
+
+/**
+ * The sentence `opscrew rotate` says of `service`'s `replicator-password` when it has a standby
+ * (057, plan 23.): kept, and why. Undefined without a standby.
+ */
+export function replicatorKept(service: PlanService): string | undefined {
+  if (postgresReplica(service) === undefined) return undefined;
+  return `${service.name}'s ${REPLICATOR_SECRET.name} (its standby's replication login) is kept as it is: rotating it also needs the standby's primary_conninfo changed, which OpsCrew doesn't do yet.`;
+}
+
 /** A device's own login to a service (018's grants), which a rotation gives a new password. */
 export interface GrantLogin {
   device: string;
@@ -80,7 +97,8 @@ function grantKey(grant: GrantLogin): string {
 }
 
 /**
- * A new value for each generated secret of `services` (in the catalog's formats) and a new
+ * A new value for each generated secret of `services` (in the catalog's formats), but a standby's
+ * `replicator-password`, which keeps the one it has ({@link replicatorKept}), and a new
  * password for each of `grants` (32 letters and digits, as `opscrew vpn grant` makes one), beside
  * the one it has, both registered with the redactor; nothing is kept yet
  * ({@link keepPendingRotation}).
@@ -112,7 +130,7 @@ export async function newRotationValues(
   }
   for (const service of services) {
     const secrets: Record<string, ValuePair> = {};
-    for (const { name, format } of serviceSecrets(service)) {
+    for (const { name, format } of rotatedSecrets(service)) {
       const old = keptValue(kept, service, name);
       if (old === undefined) {
         throw new OpsCrewError(
