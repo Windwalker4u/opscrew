@@ -11,6 +11,7 @@ import {
   awsComputeArchitecture,
 } from "./architecture";
 import { AwsProviderError } from "./connector";
+import { ECS_EC2_ROOT_VOLUME_GB, ecsEc2Capacity } from "./ecs-task";
 
 /** Date the static baseline prices were verified against official AWS pricing pages. */
 export const AWS_PRICES_AS_OF = "2026-11-26" as const;
@@ -207,7 +208,8 @@ const LIGHTSAIL_POWER_MONTHLY_USD: Readonly<Record<string, number>> = {
  *
  * - `ecs-fargate`: the web and worker tasks at the architecture's Fargate rate, the ALB (`alb`)
  *   and a public IPv4 address per web task plus one.
- * - `ecs-ec2`: `desiredCount` instances of `instanceType`, and the ALB.
+ * - `ecs-ec2`: the instances of `ecsEc2Capacity` (each with its root volume and IPv4 address),
+ *   and the ALB.
  * - `ec2-compose`: one `instanceType` host with its disk and public IPv4 address.
  * - `lightsail-containers`: the power's flat monthly price × `scale` (the same in every region).
  * - Lambda: the low-traffic baseline (Web Functions on Arm; event functions at the architecture's
@@ -246,9 +248,19 @@ export function awsComputeMonthlyPrice(
       );
     }
     case "ecs-ec2": {
-      const type = instanceType("t4g.medium");
-      const instances = (ec2InstanceMonthlyUsd(type) ?? 0) * num("desiredCount", 2);
-      return withNote(regionalUsd(instances, region) + alb, unpricedInstance(type));
+      // The instances the HCL's Auto Scaling group runs, each with its root volume and public IPv4
+      // address (#87). Like Fargate's, the estimate counts the address even where a NAT Gateway
+      // keeps the instances in private subnets without one.
+      const { instanceType: type, instances } = ecsEc2Capacity(target);
+      const perInstance =
+        (ec2InstanceMonthlyUsd(type) ?? 0) +
+        ECS_EC2_ROOT_VOLUME_GB * AWS_UNIT_RATES_USD.gp3GbMonthly;
+      return withNote(
+        regionalUsd(perInstance * instances, region) +
+          AWS_UNIT_RATES_USD.publicIpv4Monthly * instances +
+          alb,
+        unpricedInstance(type),
+      );
     }
     case "ec2-compose": {
       const type = instanceType("t4g.micro");

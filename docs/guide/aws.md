@@ -122,6 +122,19 @@ Until the first deploy, ECS runs a small placeholder (busybox from Amazon ECR Pu
 on your app's port and health route, so the service is healthy from the first apply. The first
 deploy replaces it with your image, which runs its own command.
 
+On ECS on EC2, OpsCrew creates the instances your tasks run on: an Auto Scaling group of the
+instance type and count the design priced (`compute.instanceType`, default `t4g.medium`, and
+`compute.desiredCount`, default 2; the service runs as many tasks), attached to the cluster
+through an ECS capacity provider. The instances run the ECS-optimized Amazon Linux 2023 image for the instance
+type's architecture, require IMDSv2, have an encrypted 30 GiB root volume, and their role has only
+AWS's managed policy for ECS container instances. Tasks use bridge networking: each gets a free
+host port, and the load balancer sends traffic to the instance on that port. Without a NAT Gateway
+(the default on `lean` and `balanced`) the instances are in the public subnets with a public IPv4
+address, so they reach ECR without one; with a NAT Gateway they are in the private subnets. Either
+way their security group takes only the load balancer, on the host port range 32768-65535, and
+nothing else: there is no SSH. The group keeps exactly that count; to run more, raise
+`compute.desiredCount`, which reprices the design.
+
 With `pins.existingVpcId`, OpsCrew uses your VPC's subnets: a subnet is public when its route table
 (its own, or the VPC's main route table when it has none) has a `0.0.0.0/0` route to an internet
 gateway, and private otherwise. It takes one subnet of each kind per Availability Zone, the one
@@ -181,7 +194,9 @@ On EC2 and Lightsail the hardware decides, and Lambda Web Functions run on arm64
 `compute.architecture` that differs is refused, and the message says what to change instead. The
 price follows the architecture: Fargate and Lambda event functions at their x86_64 or Arm rates,
 and EC2 at the instance type's own price (OpsCrew knows the t4g, t3 and t3a types; for any other
-type the design says it has no price and leaves the instance out of the estimate). Lightsail is
+type the design says it has no price and leaves the instance out of the estimate). ECS on EC2 is
+priced per instance: the instance, its 30 GiB root volume and its public IPv4 address (counted
+even when a NAT Gateway keeps the instances in private subnets without one). Lightsail is
 priced by its power (nano, micro or small) times its scale.
 
 The deploy workflow builds the image on GitHub's standard runner with Docker Buildx, for the

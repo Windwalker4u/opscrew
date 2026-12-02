@@ -197,7 +197,7 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): string {
   const secrets = awsAppSecrets(target, appName, environment, input.secretNames);
   const taskDefinition = {
     family: serviceName,
-    networkMode: "awsvpc",
+    networkMode: task.networkMode,
     requiresCompatibilities: [task.launchType],
     cpu: String(task.cpu),
     memory: String(task.memoryMb),

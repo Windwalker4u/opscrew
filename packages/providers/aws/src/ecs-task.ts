@@ -4,12 +4,18 @@
  * (`ecs:DescribeTaskDefinition` has no resource type, so it can't be scoped to one app).
  */
 import type { AwsTarget } from "@opscrew/plan-schema";
-import { awsComputeArchitecture } from "./architecture";
+import { type AwsComputeShape, awsComputeArchitecture } from "./architecture";
 import { AwsProviderError } from "./connector";
 
 /** The settings the ECS task definition is made of. */
 export interface AwsEcsTaskSettings {
   readonly launchType: "EC2" | "FARGATE";
+  /**
+   * Fargate: `awsvpc` (each task its own network interface). ECS on EC2: `bridge`, each task on a
+   * free host port from the instance's ephemeral range, so the instances need no NAT Gateway to
+   * reach ECR (a task in `awsvpc` mode on EC2 gets no public IP) (#87).
+   */
+  readonly networkMode: "awsvpc" | "bridge";
   /** CPU units (1024 = 1 vCPU). */
   readonly cpu: number;
   readonly memoryMb: number;
@@ -50,10 +56,34 @@ export function ecsTaskSettings(
   const cfg = target.components.compute?.config ?? {};
   return {
     launchType: target.compute === "ecs-ec2" ? "EC2" : "FARGATE",
+    networkMode: target.compute === "ecs-ec2" ? "bridge" : "awsvpc",
     cpu: typeof cfg.cpu === "number" ? cfg.cpu : 256,
     memoryMb: typeof cfg.memoryMb === "number" ? cfg.memoryMb : 512,
     cpuArchitecture: awsComputeArchitecture(target) === "arm64" ? "ARM64" : "X86_64",
     port: ecsWeb(target) ? checkedContainerPort(containerPort) : undefined,
+  };
+}
+
+/** The EC2 capacity an `ecs-ec2` target runs on. */
+export interface AwsEcsEc2Capacity {
+  readonly instanceType: string;
+  /** How many instances (and as many tasks). */
+  readonly instances: number;
+}
+
+/** Each ECS on EC2 instance's root volume (gp3), the ECS-optimized AMI's own 30 GiB. */
+export const ECS_EC2_ROOT_VOLUME_GB = 30;
+
+/**
+ * The instances an `ecs-ec2` target runs on, from its design config (`instanceType`, default
+ * t4g.medium; `desiredCount`, default 2): the one source the price and the HCL's Auto Scaling
+ * group are made of, so they never differ (#87).
+ */
+export function ecsEc2Capacity(target: AwsComputeShape): AwsEcsEc2Capacity {
+  const cfg = target.components.compute?.config ?? {};
+  return {
+    instanceType: typeof cfg.instanceType === "string" ? cfg.instanceType : "t4g.medium",
+    instances: typeof cfg.desiredCount === "number" ? cfg.desiredCount : 2,
   };
 }
 

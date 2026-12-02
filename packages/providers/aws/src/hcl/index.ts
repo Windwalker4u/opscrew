@@ -23,7 +23,14 @@ import {
 } from "../app-secrets";
 import { awsComputeArchitecture } from "../architecture";
 import { AwsProviderError } from "../connector";
-import { type EcsContainerValue, ecsAppContainer, ecsTaskSettings, ecsWeb } from "../ecs-task";
+import {
+  ECS_EC2_ROOT_VOLUME_GB,
+  type EcsContainerValue,
+  ecsAppContainer,
+  ecsEc2Capacity,
+  ecsTaskSettings,
+  ecsWeb,
+} from "../ecs-task";
 
 /** Pinned AWS Terraform provider constraint (verified v6.74.0 in `specs/034-aws/research.md` R5). */
 export const AWS_PROVIDER_VERSION = "~> 6.0" as const;
@@ -692,6 +699,18 @@ function ecsHttps(ctx: RenderAwsHclContext): boolean {
 }
 
 /**
+ * The host ports ECS on EC2 maps its bridge-mode tasks to (#87): the ephemeral range, which the
+ * ECS-optimized AMI reads from /proc/sys/net/ipv4/ip_local_port_range (32768-60999 on Linux) or,
+ * without it, 49153-65535. This range covers both.
+ */
+const ECS_EC2_HOST_PORTS = { from: 32768, to: 65535 } as const;
+
+/** The ports the load balancer reaches the app's tasks on: the container port, or the host ports. */
+function ecsTargetPorts(ctx: RenderAwsHclContext, port: number): { from: number; to: number } {
+  return ctx.target.compute === "ecs-ec2" ? ECS_EC2_HOST_PORTS : { from: port, to: port };
+}
+
+/**
  * In a VPC the user pins, a plan-time stop in plain words when it lacks the two subnets in
  * different availability zones `what` needs (#87); empty for the VPC OpsCrew creates.
  */
@@ -718,6 +737,9 @@ function existingVpcPrecondition(
 
 /** The internet-facing Application Load Balancer in front of the ECS web tasks. */
 function renderEcsLoadBalancer(ctx: RenderAwsHclContext, port: number): string {
+  const targets = ecsTargetPorts(ctx, port);
+  // Fargate tasks register by their own IP (awsvpc); ECS on EC2 tasks by instance and host port.
+  const targetType = ctx.target.compute === "ecs-ec2" ? "instance" : "ip";
   const healthPath = hclString(ctx.healthPath ?? "/health");
   const https = ecsHttps(ctx);
   const forward = `  default_action {
@@ -782,9 +804,9 @@ resource "aws_security_group" "alb" {
   }
 
   egress {
-    description = "To the app tasks on the container port"
-    from_port   = ${port}
-    to_port     = ${port}
+    description = "To the app tasks on ${targets.from === targets.to ? "the container port" : "their host ports"}"
+    from_port   = ${targets.from}
+    to_port     = ${targets.to}
     protocol    = "tcp"
     cidr_blocks = [local.vpc_cidr_block]
   }
@@ -803,7 +825,7 @@ resource "aws_lb_target_group" "app" {
   name_prefix          = "app-"
   port                 = ${port}
   protocol             = "HTTP"
-  target_type          = "ip"
+  target_type          = "${targetType}"
   vpc_id               = local.vpc_id
   deregistration_delay = 30
 
@@ -825,6 +847,141 @@ resource "aws_lb_listener" "http" {
 ${httpAction}
 }
 ${httpsListener}`;
+}
+
+/**
+ * ECS on EC2's capacity (#87): an Auto Scaling group of exactly the instances the design priced
+ * (`ecsEc2Capacity`), which ECS manages through a capacity provider. Without a NAT Gateway the
+ * instances sit in the public subnets with a public IP (to reach ECS, ECR and CloudWatch), else in
+ * the private ones; either way their security group (`app`) takes only the load balancer.
+ */
+function renderEcsEc2Capacity(ctx: RenderAwsHclContext, useNat: boolean): string {
+  const { instanceType, instances } = ecsEc2Capacity(ctx.target);
+  const amiPath =
+    awsComputeArchitecture(ctx.target) === "arm64"
+      ? "/aws/service/ecs/optimized-ami/amazon-linux-2023/arm64/recommended/image_id"
+      : "/aws/service/ecs/optimized-ami/amazon-linux-2023/recommended/image_id";
+  return `
+# The ECS-optimized Amazon Linux 2023 AMI for the instance type's architecture, from AWS's public
+# parameter. A newer one goes into a new launch template version, which instances the group
+# launches later take; running instances are not replaced.
+data "aws_ssm_parameter" "ecs_ami" {
+  name = "${amiPath}"
+}
+
+# The instances' role: the AWS-managed policy the ECS agent needs (register with the cluster, pull
+# from ECR, write logs), nothing else.
+resource "aws_iam_role" "ecs_instance" {
+  name = "opscrew-\${var.app_name}-\${var.environment}-ecs-host"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect    = "Allow"
+        Principal = { Service = "ec2.amazonaws.com" }
+        Action    = "sts:AssumeRole"
+      }
+    ]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "ecs_instance" {
+  role       = aws_iam_role.ecs_instance.name
+  policy_arn = "arn:\${local.partition}:iam::aws:policy/service-role/AmazonEC2ContainerServiceforEC2Role"
+}
+
+resource "aws_iam_instance_profile" "ecs_instance" {
+  name = "opscrew-\${var.app_name}-\${var.environment}-ecs-host"
+  role = aws_iam_role.ecs_instance.name
+}
+
+resource "aws_launch_template" "ecs" {
+  name_prefix   = "opscrew-\${var.app_name}-\${var.environment}-ecs-"
+  image_id      = data.aws_ssm_parameter.ecs_ami.value
+  instance_type = "${hclString(instanceType)}"
+
+  iam_instance_profile {
+    arn = aws_iam_instance_profile.ecs_instance.arn
+  }
+
+  network_interfaces {
+    associate_public_ip_address = ${useNat ? "false" : "true"}
+    security_groups             = [aws_security_group.app.id]
+  }
+
+  # IMDSv2 only. Its default hop limit (1) keeps the bridge-mode containers off the instance role.
+  metadata_options {
+    http_endpoint = "enabled"
+    http_tokens   = "required"
+  }
+
+  # The AMI's root volume (/dev/xvda, 30 GiB), encrypted.
+  block_device_mappings {
+    device_name = "/dev/xvda"
+
+    ebs {
+      volume_size           = ${ECS_EC2_ROOT_VOLUME_GB}
+      volume_type           = "gp3"
+      encrypted             = true
+      delete_on_termination = true
+    }
+  }
+
+  user_data = base64encode(<<-EOT
+    #!/bin/bash
+    echo "ECS_CLUSTER=\${aws_ecs_cluster.app.name}" >> /etc/ecs/ecs.config
+  EOT
+  )
+}
+
+# min = max: the group always runs the priced count. Managed termination protection needs scale-in
+# protection on the instances; force_delete lets a destroy remove the group with them.
+resource "aws_autoscaling_group" "ecs" {
+  name_prefix           = "opscrew-\${var.app_name}-\${var.environment}-ecs-"
+  min_size              = ${instances}
+  max_size              = ${instances}
+  vpc_zone_identifier   = ${useNat ? "local.private_subnet_ids" : "local.public_subnet_ids"}
+  protect_from_scale_in = true
+  force_delete          = true
+
+  launch_template {
+    id      = aws_launch_template.ecs.id
+    version = aws_launch_template.ecs.latest_version
+  }
+
+  # ECS adds this tag when the capacity provider attaches; kept here so an apply never removes it.
+  tag {
+    key                 = "AmazonECSManaged"
+    value               = "true"
+    propagate_at_launch = true
+  }
+}
+
+resource "aws_ecs_capacity_provider" "ec2" {
+  name = "opscrew-\${var.app_name}-\${var.environment}-ec2"
+
+  auto_scaling_group_provider {
+    auto_scaling_group_arn         = aws_autoscaling_group.ecs.arn
+    managed_termination_protection = "ENABLED"
+
+    managed_scaling {
+      status          = "ENABLED"
+      target_capacity = 100
+    }
+  }
+}
+
+resource "aws_ecs_cluster_capacity_providers" "app" {
+  cluster_name       = aws_ecs_cluster.app.name
+  capacity_providers = [aws_ecs_capacity_provider.ec2.name]
+
+  default_capacity_provider_strategy {
+    capacity_provider = aws_ecs_capacity_provider.ec2.name
+    weight            = 1
+  }
+}
+`;
 }
 
 function renderComputeTf(ctx: RenderAwsHclContext): string {
@@ -1075,7 +1232,13 @@ resource "aws_lambda_function_url" "app" {
 
   if (compute === "ecs-fargate" || compute === "ecs-ec2") {
     const task = ecsTaskSettings(ctx.target, ctx.containerPort);
-    const desiredCount = typeof cfg.desiredCount === "number" ? cfg.desiredCount : 1;
+    const ec2 = compute === "ecs-ec2";
+    // ECS on EC2 runs as many tasks as the instances the design priced (ecsEc2Capacity).
+    const desiredCount = ec2
+      ? ecsEc2Capacity(ctx.target).instances
+      : typeof cfg.desiredCount === "number"
+        ? cfg.desiredCount
+        : 1;
     const { launchType } = task;
     // ADR 0040 D9: lean/noNat tasks use public subnets + assign_public_ip=true + strict SG so ECR/Secrets Manager work without a $36/mo NAT Gateway.
     const subnetsExpr = useNat ? "local.private_subnet_ids" : "local.public_subnet_ids";
@@ -1116,12 +1279,13 @@ ${hclSecretsReadStatement(secrets, "ReadAppSecrets")}
   })
 }
 `;
+    const targets = ecsTargetPorts(ctx, port);
     const appIngress = web
       ? `
   ingress {
-    description     = "The app port from the load balancer only"
-    from_port       = ${port}
-    to_port         = ${port}
+    description     = "${ec2 ? "The tasks' host ports" : "The app port"} from the load balancer only"
+    from_port       = ${targets.from}
+    to_port         = ${targets.to}
     protocol        = "tcp"
     security_groups = [aws_security_group.alb.id]
   }
@@ -1133,11 +1297,26 @@ ${hclSecretsReadStatement(secrets, "ReadAppSecrets")}
       attr("cluster", "aws_ecs_cluster.app.id"),
       attr("task_definition", "aws_ecs_task_definition.app.arn"),
       attr("desired_count", desiredCount),
-      attr("launch_type", `"${launchType}"`),
+      ec2 ? "" : attr("launch_type", `"${launchType}"`),
       web ? attr("health_check_grace_period_seconds", 60) : "",
       attr("deployment_minimum_healthy_percent", 100),
       attr("deployment_maximum_percent", 200),
     ].join("");
+    // Bridge-mode tasks share their instance's network: no network_configuration (awsvpc only).
+    const placement = ec2
+      ? `
+  capacity_provider_strategy {
+    capacity_provider = aws_ecs_capacity_provider.ec2.name
+    weight            = 1
+  }
+`
+      : `
+  network_configuration {
+    subnets          = ${subnetsExpr}
+    security_groups  = [aws_security_group.app.id]
+    assign_public_ip = ${assignPublicIp}
+  }
+`;
     const loadBalancer = web
       ? `
   load_balancer {
@@ -1147,10 +1326,13 @@ ${hclSecretsReadStatement(secrets, "ReadAppSecrets")}
   }
 `
       : "";
-    const listeners = ecsHttps(ctx)
-      ? "aws_lb_listener.http, aws_lb_listener.https"
-      : "aws_lb_listener.http";
-    const dependsOn = web ? `\n  depends_on = [${listeners}]\n` : "";
+    const dependencies = [
+      ...(ec2 ? ["aws_ecs_cluster_capacity_providers.app"] : []),
+      ...(web ? ["aws_lb_listener.http"] : []),
+      ...(web && ecsHttps(ctx) ? ["aws_lb_listener.https"] : []),
+    ];
+    const dependsOn =
+      dependencies.length > 0 ? `\n  depends_on = [${dependencies.join(", ")}]\n` : "";
 
     return `resource "aws_ecs_cluster" "app" {
   name = "opscrew-\${var.app_name}-\${var.environment}"
@@ -1180,7 +1362,7 @@ ${secretsPolicy}
 # ${web ? "answers the load balancer's health check on the app's port" : "only stays up"}.
 resource "aws_ecs_task_definition" "app" {
   family                   = "opscrew-\${var.app_name}-\${var.environment}"
-  network_mode             = "awsvpc"
+  network_mode             = "${task.networkMode}"
   requires_compatibilities = ["${launchType}"]
   cpu                      = "${task.cpu}"
   memory                   = "${task.memoryMb}"
@@ -1196,15 +1378,9 @@ resource "aws_ecs_task_definition" "app" {
   ])
 }
 
-${web ? `${renderEcsLoadBalancer(ctx, port)}\n` : ""}${renderAppSecurityGroupBlock(appIngress)}
+${web ? `${renderEcsLoadBalancer(ctx, port)}\n` : ""}${renderAppSecurityGroupBlock(appIngress)}${ec2 ? renderEcsEc2Capacity(ctx, useNat) : ""}
 resource "aws_ecs_service" "app" {
-${serviceAttrs}
-  network_configuration {
-    subnets          = ${subnetsExpr}
-    security_groups  = [aws_security_group.app.id]
-    assign_public_ip = ${assignPublicIp}
-  }
-${loadBalancer}
+${serviceAttrs}${placement}${loadBalancer}
   lifecycle {
     # The deploy workflow registers each release's task definition; a later apply keeps it.
     ignore_changes = [task_definition]
