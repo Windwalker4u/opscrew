@@ -28,6 +28,11 @@ import type { PhaseDeps } from "../context";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
+  outputsBeforeDestroy,
+  removeManagedDns,
+  writtenRecords,
+} from "../shared/managed-dns-removal";
+import {
   type GcpPluginOptions,
   loadGcpPlugin,
   requireGcpTarget,
@@ -489,12 +494,22 @@ export async function runGcpAdvise(
   return items;
 }
 
+/**
+ * `opscrew destroy` for Google Cloud targets (Constitution I & IV): plans a destroy via `IacEngine`,
+ * requires `allowDestroy: true` + typed confirmation of `plan.app.name` bound to the destroy
+ * plan's SHA-256 hash, and applies only after approval.
+ * The domain's records OpsCrew wrote go after the apply succeeded, through their own Cloudflare
+ * plan approved with the same typed name (`removeManagedDns`); without Cloudflare they are listed
+ * for the user to delete by hand.
+ */
 export async function runGcpDestroy(
   deps: PhaseDeps,
   options: GcpPlanInput & { readonly engine: IacEngine },
 ): Promise<{
   readonly planSummary: PlanSummary;
   readonly destroyed: boolean;
+  /** The domain's records OpsCrew could not delete, for the user to delete by hand. */
+  readonly recordsLeft: readonly string[];
 }> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
@@ -508,8 +523,10 @@ export async function runGcpDestroy(
   });
   if (planSummary.changes.length === 0) {
     deps.reporter.info("No GCP resources to destroy.");
-    return { planSummary, destroyed: false };
+    return { planSummary, destroyed: false, recordsLeft: [] };
   }
+  // The outputs that name the domain's records, read before the destroy removes them.
+  const outputs = await outputsBeforeDestroy(deps, options.engine, plan);
 
   const decision = await deps.approvals.request({
     kind: "iac-apply",
@@ -546,7 +563,25 @@ export async function runGcpDestroy(
   });
 
   deps.reporter.success(`Destroyed GCP deployment ${plan.app.name} in ${target.region}.`);
-  return { planSummary, destroyed: true };
+  // Only now that the resources are gone: the records OpsCrew wrote for them.
+  // As `runGcpProvision` wrote them: the DNS authorization CNAME, and the record to the global
+  // load balancer's IP (`alb_ip`), else a Compute Engine server's (`app_endpoint`).
+  const written = writtenRecords(plan, outputs, {
+    validation: "acme_validation_records",
+    type: "CNAME",
+    address:
+      typeof outputs.alb_ip === "string"
+        ? outputs.alb_ip
+        : target.compute === "compute-engine"
+          ? outputs.app_endpoint
+          : undefined,
+  });
+  const { left } = await removeManagedDns(deps, {
+    plan,
+    provider: "Google Cloud",
+    ...written,
+  });
+  return { planSummary, destroyed: true, recordsLeft: left === undefined ? [] : [left] };
 }
 
 export async function planGcpRetarget(

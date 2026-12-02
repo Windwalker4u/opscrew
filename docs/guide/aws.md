@@ -232,5 +232,22 @@ task or a deployment starts.
 - **Retargeting from a VPS:** `npx opscrew retarget --to aws` defaults to `ec2-compose` for a
   zero-rewrite move before you opt into managed ECS/RDS services.
 - **Teardown:** `npx opscrew destroy` generates an OpenTofu destroy plan and requires your typed
-  confirmation of the app name bound to the destroy plan's SHA-256 hash.
+  confirmation of the app name bound to the destroy plan's SHA-256 hash. Once the AWS resources are
+  gone, it shows a Cloudflare plan that deletes the records OpsCrew wrote for your domain (the ACM
+  validation records and the domain's record), approved with the same typed name (`--confirm <app>`
+  in a script). It deletes only the records this deployment wrote, those with OpsCrew's comment
+  (Managed by OpsCrew) and the exact name, type and content the deployment's outputs gave them.
+  Every other record in the zone stays, including another deployment's record at the same name. It
+  keeps the validation records while another deployment's address record sits at the domain (they
+  can be the same for both), and when the outputs list validation records, it removes the records of
+  the domain the deployment was provisioned for, even when the plan now names another domain or
+  none. Without validation records it uses the plan's domain and says which domain it looked at.
+  Without a Cloudflare token, when the token can't see the zone, or when your DNS isn't on
+  Cloudflare, the destroy still finishes and lists the records for you to delete yourself. Delete
+  them: an EC2 instance's public DNS name carries its public IP, which AWS may give to another
+  customer, who could then serve their own site at your domain; the other host names (the load
+  balancer, function URL or container service) no longer exist, so your domain is left dangling. If
+  you refuse the records plan or a Cloudflare call fails, OpsCrew names the records left, and a
+  later destroy has nothing left to delete, so it won't ask again: delete them in the Cloudflare
+  dashboard (DNS → Records).
 

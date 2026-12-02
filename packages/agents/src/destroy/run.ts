@@ -638,7 +638,7 @@ async function destroyDeployment(
     return {
       destroyed: res.destroyed ? res.planSummary.changes : [],
       secretsRemoved: [],
-      remaining: [],
+      remaining: [...res.recordsLeft],
     };
   }
   if (plan.target.provider === "azure") {
@@ -647,7 +647,7 @@ async function destroyDeployment(
     return {
       destroyed: res.destroyed ? res.planSummary.changes : [],
       secretsRemoved: [],
-      remaining: [],
+      remaining: [...res.recordsLeft],
     };
   }
   if (plan.target.provider === "gcp") {
@@ -656,7 +656,7 @@ async function destroyDeployment(
     return {
       destroyed: res.destroyed ? res.planSummary.changes : [],
       secretsRemoved: [],
-      remaining: [],
+      remaining: [...res.recordsLeft],
     };
   }
   const services = options.services ?? {};
