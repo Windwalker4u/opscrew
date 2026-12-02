@@ -347,3 +347,10 @@ it to OpsCrew's pipeline would stop the user's other pipelines.
 - The Exclusive lock check's type id (`2ef31ad6-baa0-403a-8b45-2cbc9b4e5563`, `ExclusiveLock`), its
   empty `settings` and its 43,200-minute timeout (from T5906; the id is the one Azure DevOps's web
   page writes, not on Microsoft Learn).
+
+## Follow-ups (lead)
+
+- **`rollback_to: previous`:** the server would resolve the release before the current one from
+  its own record, so a rollback started from Azure DevOps' Run pane or the dashboard needs no
+  digest. Today a rollback needs the digest. The dashboard reads it from a deploy run's `image`
+  step log (its single `task.setvariable` line), checked against the image base.
