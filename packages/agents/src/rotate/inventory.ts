@@ -33,6 +33,7 @@ import { SWITCH_SECONDS } from "./plan";
 import { readCredentialsRecord, type UserTokenName } from "./record";
 import { tokenSeenAt } from "./record-tokens";
 import type { TokenExpiry } from "./tokens";
+import { replicatorKept } from "./values";
 
 /** What a credential is (spec, Key Entities). */
 export type CredentialKind =
@@ -87,8 +88,20 @@ export interface Credential {
 
 const MODE_COST: Readonly<Record<RotationMode, number>> = { dual: 0, swap: 1, restart: 2 };
 
-/** A service's credential: all its generated secrets under its plan name. */
+/**
+ * A service's credential: all its generated secrets under its plan name, with the sentence that a
+ * standby's `replicator-password` is kept (057, {@link replicatorKept}).
+ */
 function serviceCredential(service: PlanService): Omit<Credential, "date"> {
+  const credential = rotatingCredential(service);
+  const kept = replicatorKept(service);
+  return kept === undefined
+    ? credential
+    : { ...credential, changes: `${credential.changes} ${kept}` };
+}
+
+/** {@link serviceCredential} without what a standby keeps. */
+function rotatingCredential(service: PlanService): Omit<Credential, "date"> {
   const { title } = serviceSpec(service.kind);
   const rotation = serviceRotation(service);
   const base = { name: service.name, kind: "service" as const };

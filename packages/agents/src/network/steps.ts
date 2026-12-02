@@ -9,6 +9,7 @@ import {
   MONITORING_PUSH_PORT,
   monitoringServerName,
   networkInterface,
+  postgresReplica,
 } from "@opscrew/plan-schema";
 import { hasPublicAddress, PREVIOUS_MEMBER } from "./endpoints";
 
@@ -43,7 +44,7 @@ const OPSCREW_INTERFACE = /^wg-opscrew\d+$/;
 
 /** What the network's steps read of a plan. */
 type NetworkPlan = Pick<DeployPlan, "network" | "target" | "observability" | "retarget"> &
-  Partial<Pick<DeployPlan, "app" | "processes">>;
+  Partial<Pick<DeployPlan, "app" | "processes" | "services">>;
 
 /**
  * The plan's network and the server `server` on it, with the servers it links to: the other
@@ -73,7 +74,8 @@ function onNetwork(plan: NetworkPlan, server: string) {
  * Grafana every device. Nothing else admits the monitoring server: it only receives (with the
  * stack on the app's server, the app reaches its services as it always does). During a move to
  * another app server, the old app server is admitted wherever the app's server is, until
- * `--finish`.
+ * `--finish`. A PostgreSQL primary's port also admits its standby's server (057), which copies
+ * and streams from it; the standby's own port is a service's like any other.
  * @throws Error when the plan has no network or the server is not on it.
  */
 export function networkFilterRules(
@@ -94,6 +96,14 @@ export function networkFilterRules(
       : appCopyServers({ app: plan.app, processes: plan.processes })
           .filter((name) => name !== server)
           .map((name) => network.members.find((m) => m.name === name)?.address);
+  /** The private address of the standby of the primary `name` on this server, if it has one. */
+  const standbyAddress = (name: string) => {
+    const primary = plan.services?.find((s) => s.name === name && s.enabled);
+    const replica = primary === undefined ? undefined : postgresReplica(primary);
+    if (replica === undefined || (primary?.server ?? APP_SERVER) !== server) return undefined;
+    if (replica.server === server) return undefined;
+    return network.members.find((m) => m.name === replica.server)?.address;
+  };
   const rules = published.map(({ service, port, dashboard }) => {
     if (dashboard === true) return { port, sources: devices() };
     if (service === APP_KAMAL_PROXY_SERVICE) {
@@ -106,9 +116,10 @@ export function networkFilterRules(
     const granted = network.grants
       .filter((g) => g.service === service)
       .map((g) => deviceAddress(g.device));
-    const sources = [...new Set([app, ...copyAddresses, previous?.address, ...granted])].filter(
-      (a): a is string => a !== undefined,
-    );
+    const standby = standbyAddress(service);
+    const sources = [
+      ...new Set([app, ...copyAddresses, previous?.address, ...granted, standby]),
+    ].filter((a): a is string => a !== undefined);
     return { port, sources };
   });
   if (server !== monitoringServerName(plan)) return rules;
