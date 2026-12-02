@@ -4,7 +4,10 @@
  */
 import type { GitPlatformDefinition, GitPlatformRemote } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";
-import { definition as azureDevOps } from "@opscrew/git-azure-devops";
+import {
+  definition as azureDevOps,
+  wording as azureDevOpsWording,
+} from "@opscrew/git-azure-devops";
 import { forgejoDefinition, giteaDefinition } from "@opscrew/git-forgejo-gitea";
 import { definition as github } from "@opscrew/git-github";
 import { definition as gitlab } from "@opscrew/git-gitlab";
@@ -20,6 +23,31 @@ export const GIT_PLATFORMS: readonly GitPlatformDefinition[] = [
   giteaDefinition,
   azureDevOps,
 ].map(validateGitPlatform);
+
+/**
+ * A platform's wording that ADR 0039's `texts` have no field for, read by init and provision so
+ * they name no platform themselves.
+ */
+export interface GitPlatformWording {
+  /** Init's note after the remote's path, such as which Azure DevOps it is on. */
+  remoteDetail?(remote: GitPlatformRemote): string;
+  /**
+   * The secrets approval's line for what the client's `ensurePipeline` registers and lets only the
+   * pipeline use; every platform whose client has `ensurePipeline` has it.
+   */
+  pipelineAccess?(input: { workflowFile: string; environment: string; branch: string }): string;
+}
+
+const WORDING: Readonly<Record<string, GitPlatformWording>> = {
+  [azureDevOps.id]: azureDevOpsWording,
+};
+
+/** The wording `platform` adds beyond its definition's texts; none for most platforms. */
+export function gitPlatformWording(
+  platform: Pick<GitPlatformDefinition, "id">,
+): GitPlatformWording {
+  return WORDING[platform.id] ?? {};
+}
 
 /** The definition of git platform `id`; throws `INVALID_INPUT` for any unknown id. */
 export function gitPlatform(id: string): GitPlatformDefinition {

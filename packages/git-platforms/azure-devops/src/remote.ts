@@ -128,3 +128,15 @@ export function apiBase(remote: Pick<GitPlatformRemote, "host" | "owner">): stri
 export function projectOf(remote: Pick<GitPlatformRemote, "owner">): string {
   return remote.owner.split("/").at(-1) as string;
 }
+
+/**
+ * Which Azure DevOps a remote is on, and its coordinates, for init's check (spec 059 US1):
+ * ` (Azure DevOps Services: organisation …, project …, repository …)`, or Server's collection.
+ */
+export function describeAzureDevOpsRemote(remote: GitPlatformRemote): string {
+  const project = projectOf(remote);
+  const above = remote.owner.slice(0, -project.length - 1);
+  return isAzureDevOpsServices(remote)
+    ? ` (Azure DevOps Services: organisation ${above}, project ${project}, repository ${remote.repo})`
+    : ` (Azure DevOps Server: collection ${above}, project ${project}, repository ${remote.repo})`;
+}

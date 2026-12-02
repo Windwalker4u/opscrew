@@ -7,8 +7,8 @@ import {
   type GitPlatformRemote,
 } from "@opscrew/contracts";
 import { errorText, Redactor, TOKEN_PATTERNS } from "@opscrew/core";
-import { AZURE_DEVOPS_TOKEN_SCOPES, AzureDevOpsClient } from "./client";
-import { apiBase, parseAzureDevOpsRemote } from "./remote";
+import { AZURE_DEVOPS_TOKEN_SCOPES, AzureDevOpsClient, azurePipelineAccess } from "./client";
+import { apiBase, describeAzureDevOpsRemote, parseAzureDevOpsRemote } from "./remote";
 
 export {
   AZURE_DEVOPS_TOKEN_SCOPES,
@@ -21,6 +21,16 @@ export {
   isAzureDevOpsServices,
   parseAzureDevOpsRemote,
 } from "./remote";
+
+/**
+ * Azure DevOps's wording that ADR 0039's texts have no field for, which `@opscrew/git-platforms`
+ * hands to init and provision: where a remote is (Services or Server) and what `ensurePipeline`
+ * registers and authorises.
+ */
+export const wording = {
+  remoteDetail: describeAzureDevOpsRemote,
+  pipelineAccess: azurePipelineAccess,
+};
 
 const TOKEN_ENV = "AZURE_DEVOPS_TOKEN";
 const PAT_HELP =
