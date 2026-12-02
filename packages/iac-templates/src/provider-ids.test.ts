@@ -11,12 +11,6 @@ import { describe, expect, it } from "vitest";
 
 const SRC = fileURLToPath(new URL("./", import.meta.url));
 
-/**
- * The folders left out for now: `workflow/` is being changed by the GitLab workflows pull request
- * (#126), and its provider lists move to the definitions once it has merged.
- */
-const SKIPPED = ["workflow/"];
-
 /** The object-storage code and its tests: `hetzner` and `digitalocean` are bucket providers. */
 const OBJECT_STORAGE = new Set([
   "infra/storage.ts",
@@ -77,7 +71,6 @@ function idLists(): string[] {
     .map((file) => file.replaceAll("\\", "/"))
     .filter((file) => file.endsWith(".ts") && !file.startsWith("generated/"))
     .filter((file) => !OBJECT_STORAGE.has(file))
-    .filter((file) => !SKIPPED.some((folder) => file.startsWith(folder)))
     .sort()
     .flatMap((file) => {
       const text = readFileSync(join(SRC, file), "utf8");
