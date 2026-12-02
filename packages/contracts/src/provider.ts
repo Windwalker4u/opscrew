@@ -69,6 +69,11 @@ export interface ProviderTokenRule {
   pattern: RegExp;
   group?: number;
   description: string;
+  /**
+   * A template the pattern matches once filled (`{{hex:N}}`, `{{alnum:N}}`, `{{upper:N}}`,
+   * `{{digits:N}}`, `{{base64url:N}}` around literal text), for example `HCLOUD_TOKEN={{alnum:64}}`.
+   */
+  sample?: string;
 }
 
 /** How the provider's credentials are set. */
@@ -435,6 +440,65 @@ export interface ProviderTexts {
   secops: ProviderSecOps;
 }
 
+/**
+ * The facts about a cloud server provider that the layers below the registry need (ADR 0041 D1):
+ * plain data only, in `src/declaration.ts`, which may use `import type` and nothing else. The
+ * generator (`pnpm gen:providers`) copies every declaration into `@opscrew/contracts`.
+ */
+export interface CloudProviderDeclaration {
+  /** {@link CLOUD_PROVIDER_CONTRACT_VERSION} at the time the package was built. */
+  contractVersion: 1;
+  /** Its id in plans and commands, for example `hetzner`. */
+  id: string;
+  /** Where it comes in the providers' order: a positive integer no other provider uses. */
+  order: number;
+  /** The server image OpsCrew uses by default (the definition's `offering.defaultImage`). */
+  defaultImage: string;
+  credentials: {
+    /** Upper-case prefixes of its variables (the definition's `credentials.envPrefixes`). */
+    envPrefixes: readonly string[];
+    /** Redaction rules for its credential formats, in order; `pattern` is a global expression. */
+    redaction: readonly {
+      id: string;
+      pattern: RegExp;
+      group?: number;
+      /** A template the pattern matches once filled, as {@link ProviderTokenRule.sample}. */
+      sample: string;
+    }[];
+  };
+  /** What the agent policy denies: the provider's CLIs and their config folders. */
+  agentPolicy: {
+    commands: readonly string[];
+    configDirs: readonly string[];
+  };
+}
+
+/**
+ * Plain data a provider knows best, which shared test fakes read (ADR 0041 D10): a size from its
+ * static price list, the app's server as its API reports it, a new server and a snapshot id.
+ */
+export interface ProviderSamples {
+  /** A location from its static price list. */
+  location: string;
+  /** A server type offered at `location`. */
+  serverType: string;
+  /** `serverType`'s monthly price at `location`. */
+  monthly: number;
+  /** Whether the price list's prices include VAT. */
+  pricesIncludeVat: boolean;
+  /** The app's server as the provider's API reports it. */
+  server: {
+    id: string;
+    status: string;
+    /** The provider finds a server by its name only. */
+    nameOnly?: boolean;
+  };
+  /** A newly created server, with documentation-range addresses. */
+  newServer: { id: string; ipv4: string; ipv6: string };
+  /** The id a snapshot of the app's server gets. */
+  snapshotId: string;
+}
+
 /** One cloud server provider, as its package exports it (`definition`). */
 export interface CloudProviderDefinition {
   /** {@link CLOUD_PROVIDER_CONTRACT_VERSION} at the time the package was built. */
@@ -470,4 +534,6 @@ export interface CloudProviderDefinition {
   offering: ProviderOffering;
   terraform: ProviderTerraform;
   texts: ProviderTexts;
+  /** Facts the shared test fakes read. */
+  samples?: ProviderSamples;
 }
