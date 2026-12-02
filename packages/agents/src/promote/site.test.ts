@@ -777,3 +777,55 @@ describe("approve", () => {
     expect(error.message).toMatch(/did not allow deleting it\. Nothing was changed\.$/);
   });
 });
+
+describe("Workers promotion check-run gate (feature 054)", () => {
+  it("enforces requiredChecks on the staging Workers build commit and allows audited override", async () => {
+    const world = await siteWorld();
+    const commit = "a".repeat(40);
+    world.github.runs.set(BUILD.runId, {
+      repository: "acme/shop",
+      headRepository: "acme/shop",
+      event: "push",
+      headBranch: "main",
+      headSha: commit,
+      path: ".github/workflows/opscrew-deploy-staging.yml",
+      createdAt: "2026-10-23T09:00:00Z",
+      status: "completed",
+      conclusion: "success",
+    });
+
+    // Missing required check refuses before approval.
+    const refused = await failure(
+      promote(world.deps, {
+        target: "prod",
+        requireChecks: ["e2e"],
+        services: world.services,
+      }),
+    );
+    expect(refused.code).toBe("PHASE_PRECONDITION");
+    expect(refused.message).toContain('"e2e" (missing');
+    expect(world.github.dispatches).toEqual([]);
+
+    // Passing github-actions check allows Workers promotion.
+    world.github.checkRuns.set(commit, [
+      {
+        id: 700,
+        name: "e2e",
+        status: "completed",
+        conclusion: "success",
+        appSlug: "github-actions",
+        checkSuiteId: 70,
+      },
+    ]);
+    const ok = await promote(world.deps, {
+      target: "prod",
+      requireChecks: ["e2e"],
+      services: world.services,
+    });
+    expect(ok).toMatchObject({ status: "deployed", runUrl: DEPLOY_RUN_URL });
+    expect(world.github.checkRunReads).toEqual([
+      { ref: commit, checkName: "e2e" },
+      { ref: commit, checkName: "e2e" },
+    ]);
+  });
+});

@@ -717,12 +717,28 @@ export const EnvironmentSchema = z.strictObject({
   }).optional(),
   /**
    * `main`: built and deployed on each push to `cicd.branch`. `promote`: deployed only by
-   * `opscrew promote`, with the image the `source` environment runs.
+   * `opscrew promote`, with the image the `source` environment runs (optionally gated on
+   * `requiredChecks`, git-platform check-run names that must succeed on the promoted commit).
    */
   deploySource: z
     .discriminatedUnion("from", [
       z.strictObject({ from: z.literal("main") }),
-      z.strictObject({ from: z.literal("promote"), source: EnvironmentNameSchema }),
+      z.strictObject({
+        from: z.literal("promote"),
+        source: EnvironmentNameSchema,
+        /** Git-platform check-run names that must succeed on the promoted commit before deploy. */
+        requiredChecks: z
+          .array(
+            z
+              .string()
+              .trim()
+              .min(1, { message: "must be a non-empty check-run name" })
+              .max(200, { message: "must be at most 200 characters" }),
+          )
+          .min(1, { message: "must list at least one check-run name, or leave requiredChecks out" })
+          .max(20, { message: "supports at most 20 required checks" })
+          .optional(),
+      }),
     ])
     .default(() => ({ from: "main" as const })),
   /**

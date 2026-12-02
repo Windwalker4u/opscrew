@@ -261,6 +261,119 @@ describe("GitHubClient", () => {
     expect(error.hint).toContain("Secrets: Read");
   });
 
+  it("lists latest check runs with app.slug, check_suite.id, pagination, check_name filter, and Checks: Read on 403", async () => {
+    const sha = "a".repeat(40);
+    const page1Runs = Array.from({ length: 100 }, (_, i) => ({
+      id: i + 1,
+      name: "e2e",
+      status: "completed",
+      conclusion: "success",
+      app: { slug: "github-actions" },
+      check_suite: { id: 1000 + i },
+      html_url: `https://github.com/acme/shop/runs/${i + 1}`,
+    }));
+    const { fetch, calls } = fakeFetch({
+      [`GET /repos/acme/shop/commits/${sha}/check-runs?filter=latest&per_page=100&page=1`]: {
+        status: 200,
+        body: {
+          total_count: 2,
+          check_runs: [
+            {
+              id: 10,
+              name: "e2e",
+              status: "completed",
+              conclusion: "success",
+              app: { slug: "github-actions" },
+              check_suite: { id: 50 },
+              html_url: "https://github.com/acme/shop/runs/10",
+              completed_at: "2026-12-01T12:00:00Z",
+            },
+            {
+              id: 11,
+              name: "smoke",
+              status: "in_progress",
+              conclusion: null,
+              app: { slug: "third-party-app" },
+              check_suite: { id: 51 },
+              html_url: null,
+              completed_at: null,
+            },
+          ],
+        },
+      },
+      [`GET /repos/acme/shop/commits/${sha}/check-runs?filter=latest&per_page=100&page=1&check_name=e2e`]:
+        {
+          status: 200,
+          body: {
+            total_count: 101,
+            check_runs: page1Runs,
+          },
+        },
+      [`GET /repos/acme/shop/commits/${sha}/check-runs?filter=latest&per_page=100&page=2&check_name=e2e`]:
+        {
+          status: 200,
+          body: {
+            total_count: 101,
+            check_runs: [
+              {
+                id: 101,
+                name: "e2e",
+                status: "completed",
+                conclusion: "failure",
+                app: { slug: "github-actions" },
+                check_suite: { id: 2000 },
+                html_url: "https://github.com/acme/shop/runs/101",
+              },
+            ],
+          },
+        },
+      "GET /repos/acme/shop/commits/forbidden/check-runs?filter=latest&per_page=100&page=1": {
+        status: 403,
+        body: { message: "Resource not accessible by personal access token" },
+      },
+    });
+    const client = new GitHubClient({ token: TOKEN, fetch });
+    expect(await client.listCheckRuns("acme", "shop", sha)).toEqual([
+      {
+        id: 10,
+        name: "e2e",
+        status: "completed",
+        conclusion: "success",
+        appSlug: "github-actions",
+        checkSuiteId: 50,
+        htmlUrl: "https://github.com/acme/shop/runs/10",
+        completedAt: "2026-12-01T12:00:00Z",
+      },
+      {
+        id: 11,
+        name: "smoke",
+        status: "in_progress",
+        conclusion: null,
+        appSlug: "third-party-app",
+        checkSuiteId: 51,
+      },
+    ]);
+
+    const paged = await client.listCheckRuns("acme", "shop", sha, "e2e");
+    expect(paged).toHaveLength(101);
+    expect(paged.at(-1)).toEqual({
+      id: 101,
+      name: "e2e",
+      status: "completed",
+      conclusion: "failure",
+      appSlug: "github-actions",
+      checkSuiteId: 2000,
+      htmlUrl: "https://github.com/acme/shop/runs/101",
+    });
+    expect(calls).toHaveLength(3);
+
+    const err = (await client
+      .listCheckRuns("acme", "shop", "forbidden")
+      .catch((e: unknown) => e)) as OpsCrewError;
+    expect(err.code).toBe("CREDENTIALS_INVALID");
+    expect(err.hint).toContain("Checks: Read");
+  });
+
   it("deletes an Actions secret (204)", async () => {
     const { fetch, calls } = fakeFetch({
       "DELETE /repos/acme/shop/actions/secrets/OPSCREW_SSH_KEY": { status: 204 },
@@ -434,6 +547,7 @@ describe("githubConnector", () => {
       "Plan: Read (optional, for GitHub Pages on a private repository: an account permission, or an organization permission when an organization owns the repository)",
       "Issues: Read (only with the scheduled check)",
       "Dependabot alerts: Read (optional, for `opscrew advise`)",
+      "Checks: Read (optional, for test-gated `opscrew promote`)",
       "Variables: Read and write (for the scheduled check, for moving an app to another target, and for `opscrew rollback`)",
     ]);
     expect(

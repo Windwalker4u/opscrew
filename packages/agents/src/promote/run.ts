@@ -20,6 +20,12 @@ import { builderBranch, followsBranch } from "../environments/branches";
 import { hasDeployment, PlanRefusedError } from "../shared";
 import { auditFinishedRun, dispatchAndFollow, NOT_RECORDED } from "../shared/deploy-run";
 import {
+  auditCheckGateOverride,
+  type CheckGateResult,
+  checkGateDetails,
+  enforceRequiredChecks,
+} from "./checks";
+import {
   type AppImage,
   appImageOf,
   type ChosenImage,
@@ -187,6 +193,8 @@ function promotionDetails(input: {
   reviewed: string | undefined;
   /** A rollback this computer has no record of, so its image was not checked against the plan. */
   unchecked: boolean;
+  /** Required check-run gate evaluation (empty when no checks were gated). */
+  checkGate?: CheckGateResult;
 }): string {
   const { target, source, plan, chosen, build } = input;
   const url = plan.deployment.url;
@@ -201,6 +209,7 @@ function promotionDetails(input: {
         ]
       : []),
     `Built by: ${build.runUrl}, from ${build.branch} at ${build.commit}`,
+    ...(input.checkGate !== undefined ? checkGateDetails(build.commit, input.checkGate) : []),
     `Target: ${target}${url !== undefined ? ` (${url})` : ""}, ${input.planFile} with plan hash ${input.targetPlanHash}; nothing is waiting for \`opscrew provision\``,
     `Deploy: ${input.workflowFile} on ${input.defaultBranch}, the one this plan generates, given the digest; nothing is rebuilt`,
     ...(plan.supplyChain.sign
@@ -351,14 +360,23 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
   checkPlatform(image, digest, facts?.platforms, target, targetArch(plan.target));
 
   // 3. The target: ready for the source's image (for a rollback, still with the services its
-  // previous image ran with), nothing pending, and the workflow on the default branch the one it
-  // generates.
+  // previous image ran with), required check-run gate (forward promotions only), nothing pending,
+  // and the workflow on the default branch the one it generates.
   let unchecked = false;
+  let checkGate: CheckGateResult = { required: [], passed: [], overridden: [] };
   if (chosen.rollback) {
     const record = await readPromotion(targetPaths);
     unchecked = !requireRollbackServices({ target, source, digest, command }, plan, record);
   } else {
     requireReady(target, source, sourcePlan, plan);
+    checkGate = await enforceRequiredChecks(deps, github, {
+      target,
+      commit: build.commit,
+      plan,
+      command,
+      ...(options.requireChecks === undefined ? {} : { requireChecks: options.requireChecks }),
+      ...(options.overrideCheck === undefined ? {} : { overrideCheck: options.overrideCheck }),
+    });
   }
   const workflowFile = await requireApplied(deps, {
     target,
@@ -372,7 +390,14 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
 
   // 4. The approval, bound to the promotion's hash. It says whether GitHub also asks a reviewer.
   const targetPlanHash = sha256Hex(canonicalJson(plan));
-  const hash = promotionHash({ target, source, digest, targetPlanHash });
+  const overriddenChecks = checkGate.overridden.map((entry) => entry.name);
+  const hash = promotionHash({
+    target,
+    source,
+    digest,
+    targetPlanHash,
+    ...(overriddenChecks.length > 0 ? { overriddenChecks } : {}),
+  });
   const details = promotionDetails({
     target,
     source,
@@ -387,9 +412,16 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
     hash,
     reviewed: await reviewedEnvironment(plan, github),
     unchecked,
+    checkGate,
   });
   deps.reporter.info(details);
-  const later = `${command} --digest ${digest} --approve ${hash}`;
+  const checkFlags = [
+    ...(options.requireChecks ?? []).map(
+      (name) => ` --require-check ${JSON.stringify(name.trim())}`,
+    ),
+    ...(overriddenChecks.length > 0 ? [" --override-check"] : []),
+  ].join("");
+  const later = `${command} --digest ${digest}${checkFlags} --approve ${hash}`;
   if (options.approveHash !== undefined && options.approveHash.toLowerCase() !== hash) {
     throw new OpsCrewError(
       "PLAN_NOT_APPROVED",
@@ -414,6 +446,12 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
     });
   }
   await deps.approvals.assertApprovedPromotion(hash);
+  await auditCheckGateOverride(deps, {
+    target,
+    commit: build.commit,
+    hash,
+    overridden: checkGate.overridden,
+  });
 
   // 5. The target's workflow with the digest, its run, and the record.
   deps.reporter.step(`Starting ${workflowFile} on ${defaultBranch} with the image's digest`);

@@ -44,6 +44,13 @@ import { readableDeployPause } from "../shared/deploy-pause";
 import { auditFinishedRun } from "../shared/deploy-run";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
 import { pagesMarks, runningVersions, versionBuild } from "../status/site";
+import {
+  auditCheckGateOverride,
+  type CheckGateResult,
+  checkGateDetails,
+  enforceRequiredChecks,
+  resolveRequiredChecks,
+} from "./checks";
 import { buildPromotionHash, rollbackHash } from "./record";
 import {
   type CheckedFor,
@@ -92,6 +99,10 @@ export interface SiteRun {
   approveHash: string | undefined;
   /** `--allow-old-secrets`, checked, trimmed, without repeats and sorted. */
   allowOldSecrets?: string[];
+  /** `--require-check <name>` check-run names for forward promotions. */
+  requireChecks?: string[];
+  /** `--override-check` bypass for missing/pending/failed required checks. */
+  overrideCheck?: boolean;
   /** A rollback's step once it is approved, before it changes what runs. */
   beforeChange?: () => Promise<void>;
   /**
@@ -352,6 +363,32 @@ async function promoteBuild(run: SiteRun): Promise<PromoteResult> {
     );
   }
 
+  // 2b. Optional check-run gate on the build run's commit.
+  let checkGate: CheckGateResult = { required: [], passed: [], overridden: [] };
+  let buildCommit = "";
+  const gatedNames = resolveRequiredChecks(plan, run.requireChecks);
+  if (gatedNames.length > 0) {
+    const buildRun = await github.api.workflowRun(github.owner, github.repo, build.runId);
+    if (buildRun === undefined) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `GitHub shows no workflow run ${build.runId} for ${source}'s build, so OpsCrew cannot check required status checks (${listText(gatedNames)}). ${NOTHING}`,
+        {
+          hint: `Deploy ${source} again so its build run is recorded, then run \`${command}\` again.`,
+        },
+      );
+    }
+    buildCommit = buildRun.headSha;
+    checkGate = await enforceRequiredChecks(deps, github, {
+      target,
+      commit: buildCommit,
+      plan,
+      command,
+      ...(run.requireChecks === undefined ? {} : { requireChecks: run.requireChecks }),
+      ...(run.overrideCheck === undefined ? {} : { overrideCheck: run.overrideCheck }),
+    });
+  }
+
   // 3. The target: applied, and its workflow on the default branch the one its plan generates now.
   const workflowFile = await requireApplied(deps, {
     target,
@@ -366,7 +403,14 @@ async function promoteBuild(run: SiteRun): Promise<PromoteResult> {
 
   // 4. The approval, bound to the promotion's hash.
   const targetPlanHash = sha256Hex(canonicalJson(plan));
-  const hash = buildPromotionHash({ target, source, ...build, targetPlanHash });
+  const overriddenChecks = checkGate.overridden.map((entry) => entry.name);
+  const hash = buildPromotionHash({
+    target,
+    source,
+    ...build,
+    targetPlanHash,
+    ...(overriddenChecks.length > 0 ? { overriddenChecks } : {}),
+  });
   const targetWorker = (plan.target as CloudflareWorkersDeployTarget).worker;
   const url = plan.deployment.url;
   const details = [
@@ -375,17 +419,28 @@ async function promoteBuild(run: SiteRun): Promise<PromoteResult> {
     ...(artifact.expiresAt !== undefined
       ? [`  GitHub keeps that build until ${artifact.expiresAt}`]
       : []),
+    ...(buildCommit !== "" ? checkGateDetails(buildCommit, checkGate) : []),
     `Target: ${target}${url !== undefined ? ` (${url})` : ""}, ${toPosixRelative(deps.paths.root, run.paths.files.plan)} with plan hash ${targetPlanHash}; nothing is waiting for \`opscrew provision\``,
     `Deploy: ${workflowFile} on ${github.defaultBranch}, given the run and the SHA-256: it downloads that build, refuses it unless its SHA-256 matches, and uploads it to the Worker ${targetWorker}; nothing is rebuilt`,
     `Promotion hash: ${hash}`,
     "",
     guardText(await reviewedEnvironment(run.plan, github)),
   ].join("\n");
+  const checkFlags = [
+    ...(run.requireChecks ?? []).map((name) => ` --require-check ${JSON.stringify(name.trim())}`),
+    ...(overriddenChecks.length > 0 ? [" --override-check"] : []),
+  ].join("");
   await approve(run, {
     title: `Deploy the build ${source} runs to ${target}`,
     details,
     hash,
-    later: `${command} --approve ${hash}`,
+    later: `${command}${checkFlags} --approve ${hash}`,
+  });
+  await auditCheckGateOverride(deps, {
+    target,
+    commit: buildCommit,
+    hash,
+    overridden: checkGate.overridden,
   });
 
   // 5. The target's workflow with the build's run and SHA-256, and its run.
@@ -725,6 +780,8 @@ export async function promoteSite(
     ...(options.allowOldSecrets !== undefined
       ? { allowOldSecrets: oldSecretNames(options.allowOldSecrets, "promotion") }
       : {}),
+    ...(options.requireChecks === undefined ? {} : { requireChecks: options.requireChecks }),
+    ...(options.overrideCheck === undefined ? {} : { overrideCheck: options.overrideCheck }),
     what: "promotion",
   };
   if (options.digest !== undefined) {

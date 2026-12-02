@@ -181,6 +181,86 @@ its state:
 The comment never holds a secret or a log line. For the logs, run `opscrew preview logs <number>`.
 The pull request's **View deployment** button opens the preview too.
 
+## Running E2E tests and gating promotion
+
+Each preview deploy also publishes its URL in a machine-readable form so your own end-to-end (E2E)
+test workflow can target the preview without scraping pull request comments:
+
+- **GitHub Actions (`opscrew-preview.yml` / `opscrew-preview-<app>.yml`):**
+  - The `deploy` job exports `url` as a job output (`needs.deploy.outputs.url`).
+  - Whenever a preview starts (`running` or `seed-failed`), `deploy` uploads an artifact named
+    `opscrew-preview-url` (or `opscrew-preview-url-<app>` for a further app), retained for the
+    preview's idle lifetime, containing `opscrew-preview.json`:
+
+    ```json
+    {
+      "url": "https://pr-42-k3x9q7m2ab.example.net",
+      "state": "running",
+      "pr": 42,
+      "commit": "0123456789abcdef...",
+      "app": "shop"
+    }
+    ```
+
+    A downstream `workflow_run` workflow (triggered on `workflows: ["OpsCrew preview"]` — or
+    `"OpsCrew preview <key>"` for a further app — with `types: [completed]`) can download
+    `opscrew-preview-url` using `actions: read` plus
+    `run-id: ${{ github.event.workflow_run.id }}` and
+    `github-token: ${{ secrets.GITHUB_TOKEN }}`, read `url` from `opscrew-preview.json`, and run
+    Playwright, Cypress, or API smoke tests against the live preview.
+
+    > **Where `workflow_run` check runs land:** GitHub records a `workflow_run` workflow's check
+    > runs on the **default branch's latest commit** (and PR preview runs attach to the PR's head
+    > commit, not a squashed or merged commit). Use a preview `workflow_run` workflow for PR
+    > feedback, and run any check you want to gate `opscrew promote` on directly against the source
+    > environment's **build commit** (for example, a job in the source environment's deploy
+    > workflow, or a workflow triggered on `push` to its branch).
+- **GitLab CI (`preview_up`):** captures and prints the server's output (including for
+  `seed-failed`), validates the preview hostname against `pr-<mr>-<10-char>.<domain>`, and exports
+  `PREVIEW_URL` and `PREVIEW_STATE` via a `preview.env` dotenv report artifact alongside
+  `opscrew-preview.json` for downstream jobs in the same merge-request pipeline.
+
+### Gating `opscrew promote` on passing checks
+
+For any promoted environment (`environment.deploySource.from: promote`), you can require named
+GitHub Actions check runs to have succeeded on the **source environment's build commit** before
+`opscrew promote` deploys it:
+
+```yaml
+# opscrew/plan.yaml (for prod, promoted from staging)
+environment:
+  deploySource:
+    from: promote
+    source: staging
+    requiredChecks:
+      - e2e
+```
+
+You can also pass one or more check names on the command line (merged with `requiredChecks` in
+`plan.yaml`):
+
+```bash
+npx opscrew promote --to prod --require-check e2e
+```
+
+OpsCrew queries GitHub's Checks API (`Checks: Read` token permission, following all pages for each
+required check name) on the promoted build commit:
+
+- **GitHub Actions only:** only check runs created by `github-actions` count (other GitHub Apps
+  with `checks: write` cannot satisfy the gate).
+- **Every matching check suite must pass:** when several workflows/check suites report the same
+  check name on the commit, the latest run in **each** suite must have `status: completed` and
+  `conclusion: success`.
+- If any required check is missing, still running (`queued` / `in_progress`), or did not succeed
+  (`failure`, `cancelled`, `timed_out`, `neutral`, `skipped`, `stale`, etc.), `opscrew promote`
+  refuses before asking for approval and deploys nothing.
+- Emergency rollbacks (`--digest <previous>` or `--version <id>`) are never blocked by the check
+  gate.
+- If you intentionally choose to bypass a missing, pending, or failed check, pass
+  `--override-check` (or `overrideCheck: true` in `opscrew_promote`). Overriding never skips the
+  promotion approval: the overridden checks appear in the approval prompt, are bound into the
+  promotion's SHA-256 hash, and are recorded in OpsCrew's audit log.
+
 ## Addresses nobody can guess
 
 Each preview's address is `pr-<number>-<random>.<domain>`, for example

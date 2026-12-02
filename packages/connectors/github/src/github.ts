@@ -56,6 +56,7 @@ export const GITHUB_TOKEN_PERMISSIONS = [
   "Plan: Read (optional, for GitHub Pages on a private repository: an account permission, or an organization permission when an organization owns the repository)",
   "Issues: Read (only with the scheduled check)",
   "Dependabot alerts: Read (optional, for `opscrew advise`)",
+  "Checks: Read (optional, for test-gated `opscrew promote`)",
   "Variables: Read and write (for the scheduled check, for moving an app to another target, and for `opscrew rollback`)",
 ] as const;
 
@@ -192,6 +193,22 @@ export interface RunJob {
   name: string;
   /** `success`, `skipped`, `failure` and the like; `null` while it has not finished. */
   conclusion: string | null;
+}
+
+/** A check run on a Git commit, as GitHub's Checks API lists it. */
+export interface CheckRun {
+  id: number;
+  name: string;
+  /** `queued`, `in_progress`, `completed`, `waiting`, `requested`, `pending`. */
+  status: string;
+  /** `success`, `failure`, `cancelled`, `timed_out`, `neutral`, `skipped`, `action_required`, `stale`, or `null` while running. */
+  conclusion: string | null;
+  /** GitHub App slug that created this check run (e.g. `"github-actions"`). */
+  appSlug?: string;
+  /** Check suite id that owns this check run. */
+  checkSuiteId?: number;
+  htmlUrl?: string;
+  completedAt?: string;
 }
 
 /** An artifact of a workflow run, as GitHub lists it. */
@@ -447,6 +464,21 @@ const PagesRunSchema = z.looseObject({
 const JobsSchema = z.looseObject({
   jobs: z.array(z.looseObject({ name: z.string(), conclusion: z.string().nullable() })),
 });
+const CheckRunsSchema = z.looseObject({
+  total_count: z.number().int().nonnegative().optional(),
+  check_runs: z.array(
+    z.looseObject({
+      id: z.number(),
+      name: z.string(),
+      status: z.string(),
+      conclusion: z.string().nullable(),
+      app: z.looseObject({ slug: z.string().nullable().optional() }).nullable().optional(),
+      check_suite: z.looseObject({ id: z.number() }).nullable().optional(),
+      html_url: z.string().nullable().optional(),
+      completed_at: z.string().nullable().optional(),
+    }),
+  ),
+});
 const RepoOwnerSchema = z.looseObject({
   private: z.boolean(),
   owner: z.looseObject({ login: z.string(), type: z.string() }),
@@ -479,6 +511,8 @@ const ADMIN_RIGHTS = /must have admin rights/i;
 const ENVIRONMENTS = "Environments: Read and write";
 /** What reading the check workflow's state needs. */
 const ACTIONS_READ = "Actions: Read";
+/** What reading commit check runs needs (test-gated `opscrew promote`). */
+const CHECKS_READ = "Checks: Read";
 /** What reading the check's issues needs. */
 const ISSUES_READ = "Issues: Read";
 /** What reading Dependabot alerts needs. */
@@ -2319,6 +2353,70 @@ export class GitHubClient {
       name,
       conclusion,
     }));
+  }
+
+  /**
+   * The latest check runs on `ref` (a commit SHA, branch, or tag), optionally filtered to
+   * `checkName`. Follows pages (`per_page=100`, `filter=latest`) so later pages are never hidden,
+   * and fails closed if `total_count` still exceeds the runs read after the page cap.
+   * Read-only; needs Checks: Read.
+   */
+  async listCheckRuns(
+    owner: string,
+    repo: string,
+    ref: string,
+    checkName?: string,
+  ): Promise<CheckRun[]> {
+    const PER_PAGE = 100;
+    const MAX_PAGES = 10;
+    const what = `list check runs for ${ref.slice(0, 12)}`;
+    const collected: CheckRun[] = [];
+    let totalCount: number | undefined;
+
+    for (let page = 1; page <= MAX_PAGES; page++) {
+      const query = new URLSearchParams({
+        filter: "latest",
+        per_page: String(PER_PAGE),
+        page: String(page),
+      });
+      if (checkName !== undefined && checkName.trim() !== "") {
+        query.set("check_name", checkName.trim());
+      }
+      const { json } = await this.#request(
+        "GET",
+        `/repos/${owner}/${repo}/commits/${encodeURIComponent(ref)}/check-runs?${query.toString()}`,
+        what,
+        { permission: CHECKS_READ },
+      );
+      const parsed = this.#parse(CheckRunsSchema, json, what);
+      if (parsed.total_count !== undefined) totalCount = parsed.total_count;
+      for (const run of parsed.check_runs) {
+        collected.push({
+          id: run.id,
+          name: run.name,
+          status: run.status,
+          conclusion: run.conclusion,
+          ...(run.app?.slug ? { appSlug: run.app.slug } : {}),
+          ...(run.check_suite?.id !== undefined ? { checkSuiteId: run.check_suite.id } : {}),
+          ...(run.html_url ? { htmlUrl: run.html_url } : {}),
+          ...(run.completed_at ? { completedAt: run.completed_at } : {}),
+        });
+      }
+      if (parsed.check_runs.length < PER_PAGE) break;
+      if (totalCount !== undefined && collected.length >= totalCount) break;
+    }
+
+    if (totalCount !== undefined && collected.length < totalCount) {
+      throw new OpsCrewError(
+        "PROVIDER_ERROR",
+        `GitHub reported ${totalCount} check runs for ${ref.slice(0, 12)}, more than OpsCrew read (${collected.length}); refusing to guess whether all required checks passed.`,
+        {
+          hint: "Pass a narrower check name with --require-check, or reduce duplicate check runs on the commit.",
+        },
+      );
+    }
+
+    return collected;
   }
 
   /**

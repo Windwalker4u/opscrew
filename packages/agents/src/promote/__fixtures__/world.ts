@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type {
+  CheckRun,
   EnvironmentView,
   ImagePlatform,
   ImageProvenance,
@@ -195,6 +196,19 @@ export class FakePromoteGitHub implements PromoteGitHubApi {
   readonly artifacts = new Map<number, RunArtifact[]>();
   async runArtifacts(_owner: string, _repo: string, runId: number) {
     return this.artifacts.get(runId);
+  }
+
+  /** Commit check runs by commit SHA (or ref). */
+  readonly checkRuns = new Map<string, CheckRun[]>();
+  /** Optional error thrown by `listCheckRuns` to test API failure handling. */
+  checkRunError: Error | undefined;
+  /** Refs (and optional check names) whose check runs were read, in order. */
+  readonly checkRunReads: Array<{ ref: string; checkName?: string }> = [];
+  async listCheckRuns(_owner: string, _repo: string, ref: string, checkName?: string) {
+    this.checkRunReads.push(checkName === undefined ? { ref } : { ref, checkName });
+    if (this.checkRunError !== undefined) throw this.checkRunError;
+    const runs = this.checkRuns.get(ref) ?? [];
+    return checkName === undefined ? runs : runs.filter((run) => run.name === checkName);
   }
 
   /** The runs re-run, by id. */

@@ -129,6 +129,7 @@ jobs:
     outputs:
       state: \${{ steps.up.outputs.state }}
       detail: \${{ steps.up.outputs.detail }}
+      url: \${{ steps.up.outputs.url }}
     steps:
       - name: Configure SSH with the pinned host key
         env:
@@ -198,6 +199,25 @@ jobs:
         run: |
           echo "::error::The preview did not start ($STATE); the pull request's comment says why."
           exit 1
+      - name: Write preview metadata artifact
+        if: steps.up.outputs.url != ''
+        env:
+          PREVIEW_URL: \${{ steps.up.outputs.url }}
+          PREVIEW_STATE: \${{ steps.up.outputs.state }}
+          PREVIEW_PR: \${{ github.event.pull_request.number }}
+          PREVIEW_COMMIT: \${{ github.event.pull_request.head.sha }}
+          PREVIEW_APP: shop-preview
+        run: |
+          set -euo pipefail
+          node -e 'const fs=require("node:fs");fs.writeFileSync(process.env.RUNNER_TEMP+"/opscrew-preview.json",JSON.stringify({url:process.env.PREVIEW_URL,state:process.env.PREVIEW_STATE,pr:Number(process.env.PREVIEW_PR),commit:process.env.PREVIEW_COMMIT,app:process.env.PREVIEW_APP},null,2)+"\\n");'
+      - name: Publish preview URL artifact
+        if: steps.up.outputs.url != ''
+        uses: <pin:ACTIONS.uploadArtifact>
+        with:
+          name: opscrew-preview-url
+          path: \${{ runner.temp }}/opscrew-preview.json
+          retention-days: 7
+          if-no-files-found: error
 
   report:
     name: Report on the pull request

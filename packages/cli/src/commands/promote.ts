@@ -17,7 +17,15 @@ interface PromoteFlags {
   version?: string;
   /** `--allow-old-secrets <names>`: with `--version` on Cloudflare's hosting, comma-separated. */
   allowOldSecrets?: string;
+  /** `--require-check <name>`: repeatable check-run names that must succeed on the promoted commit. */
+  requireCheck?: string[];
+  /** `--override-check`: bypass missing/pending/failed required check runs (recorded in audit log). */
+  overrideCheck?: boolean;
   approve?: string;
+}
+
+function collectOption(value: string, previous: string[]): string[] {
+  return [...previous, value];
 }
 
 /**
@@ -49,6 +57,16 @@ export function register(program: Command, ctx: CliContext): void {
       "--allow-old-secrets <names>",
       "Cloudflare's hosting, with --version: activate that version even though these secrets (comma-separated, as OpsCrew's refusal names them) changed since it was active; it runs with their old values",
     )
+    .option(
+      "--require-check <name>",
+      "Require this GitHub Actions check run to have succeeded on the commit being promoted (repeatable; merged with environment.deploySource.requiredChecks)",
+      collectOption,
+      [],
+    )
+    .option(
+      "--override-check",
+      "Bypass missing, pending, or failed required check runs (shown in approval and recorded in the audit log)",
+    )
     .option("--plan-only", "Show the promotion plan and its hash without deploying anything")
     .option(
       "--approve <hash>",
@@ -78,6 +96,10 @@ export function register(program: Command, ctx: CliContext): void {
       approveHashes: approve === undefined ? [] : [approve],
       ...(flags.planOnly === true ? { planOnly: true } : {}),
     });
+    const requireChecks =
+      flags.requireCheck !== undefined && flags.requireCheck.length > 0
+        ? flags.requireCheck
+        : undefined;
     const services = servicesOf(ctx).promote;
     const result = await runApprovalPlanOnly(ctx, flags.planOnly, () =>
       promote(deps, {
@@ -85,6 +107,8 @@ export function register(program: Command, ctx: CliContext): void {
         ...(flags.digest === undefined ? {} : { digest: flags.digest.trim() }),
         ...(flags.version === undefined ? {} : { version: flags.version.trim() }),
         ...(oldSecrets === undefined ? {} : { allowOldSecrets: oldSecrets }),
+        ...(requireChecks === undefined ? {} : { requireChecks }),
+        ...(flags.overrideCheck === true ? { overrideCheck: true } : {}),
         ...(approve === undefined ? {} : { approveHash: approve }),
         ...(services === undefined ? {} : { services }),
       }),
