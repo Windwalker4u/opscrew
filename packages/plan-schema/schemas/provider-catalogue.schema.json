@@ -6,7 +6,7 @@
   "properties": {
     "catalogueVersion": {
       "type": "number",
-      "const": 1
+      "const": 2
     },
     "opscrewVersion": {
       "type": "string",
@@ -235,6 +235,58 @@
                 },
                 "required": ["kind", "asOf"],
                 "additionalProperties": false
+              },
+              "capabilities": {
+                "type": "object",
+                "properties": {
+                  "resize": {
+                    "type": "boolean",
+                    "description": "True when a size change resizes the running server in place (at the next `opscrew provision`); false when OpsCrew refuses it there and offers a move to a new server instead."
+                  },
+                  "deleteProtection": {
+                    "type": "boolean",
+                    "description": "True when the server can be protected against deletion at the provider (OpsCrew lifts the protection before a teardown)."
+                  },
+                  "providerBackups": {
+                    "type": "boolean",
+                    "description": "True when OpsCrew can turn on the provider's automated daily backups."
+                  },
+                  "snapshots": {
+                    "type": "string",
+                    "enum": ["per-gb", "included"],
+                    "description": "How whole-server snapshots are priced: `per-gb`, billed per GB a month; `included`, included in the server's price."
+                  },
+                  "serverSnapshotsOutliveServer": {
+                    "type": "boolean",
+                    "description": "True when a whole-server snapshot outlives the server's removal, so one is worth taking before a teardown."
+                  },
+                  "removal": {
+                    "type": "string",
+                    "enum": ["delete", "cancel-at-term-end"],
+                    "description": "How a server leaves: `delete`, deleted at once and billed no further; `cancel-at-term-end`, its contract is cancelled and it is billed to the end of its term."
+                  },
+                  "firewall": {
+                    "type": "string",
+                    "enum": ["cloud", "server"],
+                    "description": "Where the server's firewall is: `cloud`, the provider's own firewall in front of the server; `server`, nftables on the server itself (the provider has no cloud firewall)."
+                  },
+                  "livePrices": {
+                    "type": "boolean",
+                    "description": "True when design reads the provider's live prices and availability once its credentials are set; false when it uses only the built-in price list. The catalogue's own prices are always the built-in list's (`priceSource`)."
+                  }
+                },
+                "required": [
+                  "resize",
+                  "deleteProtection",
+                  "providerBackups",
+                  "snapshots",
+                  "serverSnapshotsOutliveServer",
+                  "removal",
+                  "firewall",
+                  "livePrices"
+                ],
+                "additionalProperties": false,
+                "description": "What OpsCrew can do with this provider's servers, so a tool offers only the actions that work there."
               }
             },
             "required": [
@@ -249,7 +301,8 @@
               "billing",
               "locations",
               "sizes",
-              "priceSource"
+              "priceSource",
+              "capabilities"
             ],
             "additionalProperties": false
           },

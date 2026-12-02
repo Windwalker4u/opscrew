@@ -37,10 +37,20 @@ describe("opscrew providers", () => {
     const ctx = createTestContext({ env, cwd: NO_PROJECT, version: "1.2.3" });
     expect(await main(argv("providers", "--json"), ctx)).toBe(0);
     const catalogue = ProviderCatalogueSchema.parse(JSON.parse(ctx.output));
-    expect(catalogue.opscrewVersion).toBe("1.2.3");
+    expect(catalogue).toMatchObject({ catalogueVersion: 2, opscrewVersion: "1.2.3" });
     expect(catalogue.providers.map(({ kind, id }) => `${kind} ${id}`)).toEqual(
       expect.arrayContaining(CLOUD_PROVIDERS.map(({ id }) => `cloud-server ${id}`)),
     );
+    // Each cloud server provider says what the dashboard can offer for it.
+    for (const { id, offering } of CLOUD_PROVIDERS) {
+      const entry = catalogue.providers.find(
+        (provider) => provider.kind === "cloud-server" && provider.id === id,
+      );
+      expect(entry?.kind === "cloud-server" && entry.capabilities, id).toMatchObject({
+        resize: offering.resize,
+        removal: offering.removal.kind,
+      });
+    }
     for (const secret of Object.values(env)) expect(ctx.output).not.toContain(secret);
 
     const again = createTestContext({ cwd: NO_PROJECT, version: "1.2.3" });

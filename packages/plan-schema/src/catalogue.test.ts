@@ -19,8 +19,18 @@ const entry = {
   guideUrl: "https://docs.opscrew.dev/example/",
 };
 const asOf = "2026-11-11T00:00:00.000Z";
+const capabilities = {
+  resize: true,
+  deleteProtection: true,
+  providerBackups: true,
+  snapshots: "per-gb",
+  serverSnapshotsOutliveServer: true,
+  removal: "delete",
+  firewall: "cloud",
+  livePrices: false,
+};
 const catalogue = {
-  catalogueVersion: 1,
+  catalogueVersion: 2,
   opscrewVersion: "1.2.3",
   providers: [
     {
@@ -32,6 +42,7 @@ const catalogue = {
       locations: [{ id: "eu1", name: "Frankfurt", region: "eu-central" }],
       sizes: [{ id: "small", vcpu: 2, memoryMb: 4096, diskGb: 40, monthly: 5, locations: ["eu1"] }],
       priceSource: { kind: "static", asOf },
+      capabilities,
     },
     { kind: "cloudflare", id: "cloudflare", ...entry },
     { kind: "registrar", id: "porkbun", ...entry },
@@ -53,7 +64,7 @@ describe("ProviderCatalogueSchema", () => {
   });
 
   it("refuses another version, a price read live and a registrar OpsCrew does not know", () => {
-    expect(ProviderCatalogueSchema.safeParse({ ...catalogue, catalogueVersion: 2 }).success).toBe(
+    expect(ProviderCatalogueSchema.safeParse({ ...catalogue, catalogueVersion: 1 }).success).toBe(
       false,
     );
     const [cloud, cloudflare] = catalogue.providers;
@@ -65,6 +76,34 @@ describe("ProviderCatalogueSchema", () => {
     expect(ProviderCatalogueSchema.safeParse({ ...catalogue, providers: [unknown] }).success).toBe(
       false,
     );
+  });
+
+  it("wants every cloud server provider's capabilities, each of a value tools can act on", () => {
+    const [cloud] = catalogue.providers;
+    const { capabilities: _capabilities, ...without } = cloud as typeof cloud & {
+      capabilities: unknown;
+    };
+    for (const entry of [
+      without,
+      { ...cloud, capabilities: { ...capabilities, snapshots: "free" } },
+      { ...cloud, capabilities: { ...capabilities, removal: "cancel" } },
+      { ...cloud, capabilities: { ...capabilities, firewall: "none" } },
+      { ...cloud, capabilities: { ...capabilities, livePrices: "OPSCREW_LIVE_PRICES" } },
+      { ...cloud, capabilities: { ...capabilities, scaling: true } },
+    ]) {
+      const providers = [entry];
+      expect(ProviderCatalogueSchema.safeParse({ ...catalogue, providers }).success).toBe(false);
+    }
+    const other = {
+      ...capabilities,
+      resize: false,
+      snapshots: "included",
+      removal: "cancel-at-term-end",
+      firewall: "server",
+      livePrices: true,
+    };
+    const providers = [{ ...cloud, capabilities: other }];
+    expect(ProviderCatalogueSchema.safeParse({ ...catalogue, providers }).success).toBe(true);
   });
 
   it("wants a plain https sign-up page, never one with a referral or affiliate id", () => {
