@@ -1,10 +1,12 @@
 # Deploy to Akamai Cloud (Linode)
 
 OpsCrew can create and manage your app's server on [Akamai Cloud (Linode)](https://www.linode.com/),
-alongside [Hetzner Cloud](hetzner.md), [DigitalOcean](digitalocean.md), [Contabo](contabo.md),
-[OVHcloud](ovhcloud.md) and [Kamatera](kamatera.md). You get the same hardened Ubuntu 24.04 LTS
-server, native Linode Cloud Firewall, automatic TLS, zero-downtime GitHub Actions deploys, and
-`verify`, `secure` and `drift` checks.
+alongside [the other cloud providers](index.md#where-your-app-runs). You get the same hardened
+Ubuntu 24.04 LTS server, native Linode Cloud Firewall, automatic TLS, zero-downtime GitHub Actions
+deploys, and `verify`, `secure` and `drift` checks.
+
+**What OpsCrew reaches:** api.linode.com: instances, Cloud Firewalls, SSH keys, custom images
+(snapshots) and live prices.
 
 ## Before you start
 

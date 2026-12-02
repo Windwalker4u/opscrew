@@ -1,10 +1,12 @@
 # Deploy to OVHcloud
 
 OpsCrew can create your app's server in [OVHcloud](https://www.ovhcloud.com/)'s Public Cloud, on
-your own account, as it does at [Hetzner Cloud](hetzner.md), [DigitalOcean](digitalocean.md),
-[Contabo](contabo.md) and [Kamatera](kamatera.md). You get the same result: a hardened server, the app deployed from
-[GitHub](https://github.com/) with TLS, health checks and rollback, and the `verify`, `secure` and
-`drift` checks.
+your own account, as it does at [the other cloud providers](index.md#where-your-app-runs). You get
+the same result: a hardened server, the app deployed from [GitHub](https://github.com/) with TLS,
+health checks and rollback, and the `verify`, `secure` and `drift` checks.
+
+**What OpsCrew reaches:** api.eu.ovhcloud.com, and auth.eu.ovhcloud.com for its sign-in:
+servers, security groups, SSH keys and snapshots in your Public Cloud project, and live prices.
 
 ## What OVHcloud is here
 
