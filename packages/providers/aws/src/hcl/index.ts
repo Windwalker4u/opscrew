@@ -406,6 +406,9 @@ function renderDeployPolicyStatements(ctx: RenderAwsHclContext): string {
         Effect   = "Allow"
         Action   = ["iam:PassRole"]
         Resource = "arn:\${local.partition}:iam::\${local.account_id}:role/\${local.resource_name}-ecs-exec"
+        Condition = {
+          StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" }
+        }
       }`;
 }
 

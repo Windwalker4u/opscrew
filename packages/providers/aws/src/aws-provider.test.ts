@@ -279,6 +279,10 @@ describe("034 AWS HCL renderer & keyless OIDC workflow (T3405)", () => {
     const iamTf = byPath.get("infra/iam-oidc.tf") ?? "";
     expect(iamTf).toContain('data "aws_iam_openid_connect_provider" "github"');
     expect(iamTf).toContain('"iam:PassRole"');
+    // The execution role can be passed only to ECS tasks.
+    expect(iamTf).toMatch(
+      /Sid\s+= "PassEcsExecutionRole"[\s\S]*?"iam:PassedToService" = "ecs-tasks\.amazonaws\.com"/,
+    );
     expect(iamTf).toContain('image_tag_mutability = "MUTABLE"');
 
     // Medium #16: ACM certificate and acm_validation_records output rendered when domain is set!

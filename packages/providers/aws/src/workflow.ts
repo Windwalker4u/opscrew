@@ -164,7 +164,12 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): string {
           TASK_DEFINITION: ${yamlString(JSON.stringify(taskDefinition))}
         run: |
           set -euo pipefail
-          read -r ACCOUNT_ID CALLER_ARN < <(aws sts get-caller-identity --query '[Account,Arn]' --output text)
+          IDENTITY=$(aws sts get-caller-identity --query '[Account,Arn]' --output text)
+          read -r ACCOUNT_ID CALLER_ARN <<< "$IDENTITY"
+          if [ -z "$ACCOUNT_ID" ] || [ -z "$CALLER_ARN" ]; then
+            echo "::error::AWS did not return this job's account (sts get-caller-identity). Check the OIDC role's login step above."
+            exit 1
+          fi
           PARTITION=$(echo "$CALLER_ARN" | cut -d: -f2)
           printf '%s' "$TASK_DEFINITION" | jq --arg img "$IMAGE_URI" \\
             --arg exec "arn:$PARTITION:iam::$ACCOUNT_ID:role/$SERVICE_NAME-ecs-exec" \\

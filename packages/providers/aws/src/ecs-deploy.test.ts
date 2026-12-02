@@ -131,8 +131,11 @@ describe("034 ECS deploys register the rendered task definition (#87)", () => {
   it("fills in the image and the execution role's ARN from the account it runs in", () => {
     const { workflow } = rendered(target("balanced"));
     expect(workflow).toContain(
-      "read -r ACCOUNT_ID CALLER_ARN < <(aws sts get-caller-identity --query '[Account,Arn]' --output text)",
+      "IDENTITY=$(aws sts get-caller-identity --query '[Account,Arn]' --output text)",
     );
+    expect(workflow).toContain('read -r ACCOUNT_ID CALLER_ARN <<< "$IDENTITY"');
+    // A failed or empty lookup stops the job with a plain error, not later at register.
+    expect(workflow).toContain('if [ -z "$ACCOUNT_ID" ] || [ -z "$CALLER_ARN" ]; then');
     expect(workflow).toContain('PARTITION=$(echo "$CALLER_ARN" | cut -d: -f2)');
     expect(workflow).toContain(
       `--arg exec "arn:$PARTITION:iam::$ACCOUNT_ID:role/$SERVICE_NAME-ecs-exec"`,
