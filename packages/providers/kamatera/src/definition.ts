@@ -1,5 +1,6 @@
 import type { CloudProviderDefinition, ModuleCall, ProviderSecOps } from "@opscrew/contracts";
 import { listText } from "@opscrew/core";
+import declaration from "../declaration.json";
 import { KAMATERA_CREDENTIALS_HINT, KAMATERA_ENV } from "./client";
 import { KAMATERA_CREDENTIALS, kamateraConnector } from "./connector";
 import { MODULE_FILES } from "./generated/module";
@@ -50,7 +51,7 @@ const SECOPS: ProviderSecOps = {
 /** Kamatera, as OpsCrew creates cloud servers there (ADR 0029). */
 export const definition: CloudProviderDefinition = {
   contractVersion: 1,
-  id: "kamatera",
+  id: declaration.id,
   displayName: "Kamatera",
   name: "Kamatera",
   serverNoun: "server",
@@ -72,7 +73,7 @@ export const definition: CloudProviderDefinition = {
     // Kamatera's access key and secret key have no recognisable format.
     tokenRules: [],
     // Kamatera's Terraform provider reads KAMATERA_*, its CLI CLOUDCLI_*.
-    envPrefixes: ["KAMATERA", "CLOUDCLI"],
+    envPrefixes: declaration.credentials.envPrefixes,
     apiPattern: /cloudcli\.cloudwm\.com|console\.kamatera\.com|kamatera api|kamatera_/i,
   },
   connector: (deps) => kamateraConnector(deps),
@@ -115,7 +116,7 @@ export const definition: CloudProviderDefinition = {
     // Kamatera bills an hourly server by the minute (research R4 §3), until it is terminated;
     // "second" is the closer of the contract's two counts, and differs by under a cent.
     billing: { model: "hourly", counts: "second", setupFee: false },
-    defaultImage: "Ubuntu 24.04",
+    defaultImage: declaration.defaultImage,
     backupPercent: 0,
     // Kamatera's daily backups have a flag but no published price (research R4 §5); OpsCrew's
     // own snapshots of the app's data cover them.
@@ -234,5 +235,14 @@ export const definition: CloudProviderDefinition = {
       tokenHint: (command) => `${KAMATERA_CREDENTIALS_HINT} Then run \`${command}\` again.`,
     },
     secops: SECOPS,
+  },
+  samples: {
+    location: "EU-FR",
+    serverType: "A-2-4",
+    monthly: 19,
+    pricesIncludeVat: false,
+    server: { id: "shop", status: "on", nameOnly: true },
+    newServer: { id: "shop", ipv4: "198.51.100.60", ipv6: "2001:db8:60::1" },
+    snapshotId: "shop:4711",
   },
 };

@@ -5,6 +5,7 @@ import type {
   PlannedResourceJson,
 } from "@opscrew/contracts";
 import { isRecord } from "@opscrew/core";
+import declaration from "../declaration.json";
 import { HETZNER_TOKEN_HINT } from "./client";
 import { HETZNER_CREDENTIALS, hetznerConnector } from "./connector";
 import { MODULE_FILES } from "./generated/module";
@@ -53,7 +54,7 @@ function isSet(resource: PlannedResourceJson, attribute: string): boolean {
 /** Hetzner Cloud as a cloud server provider (ADR 0029). */
 export const definition: CloudProviderDefinition = {
   contractVersion: 1,
-  id: "hetzner",
+  id: declaration.id,
   displayName: "Hetzner Cloud",
   name: "Hetzner",
   serverNoun: "server",
@@ -77,9 +78,10 @@ export const definition: CloudProviderDefinition = {
         group: 1,
         description:
           "A Hetzner Cloud API token is written in this file. It can create, change and delete servers in your Hetzner project.",
+        sample: "HCLOUD_TOKEN={{alnum:64}}",
       },
     ],
-    envPrefixes: ["HCLOUD", "HETZNER"],
+    envPrefixes: declaration.credentials.envPrefixes,
     apiPattern: /api\.hetzner\.cloud|hcloud_|token_readonly/i,
   },
   connector: (deps) => hetznerConnector(deps),
@@ -113,7 +115,7 @@ export const definition: CloudProviderDefinition = {
     currency: "EUR",
     // Each started hour up to the monthly price (https://docs.hetzner.com/cloud/billing/faq/).
     billing: { model: "hourly", counts: "started-hour", setupFee: false },
-    defaultImage: "ubuntu-24.04",
+    defaultImage: declaration.defaultImage,
     backupPercent: STATIC_BACKUP_PERCENT,
     providerBackups: true,
     backupsOutliveServer: false,
@@ -242,5 +244,14 @@ export const definition: CloudProviderDefinition = {
         "The server has no SSH key; Hetzner would create a root password. Add the deploy key.",
       backupsText: "Hetzner automated backups are enabled as the plan requires.",
     },
+  },
+  samples: {
+    location: "nbg1",
+    serverType: "cx23",
+    monthly: 5.49,
+    pricesIncludeVat: false,
+    server: { id: "4711", status: "running" },
+    newServer: { id: "4712", ipv4: "198.51.100.20", ipv6: "2001:db8:20::1" },
+    snapshotId: "9001",
   },
 };

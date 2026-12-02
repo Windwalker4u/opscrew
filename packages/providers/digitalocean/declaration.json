@@ -1,0 +1,23 @@
+{
+  "contractVersion": 1,
+  "id": "digitalocean",
+  "order": 20,
+  "defaultImage": "ubuntu-24-04-x64",
+  "credentials": {
+    "envPrefixes": ["DIGITALOCEAN"],
+    "redaction": [
+      {
+        "id": "digitalocean-token",
+        "pattern": {
+          "source": "(?<![A-Za-z0-9_])do[por]_v1_[0-9a-f]{64}(?![A-Za-z0-9_])",
+          "flags": "g"
+        },
+        "sample": "dop_v1_{{hex:64}}"
+      }
+    ]
+  },
+  "agentPolicy": {
+    "commands": ["doctl"],
+    "configDirs": ["doctl"]
+  }
+}

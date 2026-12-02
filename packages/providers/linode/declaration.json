@@ -1,0 +1,14 @@
+{
+  "contractVersion": 1,
+  "id": "linode",
+  "order": 60,
+  "defaultImage": "linode/ubuntu24.04",
+  "credentials": {
+    "envPrefixes": ["LINODE"],
+    "redaction": []
+  },
+  "agentPolicy": {
+    "commands": ["linode-cli"],
+    "configDirs": []
+  }
+}

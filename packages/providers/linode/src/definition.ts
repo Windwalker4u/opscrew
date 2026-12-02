@@ -5,6 +5,7 @@ import type {
   PlannedResourceJson,
 } from "@opscrew/contracts";
 import { isRecord } from "@opscrew/core";
+import declaration from "../declaration.json";
 import { LINODE_TOKEN_ENV, LINODE_TOKEN_HINT, LINODE_TOKEN_URL } from "./client";
 import { LINODE_CREDENTIALS, linodeConnector } from "./connector";
 import { MODULE_FILES } from "./generated/module";
@@ -12,7 +13,6 @@ import {
   SNAPSHOT_PER_GB_HOUR,
   SNAPSHOT_PER_GB_MONTH,
   STATIC_BACKUP_PERCENT,
-  UBUNTU_24_04_IMAGE,
 } from "./static-prices";
 
 const CONSOLE = "Akamai Cloud Manager";
@@ -90,7 +90,7 @@ function linodeFirewallAttached(
 /** Akamai Cloud (Linode) as a cloud server provider (ADR 0029). */
 export const definition: CloudProviderDefinition = {
   contractVersion: 1,
-  id: "linode",
+  id: declaration.id,
   displayName: "Akamai Cloud (Linode)",
   name: "Linode",
   serverNoun: "Linode",
@@ -106,7 +106,7 @@ export const definition: CloudProviderDefinition = {
     createUrl: LINODE_TOKEN_URL,
     // Linode Personal Access Tokens are 64-character hex strings with no distinctive prefix.
     tokenRules: [],
-    envPrefixes: ["LINODE"],
+    envPrefixes: declaration.credentials.envPrefixes,
     apiPattern: /api\.linode\.com|linode_/i,
   },
   connector: (deps) => linodeConnector(deps),
@@ -157,7 +157,8 @@ export const definition: CloudProviderDefinition = {
   offering: {
     currency: "USD",
     billing: { model: "hourly", counts: "started-hour", setupFee: false },
-    defaultImage: UBUNTU_24_04_IMAGE,
+    // Ubuntu 24.04 LTS's public image id (`GET /v4/images`).
+    defaultImage: declaration.defaultImage,
     backupPercent: STATIC_BACKUP_PERCENT,
     providerBackups: true,
     backupsOutliveServer: false,
@@ -286,5 +287,14 @@ export const definition: CloudProviderDefinition = {
       attached: linodeFirewallAttached,
       backups: (server) => server.values.backups_enabled === true,
     },
+  },
+  samples: {
+    location: "eu-central",
+    serverType: "g6-standard-1",
+    monthly: 12,
+    pricesIncludeVat: false,
+    server: { id: "123456", status: "running" },
+    newServer: { id: "123457", ipv4: "198.51.100.70", ipv6: "2001:db8:70::1" },
+    snapshotId: "private/77777",
   },
 };

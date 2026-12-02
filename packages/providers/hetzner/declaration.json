@@ -1,0 +1,14 @@
+{
+  "contractVersion": 1,
+  "id": "hetzner",
+  "order": 10,
+  "defaultImage": "ubuntu-24.04",
+  "credentials": {
+    "envPrefixes": ["HCLOUD", "HETZNER"],
+    "redaction": []
+  },
+  "agentPolicy": {
+    "commands": ["hcloud"],
+    "configDirs": ["hcloud"]
+  }
+}

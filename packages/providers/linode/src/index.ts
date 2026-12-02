@@ -24,5 +24,4 @@ export {
   STATIC_LOCATIONS,
   STATIC_PRICES_AS_OF,
   staticLinodeOffers,
-  UBUNTU_24_04_IMAGE,
 } from "./static-prices";

@@ -6,6 +6,7 @@ import type {
   ProviderSecOps,
 } from "@opscrew/contracts";
 import { isRecord } from "@opscrew/core";
+import declaration from "../declaration.json";
 import { VULTR_API_KEY_ENV, VULTR_CREDENTIALS_HINT, VULTR_TOKEN_URL } from "./client";
 import { vultrConnector } from "./connector";
 import { MODULE_FILES } from "./generated/module";
@@ -15,9 +16,6 @@ const DISPLAY_NAME = "Vultr";
 const CONSOLE_URL = "https://my.vultr.com/";
 const CONSOLE = "the Vultr Customer Portal";
 const PRICING_URL = "https://www.vultr.com/pricing/";
-
-/** Ubuntu 24.04 LTS x64 OS ID at Vultr (`GET /v2/os`). */
-const UBUNTU_24_04_OS_ID = "2284";
 
 /** The firewall resource the module describes for the connector to apply (ADR 0029, D8). */
 const FIREWALL = "terraform_data.firewall";
@@ -122,7 +120,7 @@ const SECOPS: ProviderSecOps = {
 /** Vultr, as OpsCrew creates Cloud Compute instances there (ADR 0029, feature 037). */
 export const definition: CloudProviderDefinition = {
   contractVersion: 1,
-  id: "vultr",
+  id: declaration.id,
   displayName: DISPLAY_NAME,
   name: "Vultr",
   serverNoun: "instance",
@@ -140,7 +138,7 @@ export const definition: CloudProviderDefinition = {
     createUrl: VULTR_TOKEN_URL,
     // Vultr API keys are 36-char uppercase alphanumeric strings with no unique prefix.
     tokenRules: [],
-    envPrefixes: ["VULTR"],
+    envPrefixes: declaration.credentials.envPrefixes,
     apiPattern: /api\.vultr\.com|vultr_/i,
   },
   connector: (deps) => vultrConnector(deps),
@@ -191,7 +189,8 @@ export const definition: CloudProviderDefinition = {
   offering: {
     currency: "USD",
     billing: { model: "hourly", counts: "started-hour", setupFee: false },
-    defaultImage: UBUNTU_24_04_OS_ID,
+    // Ubuntu 24.04 LTS x64's OS id (`GET /v2/os`).
+    defaultImage: declaration.defaultImage,
     backupPercent: BACKUP_PERCENT,
     providerBackups: true,
     backupsOutliveServer: true,
@@ -326,5 +325,18 @@ export const definition: CloudProviderDefinition = {
         "The two most recent automatic backups (retained by Vultr for 7 days after deletion; convert one to a snapshot in the Vultr Customer Portal if you need permanent retention).",
     },
     secops: SECOPS,
+  },
+  samples: {
+    location: "fra",
+    serverType: "vc2-1c-2gb",
+    monthly: 10,
+    pricesIncludeVat: false,
+    server: { id: "22222222-3333-4444-8555-666666666666", status: "active" },
+    newServer: {
+      id: "22222222-3333-4444-8555-777777777777",
+      ipv4: "198.51.100.70",
+      ipv6: "2001:db8:70::1",
+    },
+    snapshotId: "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff",
   },
 };

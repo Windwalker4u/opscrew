@@ -1,5 +1,5 @@
 import type { CloudProviderDefinition, ModuleCall } from "@opscrew/contracts";
-import { TOKEN_PATTERNS } from "@opscrew/core";
+import declaration from "../declaration.json";
 import { DIGITALOCEAN_CREDENTIALS, digitaloceanConnector } from "./connector";
 import { MODULE_FILES } from "./generated/module";
 import { SECOPS } from "./secops";
@@ -31,7 +31,7 @@ function httpArguments({ extra }: ModuleCall): (readonly [string, string])[] {
 /** DigitalOcean, as OpsCrew creates Droplets there (ADR 0029). */
 export const definition: CloudProviderDefinition = {
   contractVersion: 1,
-  id: "digitalocean",
+  id: declaration.id,
   displayName: DISPLAY_NAME,
   name: "DigitalOcean",
   serverNoun: "Droplet",
@@ -48,17 +48,17 @@ export const definition: CloudProviderDefinition = {
     },
     mode: "any",
     createUrl: TOKEN_URL,
-    tokenRules: [
-      {
-        id: "digitalocean-token",
-        title: "DigitalOcean API token",
-        severity: "critical",
-        pattern: TOKEN_PATTERNS["digitalocean-token"],
-        description:
-          "A DigitalOcean API token is written in this file. Depending on its scopes it can create, change and delete Droplets, firewalls and other resources in your DigitalOcean team.",
-      },
-    ],
-    envPrefixes: ["DIGITALOCEAN"],
+    // The declaration's token formats, each pattern built from its JSON (ADR 0041, D13).
+    tokenRules: declaration.credentials.redaction.map(({ id, pattern, sample }) => ({
+      id,
+      title: "DigitalOcean API token",
+      severity: "critical",
+      pattern: new RegExp(pattern.source, pattern.flags),
+      description:
+        "A DigitalOcean API token is written in this file. Depending on its scopes it can create, change and delete Droplets, firewalls and other resources in your DigitalOcean team.",
+      sample,
+    })),
+    envPrefixes: declaration.credentials.envPrefixes,
     apiPattern: /api\.digitalocean\.com|digitalocean_/i,
   },
   connector: (deps) => digitaloceanConnector(deps),
@@ -111,7 +111,7 @@ export const definition: CloudProviderDefinition = {
     // By the second up to the monthly price, reached after 672 hours
     // (https://docs.digitalocean.com/products/droplets/details/pricing/).
     billing: { model: "hourly", counts: "second", setupFee: false },
-    defaultImage: "ubuntu-24-04-x64",
+    defaultImage: declaration.defaultImage,
     backupPercent: BACKUP_PERCENT,
     providerBackups: true,
     backupsOutliveServer: true,
@@ -265,5 +265,14 @@ export const definition: CloudProviderDefinition = {
       storageConsole: "the DigitalOcean control panel (Spaces Object Storage)",
     },
     secops: SECOPS,
+  },
+  samples: {
+    location: "fra1",
+    serverType: "s-1vcpu-2gb",
+    monthly: 12,
+    pricesIncludeVat: false,
+    server: { id: "3164444", status: "active" },
+    newServer: { id: "3164445", ipv4: "198.51.100.30", ipv6: "2001:db8:30::1" },
+    snapshotId: "6372321",
   },
 };
