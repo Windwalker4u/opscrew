@@ -7,7 +7,9 @@
  * 3. `tofu plan` + deterministic `@opscrew/secops` Azure policy gate (hard-blocks any violation).
  * 4. Plan-hash-bound approval (`ApprovalGate.request` + `assertApprovedPlan`) before `apply`.
  * 5. Out-of-band secret writes to Azure Key Vault (never in HCL, `.tfstate`, or logs).
- * 6. Cloudflare `asuid.<domain>` TXT verification records written with `proxied: false`.
+ * 6. The domain's records (the `asuid` TXT verification and the domain's CNAME) written in its
+ *    Cloudflare zone through a records plan approved by its hash, then the domain bound to the
+ *    Container App or App Service with its managed certificate.
  */
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -19,11 +21,22 @@ import type {
   PlanSummary,
   PolicyResult,
 } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
-import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
+import { normalizeHostName, OpsCrewError } from "@opscrew/core";
+import { type AzureTarget, type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
+import {
+  appRecord,
+  type ManagedDnsRecord,
+  type ManagedDnsZone,
+  planChangesNothing,
+  requireManagedZone,
+  syncManagedDns,
+  validationPairs,
+  zoneHolds,
+} from "../shared/managed-dns";
+import { AZURE_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import {
   type AzurePluginOptions,
   loadAzurePlugin,
@@ -31,39 +44,31 @@ import {
   resolveAzureConnector,
 } from "./loader";
 
-/** Minimal Cloudflare DNS writer used for Azure custom-domain `asuid` TXT records (`proxied: false`). */
-export interface AzureCloudflareDnsWriter {
-  upsertDnsRecord(input: {
-    readonly domain: string;
-    readonly type: "TXT";
-    readonly name: string;
-    readonly content: string;
-    readonly proxied: false;
-  }): Promise<void>;
-}
-
 export interface RunAzureProvisionOptions extends AzurePluginOptions {
   readonly engine: IacEngine;
   readonly githubRepo: string;
   readonly plan?: DeployPlan;
   readonly secrets?: readonly ManagedCloudSecretWrite[];
-  readonly cloudflare?: AzureCloudflareDnsWriter;
+  /** The domain's Cloudflare zone, required when the plan's DNS is on Cloudflare. */
+  readonly cloudflare?: ManagedDnsZone;
   readonly planOnly?: boolean;
 }
 
 export interface AzureProvisionResult {
   readonly accountId?: string;
   readonly renderedFiles: readonly string[];
+  /** The last infrastructure plan of the run (the domain's binding, when it followed). */
   readonly planSummary: PlanSummary;
   readonly policyResults: readonly PolicyResult[];
   readonly applied: boolean;
   readonly applyResult?: IacApplyResult;
   readonly writtenSecretNames: readonly string[];
-  readonly asuidRecordsWired: readonly {
-    readonly name: string;
-    readonly content: string;
-    readonly proxied: false;
-  }[];
+  /** The records the domain needs (verification, then the app's), as far as the outputs tell. */
+  readonly dnsRecords: readonly ManagedDnsRecord[];
+  /** The Cloudflare records plan's hash while it waits for approval (`planOnly`). */
+  readonly dnsPlanHash?: string;
+  /** The domain is bound to the app (its binding rendered in this run's last plan). */
+  readonly domainBound: boolean;
 }
 
 function safeRepoPath(root: string, rel: string): string {
@@ -85,37 +90,78 @@ function safeRepoPath(root: string, rel: string): string {
   return resolved;
 }
 
-interface AsuidValidationRecord {
-  readonly name: string;
-  readonly value: string;
-}
-
-function extractAsuidValidationRecords(outputs: Record<string, unknown>): AsuidValidationRecord[] {
-  const raw = outputs.asuid_validation_records;
-  if (!Array.isArray(raw)) return [];
-  const records: AsuidValidationRecord[] = [];
-  for (const item of raw) {
-    if (
-      typeof item === "object" &&
-      item !== null &&
-      typeof (item as Record<string, unknown>).name === "string" &&
-      typeof (item as Record<string, unknown>).value === "string"
-    ) {
-      records.push({
-        name: String((item as Record<string, unknown>).name),
-        value: String((item as Record<string, unknown>).value),
-      });
-    }
+/**
+ * The target with the domain's binding on its hosting resource (`compute.config.customDomain`).
+ * At the zone apex the managed certificate is validated over HTTP (`customDomainValidation`), as
+ * Azure requires there; a subdomain's by its CNAME.
+ */
+function withBinding(target: AzureTarget, apex: boolean): AzureTarget {
+  const draft = structuredClone(target);
+  const compute = draft.components.compute;
+  if (compute !== undefined) {
+    compute.config.customDomain = true;
+    if (apex) compute.config.customDomainValidation = "HTTP";
   }
-  return records;
+  return draft;
 }
 
+/** The `asuid` TXT records the outputs list, for the records plan. */
+function asuidRecords(outputs: Record<string, unknown>): ManagedDnsRecord[] {
+  return validationPairs(outputs.asuid_validation_records).map((pair) => ({
+    type: "TXT",
+    name: pair.name,
+    content: pair.value,
+    purpose:
+      "Azure checks this record to confirm you own the domain before it binds it to the app.",
+    hideContent: true,
+  }));
+}
+
+/**
+ * True when the zone already holds what Azure checks before it binds `domain`, by content and
+ * whoever wrote it: the `asuid` TXT record with the value the earlier `outputs` give, and the
+ * domain's record pointing at the app's `address` (a CNAME to `app_fqdn`, or an A to `static_ip`
+ * at a Container App's zone apex). Without earlier outputs (a first run), false.
+ */
+async function verifiedInZone(
+  zone: ManagedDnsZone,
+  domain: string,
+  outputs: Record<string, unknown>,
+  address: unknown,
+): Promise<boolean> {
+  const asuid = asuidRecords(outputs);
+  if (asuid.length === 0 || typeof address !== "string" || address === "") return false;
+  for (const record of [...asuid, appRecord(domain, address, "")]) {
+    if (!(await zoneHolds(zone, record))) return false;
+  }
+  return true;
+}
+
+/** One infrastructure plan, approved by its hash and applied (unless it changes nothing). */
+interface Round {
+  planSummary: PlanSummary;
+  policyResults: readonly PolicyResult[];
+  applyResult?: IacApplyResult;
+  outputs: Record<string, unknown>;
+}
+
+/**
+ * Renders Azure OpenTofu HCL & keyless OIDC workflow, plans, runs `@opscrew/secops` Azure policies,
+ * enforces plan-hash-bound approval, applies (a plan without changes is neither asked nor applied),
+ * populates Key Vault secrets out-of-band, then writes the domain's records in its Cloudflare zone
+ * through a records plan approved by its own hash. On Container Apps and App Service the domain's
+ * binding and managed certificate need those records in DNS first: they are rendered once the zone
+ * holds them, so the run that writes them plans the binding next, approved by its own hash. With
+ * the domain on Cloudflare and no zone, stops before anything changes.
+ */
 export async function runAzureProvision(
   deps: PhaseDeps,
   options: RunAzureProvisionOptions,
 ): Promise<AzureProvisionResult> {
   const plan = options.plan ?? (await readArtifact("plan", deps.paths.files.plan));
   const target = requireAzureTarget(plan);
+  const zone = options.cloudflare;
+  requireManagedZone(plan, zone, "Azure");
   const plugin = await loadAzurePlugin(deps, options);
   const connector = resolveAzureConnector(plugin, deps, options);
 
@@ -129,130 +175,171 @@ export async function runAzureProvision(
     );
   }
 
-  const hclFiles = plugin.renderHcl({
-    appName: plan.app.name,
-    environment: deps.paths.environment,
-    target,
-    ...(plan.dns.domain === undefined ? {} : { domain: plan.dns.domain }),
-    dnsProvider: plan.dns.provider,
-    githubRepo: options.githubRepo,
-    branch: plan.cicd.branch,
-    containerPort: plan.app.port,
-  });
-
-  const workflowFile = plugin.renderWorkflow({
-    appName: plan.app.name,
-    environment: deps.paths.environment,
-    target,
-    branch: plan.cicd.branch,
-    imageRegistry: plan.cicd.registry === "ghcr" ? "ghcr" : "acr",
-  });
-
-  const renderedFiles: string[] = [];
+  const domain = plan.dns.domain;
+  const bindable =
+    domain !== undefined &&
+    target.components.compute !== undefined &&
+    (target.compute === "container-apps" || target.compute === "app-service");
+  const apex =
+    zone !== undefined &&
+    domain !== undefined &&
+    normalizeHostName(domain) === normalizeHostName(zone.zoneName);
+  // Azure wants a Container App's zone apex as an A record to the environment's IP (`static_ip`).
+  const apexIp = apex && target.compute === "container-apps";
+  const appType = apexIp ? "A" : "CNAME";
+  /** {@link verifiedInZone} with the outputs an earlier apply left in the state (none at first). */
+  async function verifiedEarlier(zone: ManagedDnsZone, name: string): Promise<boolean> {
+    // Without a state the engine answers no outputs; a failure here is a real one, and going on
+    // without the outputs would plan the binding's removal.
+    const earlier = await options.engine
+      .output(infraDir, { env: deps.env })
+      .catch((error: unknown) => {
+        throw new OpsCrewError(
+          "ENGINE_FAILED",
+          deps.redactor.redact(
+            `OpsCrew could not read the outputs of the earlier apply in ${plan.infra.dir} (${error instanceof Error ? error.message : String(error)}). They tell it whether ${name} stays bound to the app, so it stopped before planning. Nothing was changed.`,
+          ),
+          { hint: "Fix the cause shown above, then run `opscrew provision` again.", cause: error },
+        );
+      });
+    return verifiedInZone(zone, name, earlier, addressOf(earlier));
+  }
+  /** Where the domain points: the environment's IP at a Container App's apex, else `app_fqdn`. */
+  const addressOf = (outputs: Record<string, unknown>) =>
+    apexIp ? outputs.static_ip : outputs.app_fqdn;
   const infraDir = safeRepoPath(deps.paths.root, plan.infra.dir);
-  await mkdir(infraDir, { recursive: true });
+  let bound =
+    bindable &&
+    (target.components.compute?.config.customDomain === true ||
+      (zone !== undefined && (await verifiedEarlier(zone, domain))));
 
-  const writeRendered = async (
-    baseDir: string,
-    file: ManagedCloudRenderedFile,
-  ): Promise<string> => {
+  const renderedFiles = new Set<string>();
+  await mkdir(infraDir, { recursive: true });
+  const writeRendered = async (baseDir: string, file: ManagedCloudRenderedFile): Promise<void> => {
     const dest = safeRepoPath(baseDir, file.path);
     await mkdir(path.dirname(dest), { recursive: true });
     await writeFile(dest, file.content, "utf8");
-    const rel = path.relative(deps.paths.root, dest).replace(/\\/g, "/");
-    renderedFiles.push(rel);
-    return rel;
+    renderedFiles.add(path.relative(deps.paths.root, dest).replace(/\\/g, "/"));
+  };
+  const planFile = path.join(deps.paths.stateDir, `azure-${deps.paths.environment}.tfplan`);
+
+  const round = async (bind: boolean): Promise<Round> => {
+    const rendered = bind ? withBinding(target, apex) : target;
+    const hclFiles = plugin.renderHcl({
+      appName: plan.app.name,
+      environment: deps.paths.environment,
+      target: rendered,
+      ...(domain === undefined ? {} : { domain }),
+      dnsProvider: plan.dns.provider,
+      githubRepo: options.githubRepo,
+      branch: plan.cicd.branch,
+      containerPort: plan.app.port,
+    });
+    const workflowFile = plugin.renderWorkflow({
+      appName: plan.app.name,
+      environment: deps.paths.environment,
+      target: rendered,
+      branch: plan.cicd.branch,
+      imageRegistry: plan.cicd.registry === "ghcr" ? "ghcr" : "acr",
+    });
+    for (const file of hclFiles) await writeRendered(infraDir, file);
+    // A file rendered before and not now (a binding whose domain went) leaves the plan with it.
+    const removed = await removeUnrendered(
+      infraDir,
+      AZURE_RENDERED_FILES,
+      hclFiles.map((file) => file.path),
+    );
+    if (removed.length > 0) deps.reporter.info(removedText(plan.infra.dir, removed));
+    await writeRendered(deps.paths.root, { ...workflowFile, path: plan.cicd.workflowPath });
+
+    deps.reporter.step("Running OpenTofu init and plan for Azure");
+    await options.engine.init(infraDir, { env: deps.env });
+    await mkdir(path.dirname(planFile), { recursive: true });
+    const planSummary = await options.engine.plan(infraDir, planFile, { env: deps.env });
+
+    const policyResults = evaluatePlanPolicies(planSummary.planJson, plan);
+    const failures = blockingPolicyFailures(policyResults);
+    if (failures.length > 0) {
+      const details = failures.map((f) => `[${f.policyId}] ${f.message}`).join("; ");
+      await deps.audit.append({
+        at: deps.clock.now().toISOString(),
+        kind: "iac",
+        actor: "opscrew",
+        action: "azure-policy-check",
+        target: planSummary.planHash,
+        decision: "refused",
+        detail: deps.redactor.redact(details),
+      });
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `Blocked Azure plan due to ${failures.length} security policy failure(s): ${deps.redactor.redact(details)}`,
+        {
+          hint: "Fix the offending resources or record an explicit guardrail exception in `opscrew/plan.yaml` if applicable.",
+        },
+      );
+    }
+
+    // Secret values are written only after an approved apply, so with secrets the plan is asked
+    // and applied even when it changes nothing.
+    const nothing = planChangesNothing(planSummary) && (options.secrets?.length ?? 0) === 0;
+    if (options.planOnly === true || nothing) {
+      if (options.planOnly !== true) {
+        deps.reporter.success(`The Azure infrastructure of ${plan.app.name} is up to date.`);
+      }
+      // What an earlier apply left in the state.
+      const outputs = await options.engine.output(infraDir, { env: deps.env });
+      return { planSummary, policyResults, outputs };
+    }
+
+    const approvalTitle = `Apply Azure ${target.preset} plan for ${plan.app.name} (${target.region})`;
+    const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).`;
+    const decision = await deps.approvals.request({
+      kind: "iac-apply",
+      title: approvalTitle,
+      details: approvalDetails,
+      planHash: planSummary.planHash,
+      policy: policyResults,
+      ...(planSummary.hasDestroy ? { allowDestroy: true, confirmPhrase: plan.app.name } : {}),
+    });
+    if (!decision.approved) {
+      throw new OpsCrewError(
+        "PLAN_NOT_APPROVED",
+        `Azure apply was not approved (${decision.reason ?? "declined"}). Nothing was changed in Azure.`,
+      );
+    }
+    await deps.approvals.assertApprovedPlan(planSummary.planHash, {
+      allowDestroy: planSummary.hasDestroy,
+    });
+
+    deps.reporter.step("Applying approved Azure plan");
+    const applyResult = await options.engine.apply(
+      infraDir,
+      planFile,
+      {
+        approvedPlanHash: planSummary.planHash,
+        ...(planSummary.hasDestroy ? { allowDestroy: true } : {}),
+      },
+      { env: deps.env },
+    );
+    await requireManagedApplySucceeded(deps, {
+      provider: "Azure",
+      auditPrefix: "azure",
+      operation: "provision",
+      appName: plan.app.name,
+      planHash: planSummary.planHash,
+      result: applyResult,
+    });
+    deps.reporter.success(
+      `Applied Azure plan for ${plan.app.name} in ${target.region} (plan hash ${planSummary.planHash.slice(0, 12)}).`,
+    );
+    return { planSummary, policyResults, applyResult, outputs: applyResult.outputs };
   };
 
-  for (const file of hclFiles) {
-    await writeRendered(infraDir, file);
-  }
-  await writeRendered(deps.paths.root, {
-    ...workflowFile,
-    path: plan.cicd.workflowPath,
-  });
-
-  deps.reporter.step("Running OpenTofu init and plan for Azure");
-  await options.engine.init(infraDir, { env: deps.env });
-  const planFile = path.join(deps.paths.stateDir, `azure-${deps.paths.environment}.tfplan`);
-  await mkdir(path.dirname(planFile), { recursive: true });
-  const planSummary = await options.engine.plan(infraDir, planFile, { env: deps.env });
-
-  const policyResults = evaluatePlanPolicies(planSummary.planJson, plan);
-  const failures = blockingPolicyFailures(policyResults);
-  if (failures.length > 0) {
-    const details = failures.map((f) => `[${f.policyId}] ${f.message}`).join("; ");
-    await deps.audit.append({
-      at: deps.clock.now().toISOString(),
-      kind: "iac",
-      actor: "opscrew",
-      action: "azure-policy-check",
-      target: planSummary.planHash,
-      decision: "refused",
-      detail: deps.redactor.redact(details),
-    });
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `Blocked Azure plan due to ${failures.length} security policy failure(s): ${deps.redactor.redact(details)}`,
-      {
-        hint: "Fix the offending resources or record an explicit guardrail exception in `opscrew/plan.yaml` if applicable.",
-      },
-    );
-  }
-
-  if (options.planOnly === true) {
-    return {
-      ...(identity.accountId === undefined ? {} : { accountId: identity.accountId }),
-      renderedFiles,
-      planSummary,
-      policyResults,
-      applied: false,
-      writtenSecretNames: [],
-      asuidRecordsWired: [],
-    };
-  }
-
-  const approvalTitle = `Apply Azure ${target.preset} plan for ${plan.app.name} (${target.region})`;
-  const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).`;
-  const decision = await deps.approvals.request({
-    kind: "iac-apply",
-    title: approvalTitle,
-    details: approvalDetails,
-    planHash: planSummary.planHash,
-    policy: policyResults,
-    ...(planSummary.hasDestroy ? { allowDestroy: true, confirmPhrase: plan.app.name } : {}),
-  });
-  if (!decision.approved) {
-    throw new OpsCrewError(
-      "PLAN_NOT_APPROVED",
-      `Azure apply was not approved (${decision.reason ?? "declined"}). Nothing was changed in Azure.`,
-    );
-  }
-  await deps.approvals.assertApprovedPlan(planSummary.planHash, {
-    allowDestroy: planSummary.hasDestroy,
-  });
-
-  deps.reporter.step("Applying approved Azure plan");
-  const applyResult = await options.engine.apply(
-    infraDir,
-    planFile,
-    {
-      approvedPlanHash: planSummary.planHash,
-      ...(planSummary.hasDestroy ? { allowDestroy: true } : {}),
-    },
-    { env: deps.env },
-  );
-  await requireManagedApplySucceeded(deps, {
-    provider: "Azure",
-    auditPrefix: "azure",
-    operation: "provision",
-    appName: plan.app.name,
-    planHash: planSummary.planHash,
-    result: applyResult,
-  });
+  let last = await round(bound);
+  let applyResult = last.applyResult;
 
   let writtenSecretNames: readonly string[] = [];
-  if (options.secrets !== undefined && options.secrets.length > 0) {
+  if (applyResult !== undefined && options.secrets !== undefined && options.secrets.length > 0) {
     deps.reporter.step(
       `Writing ${options.secrets.length} secret(s) out-of-band to Azure Key Vault (never stored in Terraform state)`,
     );
@@ -277,44 +364,56 @@ export async function runAzureProvision(
       kind: "secret-set",
       actor: "opscrew",
       action: "azure-secrets-write",
-      target: planSummary.planHash,
+      target: last.planSummary.planHash,
       decision: "allow",
       detail: `Wrote ${writtenSecretNames.length} secret(s) out-of-band: ${writtenSecretNames.join(", ")}`,
     });
   }
 
-  const asuidRecordsWired: Array<{ name: string; content: string; proxied: false }> = [];
-  if (
-    target.pins.keepCloudflareDns !== false &&
-    plan.dns.provider === "cloudflare" &&
-    plan.dns.domain !== undefined &&
-    options.cloudflare !== undefined
-  ) {
-    const records = extractAsuidValidationRecords(applyResult.outputs);
-    for (const rec of records) {
-      await options.cloudflare.upsertDnsRecord({
-        domain: plan.dns.domain,
-        type: "TXT",
-        name: rec.name,
-        content: rec.value,
-        proxied: false,
-      });
-      asuidRecordsWired.push({ name: rec.name, content: rec.value, proxied: false });
-    }
-  }
+  const planOnly = options.planOnly === true;
+  const address = addressOf(last.outputs);
+  const staticIp = last.outputs.static_ip;
+  const dns = await syncManagedDns(deps, {
+    plan,
+    provider: "Azure",
+    zone,
+    validation: asuidRecords(last.outputs),
+    address: typeof address === "string" ? address : undefined,
+    noAddress: `The Azure ${target.compute} setup has no address (the \`${apexIp ? "static_ip" : "app_fqdn"}\` output) for ${domain} to point at, so OpsCrew wrote no record for the domain itself: the domain does not reach the app yet.`,
+    planOnly,
+    // Without the zone OpsCrew can't tell a root domain, where a Container App needs an A record.
+    ...(zone === undefined &&
+    domain !== undefined &&
+    target.compute === "container-apps" &&
+    typeof staticIp === "string"
+      ? { rootRecord: appRecord(domain, staticIp, "") }
+      : {}),
+  });
 
-  deps.reporter.success(
-    `Applied Azure plan for ${plan.app.name} in ${target.region} (plan hash ${planSummary.planHash.slice(0, 12)}).`,
-  );
+  // The records are in DNS now (written or already there): the binding can follow.
+  const verified =
+    dns.plan !== undefined &&
+    dns.records.some((record) => record.type === "TXT") &&
+    dns.records.some((record) => record.type === appType && record.name === domain);
+  if (bindable && !bound && !planOnly && verified) {
+    deps.reporter.step(
+      `Binding ${domain} to the Azure app with its managed certificate, now that its records are in DNS (a second infrastructure plan)`,
+    );
+    last = await round(true);
+    applyResult = last.applyResult ?? applyResult;
+    bound = true;
+  }
 
   return {
     ...(identity.accountId === undefined ? {} : { accountId: identity.accountId }),
-    renderedFiles,
-    planSummary,
-    policyResults,
-    applied: true,
-    applyResult,
+    renderedFiles: [...renderedFiles],
+    planSummary: last.planSummary,
+    policyResults: last.policyResults,
+    applied: applyResult !== undefined,
+    ...(applyResult === undefined ? {} : { applyResult }),
     writtenSecretNames,
-    asuidRecordsWired,
+    dnsRecords: dns.records,
+    ...(dns.pendingHash === undefined ? {} : { dnsPlanHash: dns.pendingHash }),
+    domainBound: bound,
   };
 }

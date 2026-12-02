@@ -179,6 +179,63 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
     expect(wf.content).not.toContain("AZURE_CLIENT_SECRET");
   });
 
+  it("binds the domain with Azure's managed certificate on Container Apps and App Service only once compute.customDomain is set", () => {
+    const { target } = designAzureTarget({
+      facts: sampleFacts(),
+      requirements: sampleRequirements(),
+      preset: "lean",
+    });
+    const render = (t: typeof target) =>
+      new Map(
+        renderAzureHcl({
+          appName: "acme-web",
+          environment: "prod",
+          target: t,
+          domain: "app.example.com",
+          dnsProvider: "cloudflare",
+          github: { owner: "acme", repo: "web", environmentName: "prod" },
+        }).map((f) => [f.path, f.content]),
+      );
+
+    expect(render(target).has("custom-domain.tf")).toBe(false);
+    // The environment's IP, which an apex domain's A record points at.
+    expect(render(target).get("outputs.tf")).toMatch(
+      /output "static_ip"[\s\S]*azurerm_container_app_environment\.app\.static_ip_address/,
+    );
+    expect(
+      render(applyAzureOverrides(target, ["compute=app-service"]).target).get("outputs.tf"),
+    ).not.toContain("static_ip");
+
+    const containerApps = render(applyAzureOverrides(target, ["compute.customDomain=true"]).target);
+    const ca = containerApps.get("custom-domain.tf") ?? "";
+    expect(ca).toContain('resource "azurerm_container_app_custom_domain" "app"');
+    expect(ca).toMatch(/name\s+=\s+"app\.example\.com"/);
+    expect(ca).toContain('resource "azurerm_container_app_environment_managed_certificate" "app"');
+    expect(ca).toMatch(/domain_control_validation\s+=\s+"CNAME"/);
+    expect(ca).toContain("depends_on = [azurerm_container_app_custom_domain.app]");
+
+    const apex = render(
+      applyAzureOverrides(target, [
+        "compute.customDomain=true",
+        "compute.customDomainValidation=HTTP",
+      ]).target,
+    );
+    expect(apex.get("custom-domain.tf")).toMatch(/domain_control_validation\s+=\s+"HTTP"/);
+
+    const appService = render(
+      applyAzureOverrides(target, ["compute=app-service", "compute.customDomain=true"]).target,
+    );
+    const as = appService.get("custom-domain.tf") ?? "";
+    expect(as).toContain('resource "azurerm_app_service_custom_hostname_binding" "app"');
+    expect(as).toContain('resource "azurerm_app_service_managed_certificate" "app"');
+    expect(as).toMatch(/ssl_state\s+=\s+"SniEnabled"/);
+
+    const vm = render(
+      applyAzureOverrides(target, ["compute=vm-compose", "compute.customDomain=true"]).target,
+    );
+    expect(vm.has("custom-domain.tf")).toBe(false);
+  });
+
   it("verifies credentials, reads status/logs, writes Key Vault secrets out-of-band, lists backups newest-first, and completes honest PITR restore drills", async () => {
     let pollCount = 0;
     let deleted = false;

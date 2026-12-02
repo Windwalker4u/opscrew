@@ -270,7 +270,8 @@ export async function runAzureDesign(
     dns: {
       provider: dnsProvider,
       ...(domain !== undefined && domain.length > 0 ? { domain } : {}),
-      proxied: dnsProvider === "cloudflare" && finalTarget.pins.keepCloudflareDns !== false,
+      // The domain's records are DNS only: the cloud serves the certificate and checks them itself.
+      proxied: false,
     },
     cicd: {
       provider: "github-actions",

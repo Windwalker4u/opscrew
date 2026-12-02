@@ -7,7 +7,8 @@
  * 3. `tofu plan` + deterministic `@opscrew/secops` AWS policy gate (hard-blocks any violation).
  * 4. Plan-hash-bound approval (`ApprovalGate.request` + `assertApprovedPlan`) before `apply`.
  * 5. Out-of-band secret writes to AWS Secrets Manager / SSM (never in HCL, `.tfstate`, or logs).
- * 6. Cloudflare ACM DNS-01 CNAME records written with `proxied: false` when Cloudflare manages DNS.
+ * 6. The domain's records (ACM's validation CNAMEs and the record pointing the domain at
+ *    `app_endpoint`) written in its Cloudflare zone through a records plan approved by its hash.
  */
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -24,6 +25,15 @@ import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
+import {
+  type ManagedDnsRecord,
+  type ManagedDnsZone,
+  planChangesNothing,
+  requireManagedZone,
+  syncManagedDns,
+  validationPairs,
+} from "../shared/managed-dns";
+import { AWS_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import { awsHostFiles } from "./host";
 import {
   type AwsPluginOptions,
@@ -31,17 +41,6 @@ import {
   requireAwsTarget,
   resolveAwsConnector,
 } from "./loader";
-
-/** Minimal Cloudflare DNS writer used for ACM DNS-01 validation records (`proxied: false`). */
-export interface AwsCloudflareDnsWriter {
-  upsertDnsRecord(input: {
-    readonly domain: string;
-    readonly type: "CNAME";
-    readonly name: string;
-    readonly content: string;
-    readonly proxied: false;
-  }): Promise<void>;
-}
 
 export interface RunAwsProvisionOptions extends AwsPluginOptions {
   /** Injected IaC engine (`tofu` / `terraform`). */
@@ -56,8 +55,8 @@ export interface RunAwsProvisionOptions extends AwsPluginOptions {
   readonly plan?: DeployPlan;
   /** App secrets to populate out-of-band AFTER approved apply (never embedded in state). */
   readonly secrets?: readonly ManagedCloudSecretWrite[];
-  /** Optional Cloudflare DNS writer for ACM DNS-01 validation records (`proxied: false`). */
-  readonly cloudflare?: AwsCloudflareDnsWriter;
+  /** The domain's Cloudflare zone, required when the plan's DNS is on Cloudflare. */
+  readonly cloudflare?: ManagedDnsZone;
   /** Optional custom AWS endpoint URL (e.g., `http://localhost:4566` for `floci`). */
   readonly endpointUrl?: string;
   /** When true, stops after rendering, planning, and policy checks without applying. */
@@ -72,11 +71,10 @@ export interface AwsProvisionResult {
   readonly applied: boolean;
   readonly applyResult?: IacApplyResult;
   readonly writtenSecretNames: readonly string[];
-  readonly acmRecordsWired: readonly {
-    readonly name: string;
-    readonly content: string;
-    readonly proxied: false;
-  }[];
+  /** The records the domain needs (validation, then the app's), as far as the outputs tell. */
+  readonly dnsRecords: readonly ManagedDnsRecord[];
+  /** The Cloudflare records plan's hash while it waits for approval (`planOnly`). */
+  readonly dnsPlanHash?: string;
 }
 
 function safeRepoPath(root: string, rel: string): string {
@@ -98,35 +96,45 @@ function safeRepoPath(root: string, rel: string): string {
   return resolved;
 }
 
-interface AcmValidationRecord {
-  readonly name: string;
-  readonly value: string;
-}
-
-function extractAcmValidationRecords(outputs: Record<string, unknown>): AcmValidationRecord[] {
-  const raw = outputs.acm_validation_records;
-  if (!Array.isArray(raw)) return [];
-  const records: AcmValidationRecord[] = [];
-  for (const item of raw) {
-    if (
-      typeof item === "object" &&
-      item !== null &&
-      typeof (item as Record<string, unknown>).name === "string" &&
-      typeof (item as Record<string, unknown>).value === "string"
-    ) {
-      records.push({
-        name: String((item as Record<string, unknown>).name),
-        value: String((item as Record<string, unknown>).value),
-      });
-    }
-  }
-  return records;
+/**
+ * The domain's records from the outputs: ACM's validation CNAMEs, and `app_endpoint` (the load
+ * balancer's DNS name, or another compute's address) for the domain to point at.
+ */
+function syncAwsDns(
+  deps: PhaseDeps,
+  input: {
+    plan: DeployPlan;
+    compute: string;
+    zone: ManagedDnsZone | undefined;
+    outputs: Record<string, unknown>;
+    planOnly: boolean;
+  },
+) {
+  const { outputs, plan } = input;
+  const endpoint = outputs.app_endpoint;
+  return syncManagedDns(deps, {
+    plan,
+    provider: "AWS",
+    zone: input.zone,
+    validation: validationPairs(outputs.acm_validation_records).map((pair) => ({
+      type: "CNAME",
+      name: pair.name,
+      content: pair.value,
+      purpose:
+        "AWS Certificate Manager checks this record before it issues the domain's certificate.",
+    })),
+    address: typeof endpoint === "string" ? endpoint : undefined,
+    noAddress: `The AWS ${input.compute} setup has no address (the \`app_endpoint\` output) for ${plan.dns.domain} to point at, so OpsCrew wrote no record for the domain itself: the domain does not reach the app yet.`,
+    planOnly: input.planOnly,
+  });
 }
 
 /**
  * Renders AWS OpenTofu HCL & keyless OIDC workflow, plans, runs `@opscrew/secops` AWS policies,
- * enforces plan-hash-bound approval, applies, populates secrets out-of-band, and wires Cloudflare
- * ACM DNS-01 validation records (`proxied: false`).
+ * enforces plan-hash-bound approval, applies (a plan without changes is neither asked nor applied),
+ * populates secrets out-of-band, then writes the domain's records in its Cloudflare zone through a
+ * records plan approved by its own hash. With the domain on Cloudflare and no zone, stops before
+ * anything changes.
  */
 export async function runAwsProvision(
   deps: PhaseDeps,
@@ -134,6 +142,7 @@ export async function runAwsProvision(
 ): Promise<AwsProvisionResult> {
   const plan = options.plan ?? (await readArtifact("plan", deps.paths.files.plan));
   const target = requireAwsTarget(plan);
+  requireManagedZone(plan, options.cloudflare, "AWS");
   const plugin = await loadAwsPlugin(deps, options);
   const connector = resolveAwsConnector(plugin, deps, options);
 
@@ -186,9 +195,18 @@ export async function runAwsProvision(
     return rel;
   };
 
-  for (const file of [...hclFiles, ...awsHostFiles(target)]) {
+  const infraFiles = [...hclFiles, ...awsHostFiles(target)];
+  for (const file of infraFiles) {
     await writeRendered(infraDir, file);
   }
+  // A file rendered before and not now (an ec2-compose host's first-boot file after a move to ECS)
+  // leaves the plan with it.
+  const removed = await removeUnrendered(
+    infraDir,
+    AWS_RENDERED_FILES,
+    infraFiles.map((file) => file.path),
+  );
+  if (removed.length > 0) deps.reporter.info(removedText(plan.infra.dir, removed));
   await writeRendered(deps.paths.root, {
     ...workflowFile,
     path: plan.cicd.workflowPath,
@@ -222,7 +240,14 @@ export async function runAwsProvision(
     );
   }
 
+  const dnsInput = { plan, compute: target.compute, zone: options.cloudflare };
   if (options.planOnly === true) {
+    // The records plan of what an earlier apply left in the state, so a script can approve it too.
+    const dns = await syncAwsDns(deps, {
+      ...dnsInput,
+      outputs: await options.engine.output(infraDir, { env: deps.env }),
+      planOnly: true,
+    });
     return {
       ...(identity.accountId === undefined ? {} : { accountId: identity.accountId }),
       renderedFiles,
@@ -230,7 +255,28 @@ export async function runAwsProvision(
       policyResults,
       applied: false,
       writtenSecretNames: [],
-      acmRecordsWired: [],
+      dnsRecords: dns.records,
+      ...(dns.pendingHash === undefined ? {} : { dnsPlanHash: dns.pendingHash }),
+    };
+  }
+
+  // Secret values are written only after an approved apply, so with secrets the plan is asked
+  // and applied even when it changes nothing.
+  if (planChangesNothing(planSummary) && (options.secrets?.length ?? 0) === 0) {
+    deps.reporter.success(`The AWS infrastructure of ${plan.app.name} is up to date.`);
+    const dns = await syncAwsDns(deps, {
+      ...dnsInput,
+      outputs: await options.engine.output(infraDir, { env: deps.env }),
+      planOnly: false,
+    });
+    return {
+      ...(identity.accountId === undefined ? {} : { accountId: identity.accountId }),
+      renderedFiles,
+      planSummary,
+      policyResults,
+      applied: false,
+      writtenSecretNames: [],
+      dnsRecords: dns.records,
     };
   }
 
@@ -294,29 +340,15 @@ export async function runAwsProvision(
     });
   }
 
-  const acmRecordsWired: Array<{ name: string; content: string; proxied: false }> = [];
-  if (
-    target.pins.keepCloudflareDns !== false &&
-    plan.dns.provider === "cloudflare" &&
-    plan.dns.domain !== undefined &&
-    options.cloudflare !== undefined
-  ) {
-    const records = extractAcmValidationRecords(applyResult.outputs);
-    for (const rec of records) {
-      await options.cloudflare.upsertDnsRecord({
-        domain: plan.dns.domain,
-        type: "CNAME",
-        name: rec.name,
-        content: rec.value,
-        proxied: false,
-      });
-      acmRecordsWired.push({ name: rec.name, content: rec.value, proxied: false });
-    }
-  }
-
   deps.reporter.success(
     `Applied AWS plan for ${plan.app.name} in ${target.region} (plan hash ${planSummary.planHash.slice(0, 12)}).`,
   );
+
+  const dns = await syncAwsDns(deps, {
+    ...dnsInput,
+    outputs: applyResult.outputs,
+    planOnly: false,
+  });
 
   return {
     ...(identity.accountId === undefined ? {} : { accountId: identity.accountId }),
@@ -326,6 +358,6 @@ export async function runAwsProvision(
     applied: true,
     applyResult,
     writtenSecretNames,
-    acmRecordsWired,
+    dnsRecords: dns.records,
   };
 }

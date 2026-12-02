@@ -46,8 +46,8 @@ import {
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
-import { type AwsCloudflareDnsWriter, runAwsProvision } from "../aws";
-import { type AzureCloudflareDnsWriter, runAzureProvision } from "../azure";
+import { runAwsProvision } from "../aws";
+import { runAzureProvision } from "../azure";
 import { hasCheckKey } from "../check/host";
 import type { CheckKey } from "../check/key";
 import {
@@ -70,7 +70,7 @@ import { builderBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { requireOwnHostnames } from "../environments/hostnames";
 import { requireSharedParts } from "../environments/shared-parts";
-import { type GcpCloudflareDnsWriter, runGcpProvision } from "../gcp";
+import { runGcpProvision } from "../gcp";
 import { removeUnusedOutsideCheck } from "../home/outside-check";
 import { provisionHosting } from "../hosting/provision";
 import { localPlanFile } from "../localhost/plan";
@@ -192,6 +192,7 @@ import {
 } from "./git-platform";
 import { requireNoMoveInProgress, warnInTempFolder } from "./guard";
 import { type LeavingHome, switchAccessMode } from "./home-switch";
+import { managedCloudflareZone } from "./managed-dns";
 import { monitoringHostPlans } from "./monitoring";
 import { checkOffsiteWriteOnServers } from "./offsite-check";
 import {
@@ -2628,169 +2629,12 @@ export async function runProvision(
       "PostgreSQL maintenance requires a supported single-server plan.",
     );
   if (plan !== undefined) requireNoMoveInProgress(plan);
-  if (plan?.target.provider === "aws") {
-    const arch = await readArtifact("architecture", deps.paths.files.architecture).catch(
-      () => undefined,
-    );
-    const owner = arch?.facts.git.owner;
-    const repo = arch?.facts.git.repo;
-    const githubRepo =
-      owner !== undefined && repo !== undefined ? `${owner}/${repo}` : `owner/${plan.app.name}`;
-    const engine = await chooseEngine(deps, plan.infra.engine, options.services?.engine);
-    const cf = options.services?.cloudflare;
-    const cloudflareWriter: AwsCloudflareDnsWriter | undefined =
-      cf !== undefined && plan.dns.domain !== undefined
-        ? {
-            upsertDnsRecord: async () => {
-              // Cloudflare DNS-01 CNAME sync is performed with proxied: false when a zone token is wired.
-            },
-          }
-        : undefined;
-    const awsRes = await runAwsProvision(deps, {
-      plan,
-      engine,
-      githubRepo,
-      ...(cloudflareWriter === undefined ? {} : { cloudflare: cloudflareWriter }),
-      ...(options.planOnly === true ? { planOnly: true } : {}),
-    });
-    return {
-      applied: awsRes.applied,
-      outputs: awsRes.applyResult?.outputs ?? {},
-      planHash: awsRes.planSummary.planHash,
-    };
-  }
-  if (plan?.target.provider === "azure") {
-    const arch = await readArtifact("architecture", deps.paths.files.architecture).catch(
-      () => undefined,
-    );
-    const owner = arch?.facts.git.owner;
-    const repo = arch?.facts.git.repo;
-    const githubRepo =
-      owner !== undefined && repo !== undefined ? `${owner}/${repo}` : `owner/${plan.app.name}`;
-    const engine = await chooseEngine(deps, plan.infra.engine, options.services?.engine);
-    const cf = options.services?.cloudflare;
-    const cloudflareWriter: AzureCloudflareDnsWriter | undefined =
-      cf !== undefined && plan.dns.domain !== undefined
-        ? {
-            upsertDnsRecord: async () => {
-              // Cloudflare asuid TXT sync is performed with proxied: false when a zone token is wired.
-            },
-          }
-        : undefined;
-    const azureRes = await runAzureProvision(deps, {
-      plan,
-      engine,
-      githubRepo,
-      ...(cloudflareWriter === undefined ? {} : { cloudflare: cloudflareWriter }),
-      ...(options.planOnly === true ? { planOnly: true } : {}),
-    });
-    return {
-      applied: azureRes.applied,
-      outputs: azureRes.applyResult?.outputs ?? {},
-      planHash: azureRes.planSummary.planHash,
-    };
-  }
-  if (plan?.target.provider === "gcp") {
-    const arch = await readArtifact("architecture", deps.paths.files.architecture).catch(
-      () => undefined,
-    );
-    const owner = arch?.facts.git.owner?.trim();
-    const repo = arch?.facts.git.repo?.trim();
-    if (!owner || !repo) {
-      throw new OpsCrewError(
-        "PHASE_PRECONDITION",
-        "Cannot pin Google Cloud Workload Identity Federation without a known GitHub repository (owner/repo).",
-        {
-          hint: "Run `opscrew analyze` in a repository with a GitHub origin remote first so WIF pins the exact repository.",
-        },
-      );
-    }
-    const githubRepo = `${owner}/${repo}`;
-    const engine = await chooseEngine(deps, plan.infra.engine, options.services?.engine);
-    const cf = options.services?.cloudflare;
-    const cfWritable =
-      cf !== undefined &&
-      cf !== null &&
-      "updateRecord" in cf &&
-      typeof (cf as Record<string, unknown>).updateRecord === "function" &&
-      "batchCreateRecords" in cf &&
-      typeof (cf as Record<string, unknown>).batchCreateRecords === "function"
-        ? (cf as typeof cf & {
-            updateRecord: (
-              zoneId: string,
-              recordId: string,
-              fields: { content: string; proxied: false },
-            ) => Promise<unknown>;
-            batchCreateRecords: (
-              zoneId: string,
-              records: readonly {
-                type: "CNAME";
-                name: string;
-                content: string;
-                ttl: number;
-                proxied: false;
-                comment: string;
-              }[],
-            ) => Promise<unknown>;
-          })
-        : undefined;
-    const cloudflareWriter: GcpCloudflareDnsWriter | undefined =
-      cfWritable !== undefined && plan.dns.domain !== undefined
-        ? {
-            upsertDnsRecord: async (rec) => {
-              const zone = await cfWritable.findZone(rec.domain);
-              if (zone === undefined) {
-                throw new OpsCrewError(
-                  "PHASE_PRECONDITION",
-                  `Cloudflare zone for "${rec.domain}" was not found; cannot create DNS-01 CNAME "${rec.name}".`,
-                );
-              }
-              const existing = await cfWritable.listDnsRecords(zone.id, {
-                name: rec.name,
-                type: rec.type,
-              });
-              const first = existing[0];
-              if (first !== undefined) {
-                await cfWritable.updateRecord(zone.id, first.id, {
-                  content: rec.content,
-                  proxied: false,
-                });
-              } else {
-                await cfWritable.batchCreateRecords(zone.id, [
-                  {
-                    type: rec.type,
-                    name: rec.name,
-                    content: rec.content,
-                    ttl: 1,
-                    proxied: false,
-                    comment: "Managed by OpsCrew (GCP Certificate Manager DNS-01)",
-                  },
-                ]);
-              }
-            },
-          }
-        : undefined;
-    const envSecrets = plan.app.env
-      .filter((e) => e.secret)
-      .flatMap((e) => {
-        const value = deps.env[e.name];
-        return value !== undefined && value.length > 0
-          ? [{ store: "secret-manager" as const, name: e.name, value }]
-          : [];
-      });
-    const gcpRes = await runGcpProvision(deps, {
-      plan,
-      engine,
-      githubRepo,
-      ...(envSecrets.length > 0 ? { secrets: envSecrets } : {}),
-      ...(cloudflareWriter === undefined ? {} : { cloudflare: cloudflareWriter }),
-      ...(options.planOnly === true ? { planOnly: true } : {}),
-    });
-    return {
-      applied: gcpRes.applied,
-      outputs: gcpRes.applyResult?.outputs ?? {},
-      planHash: gcpRes.planSummary.planHash,
-    };
+  if (
+    plan?.target.provider === "aws" ||
+    plan?.target.provider === "azure" ||
+    plan?.target.provider === "gcp"
+  ) {
+    return provisionManagedCloud(deps, plan, options);
   }
   await warnInTempFolder(deps, options.services?.tempDir);
   const { liftConfirmedBy, ...flow } = options;
@@ -2802,6 +2646,70 @@ export async function runProvision(
   );
 }
 
+/**
+ * `opscrew provision` on a managed cloud (AWS, Azure, Google Cloud): the domain's Cloudflare zone
+ * found first (a missing token or zone stops before anything changes), then the cloud's own flow,
+ * which writes the domain's records through a Cloudflare records plan approved by its hash. With
+ * `--plan-only` that plan's hash is `cloudflarePlanHash`.
+ */
+async function provisionManagedCloud(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: RunProvisionOptions,
+): Promise<ProvisionResult> {
+  const arch = await readArtifact("architecture", deps.paths.files.architecture).catch(
+    () => undefined,
+  );
+  const owner = arch?.facts.git.owner?.trim();
+  const repo = arch?.facts.git.repo?.trim();
+  if (plan.target.provider === "gcp" && (!owner || !repo)) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "Cannot pin Google Cloud Workload Identity Federation without a known GitHub repository (owner/repo).",
+      {
+        hint: "Run `opscrew analyze` in a repository with a GitHub origin remote first so WIF pins the exact repository.",
+      },
+    );
+  }
+  const githubRepo = owner && repo ? `${owner}/${repo}` : `owner/${plan.app.name}`;
+  const zone = await managedCloudflareZone(deps, plan, options.services ?? {});
+  const engine = await chooseEngine(deps, plan.infra.engine, options.services?.engine);
+  const common = {
+    plan,
+    engine,
+    githubRepo,
+    ...(zone === undefined ? {} : { cloudflare: zone }),
+    ...(options.planOnly === true ? { planOnly: true } : {}),
+  };
+  const result =
+    plan.target.provider === "aws"
+      ? await runAwsProvision(deps, common)
+      : plan.target.provider === "azure"
+        ? await runAzureProvision(deps, common)
+        : await runGcpProvision(deps, { ...common, ...gcpSecrets(deps, plan) });
+  return {
+    applied: result.applied,
+    outputs: result.applyResult?.outputs ?? {},
+    planHash: result.planSummary.planHash,
+    ...(result.dnsPlanHash === undefined ? {} : { cloudflarePlanHash: result.dnsPlanHash }),
+  };
+}
+
+/** The app's secret values in the environment, for Google Secret Manager. */
+function gcpSecrets(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+): { secrets?: { store: "secret-manager"; name: string; value: string }[] } {
+  const secrets = plan.app.env
+    .filter((e) => e.secret)
+    .flatMap((e) => {
+      const value = deps.env[e.name];
+      return value !== undefined && value.length > 0
+        ? [{ store: "secret-manager" as const, name: e.name, value }]
+        : [];
+    });
+  return secrets.length > 0 ? { secrets } : {};
+}
 /**
  * The repair of the app's server when its first boot fails (FR-3109): only in `opscrew provision`,
  * before the app's first deploy (the server holds nothing yet), with the server's id from the

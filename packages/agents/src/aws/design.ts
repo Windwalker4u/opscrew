@@ -275,7 +275,8 @@ export async function runAwsDesign(
     dns: {
       provider: dnsProvider,
       ...(domain !== undefined && domain.length > 0 ? { domain } : {}),
-      proxied: dnsProvider === "cloudflare" && finalTarget.pins.keepCloudflareDns,
+      // The domain's records are DNS only: the cloud serves the certificate and checks them itself.
+      proxied: false,
     },
     cicd: {
       provider: "github-actions",

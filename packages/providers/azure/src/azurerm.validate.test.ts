@@ -147,5 +147,30 @@ describe.skipIf(!IT_ENABLED)(
       );
       expect(vmResult.valid, JSON.stringify(vmResult.diagnostics, null, 2)).toBe(true);
     }, 600_000);
+
+    it("validates the domain's binding and managed certificate on Container Apps and App Service", async () => {
+      const base = designAzureTarget({
+        facts: sampleFacts(),
+        requirements: sampleRequirements(),
+        preset: "lean",
+      }).target;
+      for (const sets of [
+        ["compute.customDomain=true"],
+        ["compute.customDomain=true", "compute.customDomainValidation=HTTP"],
+        ["compute=app-service", "compute.customDomain=true"],
+      ]) {
+        const files = renderAzureHcl({
+          appName: "acme-az",
+          environment: "prod",
+          target: applyAzureOverrides(base, sets).target,
+          domain: "app.example.com",
+          dnsProvider: "cloudflare",
+          github: { owner: "acme", repo: "web", environmentName: "prod" },
+        });
+        expect(files.some((f) => f.path === "custom-domain.tf")).toBe(true);
+        const result = await runTofuValidate(files);
+        expect(result.valid, JSON.stringify(result.diagnostics, null, 2)).toBe(true);
+      }
+    }, 600_000);
   },
 );
