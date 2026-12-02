@@ -1166,6 +1166,115 @@ describe("self-hosted monitoring across a re-design", () => {
   });
 });
 
+/** Adds the server `server` (written as `target`; none: defaults) as `db`'s standby. */
+function standby(server: string, target?: Record<string, unknown>) {
+  return (raw: Record<string, unknown> & { services: Record<string, unknown>[] }) => {
+    const servers = (raw.servers as unknown[] | undefined) ?? [];
+    raw.servers = [...servers, { name: server, ...(target === undefined ? {} : { target }) }];
+    const entry = raw.services.find((s) => s.name === "db");
+    if (entry === undefined) throw new Error("no service db");
+    entry.replica = { server };
+  };
+}
+
+describe("design with a database replica (057)", () => {
+  it("sizes the standby's server like any extra server, for the database, and links it", async () => {
+    const { deps } = await placedDb();
+    await editPlan(deps, standby("standby"));
+    const keys = testKeyMaker();
+    const result = await runDesign(deps, { catalog: euCatalog(), keys });
+    const { plan } = result;
+
+    expect(plan.servers?.map((s) => [s.name, s.target])).toEqual([
+      [
+        "db",
+        expect.objectContaining({ provider: "hetzner", location: "fsn1", serverType: "cx13" }),
+      ],
+      [
+        "standby",
+        expect.objectContaining({ provider: "hetzner", location: "fsn1", serverType: "cx13" }),
+      ],
+    ]);
+    expect(plan.services.map((s) => [s.name, s.server, s.replica])).toEqual([
+      ["db", "db", { server: "standby" }],
+    ]);
+    expect(plan.network?.members.map((m) => m.name)).toEqual(["app", "db", "standby"]);
+    expect(result.lines).toEqual(
+      expect.arrayContaining([
+        "Server standby: Hetzner cx13 in Falkenstein (fsn1), 2 vCPU and 4 GB memory, €4.69/month (estimate as of 2026-09-01).",
+        "Memory limits on server standby: db 512 MB (€0.59/month); the system 384 MB; 3.1 GB of 4.0 GB free.",
+        "Monthly total for the app's 3 servers: €14.07 (estimate as of 2026-09-01).",
+      ]),
+    );
+    // The app sends its queries to the primary; a same-provider standby needs no traffic note.
+    expect(result.lines.join("\n")).not.toContain("on server standby waits");
+    expect(result.lines.join("\n")).not.toContain("replication traffic");
+
+    // Designed again, the plan stays as it is, its replica included.
+    const again = await createTestPhaseDeps({ root: deps.paths.root, env: deps.env });
+    const kept = await runDesign(again, { catalog: euCatalog(), keys });
+    expect(kept.plan).toEqual(plan);
+    expect(again.reporter.text()).toContain("opscrew/plan.yaml is up to date");
+  });
+
+  it("counts the pooler's 32 MB beside the standby", async () => {
+    /** The standby's type for a `db` of 3700 MB, with or without the pooler. */
+    const standbyType = async (pooler: boolean) => {
+      const { deps } = await placedDb();
+      await editPlan(deps, (raw) => {
+        standby("standby")(raw);
+        const db = raw.services[0] as { memoryMb: number; options: Record<string, unknown> };
+        db.memoryMb = 3700;
+        db.options = { logins: "separate", ...(pooler ? { pooler: "pgbouncer" } : {}) };
+      });
+      const { plan } = await runDesign(deps, { catalog: euCatalog(), keys: testKeyMaker() });
+      return plan.servers?.find((s) => s.name === "standby")?.target;
+    };
+    // 3700 MB and the system's 384 MB fit 4 GB; with the pooler's 32 MB they don't.
+    expect(await standbyType(false)).toMatchObject({ serverType: "cx13" });
+    expect(await standbyType(true)).toMatchObject({ serverType: "cx33" });
+  });
+
+  it("says the replication traffic leaves the primary's provider for a standby at another", async () => {
+    const { deps } = await placedDb();
+    await editPlan(deps, standby("standby", { provider: "digitalocean" }));
+    const result = await runDesign(deps, { catalog: euCatalog(), keys: testKeyMaker() });
+    expect(result.plan.servers?.find((s) => s.name === "standby")?.target).toMatchObject({
+      provider: "digitalocean",
+      location: "fra1",
+    });
+    expect(result.lines).toContain(
+      "The standby of db on server standby is at DigitalOcean, and db on server db at Hetzner: the replication traffic leaves Hetzner, and `opscrew provision` shows how much it moves (db's size and its daily changes).",
+    );
+  });
+
+  it("keeps the replica of a database on the app's server", async () => {
+    const deps = await setup();
+    await runDesign(deps, { catalog: euCatalog() });
+    await editPlan(deps, standby("standby"));
+    const result = await runDesign(deps, { catalog: euCatalog(), keys: testKeyMaker() });
+    expect(result.plan.services.map((s) => [s.name, s.server, s.replica])).toEqual([
+      ["db", undefined, { server: "standby" }],
+    ]);
+    // The standby's server takes the app server's provider and location.
+    expect(result.plan.target).toMatchObject({ provider: "hetzner", location: "nbg1" });
+    expect(result.plan.servers).toEqual([
+      {
+        name: "standby",
+        target: expect.objectContaining({
+          provider: "hetzner",
+          location: "nbg1",
+          serverType: "cx23",
+        }),
+      },
+    ]);
+    expect(result.plan.network?.members.map((m) => m.name)).toEqual(["app", "standby"]);
+    expect(result.lines).toContain(
+      "Memory limits on server standby: db 512 MB (€0.75/month); the system 384 MB; 3.1 GB of 4.0 GB free.",
+    );
+  });
+});
+
 describe("placementEstimate", () => {
   it("prices one service on one server and estimates its delay", async () => {
     const deps = await setup();
