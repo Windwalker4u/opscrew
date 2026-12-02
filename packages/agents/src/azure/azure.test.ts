@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { OPSCREW_MANAGED_COMMENT } from "@opscrew/connector-cloudflare";
@@ -717,8 +717,10 @@ describe("Azure apply result ok=false fails closed (issue #87)", () => {
           { name: "asuid.shop.example.com", value: "VERIFICATION-TOKEN-123" },
         ],
         app_fqdn: "opscrew-shop-api-prod.blueriver-1a2b3c.westeurope.azurecontainerapps.io",
+        static_ip: "20.50.0.7",
       },
     });
+    const cloudflare = fakeManagedZone("shop.example.com");
 
     await runAzureProvision(deps, {
       plan: designed.plan,
@@ -726,14 +728,72 @@ describe("Azure apply result ok=false fails closed (issue #87)", () => {
       githubRepo: "acme/shop",
       connector: fakeConnector(),
       allowWorkspaceFallback: true,
-      cloudflare: fakeManagedZone("shop.example.com").managed,
+      cloudflare: cloudflare.managed,
     });
+
+    // Azure requires an A record to the environment's IP at the apex, not a CNAME.
+    expect(cloudflare.records()).toEqual([
+      "A shop.example.com 20.50.0.7",
+      'TXT asuid.shop.example.com "VERIFICATION-TOKEN-123"',
+    ]);
 
     const binding = await readFile(
       path.join(root, designed.plan.infra.dir, "custom-domain.tf"),
       "utf8",
     );
     expect(binding).toMatch(/domain_control_validation\s+=\s+"HTTP"/);
+  });
+
+  it("removes the binding's file once it is no longer rendered, so the next plan drops the binding", async () => {
+    const { deps, root } = await createTestDeps();
+    const designed = await runAzureDesign(deps, {
+      optionId: "azure-lean",
+      allowWorkspaceFallback: true,
+    });
+    const infraDir = path.join(root, designed.plan.infra.dir);
+    const fqdn = "opscrew-shop-api-prod.blueriver-1a2b3c.westeurope.azurecontainerapps.io";
+    const engine = fakeEngine({
+      outputs: {
+        asuid_validation_records: [
+          { name: "asuid.shop.example.com", value: "VERIFICATION-TOKEN-123" },
+        ],
+        app_fqdn: fqdn,
+      },
+    });
+    await runAzureProvision(deps, {
+      plan: designed.plan,
+      engine,
+      githubRepo: "acme/shop",
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+      cloudflare: fakeManagedZone().managed,
+    });
+    await expect(readFile(path.join(infraDir, "custom-domain.tf"), "utf8")).resolves.toContain(
+      "azurerm_container_app_custom_domain",
+    );
+    // The user's own file in the same folder stays.
+    await writeFile(path.join(infraDir, "extra.tf"), "# mine\n", "utf8");
+
+    const planned: string[][] = [];
+    const later = fakeEngine();
+    const plan = later.plan.bind(later);
+    later.plan = vi.fn(async (...args: Parameters<IacEngine["plan"]>) => {
+      planned.push((await readdir(infraDir)).sort());
+      return plan(...args);
+    });
+    const { domain: _domain, ...dns } = designed.plan.dns;
+    await runAzureProvision(deps, {
+      plan: { ...designed.plan, dns: { ...dns, provider: "none" } },
+      engine: later,
+      githubRepo: "acme/shop",
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+    });
+
+    expect(planned).toHaveLength(1);
+    expect(planned[0]).not.toContain("custom-domain.tf");
+    expect(planned[0]).toContain("extra.tf");
+    expect(planned[0]).toContain("compute.tf");
   });
 
   it("stops before planning when the domain is on Cloudflare and there is no zone", async () => {

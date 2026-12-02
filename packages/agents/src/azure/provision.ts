@@ -35,6 +35,7 @@ import {
   syncManagedDns,
   validationPairs,
 } from "../shared/managed-dns";
+import { AZURE_RENDERED_FILES, removeUnrendered } from "../shared/managed-files";
 import {
   type AzurePluginOptions,
   loadAzurePlugin,
@@ -105,15 +106,20 @@ function withBinding(target: AzureTarget, apex: boolean): AzureTarget {
 
 /**
  * True when the zone holds what Azure checks before it binds `domain`, as OpsCrew's records plan
- * wrote it from the outputs: the `asuid` TXT record and the CNAME at the domain, both carrying
- * OpsCrew's comment. Records written by hand are confirmed by the records plan first.
+ * wrote it from the outputs: the `asuid` TXT record and the domain's record (`appType`: a CNAME,
+ * or an A at a Container App's zone apex), both carrying OpsCrew's comment. Records written by
+ * hand are confirmed by the records plan first.
  */
-async function verifiedInZone(zone: ManagedDnsZone, domain: string): Promise<boolean> {
+async function verifiedInZone(
+  zone: ManagedDnsZone,
+  domain: string,
+  appType: "A" | "CNAME",
+): Promise<boolean> {
   const own = async (name: string, type: string) =>
     (await zone.client.listDnsRecords(zone.zoneId, { name, type })).some(
       (record) => record.comment === OPSCREW_MANAGED_COMMENT,
     );
-  return (await own(`asuid.${domain}`, "TXT")) && (await own(domain, "CNAME"));
+  return (await own(`asuid.${domain}`, "TXT")) && (await own(domain, appType));
 }
 
 /** One infrastructure plan, approved by its hash and applied (unless it changes nothing). */
@@ -163,10 +169,13 @@ export async function runAzureProvision(
     zone !== undefined &&
     domain !== undefined &&
     normalizeHostName(domain) === normalizeHostName(zone.zoneName);
+  // Azure wants a Container App's zone apex as an A record to the environment's IP (`static_ip`).
+  const apexIp = apex && target.compute === "container-apps";
+  const appType = apexIp ? "A" : "CNAME";
   let bound =
     bindable &&
     (target.components.compute?.config.customDomain === true ||
-      (zone !== undefined && (await verifiedInZone(zone, domain))));
+      (zone !== undefined && (await verifiedInZone(zone, domain, appType))));
 
   const renderedFiles = new Set<string>();
   const infraDir = safeRepoPath(deps.paths.root, plan.infra.dir);
@@ -199,6 +208,12 @@ export async function runAzureProvision(
       imageRegistry: plan.cicd.registry === "ghcr" ? "ghcr" : "acr",
     });
     for (const file of hclFiles) await writeRendered(infraDir, file);
+    // A file rendered before and not now (a binding whose domain went) leaves the plan with it.
+    await removeUnrendered(
+      infraDir,
+      AZURE_RENDERED_FILES,
+      hclFiles.map((file) => file.path),
+    );
     await writeRendered(deps.paths.root, { ...workflowFile, path: plan.cicd.workflowPath });
 
     deps.reporter.step("Running OpenTofu init and plan for Azure");
@@ -320,7 +335,7 @@ export async function runAzureProvision(
   }
 
   const planOnly = options.planOnly === true;
-  const fqdn = last.outputs.app_fqdn;
+  const address = apexIp ? last.outputs.static_ip : last.outputs.app_fqdn;
   const dns = await syncManagedDns(deps, {
     plan,
     provider: "Azure",
@@ -333,8 +348,8 @@ export async function runAzureProvision(
         "Azure checks this record to confirm you own the domain before it binds it to the app.",
       hideContent: true,
     })),
-    address: typeof fqdn === "string" ? fqdn : undefined,
-    noAddress: `The Azure ${target.compute} setup has no address (the \`app_fqdn\` output) for ${domain} to point at, so OpsCrew wrote no record for the domain itself: the domain does not reach the app yet.`,
+    address: typeof address === "string" ? address : undefined,
+    noAddress: `The Azure ${target.compute} setup has no address (the \`${apexIp ? "static_ip" : "app_fqdn"}\` output) for ${domain} to point at, so OpsCrew wrote no record for the domain itself: the domain does not reach the app yet.`,
     planOnly,
   });
 
@@ -342,7 +357,7 @@ export async function runAzureProvision(
   const verified =
     dns.plan !== undefined &&
     dns.records.some((record) => record.type === "TXT") &&
-    dns.records.some((record) => record.type === "CNAME");
+    dns.records.some((record) => record.type === appType && record.name === domain);
   if (bindable && !bound && !planOnly && verified) {
     deps.reporter.step(
       `Binding ${domain} to the Azure app with its managed certificate, now that its records are in DNS (a second infrastructure plan)`,

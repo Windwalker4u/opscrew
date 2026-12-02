@@ -198,6 +198,13 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
       );
 
     expect(render(target).has("custom-domain.tf")).toBe(false);
+    // The environment's IP, which an apex domain's A record points at.
+    expect(render(target).get("outputs.tf")).toMatch(
+      /output "static_ip"[\s\S]*azurerm_container_app_environment\.app\.static_ip_address/,
+    );
+    expect(
+      render(applyAzureOverrides(target, ["compute=app-service"]).target).get("outputs.tf"),
+    ).not.toContain("static_ip");
 
     const containerApps = render(applyAzureOverrides(target, ["compute.customDomain=true"]).target);
     const ca = containerApps.get("custom-domain.tf") ?? "";

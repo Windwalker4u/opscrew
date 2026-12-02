@@ -29,6 +29,7 @@ import {
   syncManagedDns,
   validationPairs,
 } from "../shared/managed-dns";
+import { GCP_RENDERED_FILES, removeUnrendered } from "../shared/managed-files";
 import {
   type GcpPluginOptions,
   loadGcpPlugin,
@@ -194,6 +195,12 @@ export async function runGcpProvision(
   for (const file of hclFiles) {
     await writeRendered(infraDir, file);
   }
+  // A file rendered before and not now (a binding whose domain went) leaves the plan with it.
+  await removeUnrendered(
+    infraDir,
+    GCP_RENDERED_FILES,
+    hclFiles.map((file) => file.path),
+  );
   await writeRendered(deps.paths.root, {
     ...workflowFile,
     path: plan.cicd.workflowPath,

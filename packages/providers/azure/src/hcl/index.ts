@@ -961,6 +961,17 @@ output "asuid_validation_records" {
 }
 `;
 
+  // A Container App's zone apex points at the environment's IP with an A record, as Azure requires.
+  const staticIpOutput =
+    ctx.target.compute === "container-apps"
+      ? `
+output "static_ip" {
+  description = "The Container Apps environment's IP: the A record of a domain at the zone apex points at it."
+  value       = azurerm_container_app_environment.app.static_ip_address
+}
+`
+      : "";
+
   return `output "resource_group_name" {
   value = azurerm_resource_group.app.name
 }
@@ -980,7 +991,7 @@ output "key_vault_uri" {
 output "log_analytics_workspace_id" {
   value = azurerm_log_analytics_workspace.app.workspace_id
 }
-${asuidOutput}`;
+${staticIpOutput}${asuidOutput}`;
 }
 
 export function renderAzureHcl(ctx: RenderAzureHclContext): readonly ManagedCloudRenderedFile[] {

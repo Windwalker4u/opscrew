@@ -65,7 +65,8 @@ domain needs, both DNS only (not proxied):
 - the `asuid.<domain>` TXT record, which Azure checks to confirm you own the domain (the plan names
   it but leaves its value out);
 - the domain's `CNAME` to the app's Azure host name (the `app_fqdn` output). On VM + Compose,
-  `app_fqdn` is the server's IP, so the record is an `A` record.
+  `app_fqdn` is the server's IP, so the record is an `A` record. At the zone apex, a Container App gets an `A` record to its environment's
+  IP (the `static_ip` output), as Azure requires there.
 
 OpsCrew writes them only after you approve that plan's hash. If anything in the zone changes between
 the plan and your approval, it writes nothing. It changes only records it created itself. If another
@@ -75,7 +76,7 @@ the zone apex), use a subdomain.
 
 On Container Apps and App Service, Azure binds the domain only once both records are in DNS. So in the
 same run, OpsCrew plans a second infrastructure change that binds the domain to the app and adds the
-free managed certificate Azure issues and renews (`custom-domain.tf`). At the zone apex, Azure validates that certificate over HTTP; on a subdomain, by its CNAME. You approve it by its own hash.
+free managed certificate Azure issues and renews (`custom-domain.tf`). You approve it by its own hash. At the zone apex, Azure validates that certificate over HTTP; on a subdomain, by its CNAME. When the domain goes, OpsCrew removes `custom-domain.tf`, so the next plan shows the binding's removal for your approval.
 Later runs see the records in the zone and keep the binding in the first plan. If your DNS isn't on
 Cloudflare, OpsCrew lists the records for you to create yourself. Once they're in place, turn on the
 binding with `npx opscrew design --set compute.customDomain=true`.
