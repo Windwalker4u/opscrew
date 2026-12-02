@@ -113,6 +113,46 @@ async function failure(promise: Promise<unknown>): Promise<OpsCrewError> {
 }
 
 describe("addEnvironment", () => {
+  it("on GitLab, gives a new environment prod's platform and its own included pipeline file, and a later design keeps them", async () => {
+    const { prod, staging } = await prodApp();
+    const designed = await readArtifact("plan", prod.paths.files.plan);
+    const gitlab = {
+      ...designed.cicd,
+      provider: "gitlab-ci" as const,
+      registry: "gitlab-registry" as const,
+      host: "gitlab.example.com",
+      workflowPath: ".gitlab-ci.yml",
+    };
+    await writeArtifact("plan", prod.paths.files.plan, { ...designed, cicd: gitlab });
+
+    const result = await addEnvironment(staging, {
+      answers: { provider: "hetzner" },
+      design: { catalog: euCatalog() },
+      randomInt: counting(),
+    });
+    expect(result.design.plan.cicd).toMatchObject({
+      provider: "gitlab-ci",
+      registry: "gitlab-registry",
+      host: "gitlab.example.com",
+      workflowPath: ".gitlab/opscrew-deploy-staging.yml",
+    });
+
+    // A later design of either keeps the platform the plan names.
+    const again = await runDesign(staging, { catalog: euCatalog() });
+    expect(again.plan.cicd).toMatchObject({
+      provider: "gitlab-ci",
+      registry: "gitlab-registry",
+      workflowPath: ".gitlab/opscrew-deploy-staging.yml",
+    });
+    const prodAgain = await runDesign(prod, { catalog: euCatalog() });
+    expect(prodAgain.plan.cicd).toMatchObject({
+      provider: "gitlab-ci",
+      registry: "gitlab-registry",
+      host: "gitlab.example.com",
+      workflowPath: ".gitlab-ci.yml",
+    });
+  });
+
   it("adds staging beside an app in prod: its own answers and names, prod's shared parts, prod untouched", async () => {
     const { prod, staging } = await prodApp();
     const prodPlan = await readArtifact("plan", prod.paths.files.plan);

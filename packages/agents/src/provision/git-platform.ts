@@ -13,7 +13,7 @@ import {
   DEPLOY_SECRETS,
   deploySecretName,
   deploySecretNamesFor,
-  githubEnvironment,
+  gitlabEnvironmentName,
 } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -23,6 +23,12 @@ import { gitPlatformConnectorFor, requireGitPlatformRemote } from "../shared/git
 import { recordStoredValues } from "../values/record";
 import { DEPLOY_SETUP_BRANCH, deploySetupPullRequestBody, type PublishResult } from "./publish";
 import type { ProvisionPhase } from "./steps";
+
+/**
+ * The deployment environment an earlier OpsCrew stored every GitLab environment's prefixed deploy
+ * secrets in, before each environment and app had its own ({@link platformEnvironmentName}).
+ */
+const SHARED_ENVIRONMENT = "production";
 
 /** Authenticated git platform context for provisioning on any registered platform. */
 export interface GitPlatformSetup {
@@ -102,6 +108,17 @@ export async function setPlatformDeploySecrets(
     ...(input.branch !== undefined ? { branch: input.branch } : {}),
   });
   const envScope = capability.available ? input.environment : undefined;
+  // Before each environment and app had its own (#126), an earlier OpsCrew stored prefixed
+  // secrets in the shared one: those copies go once the approval below lists them.
+  const leftovers: string[] = [];
+  if (envScope !== undefined && envScope !== SHARED_ENVIRONMENT) {
+    for (const name of names) {
+      const there = await setup.client.secretExists(setup.remote, name, {
+        environment: SHARED_ENVIRONMENT,
+      });
+      if (there) leftovers.push(name);
+    }
+  }
   const variableNames = input.variableNames ?? [];
   const approval = await deps.approvals.request({
     kind: "github-secrets",
@@ -111,6 +128,17 @@ export async function setPlatformDeploySecrets(
       ...names.map((name) => `  ${name}`),
       input.about ??
         `The app environment contains: ${variableNames.length > 0 ? variableNames.join(", ") : "no variables"}.`,
+      ...(setup.client.restrictPipelineVariables === undefined
+        ? []
+        : [
+            `Turns off pipeline variables for ${setup.remote.fullPath} (no role may use them): OpsCrew's pipelines take inputs, and a pipeline variable would override the deploy's own values.`,
+          ]),
+      ...(leftovers.length === 0
+        ? []
+        : [
+            `Removes the copies an earlier OpsCrew stored in the environment ${SHARED_ENVIRONMENT}:`,
+            ...leftovers.map((name) => `  ${name}`),
+          ]),
     ].join("\n"),
   });
   if (!approval.approved) {
@@ -119,6 +147,10 @@ export async function setPlatformDeploySecrets(
       `The deploy secrets were not stored, so ${setup.platform.displayName} cannot deploy yet. The server is running.`,
       { hint: "Run `opscrew provision` again when you are ready; it continues from here." },
     );
+  }
+  // First: no secret is stored on a project that still lets pipeline variables override them.
+  if (setup.client.restrictPipelineVariables !== undefined) {
+    await setup.client.restrictPipelineVariables(setup.remote);
   }
   if (envScope !== undefined) {
     await setup.client.ensureEnvironment(setup.remote, envScope);
@@ -139,6 +171,9 @@ export async function setPlatformDeploySecrets(
     if (exists) updated.push(name);
     else created.push(name);
   }
+  for (const name of leftovers) {
+    await setup.client.deleteSecret(setup.remote, name, { environment: SHARED_ENVIRONMENT });
+  }
   await deps.audit.append({
     kind: "provider-call",
     actor: "opscrew",
@@ -146,7 +181,7 @@ export async function setPlatformDeploySecrets(
     ...(input.phase !== undefined ? { phase: input.phase } : {}),
     target: setup.remote.fullPath,
     decision: "approved",
-    detail: `${created.length} created, ${updated.length} updated${envScope ? ` in ${envScope}` : ""}`,
+    detail: `${created.length} created, ${updated.length} updated${envScope ? ` in ${envScope}` : ""}${leftovers.length > 0 ? `, ${leftovers.length} removed from ${SHARED_ENVIRONMENT}` : ""}${setup.client.restrictPipelineVariables === undefined ? "" : ", pipeline variables turned off"}`,
   });
   await writeFileAtomic(
     deps.paths.files.deploySecrets,
@@ -170,6 +205,11 @@ export async function setPlatformDeploySecrets(
   deps.reporter.success(
     `Stored ${names.length} deploy secrets in ${setup.platform.displayName}${envScope ? ` (${envScope})` : ""}.`,
   );
+  if (leftovers.length > 0) {
+    deps.reporter.success(
+      `Removed ${leftovers.length} earlier ${leftovers.length === 1 ? "copy" : "copies"} of them from the environment ${SHARED_ENVIRONMENT}.`,
+    );
+  }
   return { capability, created, updated };
 }
 
@@ -328,7 +368,11 @@ export async function publishPlatformDeployment(
   return { plan, published: result };
 }
 
-/** Default deployment environment name for a plan on any git platform. */
+/**
+ * The deployment environment of a plan on a git platform other than GitHub, which its deploy
+ * secrets are scoped to where the platform has environments (GitLab): the one its pipeline deploys
+ * in ({@link gitlabEnvironmentName}), its own for each environment and app.
+ */
 export function platformEnvironmentName(plan: DeployPlan): string {
-  return githubEnvironment(plan) ?? "production";
+  return gitlabEnvironmentName(plan);
 }

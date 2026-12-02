@@ -75,6 +75,66 @@ describe("GitLabClient REST API v4", () => {
   if (!parsedRemote) throw new Error("expected GitLab remote");
   const remote = parsedRemote;
 
+  it("lets no one override the project's variables with pipeline variables, or says plainly what it needs", async () => {
+    const path = "PUT /projects/acme%2Fsub%2Fshop";
+    const done = fakeFetch(
+      {
+        [path]: { body: { id: 42, ci_pipeline_variables_minimum_override_role: "no_one_allowed" } },
+      },
+      { base: "https://gitlab.com/api/v4" },
+    );
+    await new GitLabClient({ token, fetch: done.fetch }).restrictPipelineVariables(remote);
+    expect(done.calls.map((c) => [c.method, c.path, c.body])).toEqual([
+      [
+        "PUT",
+        "/projects/acme%2Fsub%2Fshop",
+        {
+          restrict_user_defined_variables: true,
+          ci_pipeline_variables_minimum_override_role: "no_one_allowed",
+        },
+      ],
+    ]);
+
+    // 403 for a token without the role; 400 when the setting is locked to a role above it.
+    for (const [status, message] of [
+      [403, "403 Forbidden"],
+      [400, "Changing the ci_pipeline_variables_minimum_override_role is not allowed"],
+    ] as const) {
+      const refused = fakeFetch(
+        { [path]: { status, body: { message } } },
+        { base: "https://gitlab.com/api/v4" },
+      );
+      await expect(
+        new GitLabClient({ token, fetch: refused.fetch }).restrictPipelineVariables(remote),
+      ).rejects.toMatchObject({
+        code: "CREDENTIALS_INVALID",
+        message: expect.stringContaining(
+          "Settings > CI/CD > Variables > Minimum role to use pipeline variables",
+        ),
+        hint: expect.stringContaining("Maintainer"),
+      });
+    }
+
+    // A GitLab without the setting (before 17.1) leaves it out of the reply, and GitLab 17.1 to
+    // 17.7 ignore it while restrict_user_defined_variables stays off: both keep pipeline variables.
+    for (const body of [
+      { id: 42 },
+      {
+        id: 42,
+        ci_pipeline_variables_minimum_override_role: "no_one_allowed",
+        restrict_user_defined_variables: false,
+      },
+    ]) {
+      const old = fakeFetch({ [path]: { body } }, { base: "https://gitlab.com/api/v4" });
+      await expect(
+        new GitLabClient({ token, fetch: old.fetch }).restrictPipelineVariables(remote),
+      ).rejects.toMatchObject({
+        code: "PROVIDER_ERROR",
+        message: expect.stringContaining("17.11"),
+      });
+    }
+  });
+
   it("handles Free-tier protected environments gracefully and sets masked vs file variables", async () => {
     const { fetch, calls } = fakeFetch(
       {
@@ -200,9 +260,22 @@ describe("GitLabClient REST API v4", () => {
 
     const run = await client.triggerPipeline(remote, {
       ref: "main",
-      inputs: { OPSCREW_MODE: "deploy" },
+      inputs: { mode: "rollback", target: "production", rollback_to: `sha256:${"b".repeat(64)}` },
     });
     expect(run).toMatchObject({ id: 9001, status: "queued", ref: "main" });
+    // The pipeline's inputs (spec:inputs), never pipeline variables, which new GitLab.com projects
+    // refuse by default (https://docs.gitlab.com/ci/variables/#restrict-pipeline-variables).
+    const pipelineCalls = calls.filter((c) => c.path === "/projects/acme%2Fsub%2Fshop/pipeline");
+    expect(pipelineCalls.map((c) => c.body)).toEqual([
+      {
+        ref: "main",
+        inputs: { mode: "rollback", target: "production", rollback_to: `sha256:${"b".repeat(64)}` },
+      },
+    ]);
+    await client.triggerPipeline(remote, { ref: "main" });
+    expect(
+      calls.filter((c) => c.path === "/projects/acme%2Fsub%2Fshop/pipeline").at(-1)?.body,
+    ).toEqual({ ref: "main" });
 
     const createdRunner = await client.createRunnerToken(remote, {
       description: "shop-prod",

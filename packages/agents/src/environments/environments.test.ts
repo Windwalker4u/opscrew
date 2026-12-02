@@ -569,6 +569,28 @@ describe("listEnvironments and removeEnvironment", () => {
     expect(await listEnvironments(deps.paths)).toMatchObject([{ name: "prod" }]);
   });
 
+  it("removes a GitLab environment's own pipeline file, never .gitlab-ci.yml", async () => {
+    const staging = inEnvironment(prodPlan(), "staging");
+    const { cicd } = staging;
+    const { workflowPath: _path, ...rest } = cicd;
+    const { deps, staging: stagingDeps } = await withStaging(
+      DeployPlanSchema.parse({
+        ...staging,
+        cicd: { ...rest, provider: "gitlab-ci", registry: "gitlab-registry" },
+      }),
+    );
+    const root = deps.paths.root;
+    const own = join(root, ".gitlab/opscrew-deploy-staging.yml");
+    const shared = join(root, ".gitlab-ci.yml");
+    for (const file of [own, shared]) {
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, "x");
+    }
+    expect(await removeEnvironment(stagingDeps)).toContain(".gitlab/opscrew-deploy-staging.yml");
+    expect(await exists(own)).toBe(false);
+    expect(await exists(shared)).toBe(true);
+  });
+
   it("refuses while the environment is deployed, or another is promoted from it", async () => {
     const deployed = DeployPlanSchema.parse({
       ...inEnvironment(prodPlan(), "staging"),

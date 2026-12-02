@@ -3,6 +3,7 @@ import { OpsCrewError } from "@opscrew/core";
 import {
   APP_SERVER,
   type DeployPlan,
+  githubEnvironmentFor,
   isCloudTarget,
   servicesOn,
   snapshotOffsiteOf,
@@ -19,7 +20,8 @@ import type { RenderedFile } from "../types";
 import {
   DEPLOY_SECRETS,
   deploySecretName,
-  githubEnvironment,
+  environmentName,
+  environmentTag,
   hasReleaseDbEnv,
   hasWorkerDbEnv,
   healthPath,
@@ -32,15 +34,120 @@ import {
 } from "./shared";
 import { OFFSITE_ENV_FILE, OFFSITE_ENV_SECRET } from "./snapshot-script";
 import { snapshotParts } from "./snapshots";
-import { dockerConfig, type EdgeFiles, rollbackCommands, switchCommands } from "./switch";
+import { dockerConfig, type EdgeFiles, START_OUTCOME, switchCommands } from "./switch";
 
 interface GitLabEnvFile {
   file: string;
   variable: string;
 }
 
-function gitlabEnvironmentName(plan: DeployPlan): string {
-  return githubEnvironment(plan) ?? "production";
+/**
+ * The GitLab environment an app's environment deploys and rolls back in, and the scope of its
+ * CI/CD variables (provision): `production` for the first app's prod, `<env>` for its other
+ * environments, `<key>-production` and `<key>-<env>` for a further app ({@link
+ * githubEnvironmentFor}), wherever its secrets live, so no two environments or apps share GitLab's
+ * deploy history or protection rules. A rollback pipeline names it in its `target` input.
+ */
+export function gitlabEnvironmentName(plan: DeployPlan): string {
+  return githubEnvironmentFor(plan.app.key, plan.environment?.name);
+}
+
+/**
+ * The parts of the names of an app's environment's pipeline file and jobs: none for the first
+ * app's prod, whose jobs are in `.gitlab-ci.yml`; the key and the environment's name for the files
+ * it includes (`workflowPathFor`), so no two apps' or environments' jobs share a name.
+ */
+function nameParts(plan: DeployPlan): string[] {
+  const env = plan.environment?.name;
+  return [plan.app.key, env === "prod" ? undefined : env].filter((part) => part !== undefined);
+}
+
+/**
+ * `.gitlab-ci.yml`'s pipeline inputs (`spec:inputs`), each set as the global variable beside it so
+ * every job, the included files' too, reads it in its rules. GitLab allows only `.gitlab-ci.yml`
+ * to declare a pipeline's inputs (https://docs.gitlab.com/ci/inputs/), and inputs are not pipeline
+ * variables, which new GitLab.com projects refuse by default since GitLab 17.7
+ * (https://docs.gitlab.com/ci/variables/#restrict-pipeline-variables).
+ */
+const PIPELINE_INPUTS = {
+  mode: {
+    variable: "OPSCREW_MODE",
+    spec: {
+      description: "deploy (the default), or rollback: deploy the image rollback_to names again.",
+      options: ["deploy", "rollback"],
+      default: "deploy",
+    },
+  },
+  target: {
+    variable: "OPSCREW_TARGET",
+    spec: {
+      description:
+        "The GitLab environment to act on (production, staging, <app>-production, …). Empty deploys every environment that follows the branch; a rollback needs one.",
+      default: "",
+    },
+  },
+  rollback_to: {
+    variable: "OPSCREW_ROLLBACK_TO",
+    spec: {
+      description: "In a rollback, the digest (sha256:…) of the app's image to deploy again.",
+      default: "",
+      regex: "^(sha256:[0-9a-f]{64})?$",
+    },
+  },
+  cloud_job: {
+    variable: "OPSCREW_CLOUD_JOB",
+    spec: {
+      description:
+        "Set by OpsCrew's dashboard for its own jobs (.gitlab/opscrew-cloud.yml): OpsCrew's deploy jobs then skip.",
+      default: "",
+    },
+  },
+  cloud_args: {
+    variable: "OPSCREW_CLOUD_ARGS",
+    spec: {
+      description:
+        "Set by OpsCrew's dashboard beside cloud_job: that job's parameters, which only its own file reads.",
+      default: "",
+    },
+  },
+} as const;
+
+/** The files `.gitlab-ci.yml` includes: the other apps' and environments' pipelines. */
+const DEPLOY_FILES = ".gitlab/opscrew-deploy-*.yml";
+/** The dashboard's jobs, which `.gitlab-ci.yml` includes when the repository has them. */
+const CLOUD_FILE = ".gitlab/opscrew-cloud.yml";
+
+/** First in every job's rules: none of OpsCrew's jobs runs in a dashboard pipeline. */
+const CLOUD_JOB_SKIP = { if: "$OPSCREW_CLOUD_JOB", when: "never" };
+
+/**
+ * The shell functions a job defines before any value reaches the server's shell, where it is
+ * parsed again: a pipeline variable can replace even GitLab's predefined variables on a project
+ * that allows them. `safe_word NAME VALUE` refuses an empty value, one starting with `-`, and any
+ * character outside an image reference's or a host's (letters, digits, `./:@_-`, spelt out so no
+ * locale widens a range); `image_digest NAME VALUE BASE` refuses anything but
+ * `BASE@sha256:<64 lower-case hex>`. Either stops the job before anything changes.
+ */
+const GUARD_FUNCTIONS = [
+  'refuse_value() { echo "The value of $1 is not one OpsCrew passes on to the server, so nothing changed. Start the pipeline without pipeline variables." >&2; exit 1; }',
+  'safe_word() { case "$2" in "" | -* | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789./:@_-]*) refuse_value "$1" ;; esac; }',
+  'image_digest() { case "$2" in "$3"@sha256:*) ;; *) refuse_value "$1" ;; esac; _hex="${2#"$3"@sha256:}"; case "$_hex" in "" | *[!0123456789abcdef]*) refuse_value "$1" ;; esac; if [ "${#_hex}" -ne 64 ]; then refuse_value "$1"; fi; }',
+].join("\n");
+
+/**
+ * {@link GUARD_FUNCTIONS}, then the registry's names ({@link registrySetup}) and, over SSH, the
+ * server's address, each checked with `safe_word`.
+ */
+function guardLines(plan: DeployPlan, ssh: boolean): string[] {
+  return [
+    GUARD_FUNCTIONS,
+    [
+      'safe_word CI_REGISTRY "$REGISTRY_HOST"',
+      'safe_word CI_REGISTRY_USER "$CI_REGISTRY_USER"',
+      'safe_word CI_REGISTRY_IMAGE "$APP_IMAGE_BASE"',
+      ...(ssh ? [`safe_word ${deploySecretName(plan, DEPLOY_SECRETS.host)} "$DEPLOY_HOST"`] : []),
+    ].join("\n"),
+  ];
 }
 
 function readVar(varName: string): string {
@@ -201,20 +308,32 @@ function originTlsWriteLines(plan: DeployPlan, on: (cmd: string) => string): str
 }
 
 /**
- * Renders `.gitlab-ci.yml` (or `plan.cicd.workflowPath`) for a GitLab CI VPS deployment plan
- * (`plan.cicd.provider === "gitlab-ci"`):
+ * Renders `plan.cicd.workflowPath` for a GitLab CI VPS deployment plan
+ * (`plan.cicd.provider === "gitlab-ci"`). GitLab runs one pipeline file per project, so the first
+ * app's prod has `.gitlab-ci.yml`, which declares the pipeline's inputs ({@link PIPELINE_INPUTS}),
+ * the stages, and includes every other app's and environment's file (`.gitlab/opscrew-deploy-*.yml`,
+ * whose jobs carry its key and environment's name) and the dashboard's `.gitlab/opscrew-cloud.yml`
+ * when they exist. Every job skips in a dashboard pipeline (`$OPSCREW_CLOUD_JOB`). Each file:
  * - uses digest-pinned images from `pins.ts` (zero floating tags);
- * - builds from `plan.app.dockerfile` and `plan.app.buildContext` with `OPSCREW_BUILD_ENV`
- *   build arguments and `OPSCREW_BUILD_SECRETS` BuildKit secret mounts, pushing to GitLab
- *   Container Registry (or `plan.cicd.registryHost`) via `$CI_JOB_TOKEN`;
- * - uploads runtime files, `app.env`, service `.env` files, `release.db.env` / `worker.db.env`,
- *   `offsite.env`, and `OPSCREW_ORIGIN_TLS` (when configured), logs into the registry on the
- *   target server inside the app's `DOCKER_CONFIG`, runs OpsCrew's server-side switch script,
- *   and logs out on exit;
- * - provides a manual/API `rollback` job;
- * - when `plan.environment?.previews` is set, adds `preview_up` and `preview_down` (`on_stop`)
- *   jobs gated to non-fork merge requests (`$CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID`)
- *   and invoking the server's recipe-bound `opscrew-preview` standing approval (ADR 0026).
+ * - on a push (or a pipeline started by hand or by the API) to the environment's branch, unless its
+ *   `target` names another GitLab environment ({@link gitlabEnvironmentName}): builds from
+ *   `plan.app.dockerfile` and `plan.app.buildContext` with `OPSCREW_BUILD_ENV` build arguments and
+ *   `OPSCREW_BUILD_SECRETS` BuildKit secret mounts, pushing the commit's tag (`<commit>`, or
+ *   `<commit>-<env>`: `environmentTag`) to GitLab Container Registry (or `plan.cicd.registryHost`)
+ *   via `$CI_JOB_TOKEN`; then deploys: uploads runtime files, `app.env`, service `.env` files,
+ *   `release.db.env` / `worker.db.env`, `offsite.env`, and `OPSCREW_ORIGIN_TLS` (when configured),
+ *   logs into the registry on the target server inside the app's `DOCKER_CONFIG`, runs OpsCrew's
+ *   server-side switch script, and logs out on exit; then checks the site;
+ * - in a rollback pipeline (`mode` `rollback`, `target` its GitLab environment, on its branch):
+ *   deploys the app's image `rollback_to` names again, without its release command, failing
+ *   before anything changes when the digest is no image digest, the server already runs it, or the
+ *   registry no longer keeps it;
+ * - after a deploy or a rollback, tags the image the server now runs `opscrew-<env>` and the one
+ *   that ran before it `opscrew-<env>-previous`, keeping their digests, as the GitHub workflow does
+ *   on GitHub Container Registry;
+ * - when `plan.environment?.previews` is set, adds the preview up and down (`on_stop`) jobs gated
+ *   to non-fork merge requests (`$CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID`) and
+ *   invoking the server's recipe-bound `opscrew-preview` standing approval (ADR 0026).
  */
 export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): RenderedFile {
   if (!isCloudTarget(plan.target) && plan.target.provider !== "own") {
@@ -226,6 +345,11 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
   const app = plan.app.name;
   const branch = plan.cicd.branch;
   const envName = gitlabEnvironmentName(plan);
+  const parts = nameParts(plan);
+  const root = parts.length === 0;
+  /** The job `id` of this app's environment: `id` in `.gitlab-ci.yml`, `id-<key>-<env>` else. */
+  const jobId = (id: string) => [id, ...parts].join("-");
+  const label = `opscrew-${environmentName(plan)}`;
   const sshPort = ctx.sshPort ?? 22;
   const selfHosted = plan.environment?.runner === "server" || plan.environment?.runner === "host";
   const onServer = plan.environment?.runner === "server";
@@ -239,43 +363,44 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
   };
   const initSteps = initStepsFor(plan);
   const startScript = switchCommands(plan, initSteps, edgeFiles).join("\n");
-  const rollbackScript = rollbackCommands(plan, ctx.localhost).join("\n");
   const previews = plan.environment?.previews;
   const targetDir = appDir(plan);
   const targetDockerConfig = dockerConfig(plan);
   const uploadPaths = runtimeUploadPaths(plan, edgeFiles.additions);
   const envFiles = gitlabEnvFiles(plan);
 
-  const stages = ["build", "deploy", "verify", ...(previews ? ["cleanup"] : [])];
-  const workflowRules: Array<Record<string, unknown>> = [
+  /** A push, or a pipeline started by hand or by the API, on the branch, for this environment. */
+  const deployRules = [
+    CLOUD_JOB_SKIP,
+    { if: '$OPSCREW_MODE == "rollback"', when: "never" },
+    { if: `$OPSCREW_TARGET && $OPSCREW_TARGET != "${envName}"`, when: "never" },
     { if: `$CI_COMMIT_BRANCH == "${branch}"` },
-    { if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"' },
-    ...(previews
-      ? [{ if: "$CI_MERGE_REQUEST_IID && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID" }]
-      : []),
   ];
+  const rollbackIf = `$OPSCREW_MODE == "rollback" && $OPSCREW_TARGET == "${envName}" && $CI_COMMIT_BRANCH == "${branch}"`;
+  /** A job's machine: the environment's runner, or Docker in Docker on GitLab's. */
+  const dockerMachine = selfHosted
+    ? { tags: [tag] }
+    : {
+        image: IMAGES.dockerCli.ref,
+        services: [IMAGES.dockerDind.ref],
+        variables: { DOCKER_TLS_CERTDIR: "/certs" },
+      };
+  const sshMachine = selfHosted ? { tags: [tag] } : { image: IMAGES.alpine.ref };
+  const registryLogin =
+    'printf "%s\\n" "$CI_JOB_TOKEN" | docker login "$REGISTRY_HOST" -u "$CI_REGISTRY_USER" --password-stdin';
+  const commitTag = `\${APP_IMAGE_BASE}:${environmentTag("$CI_COMMIT_SHA", environmentName(plan))}`;
 
   const buildJob: Record<string, unknown> = {
     stage: "build",
-    ...(selfHosted
-      ? { tags: [tag] }
-      : {
-          image: IMAGES.dockerCli.ref,
-          services: [IMAGES.dockerDind.ref],
-          variables: { DOCKER_TLS_CERTDIR: "/certs" },
-        }),
-    rules: [
-      { if: '$OPSCREW_MODE == "rollback"', when: "never" },
-      { if: `$CI_COMMIT_BRANCH == "${branch}"` },
-      { if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"' },
-    ],
+    ...dockerMachine,
+    rules: deployRules,
     script: [
       "set -eu",
       ...registrySetup(plan),
-      'printf "%s\\n" "$CI_JOB_TOKEN" | docker login "$REGISTRY_HOST" -u "$CI_REGISTRY_USER" --password-stdin',
-      ...dockerBuildLines(plan, "${APP_IMAGE_BASE}:$CI_COMMIT_SHA"),
-      'docker push "${APP_IMAGE_BASE}:$CI_COMMIT_SHA"',
-      'DIGEST="$(docker inspect --format=\'{{index .RepoDigests 0}}\' "${APP_IMAGE_BASE}:$CI_COMMIT_SHA")"',
+      registryLogin,
+      ...dockerBuildLines(plan, commitTag),
+      `docker push "${commitTag}"`,
+      `DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "${commitTag}")"`,
       'echo "APP_IMAGE=$DIGEST" > build.env',
     ],
     artifacts: {
@@ -283,7 +408,8 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
     },
   };
 
-  const onLocal = (cmd: string) => `(${cmd})`;
+  // Spaced: `$((` would start an arithmetic expansion where a command substitution holds it.
+  const onLocal = (cmd: string) => `( ${cmd} )`;
   const onSsh = (cmd: string) => `ssh $SSH_OPTS "deploy@$DEPLOY_HOST" '${cmd}'`;
   const onTarget = onServer ? onLocal : onSsh;
 
@@ -295,71 +421,84 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
   const savePreviousLine = onTarget(
     `cd ${targetDir} && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi`,
   );
+  /** `$RUNNING_IMAGE`: the image the server runs now (empty before the first deploy). */
+  const runningImageLine = `RUNNING_IMAGE="$( ${onTarget(`cat ${targetDir}/.env 2> /dev/null || true`)} | sed -n 's/^APP_IMAGE=//p')"`;
   const serverLoginLine = onServer
     ? `umask 077 && mkdir -p ${targetDockerConfig} && chmod 700 ${targetDockerConfig} && printf '%s\\n' "$CI_JOB_TOKEN" | DOCKER_CONFIG=${targetDockerConfig} docker login "$REGISTRY_HOST" -u "$CI_REGISTRY_USER" --password-stdin`
     : `printf '%s\\n' "$CI_JOB_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p ${targetDockerConfig} && chmod 700 ${targetDockerConfig} && DOCKER_CONFIG=${targetDockerConfig} docker login '$REGISTRY_HOST' -u '$CI_REGISTRY_USER' --password-stdin"`;
   const serverLogoutFunc = onServer
     ? `cleanup_logout() { DOCKER_CONFIG=${targetDockerConfig} docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true; }`
     : `cleanup_logout() { ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=${targetDockerConfig} docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; }`;
-
-  const releaseDbCheckLines = releaseDbEnvCheckLines(plan);
-  const deployScript = onServer
+  const switchLine = (args: string) =>
+    onServer
+      ? `cat <<'OPSCREW_SWITCH_EOF' | sh -s -- ${args}\n${startScript}\nOPSCREW_SWITCH_EOF`
+      : `cat <<'OPSCREW_SWITCH_EOF' | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- ${args}\n${startScript}\nOPSCREW_SWITCH_EOF`;
+  const upload = onServer
     ? [
-        "set -eu",
-        ...releaseDbCheckLines,
-        ...registrySetup(plan),
         `mkdir -p ${shellQuote(targetDir)}`,
         `cp -r ${uploadPaths.map(shellQuote).join(" ")} ${shellQuote(`${targetDir}/`)}`,
-        ...envWriteLines,
-        ...originTlsLines,
-        savePreviousLine,
-        serverLogoutFunc,
-        serverLoginLine,
-        "trap cleanup_logout EXIT",
-        `cat <<'OPSCREW_SWITCH_EOF' | sh -s -- "$APP_IMAGE"\n${startScript}\nOPSCREW_SWITCH_EOF`,
       ]
     : [
-        ...sshPreamble(plan, sshPort),
-        ...releaseDbCheckLines,
-        ...registrySetup(plan),
         onSsh(`mkdir -p ${targetDir}`),
         `scp -P ${sshPort} -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -r ${uploadPaths.map(shellQuote).join(" ")} "deploy@$DEPLOY_HOST:${targetDir}/"`,
-        ...envWriteLines,
-        ...originTlsLines,
-        savePreviousLine,
-        serverLogoutFunc,
-        serverLoginLine,
-        "trap cleanup_logout EXIT",
-        `cat <<'OPSCREW_SWITCH_EOF' | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$APP_IMAGE"\n${startScript}\nOPSCREW_SWITCH_EOF`,
       ];
+
+  /**
+   * The deploy of an image to the server: the {@link guardLines}, `checks`, then the server's
+   * registry login and `pulled` (a rollback's check that the registry keeps its image; a deploy's
+   * image is pulled by the switch script), all before anything of the app changes; then the
+   * upload, the env files and the switch with `args`, after which `SWITCHED=yes` goes into the job's dotenv
+   * `report` when the switch finished there ({@link START_OUTCOME}), never when a move's marker
+   * held the app.
+   */
+  const toServer = (checks: string[], pulled: string[], args: string, report: string) => [
+    ...(onServer ? ["set -eu"] : sshPreamble(plan, sshPort)),
+    ...releaseDbEnvCheckLines(plan),
+    ...registrySetup(plan),
+    ...guardLines(plan, !onServer),
+    ...checks,
+    serverLogoutFunc,
+    serverLoginLine,
+    "trap cleanup_logout EXIT",
+    ...pulled,
+    ...upload,
+    ...envWriteLines,
+    ...originTlsLines,
+    savePreviousLine,
+    switchLine(args),
+    `OUTCOME="$( ${onTarget(`cat ${targetDir}/${START_OUTCOME} 2> /dev/null || true`)})"`,
+    `if [ "$OUTCOME" = finished ]; then printf 'SWITCHED=yes\\n' >> ${report}; fi`,
+  ];
 
   const deployJob: Record<string, unknown> = {
     stage: "deploy",
-    ...(selfHosted ? { tags: [tag] } : { image: IMAGES.alpine.ref }),
-    needs: [{ job: "build", artifacts: true }],
+    ...sshMachine,
+    needs: [{ job: jobId("build"), artifacts: true }],
     resource_group: `opscrew-${app}`,
     environment: {
       name: envName,
       ...(plan.dns.domain ? { url: `https://${plan.dns.domain}` } : {}),
     },
-    rules: [
-      { if: '$OPSCREW_MODE == "rollback"', when: "never" },
-      { if: `$CI_COMMIT_BRANCH == "${branch}"` },
-      { if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"' },
-    ],
+    rules: deployRules,
     ...(selfHosted ? {} : { before_script: ["apk add --no-cache openssh-client"] }),
-    script: deployScript,
+    script: toServer(
+      [
+        'image_digest APP_IMAGE "${APP_IMAGE:-}" "$APP_IMAGE_BASE"',
+        runningImageLine,
+        `printf 'PREVIOUS_IMAGE=%s\\n' "$RUNNING_IMAGE" > deploy.env`,
+      ],
+      [],
+      '"$APP_IMAGE"',
+      "deploy.env",
+    ),
+    artifacts: { reports: { dotenv: "deploy.env" } },
   };
 
   const verifyJob: Record<string, unknown> = {
     stage: "verify",
     image: IMAGES.curl.ref,
-    needs: ["deploy"],
-    rules: [
-      { if: '$OPSCREW_MODE == "rollback"', when: "never" },
-      { if: `$CI_COMMIT_BRANCH == "${branch}"` },
-      { if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api"' },
-    ],
+    needs: [jobId("deploy")],
+    rules: deployRules,
     script: [
       plan.dns.domain
         ? `curl -fsS --retry 5 --retry-delay 3 "https://${plan.dns.domain}${healthPath(plan)}" > /dev/null`
@@ -367,81 +506,194 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
     ],
   };
 
+  const pullTarget = onServer
+    ? `DOCKER_CONFIG=${targetDockerConfig} docker pull -q "$TARGET_IMAGE" > /dev/null`
+    : `ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=${targetDockerConfig} docker pull -q '$TARGET_IMAGE' > /dev/null"`;
   const rollbackJob: Record<string, unknown> = {
     stage: "deploy",
-    ...(selfHosted ? { tags: [tag] } : { image: IMAGES.alpine.ref }),
+    ...sshMachine,
     resource_group: `opscrew-${app}`,
-    environment: { name: envName },
-    rules: [
-      { if: '$OPSCREW_MODE == "rollback"' },
-      { if: `$CI_COMMIT_BRANCH == "${branch}"`, when: "manual" },
-    ],
+    environment: {
+      name: envName,
+      ...(plan.dns.domain ? { url: `https://${plan.dns.domain}` } : {}),
+    },
+    rules: [CLOUD_JOB_SKIP, { if: rollbackIf }],
     ...(selfHosted ? {} : { before_script: ["apk add --no-cache openssh-client"] }),
-    script: onServer
-      ? [
-          "set -eu",
-          `cat <<'OPSCREW_ROLLBACK_EOF' | sh -s -- "\${OPSCREW_ROLLBACK_IMAGE:-}"\n${rollbackScript}\nOPSCREW_ROLLBACK_EOF`,
-        ]
-      : [
-          ...sshPreamble(plan, sshPort),
-          `cat <<'OPSCREW_ROLLBACK_EOF' | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "\${OPSCREW_ROLLBACK_IMAGE:-}"\n${rollbackScript}\nOPSCREW_ROLLBACK_EOF`,
-        ],
+    script: toServer(
+      [
+        // The whole value, never line by line: a pipeline variable can replace the input, whose
+        // regex GitLab checks, and the image reaches the server's shell.
+        [
+          `refuse_digest() { echo ${shellQuote("The rollback_to input is not an image digest (sha256: and 64 hexadecimal digits), so nothing changed. Run the pipeline again with the digest of the version to roll back to.")} >&2; exit 1; }`,
+          'case "${OPSCREW_ROLLBACK_TO:-}" in sha256:*) ;; *) refuse_digest ;; esac',
+          'ROLLBACK_HEX="${OPSCREW_ROLLBACK_TO#sha256:}"',
+          'case "$ROLLBACK_HEX" in "" | *[!0123456789abcdef]*) refuse_digest ;; esac',
+          'if [ "${#ROLLBACK_HEX}" -ne 64 ]; then refuse_digest; fi',
+        ].join("\n"),
+        'TARGET_IMAGE="${APP_IMAGE_BASE}@${OPSCREW_ROLLBACK_TO}"',
+        [
+          'case "$TARGET_IMAGE" in *[!A-Za-z0-9./:@_-]*)',
+          '  echo "The image name $TARGET_IMAGE has characters no image name has, so nothing changed." >&2',
+          "  exit 1 ;;",
+          "esac",
+        ].join("\n"),
+        runningImageLine,
+        [
+          'if [ "${RUNNING_IMAGE##*@}" = "$OPSCREW_ROLLBACK_TO" ]; then',
+          '  echo "The server already runs $OPSCREW_ROLLBACK_TO, so this rollback would change nothing. Choose an earlier version." >&2',
+          "  exit 1",
+          "fi",
+        ].join("\n"),
+      ],
+      [
+        [
+          `if ! ${pullTarget}; then`,
+          '  echo "The registry keeps no image $TARGET_IMAGE (image retention removed it, or this project never built it), so nothing changed. Choose a version the registry still keeps." >&2',
+          "  exit 1",
+          "fi",
+        ].join("\n"),
+        `printf 'APP_IMAGE=%s\\nPREVIOUS_IMAGE=%s\\n' "$TARGET_IMAGE" "$RUNNING_IMAGE" > rollback.env`,
+      ],
+      '"$TARGET_IMAGE" rollback',
+      "rollback.env",
+    ),
+    artifacts: { reports: { dotenv: "rollback.env" } },
+  };
+
+  const labelJob: Record<string, unknown> = {
+    stage: "verify",
+    ...dockerMachine,
+    needs: ["build", "deploy", "rollback"].map((id) => ({
+      job: jobId(id),
+      artifacts: true,
+      optional: true,
+    })),
+    rules: [CLOUD_JOB_SKIP, { if: rollbackIf }, ...deployRules.slice(1)],
+    script: [
+      "set -eu",
+      [
+        'if [ "${SWITCHED:-}" != yes ]; then',
+        `  echo ${shellQuote("The deploy did not switch the server to this image (a move to the server waits for the app's data), so OpsCrew tagged nothing.")}`,
+        "  exit 0",
+        "fi",
+      ].join("\n"),
+      ...registrySetup(plan),
+      [
+        'case "${APP_IMAGE:-}" in',
+        '  "$APP_IMAGE_BASE"@sha256:*) ;;',
+        `  *) echo "The deploy gave no image digest of $APP_IMAGE_BASE, so OpsCrew tagged nothing." >&2; exit 1 ;;`,
+        "esac",
+      ].join("\n"),
+      registryLogin,
+      "# Tag-only: the image keeps its digest. The running label first, so a failed previous label never leaves it stale.",
+      `docker buildx imagetools create --tag "$APP_IMAGE_BASE:${label}" "$APP_IMAGE"`,
+      [
+        'case "${PREVIOUS_IMAGE:-}" in',
+        `  "$APP_IMAGE_BASE"@sha256:*) if [ "$PREVIOUS_IMAGE" != "$APP_IMAGE" ]; then docker buildx imagetools create --tag "$APP_IMAGE_BASE:${label}-previous" "$PREVIOUS_IMAGE"; fi ;;`,
+        "esac",
+      ].join("\n"),
+    ],
   };
 
   const pipeline: Record<string, unknown> = {
-    workflow: { rules: workflowRules },
-    stages,
-    build: buildJob,
-    deploy: deployJob,
-    verify: verifyJob,
-    rollback: rollbackJob,
+    ...(root
+      ? {
+          include: [DEPLOY_FILES, CLOUD_FILE].map((local) => ({
+            local,
+            rules: [{ exists: [local] }],
+          })),
+          variables: Object.fromEntries(
+            Object.entries(PIPELINE_INPUTS).map(([id, input]) => [
+              input.variable,
+              `$[[ inputs.${id} ]]`,
+            ]),
+          ),
+          workflow: {
+            rules: [
+              { if: "$CI_COMMIT_BRANCH" },
+              {
+                if: "$CI_MERGE_REQUEST_IID && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID",
+              },
+            ],
+          },
+          stages: ["build", "deploy", "verify", "cleanup"],
+        }
+      : {}),
+    [jobId("build")]: buildJob,
+    [jobId("deploy")]: deployJob,
+    [jobId("verify")]: verifyJob,
+    [jobId("rollback")]: rollbackJob,
+    [jobId("label")]: labelJob,
   };
 
   if (previews) {
     const mrGuard =
       "$CI_MERGE_REQUEST_IID && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID";
     const previewSsh = sshPreamble(plan, sshPort);
+    const reviewEnvironment = ["review", ...parts, "mr-$CI_MERGE_REQUEST_IID"].join("/");
 
-    pipeline.preview_up = {
+    pipeline[jobId("preview_up")] = {
       stage: "deploy",
       image: IMAGES.dockerCli.ref,
       services: [IMAGES.dockerDind.ref],
       variables: { DOCKER_TLS_CERTDIR: "/certs" },
-      rules: [{ if: mrGuard }],
+      rules: [CLOUD_JOB_SKIP, { if: mrGuard }],
       environment: {
-        name: "review/mr-$CI_MERGE_REQUEST_IID",
-        on_stop: "preview_down",
+        name: reviewEnvironment,
+        on_stop: jobId("preview_down"),
         auto_stop_in: `${previews.lifetimeDays} days`,
       },
       before_script: ["apk add --no-cache openssh-client"],
       script: [
         ...previewSsh,
         ...registrySetup(plan),
-        'printf "%s\\n" "$CI_JOB_TOKEN" | docker login "$REGISTRY_HOST" -u "$CI_REGISTRY_USER" --password-stdin',
+        ...guardLines(plan, true),
+        'safe_word CI_MERGE_REQUEST_IID "$CI_MERGE_REQUEST_IID"',
+        'safe_word CI_COMMIT_SHA "$CI_COMMIT_SHA"',
+        registryLogin,
         ...dockerBuildLines(plan, "${APP_IMAGE_BASE}:mr-$CI_MERGE_REQUEST_IID"),
         'docker push "${APP_IMAGE_BASE}:mr-$CI_MERGE_REQUEST_IID"',
         'PREVIEW_IMAGE="$(docker inspect --format=\'{{index .RepoDigests 0}}\' "${APP_IMAGE_BASE}:mr-$CI_MERGE_REQUEST_IID")"',
+        'image_digest PREVIEW_IMAGE "$PREVIEW_IMAGE" "$APP_IMAGE_BASE"',
         'printf \'%s\\n\' "$CI_JOB_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "up $CI_MERGE_REQUEST_IID $PREVIEW_IMAGE $CI_COMMIT_SHA"',
       ],
     };
 
-    pipeline.preview_down = {
+    pipeline[jobId("preview_down")] = {
       stage: "cleanup",
       image: IMAGES.alpine.ref,
       variables: { GIT_STRATEGY: "none" },
-      rules: [{ if: mrGuard, when: "manual" }],
+      rules: [CLOUD_JOB_SKIP, { if: mrGuard, when: "manual" }],
       environment: {
-        name: "review/mr-$CI_MERGE_REQUEST_IID",
+        name: reviewEnvironment,
         action: "stop",
       },
       before_script: ["apk add --no-cache openssh-client"],
-      script: [...previewSsh, 'ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "down $CI_MERGE_REQUEST_IID"'],
+      script: [
+        ...previewSsh,
+        GUARD_FUNCTIONS,
+        `safe_word ${deploySecretName(plan, DEPLOY_SECRETS.host)} "$DEPLOY_HOST"`,
+        'safe_word CI_MERGE_REQUEST_IID "$CI_MERGE_REQUEST_IID"',
+        'ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "down $CI_MERGE_REQUEST_IID"',
+      ],
     };
   }
 
+  const header = root
+    ? `${stringify(
+        {
+          spec: {
+            inputs: Object.fromEntries(
+              Object.entries(PIPELINE_INPUTS).map(([id, input]) => [id, input.spec]),
+            ),
+          },
+        },
+        { lineWidth: 0 },
+      )}---\n`
+    : "";
   return {
     path: plan.cicd.workflowPath,
     kind: "workflow",
-    content: `# Generated by OpsCrew — do not put secrets in this file.\n${stringify(pipeline, { lineWidth: 0 })}`,
+    content: `# Generated by OpsCrew — do not put secrets in this file.\n${header}${stringify(pipeline, { lineWidth: 0, aliasDuplicateObjects: false })}`,
   };
 }

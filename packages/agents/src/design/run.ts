@@ -1300,7 +1300,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       shaped(
         name === "prod"
           ? prodEnvironmentSettings(designed, named, previous === undefined ? baseApp : undefined)
-          : environmentNames(designed, baseApp, name, named),
+          : environmentNames(designed, baseApp, name, named, prodPlan),
       ),
       previous,
       edits,
@@ -1716,16 +1716,19 @@ function prodEnvironmentSettings(
  * workflow and infrastructure root (plan-schema's `workflowPathFor` and `infraDirFor`, with a
  * further app's key), and its `environment` block (with the deploy source and runner
  * `opscrew env add` chose, defaulting to `{ from: "main" }`) and branch (`--branch`). On
- * Cloudflare's hosting its Worker is named like its app. An earlier plan's root, block and branch
- * are kept over these (`keepPlanSettings`).
+ * Cloudflare's hosting its Worker is named like its app. Its git platform is `platform`'s (prod's
+ * plan, {@link gitPlatformOf}), whose workflow path it takes. An earlier plan's root, block, branch
+ * and platform are kept over these (`keepPlanSettings`).
  */
 function environmentNames(
   plan: DeployPlan,
   baseApp: string | undefined,
   name: string,
   options: Pick<RunDesignOptions, "environment" | "branch">,
+  platform: DeployPlan | undefined,
 ): DeployPlan {
   const app = `${baseApp ?? plan.app.name}-${name}`;
+  const cicd = { ...plan.cicd, ...(platform === undefined ? {} : gitPlatformOf(platform)) };
   return {
     ...plan,
     environment: EnvironmentSchema.parse({
@@ -1738,10 +1741,26 @@ function environmentNames(
       : {}),
     infra: { ...plan.infra, dir: infraDirFor(plan.app.key, name) },
     cicd: {
-      ...plan.cicd,
-      workflowPath: workflowPathFor(plan.app.key, name),
+      ...cicd,
+      workflowPath: workflowPathFor(plan.app.key, name, cicd.provider),
       ...(options.branch !== undefined ? { branch: options.branch } : {}),
     },
+  };
+}
+
+/**
+ * The git platform `plan` deploys from, which design never derives: `cicd.provider`, its
+ * `registry`, and a self-managed platform's `host` and `registryHost`.
+ */
+function gitPlatformOf(
+  plan: DeployPlan,
+): Pick<DeployPlan["cicd"], "provider" | "registry" | "host" | "registryHost"> {
+  const { provider, registry, host, registryHost } = plan.cicd;
+  return {
+    provider,
+    registry,
+    ...(host === undefined ? {} : { host }),
+    ...(registryHost === undefined ? {} : { registryHost }),
   };
 }
 
@@ -2137,7 +2156,8 @@ function requireMovingZoneKept(fresh: DeployPlan, previous: DeployPlan): void {
 /**
  * Carries what the user and later phases put into the previous plan over to the new one, every
  * field design does not derive from the requirements or the facts: `deployment`, `approvals`,
- * `security`, `infra`, `environment`, `cicd.branch`, `cicd.workflowPath`, `app.name`,
+ * `security`, `infra`, `environment`, `cicd.branch`, `cicd.workflowPath`, the git platform
+ * ({@link gitPlatformOf}), `app.name`,
  * `app.maxBodyMb`, `dns.www` (for the same domain), what the user sets on the target
  * ({@link keptTarget}), and the status of code changes that are still the same change (id, kind
  * and path); and the user's edits of the fields design sets from analysis ({@link keptEdits}). On
@@ -2264,6 +2284,7 @@ function keepPlanSettings(
     deploy: keptDeploy(fresh, previous),
     cicd: {
       ...fresh.cicd,
+      ...gitPlatformOf(previous),
       workflowPath: previous.cicd.workflowPath,
       // The branch it follows, set by `opscrew env add|set --branch` or by an earlier design.
       branch: previous.cicd.branch,

@@ -426,6 +426,10 @@ describe("DefaultToolPolicy: Bash parsing rules", () => {
     expect(bash("ls > opscrew/notes.md").decision).toBe("deny");
     expect(bash("ls > .github/workflows/opscrew-deploy.yml").decision).toBe("deny");
     expect(bash("ls > .github/workflows/opscrew-deploy-docs-staging.yml").decision).toBe("deny");
+    expect(bash("ls > .gitlab/opscrew-deploy-staging.yml").decision).toBe("deny");
+    expect(bash("ls > .forgejo/workflows/opscrew-deploy.yml").decision).toBe("deny");
+    expect(bash("ls > .gitea/workflows/opscrew-deploy.yml").decision).toBe("deny");
+    expect(bash("ls > .gitlab-ci.yml").decision).not.toBe("allow");
     expect(bash("ls > .env").decision).toBe("deny");
     expect(bash("wc -l < /etc/passwd").decision).toBe("ask");
     expect(bash("wc -l < .env.production").decision).toBe("deny");
@@ -802,6 +806,14 @@ describe("DefaultToolPolicy: file tools", () => {
       ".github/workflows/opscrew-deploy-staging.yml",
       ".github/workflows/opscrew-deploy-docs.yaml",
       ".github/workflows/opscrew-deploy-docs-staging.yml",
+      // The other git platforms' OpsCrew deploy pipelines (plan-schema's `workflowPathFor`).
+      ".gitlab/opscrew-deploy-staging.yml",
+      ".gitlab/opscrew-deploy-docs-staging.yml",
+      ".GitLab/OpsCrew-Deploy-Docs.yml",
+      ".forgejo/workflows/opscrew-deploy.yml",
+      ".forgejo/workflows/opscrew-deploy-staging.yaml",
+      ".gitea/workflows/opscrew-deploy.yml",
+      ".gitea/workflows/opscrew-deploy-docs-staging.yml",
       ".env",
       "../outside.txt",
       "/tmp/x.txt",
@@ -815,6 +827,21 @@ describe("DefaultToolPolicy: file tools", () => {
     // Any other workflow runs with the repository's secrets once pushed, so it needs approval.
     expect(write(".github/workflows/ci.yml")).toBe("ask");
     expect(write(".github/workflows/opscrew-deployment-notes.yml")).toBe("ask");
+    // So does every other git platform's pipeline file and CI include.
+    for (const rel of [
+      ".gitlab-ci.yml",
+      ".GitLab-CI.yml",
+      ".gitlab/opscrew-cloud.yml",
+      ".gitlab/ci/lint.yaml",
+      ".forgejo/workflows/ci.yml",
+      ".forgejo/workflows/sub/notes.yaml",
+      ".gitea/workflows/ci.yml",
+    ]) {
+      expect(write(rel), rel).toBe("ask");
+      expect(edit(rel), rel).toBe("ask");
+    }
+    expect(write(".gitlab/issue_templates/bug.md")).toBe("allow");
+    expect(write("docs/gitlab-ci.yml.md")).toBe("allow");
     expect(write("src/opscrew/helper.ts")).toBe("allow");
     expect(write("/home/dev/app/src/new.ts")).toBe("allow");
     expect(write(".gitignore")).toBe("allow");

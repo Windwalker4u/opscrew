@@ -446,19 +446,28 @@ function resolvePath(ctx: PathContext, raw: string): Resolution {
 
 /**
  * OpsCrew's deploy workflows: `opscrew-deploy[-<key>][-<env>].yml` (plan-schema's
- * `workflowPathFor`) for every app and environment of the repository, or `.yaml`.
+ * `workflowPathFor`) for every app and environment of the repository, or `.yaml`, in GitHub's,
+ * Forgejo's or Gitea's workflow folder, and the files GitLab's `.gitlab-ci.yml` includes
+ * (`.gitlab/opscrew-deploy-<key>[-<env>].yml`).
  */
-const DEPLOY_WORKFLOW = /^\.github\/workflows\/opscrew-deploy(?:-[a-z][a-z0-9-]*)?\.ya?ml$/;
+const DEPLOY_WORKFLOW =
+  /^(?:\.(?:github|forgejo|gitea)\/workflows\/opscrew-deploy(?:-[a-z][a-z0-9-]*)?|\.gitlab\/opscrew-deploy-[a-z][a-z0-9-]*)\.ya?ml$/;
 
-/** Every other GitHub Actions workflow and action, and the folders that hold them. */
-const ACTIONS_FILE = /^\.github\/(?:workflows|actions)(?:\/|$)/;
+/**
+ * Every other CI file a push runs with the repository's secrets, and the folders that hold them:
+ * GitHub Actions workflows and actions, Forgejo's and Gitea's workflows, GitLab's
+ * `.gitlab-ci.yml` and the YAML files under `.gitlab/`, which it may include.
+ */
+const ACTIONS_FILE =
+  /^(?:\.github\/(?:workflows|actions)(?:\/|$)|\.(?:forgejo|gitea)\/workflows(?:\/|$)|\.gitlab-ci\.ya?ml$|\.gitlab\/.*\.ya?ml$)/;
 /** A GitHub Action's definition, wherever it is. */
 const ACTION_NAMES = new Set(["action.yml", "action.yaml"]);
 
 /**
- * Project-relative locations agents may never write, and GitHub Actions files, which they may
- * write only with the user's approval (`ask`): once pushed, GitHub runs them with the
- * repository's secrets, and the commit approval shows only their names.
+ * Project-relative locations agents may never write, and CI files ({@link ACTIONS_FILE}, GitHub
+ * Actions' and the other git platforms'), which they may write only with the user's approval
+ * (`ask`): once pushed, the platform runs them with the repository's secrets, and the commit
+ * approval shows only their names.
  */
 function writeRule(rel: string): { ask: boolean; reason: string } | undefined {
   const segments = rel
@@ -481,7 +490,7 @@ function writeRule(rel: string): { ask: boolean; reason: string } | undefined {
   if (ACTIONS_FILE.test(joined) || ACTION_NAMES.has(segments.at(-1) ?? "")) {
     return {
       ask: true,
-      reason: "GitHub Actions runs it with the repository's secrets once pushed",
+      reason: "the git platform's CI runs it with the repository's secrets once pushed",
     };
   }
   return undefined;

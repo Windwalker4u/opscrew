@@ -94,7 +94,7 @@ export async function removeApp(
         dir,
         storageRootDir(roots),
         ...(name === "prod" ? [pagesVerificationRootDir(roots)] : []),
-        workflowPathFor(key, name),
+        workflowPathFor(key, name, plan.cicd.provider),
       ].map((path) => join(paths.root, path)),
     );
   }
