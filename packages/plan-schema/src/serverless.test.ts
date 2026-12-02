@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { escapeRegExp, orText } from "@opscrew/core";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import {
   type CloudflareWorkersDeployTarget,
@@ -751,14 +752,7 @@ describe("onServer: the runners that deploy on or to a server", () => {
   it("is true for every server target and for no other one", async () => {
     // The plan's target providers and the deploy providers are the same list.
     expect(DeployProviderSchema.options).toEqual([
-      "hetzner",
-      "digitalocean",
-      "contabo",
-      "ovhcloud",
-      "kamatera",
-      "linode",
-      "vultr",
-      "own",
+      ...VpsProviderSchema.options,
       "portainer",
       "localhost",
       "cloudflare-workers",
@@ -768,16 +762,7 @@ describe("onServer: the runners that deploy on or to a server", () => {
       "azure",
       "gcp",
     ]);
-    const onServer = new Set([
-      "hetzner",
-      "digitalocean",
-      "contabo",
-      "ovhcloud",
-      "kamatera",
-      "linode",
-      "vultr",
-      "own",
-    ]);
+    const onServer = new Set<string>(VpsProviderSchema.options);
     const runnerHost = { name: "home-box", arch: "amd64" };
     for (const provider of DeployProviderSchema.options) {
       for (const environment of [{ runner: "server" }, { runner: "host", runnerHost }]) {
@@ -792,7 +777,7 @@ describe("onServer: the runners that deploy on or to a server", () => {
           ).toEqual(["environment.runner"]);
           expect(result.error?.issues[0]?.message, what).toMatch(
             new RegExp(
-              `^can be "${environment.runner}" only on a server OpsCrew creates or your own server \\(target.provider hetzner, digitalocean, contabo, ovhcloud, kamatera, linode, vultr or own\\)`,
+              `^${escapeRegExp(`can be "${environment.runner}" only on a server OpsCrew creates or your own server (target.provider ${orText(VpsProviderSchema.options)})`)}`,
             ),
           );
         }
@@ -818,25 +803,8 @@ describe("onServer: the runners that deploy on or to a server", () => {
 
 describe("the unions", () => {
   it("have one predicate each: a server, a cloud server, and server-less", async () => {
-    const servers = [
-      "hetzner",
-      "digitalocean",
-      "contabo",
-      "ovhcloud",
-      "kamatera",
-      "linode",
-      "vultr",
-      "own",
-    ];
-    const clouds = [
-      "hetzner",
-      "digitalocean",
-      "contabo",
-      "ovhcloud",
-      "kamatera",
-      "linode",
-      "vultr",
-    ];
+    const servers: readonly string[] = VpsProviderSchema.options;
+    const clouds: readonly string[] = CloudProviderSchema.options;
     const serverless = ["cloudflare-workers", "github-pages"];
     for (const provider of DeployProviderSchema.options) {
       expect(onOneServer(provider), provider).toBe(servers.includes(provider));

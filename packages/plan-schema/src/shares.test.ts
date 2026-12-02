@@ -1,7 +1,7 @@
 // Feature 030: a second app on a server OpsCrew created for another app, `target.shares` (T3001).
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
-import { DeployPlanSchema, OwnTargetSchema, parseArtifact } from "./index";
+import { CloudProviderSchema, DeployPlanSchema, OwnTargetSchema, parseArtifact } from "./index";
 import { toJsonSchemas } from "./json-schema";
 
 const FIXTURES = new URL("./__fixtures__/", import.meta.url);
@@ -97,9 +97,7 @@ describe("target.shares", () => {
       additionalProperties: false,
       required: ["app", "provider"],
       properties: {
-        provider: {
-          enum: ["hetzner", "digitalocean", "contabo", "ovhcloud", "kamatera", "linode", "vultr"],
-        },
+        provider: { enum: CloudProviderSchema.options },
       },
     });
   });

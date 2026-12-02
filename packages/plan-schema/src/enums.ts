@@ -2,7 +2,7 @@
  * Shared enumerations and primitive schemas used by every OpsCrew artefact.
  * The enum values are exhaustive for schema v1 (see data-model.md).
  */
-import { PHASES } from "@opscrew/contracts";
+import { CLOUD_PROVIDER_IDS, PHASES } from "@opscrew/contracts";
 import { z } from "zod";
 
 /** Programming languages detected in a repository. */
@@ -135,20 +135,12 @@ export const RegionSchema = z.enum([
 export type Region = z.infer<typeof RegionSchema>;
 
 /**
- * Where OpsCrew deploys a single server (`vps-compose` mode): a server it creates on Hetzner Cloud
- * or DigitalOcean, or a server the user already owns (`own`), which OpsCrew prepares over SSH but
- * never creates or deletes.
+ * Where OpsCrew deploys a single server (`vps-compose` mode): a server it creates at a built-in
+ * cloud server provider (`CLOUD_PROVIDER_IDS`, generated from each provider package's
+ * declaration, ADR 0041), or a server the user already owns (`own`), which OpsCrew prepares over
+ * SSH but never creates or deletes.
  */
-export const VpsProviderSchema = z.enum([
-  "hetzner",
-  "digitalocean",
-  "contabo",
-  "ovhcloud",
-  "kamatera",
-  "linode",
-  "vultr",
-  "own",
-]);
+export const VpsProviderSchema = z.enum([...CLOUD_PROVIDER_IDS, "own"]);
 export type VpsProvider = z.infer<typeof VpsProviderSchema>;
 
 /** Cloud providers on which OpsCrew creates the server itself. */
@@ -186,12 +178,12 @@ export const DeployProviderSchema = z.enum([
 ]);
 export type DeployProvider = z.infer<typeof DeployProviderSchema>;
 
-/** True for a target on one server: one OpsCrew creates (Hetzner, DigitalOcean) or the user's. */
+/** True for a target on one server: one OpsCrew creates at a cloud server provider or the user's. */
 export function onOneServer(provider: string): provider is VpsProvider {
   return VpsProviderSchema.safeParse(provider).success;
 }
 
-/** True for a cloud provider on which OpsCrew creates the server itself (Hetzner, DigitalOcean). */
+/** True for a cloud provider on which OpsCrew creates the server itself. */
 export function isCloudProvider(provider: string | undefined): provider is CloudProvider {
   return CloudProviderSchema.safeParse(provider).success;
 }

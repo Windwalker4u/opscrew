@@ -1,4 +1,5 @@
 import { posix } from "node:path";
+import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { ENVIRONMENT_NAME_MESSAGE, ENVIRONMENT_NAME_PATTERN, orText } from "@opscrew/core";
 import { z } from "zod";
 import { AppKeySchema, infraDirFor, workflowPathFor } from "./apps";
@@ -3170,23 +3171,13 @@ function checkRetarget(
 }
 
 /**
- * Ubuntu 24.04 LTS image name per cloud provider, used when `target.image` is omitted. A server the
- * user owns has no image: OpsCrew never installs its operating system.
+ * Ubuntu 24.04 LTS image name per cloud provider, used when `target.image` is omitted: each
+ * provider package's declared `defaultImage` (ADR 0041). A server the user owns has no image:
+ * OpsCrew never installs its operating system.
  */
-export const DEFAULT_IMAGES: Readonly<Record<CloudProvider, string>> = {
-  hetzner: "ubuntu-24.04",
-  digitalocean: "ubuntu-24-04-x64",
-  // Contabo takes an image by id; a registry test keeps it equal to its definition's.
-  contabo: "d64d5c6c-9dda-4e38-8174-0ee282474d8a",
-  // OVHcloud's image ids differ per region, so its module looks the image up by this name.
-  ovhcloud: "Ubuntu 24.04",
-  // Kamatera's module looks its image up by this name (os and code from its definition).
-  kamatera: "Ubuntu 24.04",
-  // Linode public Ubuntu 24.04 LTS image id (verified on GET /v4/images).
-  linode: "linode/ubuntu24.04",
-  // Vultr takes a numeric OS id as a string (2284 = Ubuntu 24.04 LTS x64).
-  vultr: "2284",
-};
+export const DEFAULT_IMAGES: Readonly<Record<CloudProvider, string>> = Object.fromEntries(
+  CLOUD_PROVIDER_DECLARATIONS.map((declaration) => [declaration.id, declaration.defaultImage]),
+) as Record<CloudProvider, string>;
 
 /**
  * A cloud target (the app's or an extra server's) with its image filled in from `DEFAULT_IMAGES`

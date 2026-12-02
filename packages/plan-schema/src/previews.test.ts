@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { orText } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import { previewPlanOf } from "./__fixtures__/preview-plan";
 import {
@@ -7,6 +8,7 @@ import {
   ProjectFactsSchema,
   parseArtifact,
   serializeArtifact,
+  VpsProviderSchema,
 } from "./index";
 
 const FIXTURES = new URL("./__fixtures__/", import.meta.url);
@@ -143,7 +145,7 @@ describe("environment.previews", () => {
     });
     expect(issue.path).toBe("target.provider");
     expect(issue.message).toContain(
-      'can be "hetzner", "digitalocean", "contabo", "ovhcloud", "kamatera", "linode", "vultr" or "own" with previews',
+      `can be ${orText(VpsProviderSchema.options.map((id) => `"${id}"`))} with previews`,
     );
   });
 

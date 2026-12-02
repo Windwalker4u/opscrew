@@ -1,5 +1,6 @@
 // Feature 027: shared hosting accounts, the `hosting` target (T2702, ADR 0030).
 import { readFile } from "node:fs/promises";
+import { orText } from "@opscrew/core";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import {
   DeployPlanSchema,
@@ -15,6 +16,7 @@ import {
   RequirementsSchema,
   type Site,
   serializeArtifact,
+  VpsProviderSchema,
 } from "./index";
 import { toJsonSchemas } from "./json-schema";
 
@@ -311,8 +313,7 @@ describe("the hosting target's rules", () => {
     });
     expect(issues(DeployPlanSchema.safeParse(plan))).toContainEqual({
       path: "servers",
-      message:
-        "is refused with a hosting account: extra servers run on a cloud server or your own server (target.provider hetzner, digitalocean, contabo, ovhcloud, kamatera, linode, vultr or own); remove servers, or choose such a target",
+      message: `is refused with a hosting account: extra servers run on a cloud server or your own server (target.provider ${orText(VpsProviderSchema.options)}); remove servers, or choose such a target`,
     });
   });
 });
