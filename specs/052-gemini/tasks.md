@@ -82,7 +82,7 @@
     - Every existing runtime test passes unchanged except where these rules change the expectation.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/core --filter=@opscrew/runtime-openai --filter=@opscrew/runtime-gemini`
 
-- [ ] T5205 [US1] [US2] Select the four runtimes in the CLI and keep their variables out of child processes (test-first)
+- [x] T5205 [US1] [US2] Select the four runtimes in the CLI and keep their variables out of child processes (test-first)
   - **Owns:** `packages/cli/package.json`, `packages/cli/tsup.config.ts`, `packages/cli/src/deps.ts`,
     `packages/cli/src/deps.test.ts`, `packages/cli/src/commands/{analyze,adapt}.ts`,
     `packages/core/src/env.ts`, `packages/core/src/env.test.ts`, `packages/agents/src/init/checks.ts`,
