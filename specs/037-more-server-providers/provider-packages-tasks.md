@@ -173,7 +173,7 @@ breaks the rule goes back to its task.
   - Verify: `pnpm turbo run typecheck test --filter=@opscrew/core && pnpm lint`
   - Effort: high
 
-- [ ] T3717 [P] plan-schema reads the ids and images
+- [x] T3717 [P] plan-schema reads the ids and images
   - Owns: `packages/plan-schema/**` except `src/catalogue.ts`, `src/catalogue.test.ts`, `schemas/provider-catalogue.schema.json`
   - Reads: ADR 0041 D5, D7
   - Depends: T3715
