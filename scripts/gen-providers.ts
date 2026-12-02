@@ -124,7 +124,14 @@ const TYPE_NAMES: Readonly<Record<string, string>> = {
 const PatternSchema = z
   .strictObject({
     source: z.string(),
-    flags: z.string().refine((flags) => flags.includes("g"), "must contain g"),
+    // Sticky (y) would let the redactor miss a token anywhere but at the start, and the generated
+    // literal must compile for ES2023, which has no v.
+    flags: z
+      .string()
+      .refine(
+        (flags) => flags.includes("g") && /^[gimsu]*$/.test(flags),
+        "must contain g, and no flag but i, m, s or u",
+      ),
   })
   .transform(({ source, flags }, ctx) => {
     try {
@@ -271,19 +278,27 @@ export function collectDeclarations(providerDirs: readonly string[]): BuiltDecla
       continue;
     }
     const file = join(dir, DECLARATION);
-    if (lstatSync(file, { throwIfNoEntry: false }) === undefined) {
-      if (existsSync(join(dir, "src", "declaration.ts"))) {
-        refuse(
-          `has src/declaration.ts, but a declaration is ${DECLARATION} at the package's root, which OpsCrew reads as data and never runs (ADR 0041, D13). Fix: move its fields to ${DECLARATION}, each pattern as { "source": "…", "flags": "g" }, and delete src/declaration.ts.`,
-        );
-      }
+    const declared = lstatSync(file, { throwIfNoEntry: false }) !== undefined;
+    if (existsSync(join(dir, "src", "declaration.ts"))) {
+      refuse(
+        declared
+          ? `has src/declaration.ts beside ${DECLARATION}, which it can drift from; OpsCrew reads only ${DECLARATION} (ADR 0041, D13). Fix: delete src/declaration.ts.`
+          : `has src/declaration.ts, but a declaration is ${DECLARATION} at the package's root, which OpsCrew reads as data and never runs (ADR 0041, D13). Fix: move its fields to ${DECLARATION}, each pattern as { "source": "…", "flags": "g" }, and delete src/declaration.ts.`,
+      );
+      continue;
+    }
+    if (!declared) continue;
+    if (!existsSync(file)) {
+      refuse(
+        `${DECLARATION} is a link to a file that doesn't exist. Fix: replace the link with the file itself.`,
+      );
       continue;
     }
     const packageFile = join(dir, "package.json");
     const outside = [file, packageFile].find((path) => existsSync(path) && !inside(path, dir));
-    if (outside !== undefined || !existsSync(file)) {
+    if (outside !== undefined) {
       refuse(
-        `${relative(dir, outside ?? file)} is a link that leads outside the package's folder. Fix: replace the link with the file itself.`,
+        `${relative(dir, outside)} is a link that leads outside the package's folder. Fix: replace the link with the file itself.`,
       );
       continue;
     }

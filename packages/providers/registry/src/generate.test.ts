@@ -234,7 +234,12 @@ describe("collectDeclarations", () => {
     it.each([
       ["without the g flag", { source: "fxc_[a-z]{40}", flags: "i" }, "flags must contain g"],
       ["with a bad source", { source: "fxc_[a-z", flags: "g" }, "is not a regular expression"],
-      ["with bad flags", { source: "fxc_", flags: "gq" }, "is not a regular expression"],
+      ["with bad flags", { source: "fxc_", flags: "gq" }, "no flag but i, m, s or u"],
+      // Sticky: the redactor would silently miss a token anywhere but at the start.
+      ["with the y flag", { source: "fxc_", flags: "gy" }, "no flag but i, m, s or u"],
+      // ES2023's TypeScript refuses the v flag in the generated literal.
+      ["with the v flag", { source: "fxc_", flags: "gv" }, "no flag but i, m, s or u"],
+      ["with a flag twice", { source: "fxc_", flags: "gii" }, "is not a regular expression"],
       ["as a string", "fxc_[a-z]{40}", "pattern must be an object"],
       [
         "with an extra field",
@@ -324,6 +329,16 @@ describe("collectDeclarations", () => {
       expect(existsSync(marker)).toBe(false);
     });
 
+    it("a src/declaration.ts left beside declaration.json", () => {
+      const dir = copyFixture({});
+      mkdirSync(join(dir, "src"));
+      writeFileSync(join(dir, "src", "declaration.ts"), "export const declaration = {};\n");
+      const message = refusal([dir]);
+      expect(message).toContain(slash(dir));
+      expect(message).toContain("has src/declaration.ts beside declaration.json");
+      expect(message).toContain("Fix: delete src/declaration.ts.");
+    });
+
     it("a provider folder that is a link", () => {
       const link = join(tmp, `linked-${copies}`);
       symlinkSync(copyAs("linkcloud", 9003), link, "junction");
@@ -349,6 +364,27 @@ describe("collectDeclarations", () => {
       expect(message).toContain(
         "declaration.json is a link that leads outside the package's folder",
       );
+      expect(message).toContain("Fix:");
+    });
+
+    it.skipIf(!canLinkFiles)("a package.json that links outside its folder", () => {
+      const outside = copyFixture({});
+      const dir = newDir();
+      writeFileSync(join(dir, "declaration.json"), read(join(FIXTURE, "declaration.json")));
+      symlinkSync(join(outside, "package.json"), join(dir, "package.json"), "file");
+      const message = refusal([dir]);
+      expect(message).toContain(slash(dir));
+      expect(message).toContain("package.json is a link that leads outside the package's folder");
+      expect(message).toContain("Fix:");
+    });
+
+    it.skipIf(!canLinkFiles)("a declaration.json that links to a missing file", () => {
+      const dir = newDir();
+      writeFileSync(join(dir, "package.json"), read(join(FIXTURE, "package.json")));
+      symlinkSync(join(dir, "gone.json"), join(dir, "declaration.json"), "file");
+      const message = refusal([dir]);
+      expect(message).toContain(slash(dir));
+      expect(message).toContain("declaration.json is a link to a file that doesn't exist");
       expect(message).toContain("Fix:");
     });
 
