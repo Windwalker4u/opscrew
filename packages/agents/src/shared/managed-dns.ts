@@ -86,14 +86,14 @@ export function validationPairs(output: unknown): { name: string; value: string 
 }
 
 /** A record's content as compared: TXT without its quotes, host names normalized. */
-function comparable(type: string, content: string): string {
+export function comparable(type: string, content: string): string {
   if (type === "TXT") return content.replace(/^"|"$/g, "").replace(/" "/g, "");
   if (type === "CNAME") return normalizeHostName(content);
   return content.trim();
 }
 
 /** The record types that point a name at a host. */
-const ADDRESS_TYPES = new Set(["A", "AAAA", "CNAME"]);
+export const ADDRESS_TYPES = new Set(["A", "AAAA", "CNAME"]);
 
 /**
  * True when a record of type `other` at the name stands in the way of one of `type`: a CNAME

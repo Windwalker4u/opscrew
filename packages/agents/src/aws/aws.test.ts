@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { OPSCREW_MANAGED_COMMENT } from "@opscrew/connector-cloudflare";
 import type {
   IacApplyResult,
   IacEngine,
@@ -27,7 +28,9 @@ import {
 } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PhaseDeps } from "../context";
+import { runDestroy } from "../destroy";
 import { runProvision } from "../provision";
+import { ensureStatePassphrase } from "../shared";
 import { fakeManagedZone } from "../shared/__fixtures__/cloudflare-zone";
 import {
   planAwsRetarget,
@@ -1088,5 +1091,99 @@ describe("AWS apply result ok=false fails closed (issue #87)", () => {
         (e) => e.kind === "iac" && e.target === DESTROY_HASH && e.decision === "refused",
       ),
     ).toBe(true);
+  });
+});
+
+describe("AWS destroy removes the domain's records (issue #86)", () => {
+  const OUTPUTS = {
+    acm_validation_records: [
+      { name: "_abc.shop.example.com.", type: "CNAME", value: "_xyz.acm-validations.aws." },
+    ],
+    app_endpoint: "opscrew-shop-api-prod-123.eu-central-1.elb.amazonaws.com",
+  };
+
+  /** The zone with the records OpsCrew wrote for the app, and the user's own TXT at the domain. */
+  async function setup(options: { approve?: boolean; applyResult?: IacApplyResult } = {}) {
+    const cloudflare = fakeManagedZone();
+    const { fake, zone } = cloudflare;
+    for (const [type, name, content] of [
+      ["CNAME", "_abc.shop.example.com", "_xyz.acm-validations.aws"],
+      ["CNAME", "shop.example.com", OUTPUTS.app_endpoint],
+    ] as const) {
+      fake.addRecord(zone, { type, name, content, comment: OPSCREW_MANAGED_COMMENT });
+    }
+    fake.addRecord(zone, { type: "TXT", name: "shop.example.com", content: '"the user\'s own"' });
+    const { deps } = await createTestDeps({
+      approve: options.approve ?? true,
+      confirmText: "shop-api",
+      fetch: fake.fetch,
+    });
+    deps.env.CLOUDFLARE_API_TOKEN = cloudflare.token;
+    const designed = await runAwsDesign(deps, {
+      optionId: "aws-lean",
+      allowWorkspaceFallback: true,
+    });
+    const engine = fakeEngine({
+      hasDestroy: true,
+      deleteCount: 4,
+      outputs: OUTPUTS,
+      ...(options.applyResult === undefined ? {} : { applyResult: options.applyResult }),
+    });
+    const request = vi.spyOn(deps.approvals, "request");
+    const run = () =>
+      runAwsDestroy(deps, { plan: designed.plan, engine, allowWorkspaceFallback: true });
+    return { cloudflare, deps, engine, request, run };
+  }
+
+  it("deletes exactly OpsCrew's records after the destroy's apply, through their own approved plan", async () => {
+    const { cloudflare, engine, request, run } = await setup();
+
+    expect((await run()).destroyed).toBe(true);
+
+    expect(engine.applied).toBe(true);
+    expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["iac-apply", "cloudflare-apply"]);
+    expect(request.mock.calls[1]?.[0]).toMatchObject({
+      allowDestroy: true,
+      confirmPhrase: "shop-api",
+    });
+    expect(cloudflare.records()).toEqual(['TXT shop.example.com "the user\'s own"']);
+  });
+
+  it("opscrew destroy names the records left to delete by hand in what remains, when no token is set", async () => {
+    const { deps, engine } = await setup();
+    delete deps.env.CLOUDFLARE_API_TOKEN;
+    // The state passphrase `opscrew provision` left on this computer.
+    await ensureStatePassphrase(deps.paths);
+
+    const result = await runDestroy(deps, { services: { engine: async () => engine } });
+
+    expect(engine.applied).toBe(true);
+    expect(result.remaining).toEqual([
+      expect.stringContaining(
+        `CNAME _abc.shop.example.com → _xyz.acm-validations.aws; CNAME shop.example.com → ${OUTPUTS.app_endpoint}`,
+      ),
+    ]);
+    expect(result.remaining[0]).toContain("left dangling");
+  });
+
+  it("deletes no record when the destroy is refused", async () => {
+    const { cloudflare, engine, run } = await setup({ approve: false });
+
+    await expect(run()).rejects.toThrow(/not approved/);
+
+    expect(engine.applied).toBe(false);
+    expect(cloudflare.fake.calls).toEqual([]);
+    expect(cloudflare.records()).toHaveLength(3);
+  });
+
+  it("deletes no record when the destroy's apply fails", async () => {
+    const { cloudflare, run } = await setup({
+      applyResult: { ok: false, outputs: {}, log: "synthetic apply failure" },
+    });
+
+    await expect(run()).rejects.toThrow(/failed part-way/);
+
+    expect(cloudflare.writes()).toEqual([]);
+    expect(cloudflare.records()).toHaveLength(3);
   });
 });

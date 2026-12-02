@@ -28,6 +28,11 @@ import type { PhaseDeps } from "../context";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
+  outputsBeforeDestroy,
+  removeManagedDns,
+  writtenRecords,
+} from "../shared/managed-dns-removal";
+import {
   type AwsPluginOptions,
   loadAwsPlugin,
   requireAwsTarget,
@@ -565,6 +570,9 @@ export async function runAwsAdvise(
  * `opscrew destroy` for AWS targets (Constitution I & IV):
  * Plans a destroy via `IacEngine`, requires `allowDestroy: true` + typed confirmation of
  * `plan.app.name` bound to the destroy plan's SHA-256 hash, and applies only after approval.
+ * The domain's records OpsCrew wrote go after the apply succeeded, through their own Cloudflare
+ * plan approved with the same typed name (`removeManagedDns`); without Cloudflare they are listed
+ * for the user to delete by hand.
  */
 export async function runAwsDestroy(
   deps: PhaseDeps,
@@ -572,6 +580,8 @@ export async function runAwsDestroy(
 ): Promise<{
   readonly planSummary: PlanSummary;
   readonly destroyed: boolean;
+  /** The domain's records OpsCrew could not delete, for the user to delete by hand. */
+  readonly recordsLeft: readonly string[];
 }> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
@@ -586,8 +596,10 @@ export async function runAwsDestroy(
 
   if (planSummary.changes.length === 0) {
     deps.reporter.info("No AWS resources to destroy.");
-    return { planSummary, destroyed: false };
+    return { planSummary, destroyed: false, recordsLeft: [] };
   }
+  // The outputs that name the domain's records, read before the destroy removes them.
+  const outputs = await outputsBeforeDestroy(deps, options.engine, plan);
 
   const decision = await deps.approvals.request({
     kind: "iac-apply",
@@ -624,7 +636,15 @@ export async function runAwsDestroy(
   });
 
   deps.reporter.success(`Destroyed AWS deployment ${plan.app.name} in ${target.region}.`);
-  return { planSummary, destroyed: true };
+  // Only now that the resources are gone: the records OpsCrew wrote for them.
+  // As `runAwsProvision` wrote them: ACM's validation CNAMEs and the record to `app_endpoint`.
+  const written = writtenRecords(plan, outputs, {
+    validation: "acm_validation_records",
+    type: "CNAME",
+    address: outputs.app_endpoint,
+  });
+  const { left } = await removeManagedDns(deps, { plan, provider: "AWS", ...written });
+  return { planSummary, destroyed: true, recordsLeft: left === undefined ? [] : [left] };
 }
 
 /**

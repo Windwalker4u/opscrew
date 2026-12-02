@@ -28,6 +28,12 @@ import {
 import type { PhaseDeps } from "../context";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
+import { appRecord } from "../shared/managed-dns";
+import {
+  outputsBeforeDestroy,
+  removeManagedDns,
+  writtenRecords,
+} from "../shared/managed-dns-removal";
 import {
   type AzurePluginOptions,
   loadAzurePlugin,
@@ -528,12 +534,22 @@ export async function runAzureAdvise(
   return items;
 }
 
+/**
+ * `opscrew destroy` for Azure targets (Constitution I & IV): plans a destroy via `IacEngine`,
+ * requires `allowDestroy: true` + typed confirmation of `plan.app.name` bound to the destroy
+ * plan's SHA-256 hash, and applies only after approval.
+ * The domain's records OpsCrew wrote go after the apply succeeded, through their own Cloudflare
+ * plan approved with the same typed name (`removeManagedDns`); without Cloudflare they are listed
+ * for the user to delete by hand.
+ */
 export async function runAzureDestroy(
   deps: PhaseDeps,
   options: AzurePlanInput & { readonly engine: IacEngine },
 ): Promise<{
   readonly planSummary: PlanSummary;
   readonly destroyed: boolean;
+  /** The domain's records OpsCrew could not delete, for the user to delete by hand. */
+  readonly recordsLeft: readonly string[];
 }> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
@@ -548,8 +564,10 @@ export async function runAzureDestroy(
 
   if (planSummary.changes.length === 0) {
     deps.reporter.info("No Azure resources to destroy.");
-    return { planSummary, destroyed: false };
+    return { planSummary, destroyed: false, recordsLeft: [] };
   }
+  // The outputs that name the domain's records, read before the destroy removes them.
+  const outputs = await outputsBeforeDestroy(deps, options.engine, plan);
 
   const decision = await deps.approvals.request({
     kind: "iac-apply",
@@ -586,7 +604,28 @@ export async function runAzureDestroy(
   });
 
   deps.reporter.success(`Destroyed Azure deployment ${plan.app.name} in ${target.region}.`);
-  return { planSummary, destroyed: true };
+  // Only now that the resources are gone: the records OpsCrew wrote for them.
+  // As `runAzureProvision` wrote them: the `asuid` TXT records and the CNAME to `app_fqdn`, or,
+  // at the zone's root, a Container App's A record to `static_ip`.
+  const written = writtenRecords(plan, outputs, {
+    validation: "asuid_validation_records",
+    type: "TXT",
+    hideContent: true,
+    address: outputs.app_fqdn,
+  });
+  const staticIp = outputs.static_ip;
+  const { left } = await removeManagedDns(deps, {
+    plan,
+    provider: "Azure",
+    ...written,
+    ...(written.domain !== undefined &&
+    target.compute === "container-apps" &&
+    typeof staticIp === "string" &&
+    staticIp !== ""
+      ? { rootRecord: appRecord(written.domain, staticIp, "Pointed the domain at the app.") }
+      : {}),
+  });
+  return { planSummary, destroyed: true, recordsLeft: left === undefined ? [] : [left] };
 }
 
 export async function planAzureRetarget(
