@@ -28,7 +28,7 @@
 
 ## Wave 2: The two runtimes
 
-- [ ] T5203 [US1] `GeminiAgentRuntime` for the Gemini API and Vertex AI (test-first)
+- [x] T5203 [US1] `GeminiAgentRuntime` for the Gemini API and Vertex AI (test-first)
   - **Owns:** `packages/runtime-gemini/src/runtime.ts`, `packages/runtime-gemini/src/runtime.test.ts`,
     `packages/runtime-gemini/src/index.ts`
   - **Depends:** T5201, T5202
@@ -44,7 +44,7 @@
       decision 9.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/runtime-gemini`
 
-- [ ] T5204 [US2] `OpenAICompatibleAgentRuntime`, a Chat Completions loop in `runtime-openai` (test-first)
+- [x] T5204 [US2] `OpenAICompatibleAgentRuntime`, a Chat Completions loop in `runtime-openai` (test-first)
   - **Owns:** `packages/runtime-openai/src/chat.ts`, `packages/runtime-openai/src/chat.test.ts`,
     `packages/runtime-openai/src/local-url.ts`, `packages/runtime-openai/src/local-url.test.ts`,
     `packages/runtime-openai/src/index.ts`
@@ -61,6 +61,27 @@
 
 ## Wave 3: Wiring, plugin, docs
 
+- [ ] T5213 [US1] [US2] One approval gate for every runtime, in `@opscrew/core` (test-first)
+  - **Owns:** `packages/core/src/agent-tools.ts`, `packages/core/src/agent-tools.test.ts`,
+    `packages/core/src/index.ts`, `packages/runtime-openai/src/loop-shared.ts`,
+    `packages/runtime-openai/src/chat.ts`, `packages/runtime-openai/src/chat.test.ts`,
+    `packages/runtime-gemini/src/runtime.ts`, `packages/runtime-gemini/src/runtime.test.ts`
+  - **Depends:** T5203, T5204
+  - **Effort:** high
+  - **Accept:** (the lead, from the T5203/T5204 review, 2026-12-02)
+    - The policy, approval, audit and redaction step around a built-in tool call lives once in
+      core (e.g. `gateAndRunBuiltinTool`), used by `loop-shared.ts` and the Gemini runtime; no
+      copy of constitution I's gate is left in either runtime.
+    - Core tests for every gate path: allow, deny, `ask` without an approval handler (denied,
+      audited, the tool never runs), `ask` approved (runs, audited as approved), approval refused
+      or throwing, a tool not enabled for the profile, bad JSON arguments.
+    - Gemini: under `maxBudgetUsd`, a response without `usageMetadata` fails the phase (fail
+      closed), as the compatible runtime does for a remote server without `usage.cost`.
+    - Compatible runtime: a reported `usage.cost` counts toward the budget even on a local URL
+      (a local proxy may forward to a paid API); local without a reported cost stays USD 0.
+    - Every existing runtime test passes unchanged except where these rules change the expectation.
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/core --filter=@opscrew/runtime-openai --filter=@opscrew/runtime-gemini`
+
 - [ ] T5205 [US1] [US2] Select the four runtimes in the CLI and keep their variables out of child processes (test-first)
   - **Owns:** `packages/cli/package.json`, `packages/cli/tsup.config.ts`, `packages/cli/src/deps.ts`,
     `packages/cli/src/deps.test.ts`, `packages/cli/src/commands/{analyze,adapt}.ts`,
@@ -68,8 +89,9 @@
     `packages/agents/src/init/init.test.ts`, `packages/agents/src/adapt/run.ts`,
     `packages/agents/src/adapt/run.test.ts`, `packages/agents/src/analyze/run.ts`,
     `packages/agents/src/analyze/analyze.test.ts`, `packages/contracts/src/runtime.ts`,
-    `packages/runtime-openai/src/chat.ts`, `packages/runtime-openai/src/chat.test.ts`
-  - **Depends:** T5203, T5204
+    `packages/runtime-openai/src/chat.ts`, `packages/runtime-openai/src/chat.test.ts`,
+    `packages/cli/src/ui/output.ts`, `packages/cli/src/ui/ui.test.ts`
+  - **Depends:** T5203, T5204, T5213 (both own `chat.ts`)
   - **Effort:** high
   - **Accept:** the order of spec US1.3; `OPSCREW_RUNTIME` accepts `claude`, `openai`, `gemini`,
     `openai-compatible`; Gemini, Vertex and compatible variables absent from `sanitizeAgentEnv`'s
@@ -77,7 +99,14 @@
     `pnpm --filter opscrew build` succeeds. Local spend reaches the CLI's cost line (the lead,
     2026-12-02): an optional `priced?: "local"` on `PhaseResult` (additive contract field), set by
     the compatible runtime and passed through by `analyze` and `adapt` into their cost-ledger
-    entries, so a local run prints "local model, no charge".
+    entries, so a local run prints "local model, no charge" (replacing `printCosts`'s guess from the
+    last ledger entry), and an unpriced remote run prints "price unknown" instead of $0. From the
+    T5203/T5204 review (the lead, 2026-12-02): the compatible runtime's `http://` warning reaches the
+    user (show the runtime's "Warning:" status events in `analyze` and `adapt`, or warn at
+    selection with `isLocalUrl`); a missing model is caught at selection or in `isConfigured`, not
+    by `defaultModelFor` throwing before `adapt`'s deterministic steps; and the compatible
+    runtime gets no default budget in `analyze`/`adapt` unless `--max-budget` is given (spec
+    US2.3), so a remote server without `usage.cost` isn't refused by a budget the user never set.
   - **Verify:** `pnpm turbo run typecheck test build --filter=opscrew --filter=@opscrew/core --filter=@opscrew/agents`
 
 - [x] T5206 [US3] The Gemini CLI extension archive, its checks and the release step
@@ -109,7 +138,7 @@
 
 ## Live passes (before the release)
 
-- [ ] T5209 Gemini API key: `analyze` and `adapt` on an example app, cost line checked (founder's key)
+- [ ] T5209 Gemini API key: `analyze` and `adapt` on an example app, cost line checked (founder's key); also confirm a bad key's error shape, and that the tool-less retry (a history with `functionCall` parts and no `tools`) is accepted; if not, keep `tools` with `functionCallingConfig.mode: NONE`
 - [ ] T5210 Vertex AI with Application Default Credentials (founder's project, if he has one)
 - [ ] T5211 Ollama on this machine with a tool-calling model: `analyze`, and `adapt` with its warning (free; the lead runs it)
 - [ ] T5212 `gemini extensions install` from the release archive in a clean Gemini CLI, `opscrew` tools listed (lead)
