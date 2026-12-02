@@ -203,6 +203,34 @@ gives each request at most one. With `cleanUrls` and a catch-all rewrite for a s
 together, an unknown path tries `<path>.html`, and then gets the app's own 404 instead of
 `/index.html`. If your app relies on both, keep one of them, or adjust the additions file.
 
+## Trusting OpsCrew's reverse proxy in your app
+
+OpsCrew's shared edge proxy terminates TLS and forwards `X-Forwarded-Proto: https`,
+`X-Forwarded-Host`, and `X-Forwarded-For` to your app container over the private Docker bridge
+network. Your app should trust **only private/Docker proxy ranges** (`127.0.0.1/8`, `::1/128`,
+`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`) — **never wildcard `"*"`** or Express
+`trust proxy: true`, which would allow external clients to spoof `X-Forwarded-For` or
+`X-Forwarded-Proto` if the container were ever reached outside the edge proxy.
+
+`npx opscrew design` checks for missing or wildcard trusted-proxy settings and `npx opscrew adapt`
+applies safe private-range configuration automatically for these frameworks:
+
+- **Express:** sets `app.set("trust proxy", ["loopback", "uniquelocal"]);` (replacing `true`,
+  `app.enable("trust proxy")`, or `"*"`).
+- **Laravel:** sets `$middleware->trustProxies(at: ['127.0.0.1/8', '::1/128', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7']);`
+  in `bootstrap/app.php` (or `protected $proxies = [...]` in `app/Http/Middleware/TrustProxies.php`
+  on Laravel 10), replacing wildcard `'*'`.
+- **Django:** sets `SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")` in
+  `settings.py` (safe because OpsCrew's edge proxy overwrites `X-Forwarded-Proto` on every inbound
+  request).
+- **uvicorn / FastAPI:** sets `proxy_headers=True` and
+  `forwarded_allow_ips="127.0.0.1/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"` in
+  `uvicorn.run(...)` or `--proxy-headers --forwarded-allow-ips ...` in your own `Dockerfile`,
+  replacing wildcard `"*"`.
+- **Ruby on Rails and Next.js:** Rails' `ActionDispatch::RemoteIp::TRUSTED_PROXIES` already trusts
+  loopback and RFC 1918/ULA private ranges by default; Next.js reads forwarded headers normalized by
+  OpsCrew's edge proxy directly, so neither requires an automatic edit.
+
 ## Known limits
 
 - **Portainer:** the stack's Caddy does not use your additions yet; provision warns when you have

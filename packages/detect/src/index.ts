@@ -50,3 +50,16 @@ export {
   type StatelessContext,
   type StatelessIssue,
 } from "./stateless";
+export {
+  detectTrustedProxy,
+  EXPRESS_SAFE_TRUST_PROXY,
+  inspectDjangoTrustedProxy,
+  inspectExpressTrustedProxy,
+  inspectLaravelTrustedProxy,
+  inspectUvicornTrustedProxy,
+  SAFE_TRUSTED_PROXY_CIDRS,
+  type TrustedProxyFinding,
+  type TrustedProxyFramework,
+  type TrustedProxyState,
+  UVICORN_SAFE_FORWARDED_ALLOW_IPS,
+} from "./trusted-proxy";

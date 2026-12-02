@@ -229,6 +229,7 @@ export const CodeChangeKindSchema = z.enum([
   "port-config",
   "env-example",
   "build-config",
+  "trusted-proxy",
   "secret-removal",
   "other",
 ]);

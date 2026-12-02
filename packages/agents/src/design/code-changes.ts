@@ -2,7 +2,12 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type Finding, SEVERITIES } from "@opscrew/contracts";
 import { plural } from "@opscrew/core";
-import { isAppCodeFile, listProjectFiles } from "@opscrew/detect";
+import {
+  detectTrustedProxy,
+  isAppCodeFile,
+  listProjectFiles,
+  type TrustedProxyFinding,
+} from "@opscrew/detect";
 import {
   type CodeChangeKind,
   type DeployPlan,
@@ -41,6 +46,8 @@ export interface CodeChangeSignals {
    * (the generated image runs `collectstatic`, which needs it).
    */
   djangoSettings?: { path: string; staticRoot: boolean };
+  /** Trusted-proxy detection findings across Express, Laravel, Django, and uvicorn. */
+  trustedProxy?: readonly TrustedProxyFinding[];
 }
 
 /** The subset of a scan report that code-change derivation reads. */
@@ -221,6 +228,7 @@ export async function collectCodeChangeSignals(
       signals.djangoSettings = { path: main ?? (settings[0] as string), staticRoot };
     }
   }
+  signals.trustedProxy = await detectTrustedProxy(root, facts, files);
   return signals;
 }
 
@@ -372,6 +380,18 @@ export function deriveCodeChanges(
       django.path,
       'Set STATIC_ROOT (for example BASE_DIR / "staticfiles") so `collectstatic` works when the container image is built, and read SECRET_KEY, DEBUG and ALLOWED_HOSTS from the environment.',
     );
+  }
+
+  if (builder !== undefined && facts.appKind !== "static-spa") {
+    const proxyChanges = (signals.trustedProxy ?? []).filter((f) => f.state !== "safe");
+    proxyChanges.forEach((finding, i) => {
+      const id = proxyChanges.length === 1 ? "trusted-proxy" : `trusted-proxy-${i + 1}`;
+      const reason =
+        finding.state === "unsafe-wildcard"
+          ? `${finding.detail}. Trust only private/Docker proxy ranges (never wildcard "*") so external clients cannot spoof X-Forwarded-For or X-Forwarded-Proto.`
+          : `${finding.detail}. Configure trusted proxy handling for private/Docker proxy ranges only (never wildcard "*") so HTTPS redirects, cookies and client IPs work behind OpsCrew's reverse proxy.`;
+      add(id, "trusted-proxy", finding.path, reason);
+    });
   }
 
   const secretFiles = new Map<string, Set<string>>();

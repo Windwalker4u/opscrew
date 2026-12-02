@@ -15,6 +15,8 @@ export const djangoPlaybook: Playbook = {
       "gunicorn binds to the PORT environment variable in the container. Remove any literal port from `runserver` calls in production code paths.",
     "build-config":
       'In settings, read `SECRET_KEY = os.environ["SECRET_KEY"]`, `DEBUG = os.environ.get("DEBUG", "") == "1"` and `ALLOWED_HOSTS` from a comma-separated environment variable, set `STATIC_ROOT` so `collectstatic` works, and make sure gunicorn is listed in the requirements.',
+    "trusted-proxy":
+      'Set `SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")` in Django settings so `request.is_secure()` works behind OpsCrew\'s reverse proxy.',
     "secret-removal":
       'Replace the hard-coded value with `os.environ["NAME"]` in settings and read it from `django.conf.settings` elsewhere. Say in your notes that the exposed value must be rotated.',
   },

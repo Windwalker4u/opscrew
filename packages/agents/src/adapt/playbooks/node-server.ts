@@ -15,12 +15,17 @@ export const nodeServerPlaybook: Playbook = {
       'Replace the literal port with `const port = Number(process.env.PORT ?? <current port>);` and listen on host "0.0.0.0" (for example `app.listen(port, "0.0.0.0")`, `app.listen({ port, host: "0.0.0.0" })` for Fastify, `await app.listen(port, "0.0.0.0")` for NestJS).',
     "build-config":
       "Make sure `build` (when present) emits the files that `start` runs, and that `start` uses `node` on the built output rather than a development tool.",
+    "trusted-proxy":
+      'In Express, set `app.set("trust proxy", ["loopback", "uniquelocal"])` so the app trusts only loopback and private/Docker proxy ranges. Never use `true`, `app.enable("trust proxy")`, or `"*"`.',
   },
   checks: {
     "health-endpoint": ["`GET /health` returns 200 with a JSON body before any auth middleware."],
     "port-config": [
       "PORT=8081 makes the server listen on 8081; without PORT it uses the previous port.",
       'The server binds to "0.0.0.0".',
+    ],
+    "trusted-proxy": [
+      '`trust proxy` is configured with `["loopback", "uniquelocal"]` (or explicit private CIDRs), never `true` or `"*"`.',
     ],
   },
 };

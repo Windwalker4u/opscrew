@@ -76,6 +76,7 @@ import {
   manualInstructions,
 } from "./prompts";
 import { staticOutputNote } from "./static-output";
+import { trustedProxyEdit } from "./trusted-proxy";
 
 /**
  * Branch adapt creates for the repository's first app; `-2`, `-3`, … are appended when it already
@@ -569,6 +570,20 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
         if (pathNote !== undefined) tell(pathNote);
       } else {
         leaveToAgent(change, `OpsCrew did not add it: ${edit.reason}`, edit.reason);
+      }
+      continue;
+    }
+    if (change.kind === "trusted-proxy") {
+      const edit = await trustedProxyEdit(paths.root, change.path, facts);
+      if (edit.action === "write") {
+        await writeEdited([{ path: change.path, content: edit.content, created: false }]);
+        set(change, "applied", edit.note);
+        byOpsCrew.add(change.id);
+        reporter.success(say(edit.note));
+      } else if (edit.action === "none") {
+        set(change, "skipped", edit.reason);
+      } else {
+        leaveToAgent(change, `OpsCrew did not configure it: ${edit.reason}`, edit.reason);
       }
       continue;
     }

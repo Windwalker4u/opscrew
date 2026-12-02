@@ -19,6 +19,7 @@ const KIND_LABELS: Record<CodeChangeKind, string> = {
   "port-config": "Port read from the environment",
   "env-example": ".env.example",
   "build-config": "Build configuration",
+  "trusted-proxy": "Trusted reverse-proxy configuration",
   "secret-removal": "Hard-coded secret moved to the environment",
   other: "Other change",
 };
