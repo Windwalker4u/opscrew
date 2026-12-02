@@ -380,8 +380,7 @@ describe("Azure Pipelines (059)", () => {
         environment: { runner },
         cicd,
       });
-    const reach =
-      "its pipeline reaches the server over SSH, which the tunnel doesn't open to it";
+    const reach = "its pipeline reaches the server over SSH, which the tunnel doesn't open to it";
     expect(issuesOf(tunnel(azure()))).toEqual([
       {
         path: "target.access",
