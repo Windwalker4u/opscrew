@@ -15,24 +15,25 @@ import { type LogLine, type LogRead, logRead } from "./lines";
 /** The Cloudflare clients `logs` and `status` take (fakes in tests). */
 export type CloudflareReadServices = Pick<ProvisionServices, "cloudflare" | "sharedCloudflare">;
 
-/** The day the allowances below were read from Cloudflare's pricing pages (research R2). */
-const CHECKED_ON = "2026-10-28";
-
 /**
  * Workers Logs' allowance, in order: each applies until its `until` day (UTC) included, the last
- * one after. Cloudflare publishes no API for it, so the table is dated (constitution: a static
- * fallback names its date). Sources: https://developers.cloudflare.com/workers/platform/pricing/
- * until 2026-11-30, then https://developers.cloudflare.com/observability/pricing/.
+ * one after. Cloudflare publishes no API for it, so each entry names the day it was read
+ * (constitution: a static fallback names its date).
+ * - Until 2026-11-30: https://developers.cloudflare.com/workers/platform/pricing/, read 2026-10-28
+ *   (research R2).
+ * - From 2026-12-01: https://developers.cloudflare.com/observability/pricing/, read 2026-12-02
+ *   (issue #122): Workers Logs shares one ingestion and one storage allowance per account with the
+ *   other covered datasets; Free stops ingesting at 0.5 GB a day until 00:00 UTC, with no overage;
+ *   Paid includes 50 GB ingested and 10 GB-month stored per billing cycle, then $0.25 per GB
+ *   ingested and $0.10 per GB-month stored.
  */
-const WORKERS_LOGS_ALLOWANCES: readonly { until?: string; words: string }[] = [
+const WORKERS_LOGS_ALLOWANCES: readonly { until?: string; text: string }[] = [
   {
     until: "2026-11-30",
-    words:
-      "3 days on Workers Free, up to 200,000 events a day, and 7 days on Workers Paid, up to 20 million a month; each request and each console line is one event",
+    text: "Cloudflare keeps a Worker's logs 3 days on Workers Free, up to 200,000 events a day, and 7 days on Workers Paid, up to 20 million a month; each request and each console line is one event (Cloudflare's prices as of 2026-10-28). On the Free plan, lines past the allowance are not kept, and Cloudflare does not say when that happens.",
   },
   {
-    words:
-      "7 days, up to 0.5 GB a day on the Free plan (then none until 00:00 UTC) and 50 GB a month on a paid plan (then $0.25 per GB)",
+    text: "Cloudflare keeps a Worker's logs 7 days. Workers Logs has no allowance of its own: it shares one ingestion allowance and one storage allowance per account with Cloudflare's other covered logs and traces, such as Workers Traces, Containers logs and AI Gateway logs. On the Free plan, up to 0.5 GB a day is ingested; past it, Cloudflare keeps no new lines until 00:00 UTC, charges nothing extra, and does not say when that happens. On the Paid plan, 50 GB ingested and 10 GB-month stored per billing cycle are included, then $0.25 per extra GB ingested and $0.10 per extra GB-month stored (Cloudflare's prices as of 2026-12-02).",
   },
 ];
 
@@ -49,8 +50,7 @@ function firstLine(now: Date): string {
     WORKERS_LOGS_ALLOWANCES.find((entry) => entry.until !== undefined && day <= entry.until) ??
     WORKERS_LOGS_ALLOWANCES.at(-1);
   return [
-    `Cloudflare keeps a Worker's logs ${allowance?.words} (Cloudflare's prices as of ${CHECKED_ON}).`,
-    "On the Free plan, lines past the allowance are not kept, and Cloudflare does not say when that happens.",
+    allowance?.text,
     "Requests from the last half-minute may not show yet (`--follow` shows them at once).",
   ].join(" ");
 }

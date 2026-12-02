@@ -133,16 +133,26 @@ printed for it and any error it raised. OpsCrew shows no request headers and no 
   `CLOUDFLARE_API_TOKEN`, on top of the Workers Scripts → Edit that hosting needs. The live tail
   works with Workers Scripts → Edit alone. `npx opscrew init` names a missing permission.
 
-Cloudflare keeps the logs within its plan's allowance. On Workers Free, Cloudflare keeps nothing
-past the allowance until the next day; on a paid plan, the extra is billed. Nothing in
-Cloudflare's answers says the allowance was reached, so `logs` always states it. As OpsCrew read
-Cloudflare's [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/) and
-[Observability pricing](https://developers.cloudflare.com/observability/pricing/) on 2026-10-28:
+Cloudflare keeps the logs within its plan's allowance. On the Free plan, Cloudflare keeps nothing
+past the allowance until it resets; on a paid plan, the extra is billed. Nothing in Cloudflare's
+answers says the allowance was reached, so `logs` always states it. Until 2026-11-30, as OpsCrew
+read Cloudflare's [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/)
+on 2026-10-28:
 
-| | Workers Free | Workers Paid |
+| Workers Free | Workers Paid |
+|---|---|
+| 200,000 log events a day, kept 3 days | 20 million log events a month, kept 7 days |
+
+From 2026-12-01, as OpsCrew read Cloudflare's
+[Observability pricing](https://developers.cloudflare.com/observability/pricing/) on 2026-12-02,
+Workers Logs has no allowance of its own. It shares one ingestion allowance and one storage
+allowance per account with Cloudflare's other covered logs and traces, such as Workers Traces,
+Containers logs and AI Gateway logs. Logs are kept 7 days.
+
+| | Free | Paid |
 |---|---|---|
-| Until 2026-11-30 | 200,000 log events a day, kept 3 days | 20 million log events a month, kept 7 days |
-| From 2026-12-01 | 0.5 GB of logs a day, kept 7 days; past it, nothing is kept until 00:00 UTC | 50 GB a month included, then USD 0.25 per GB |
+| Included, shared by the covered logs and traces | 0.5 GB ingested a day | 50 GB ingested and 10 GB-month stored per billing cycle |
+| Past it | Cloudflare keeps no new lines until 00:00 UTC; no charge | USD 0.25 per extra GB ingested and USD 0.10 per extra GB-month stored |
 
 ### A hosting account
 
