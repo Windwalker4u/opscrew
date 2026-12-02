@@ -33,7 +33,7 @@ interface Step extends Node {
   task?: string;
   name?: string;
   env?: Record<string, string>;
-  target?: { settableVariables?: unknown };
+  target?: { commands?: string; settableVariables?: unknown };
 }
 
 /** The rendered file's single YAML document, checked to parse without errors. */
@@ -158,6 +158,7 @@ describe("Azure Pipelines rendering (059)", () => {
     expect(Object.keys(pipeline)).toEqual([
       "trigger",
       "pr",
+      "lockBehavior",
       "parameters",
       "variables",
       "pool",
@@ -165,6 +166,8 @@ describe("Azure Pipelines rendering (059)", () => {
     ]);
     expect(pipeline.trigger).toEqual({ branches: { include: ["main"] } });
     expect(pipeline.pr).toBe("none");
+    // One run at a time, with the environment's Exclusive lock check (the client's).
+    expect(pipeline.lockBehavior).toBe("sequential");
     expect(pipeline.parameters).toEqual([
       expect.objectContaining({
         name: "mode",
@@ -172,7 +175,8 @@ describe("Azure Pipelines rendering (059)", () => {
         default: "deploy",
         values: ["deploy", "rollback"],
       }),
-      expect.objectContaining({ name: "rollback_to", type: "string", default: "" }),
+      // Not empty: the Run pane asks for a value of an empty-default string parameter.
+      expect.objectContaining({ name: "rollback_to", type: "string", default: "none" }),
     ]);
     expect(pipeline.variables).toEqual([
       { group: "opscrew-production" },
@@ -210,11 +214,14 @@ describe("Azure Pipelines rendering (059)", () => {
     // The deploy and the rollback are deployment jobs in the environment; the others aren't.
     expect(jobs.get("build")?.job).toBe("build");
     expect(jobs.get("verify")?.job).toBe("verify");
+    // A self-hosted pool's checkout is cleaned first; verify checks nothing out.
+    expect(stepsOf(jobs.get("build"))[0]).toEqual({ checkout: "self", clean: true });
+    expect(stepsOf(jobs.get("verify"))[0]).toEqual({ checkout: "none" });
     for (const id of ["deploy", "rollback"]) {
       expect(jobs.get(id)?.deployment, id).toBe(id);
       expect(jobs.get(id)?.environment, id).toBe("production");
       // Deployment jobs check nothing out by default.
-      expect(stepsOf(jobs.get(id))[0], id).toEqual({ checkout: "self" });
+      expect(stepsOf(jobs.get(id))[0], id).toEqual({ checkout: "self", clean: true });
     }
     // The deploy reads the build's digest; the rollback builds nothing.
     expect(jobs.get("deploy")?.variables).toEqual({
@@ -316,12 +323,16 @@ describe("Azure Pipelines rendering (059)", () => {
     );
   });
 
-  it("lets only the step that records the image's digest set a variable (APP_IMAGE)", () => {
+  it("restricts every script step's logging commands, and lets only the step that records the image's digest set a variable (APP_IMAGE)", () => {
     const jobs = jobsOf(pipelineOf(renderWorkflow(azurePlan(), azureContext()).content));
     for (const [id, job] of jobs) {
       for (const step of stepsOf(job).filter((s) => s.script !== undefined)) {
         const settable = id === "build" && step.name === "image" ? ["APP_IMAGE"] : "none";
-        expect(step.target, `${id}: ${step.name}`).toEqual({ settableVariables: settable });
+        // restricted: no ##vso[artifact.upload] or [task.uploadfile] from a build or the server.
+        expect(step.target, `${id}: ${step.name}`).toEqual({
+          commands: "restricted",
+          settableVariables: settable,
+        });
       }
     }
     const image = stepNamed(jobs.get("build"), "image").script as string;
@@ -662,6 +673,23 @@ describe("Azure Pipelines: values a run could forge (059 US3)", () => {
       expect(rollback.rollbackEnv).toBe(
         `APP_IMAGE=${IMAGE}@${DIGEST}\nPREVIOUS_IMAGE=${IMAGE}@${RUNNING}\nSWITCHED=yes\n`,
       );
+    },
+  );
+
+  it.skipIf(!SH_BIN)(
+    "a rollback started with rollback_to's default (none) says what to give it and changes nothing",
+    () => {
+      const pipeline = pipelineOf(renderWorkflow(azurePlan(), azureContext()).content);
+      const parameter = (pipeline.parameters as Node[]).find((p) => p.name === "rollback_to");
+      const run = runStep(steps().rollback, {
+        values: group(),
+        rollbackTo: parameter?.default as string,
+      });
+      expect(run.status).not.toBe(0);
+      expect(run.stderr).toContain(
+        "The rollback_to parameter is not an image digest (sha256: and 64 hexadecimal digits), so nothing changed. Run the pipeline again with the digest of the version to roll back to.",
+      );
+      expect(run.calls).toBe("");
     },
   );
 

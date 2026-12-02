@@ -91,7 +91,9 @@ function unexpanded(names: string[]): string[] {
 const MACRO = /\$\(([A-Za-z_][A-Za-z0-9_.]*)\)/g;
 
 /**
- * A script step that may set no variable (`settable` names the only one it may). Its text holds
+ * A script step that may set no variable (`settable` names the only one it may) and may use only
+ * the restricted logging commands, so a build or the server's output can't upload a file
+ * (`##vso[artifact.upload]`, `##vso[task.uploadfile]`) or change the agent. Its text holds
  * no macro: a command substitution without arguments (the switch script's `$(snapshot_running)`)
  * gets a space, `$( name)`, which the shell runs the same and no variable's name matches.
  */
@@ -107,7 +109,7 @@ function scriptStep(
     name,
     displayName,
     ...(Object.keys(env).length > 0 ? { env } : {}),
-    target: { settableVariables: settable },
+    target: { commands: "restricted", settableVariables: settable },
   };
 }
 
@@ -176,6 +178,8 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
     displayName: "Build the image",
     condition,
     steps: [
+      // A self-hosted pool's folder keeps files between runs: clean it first.
+      { checkout: "self", clean: true },
       scriptStep(
         "build",
         "Build and push the image",
@@ -261,8 +265,8 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
       runOnce: {
         deploy: {
           steps: [
-            // Deployment jobs check nothing out by default.
-            { checkout: "self" },
+            // Deployment jobs check nothing out by default; clean as the build's.
+            { checkout: "self", clean: true },
             {
               task: "DownloadSecureFile@1",
               name: "deployKey",
@@ -341,6 +345,9 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
   const pipeline = {
     trigger: { branches: { include: [branch] } },
     pr: "none",
+    // One run at a time. It holds only beside an Exclusive lock check on the environment, which
+    // the client adds (ensurePipeline): both are needed.
+    lockBehavior: "sequential",
     parameters: [
       {
         name: "mode",
@@ -353,7 +360,9 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
         name: "rollback_to",
         displayName: "In a rollback, the digest (sha256:…) of the app's image to deploy again",
         type: "string",
-        default: "",
+        // Not empty: the Run pane asks for a value of a string parameter whose default is empty.
+        // A rollback refuses anything but a digest.
+        default: "none",
       },
     ],
     variables: [
