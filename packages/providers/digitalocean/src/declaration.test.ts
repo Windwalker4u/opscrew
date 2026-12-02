@@ -1,11 +1,8 @@
+import { fakeToken } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import declaration from "../declaration.json";
 import { StaticDigitalOceanCatalog } from "./catalog";
 import { definition } from "./definition";
-
-/** `template` with each `{{hex:N}}` and `{{alnum:N}}` filled with N letters. */
-const fill = (template: string) =>
-  template.replace(/\{\{(?:hex|alnum):(\d+)\}\}/g, (_, n: string) => "a".repeat(Number(n)));
 
 describe("DigitalOcean's declaration", () => {
   it("declares its order, image, prefixes, redaction and agent policy", () => {
@@ -43,7 +40,7 @@ describe("DigitalOcean's declaration", () => {
 
   it("gives every token rule a sample its pattern matches once filled", () => {
     for (const { id, pattern, sample } of definition.credentials.tokenRules) {
-      expect([...fill(sample ?? "").matchAll(pattern)], id).toHaveLength(1);
+      expect([...fakeToken(sample).matchAll(pattern)], id).toHaveLength(1);
     }
   });
 
