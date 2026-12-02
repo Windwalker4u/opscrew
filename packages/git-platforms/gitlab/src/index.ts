@@ -104,6 +104,7 @@ export const definition: GitPlatformDefinition = {
         pattern: new RegExp(TOKEN_PATTERNS["gitlab-token"].source, "g"),
         description:
           "A GitLab access, runner, deploy, or pipeline trigger token is written in this file. Anyone who can read it can act on your GitLab projects.",
+        sample: "glpat-{{alnum:20}}",
       },
     ],
   },

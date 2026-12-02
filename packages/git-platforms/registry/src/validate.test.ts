@@ -75,6 +75,7 @@ describe("validateGitPlatform", () => {
               severity: "critical",
               pattern: /ghp_[A-Za-z0-9]{36}/,
               description: "Missing global flag.",
+              sample: "ghp_{{alnum:36}}",
             },
           ],
         },
