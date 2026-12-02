@@ -328,3 +328,17 @@ pipeline, group, secure file and environment by hand and list them gone. Results
    secret, T5904 stops and reports, and the lead decides on a batch write.
 6. **Dashboard jobs:** out of v1, as a follow-up. The hosted dashboard's Azure DevOps runs need a
    jobs file with typed runtime parameters, like GitLab's `cloud_job`/`cloud_args`.
+
+## For the live pass (lead, from T5904)
+
+Not on Microsoft Learn, so check them against a real organisation:
+- the Branch control check's definition id (`evaluatebranchProtection`, `86b05a0c-…`) and its
+  inputs;
+- the pipeline-permissions resource type strings (`variablegroup`, `environment`, `securefile`);
+- whether the pipelines-create body takes `configuration.path` and `repository` for a file not
+  yet on the default branch;
+- whether an empty variable group is accepted;
+- a pull request description's length limit.
+
+An environment of OpsCrew's name that OpsCrew didn't create is refused before any change. Limiting
+it to OpsCrew's pipeline would stop the user's other pipelines.

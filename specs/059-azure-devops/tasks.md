@@ -66,7 +66,7 @@
 
 ## Wave 2 (after wave 1, in parallel)
 
-- [ ] T5904 [US1] [US2] [US3] The remote parser and the REST client
+- [x] T5904 [US1] [US2] [US3] The remote parser and the REST client
   - **Before it starts:** the lead adds `packages/git-platforms/azure-devops/{package.json,
     tsconfig.json,vitest.config.ts}` (`@opscrew/git-azure-devops`; `@opscrew/contracts`,
     `@opscrew/core`, `zod`) and a `src/index.ts` that exports nothing, and runs `pnpm install`.
