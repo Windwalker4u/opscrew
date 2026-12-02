@@ -202,11 +202,15 @@ and "design N." for its Design sections), [research.md](research.md). Issue #83.
     - **GitLab's deploy** gets the same standby rule as GitHub's, wherever it deploys extra servers.
     - **The pooler** started beside a standby or a primary doesn't keep
       `OPSCREW_REPLICATOR_PASSWORD` in its environment.
+    - **Export `standbysPublished(plan, server)`** from `@opscrew/iac-templates`: each standby a
+      server publishes, with its port and its pooler's (6432) when it has one. The lead then wires
+      it into `agents/src/network/inputs.ts` at merge, so the standby's pooler gets its filter rule
+      too (from T5712: after a promotion the app reaches the new primary through that pooler).
     - **Without `replica`,** every rendered file is byte for byte as before.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates && pnpm lint`
   - **Effort:** high
 
-- [ ] T5712 [US1] The network filter and rotate (lead, from T5702's report)
+- [x] T5712 [US1] The network filter and rotate (lead, from T5702's report)
   - **Owns:** `packages/agents/src/network/**`, `packages/agents/src/rotate/**`, and their tests.
   - **Reads:** T5702's rendered ports and `replicator-password` secret; `secure/servers.ts`.
   - **Depends:** T5702.
