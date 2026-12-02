@@ -236,29 +236,68 @@ function renderVpcTf(ctx: RenderAwsHclContext): string {
   if (ctx.target.pins.existingVpcId !== undefined) {
     const vpcId = hclString(ctx.target.pins.existingVpcId);
     return `# Reuses user-pinned VPC (${vpcId}) and exposes unified locals for compute & database modules.
+# Its subnets are sorted by the route table each uses (#87): public when that table has a
+# 0.0.0.0/0 route to an internet gateway, private otherwise. Every lookup is a data source of the
+# VPC's id, so OpenTofu reads them all at plan time.
 data "aws_vpc" "main" {
   id = "${vpcId}"
 }
 
-data "aws_subnets" "private" {
+data "aws_subnets" "vpc" {
   filter {
     name   = "vpc-id"
     values = [data.aws_vpc.main.id]
   }
 }
 
-data "aws_subnets" "public" {
-  filter {
-    name   = "vpc-id"
-    values = [data.aws_vpc.main.id]
-  }
+data "aws_subnet" "vpc" {
+  for_each = toset(data.aws_subnets.vpc.ids)
+  id       = each.value
+}
+
+# Every route table of the VPC, the main one too, read by id. Not aws_route_table's subnet_id
+# lookup: it filters on association.subnet-id, so it finds no table for a subnet that uses the
+# VPC's main route table without an association of its own.
+data "aws_route_tables" "vpc" {
+  vpc_id = data.aws_vpc.main.id
+}
+
+data "aws_route_table" "vpc" {
+  for_each       = toset(data.aws_route_tables.vpc.ids)
+  route_table_id = each.value
 }
 
 locals {
-  vpc_id             = data.aws_vpc.main.id
-  vpc_cidr_block     = data.aws_vpc.main.cidr_block
-  private_subnet_ids = data.aws_subnets.private.ids
-  public_subnet_ids  = data.aws_subnets.public.ids
+  vpc_id         = data.aws_vpc.main.id
+  vpc_cidr_block = data.aws_vpc.main.cidr_block
+
+  main_route_table_id = one([
+    for id, rt in data.aws_route_table.vpc : id if anytrue([for a in rt.associations : a.main])
+  ])
+  # Subnet id => the route table it is explicitly associated with.
+  subnet_route_table_ids = merge([
+    for id, rt in data.aws_route_table.vpc : {
+      for a in rt.associations : a.subnet_id => id if a.subnet_id != null && a.subnet_id != ""
+    }
+  ]...)
+  internet_route_table_ids = [
+    for id, rt in data.aws_route_table.vpc : id
+    if anytrue([for r in rt.routes : r.cidr_block == "0.0.0.0/0" && startswith(coalesce(r.gateway_id, "-"), "igw-")])
+  ]
+  subnet_public = {
+    for id, s in data.aws_subnet.vpc :
+    id => contains(local.internet_route_table_ids, lookup(local.subnet_route_table_ids, id, local.main_route_table_id))
+  }
+  # Availability zone => its subnets. A load balancer takes at most one subnet per zone, so each
+  # list keeps one per zone: the lowest subnet id.
+  public_subnets_by_az = {
+    for id, s in data.aws_subnet.vpc : s.availability_zone => id... if local.subnet_public[id]
+  }
+  private_subnets_by_az = {
+    for id, s in data.aws_subnet.vpc : s.availability_zone => id... if !local.subnet_public[id]
+  }
+  public_subnet_ids  = [for az in sort(keys(local.public_subnets_by_az)) : sort(local.public_subnets_by_az[az])[0]]
+  private_subnet_ids = [for az in sort(keys(local.private_subnets_by_az)) : sort(local.private_subnets_by_az[az])[0]]
 }
 `;
   }
@@ -622,6 +661,31 @@ function ecsHttps(ctx: RenderAwsHclContext): boolean {
   return hasDomain && ctx.target.components.edge?.config.httpsListener === true;
 }
 
+/**
+ * In a VPC the user pins, a plan-time stop in plain words when it lacks the two subnets in
+ * different availability zones `what` needs (#87); empty for the VPC OpsCrew creates.
+ */
+function existingVpcPrecondition(
+  ctx: RenderAwsHclContext,
+  list: "public" | "private",
+  what: string,
+): string {
+  const vpcId = ctx.target.pins.existingVpcId;
+  if (vpcId === undefined) return "";
+  const kind =
+    list === "public"
+      ? "public subnets (a 0.0.0.0/0 route to an internet gateway)"
+      : "private subnets (no 0.0.0.0/0 route to an internet gateway)";
+  return `
+  lifecycle {
+    precondition {
+      condition     = length(local.${list}_subnet_ids) >= 2
+      error_message = "The VPC ${hclString(vpcId)} has ${kind} in fewer than two availability zones, and ${what} needs two. Add one in another availability zone, or remove pins.existingVpcId to let OpsCrew create the VPC."
+    }
+  }
+`;
+}
+
 /** The internet-facing Application Load Balancer in front of the ECS web tasks. */
 function renderEcsLoadBalancer(ctx: RenderAwsHclContext, port: number): string {
   const healthPath = hclString(ctx.healthPath ?? "/health");
@@ -703,7 +767,7 @@ resource "aws_lb" "app" {
   security_groups            = [aws_security_group.alb.id]
   subnets                    = local.public_subnet_ids
   drop_invalid_header_fields = true
-}
+${existingVpcPrecondition(ctx, "public", "the load balancer")}}
 
 resource "aws_lb_target_group" "app" {
   name_prefix          = "app-"
@@ -1147,7 +1211,7 @@ function renderDatabaseTf(ctx: RenderAwsHclContext): string | undefined {
 resource "aws_db_subnet_group" "app" {
   name       = "opscrew-\${var.app_name}-\${var.environment}-db"
   subnet_ids = local.private_subnet_ids
-}
+${existingVpcPrecondition(ctx, "private", "the database")}}
 
 resource "aws_security_group" "db" {
   name        = "opscrew-\${var.app_name}-\${var.environment}-db"

@@ -118,6 +118,13 @@ leaves the app without a running copy. The `app_endpoint` output is the load bal
 your app's address, and the `CNAME` target for your domain. A worker app with no web port gets no
 load balancer.
 
+With `pins.existingVpcId`, OpsCrew uses your VPC's subnets: a subnet is public when its route table
+(its own, or the VPC's main route table when it has none) has a `0.0.0.0/0` route to an internet
+gateway, and private otherwise. It takes one subnet of each kind per Availability Zone, the one
+with the lowest id, since a load balancer takes at most one per zone. If the load balancer would
+get public subnets in fewer than two zones, or the database private subnets in fewer than two, the
+plan stops and says so before anything changes.
+
 On EC2 + Compose, your app runs on one instance (Ubuntu 24.04; Graviton unless you pick another
 instance type) that starts with the same first-boot setup as OpsCrew's servers: Docker with
 Compose, the `deploy` user and its folders, and the host firewall. Its security group takes ports
