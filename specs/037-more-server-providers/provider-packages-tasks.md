@@ -405,7 +405,9 @@ breaks the rule goes back to its task.
   - Verify: `node scripts/provider-fixture-smoke.mjs && pnpm lint`
   - Effort: high
 
-- [ ] T3725 Close the feature (lead)
+- [x] T3725 Close the feature (lead)
+  - Done: no provider pull requests were open to comment on; the simplify pass shares the guards'
+    list detector in `@opscrew/core/testing` and drops second lists in core.
   - Owns: `AGENTS.md`, `CLAUDE.md`, `docs/adr/0029-cloud-provider-contract.md`, `docs/adr/0041-*.md`, `docs/releasing.md`, `specs/037-more-server-providers/tasks.md`
   - Depends: T3724
   - Accept:
