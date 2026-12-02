@@ -950,9 +950,9 @@ The founder's request (2026-12-02): netcup joins as a cloud server provider when
 wave comes, built as a provider package on #118's contract (a package alone, no shared edits).
 **Research first** (official sources only), the same list as 035's, and especially:
 - whether servers can be ordered through an API at all, or only in the customer portal, with the
-  Server Control Panel API managing servers that already exist. If only the latter, OpsCrew works
-  with a netcup server the way it does with a server the user already has, or orders by hand and
-  adopts it like Contabo's monthly servers;
+  Server Control Panel API managing servers that already exist. If only the latter, the user orders
+  the server by hand and OpsCrew adopts it like Contabo's monthly servers (the founder's decision,
+  2026-12-02);
 - its billing (monthly terms, minimum contract periods, setup fees) and what that means for
   `destroy` and for scaling copies;
 - its firewall, snapshots and backups, and whether a Terraform or OpenTofu provider is maintained;
