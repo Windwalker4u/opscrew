@@ -108,7 +108,7 @@ and "design N." for its Design sections), [research.md](research.md). Issue #83.
 
 ## Wave 3 (after wave 2, in parallel)
 
-- [ ] T5704 [US1] Provision adds, copies and removes a replica
+- [x] T5704 [US1] Provision adds, copies and removes a replica
   - **Owns:** `packages/agents/src/replica/bootstrap.ts` (new),
     `packages/agents/src/provision/replica.ts` (new), `packages/agents/src/provision/run.ts`,
     `packages/agents/src/provision/server-fit.ts`, and their tests.
