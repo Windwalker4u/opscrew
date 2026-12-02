@@ -217,7 +217,7 @@ function addedLines(
 /** Provision's plan line for a standby the plan no longer has. */
 function removedLine(db: string, record: ReplicaRecord, service: PlanService | undefined): string {
   if (service === undefined) {
-    return `OpsCrew forgets the standby of ${db} on ${serverWords(record.server)}: ${db} is no longer in the plan.`;
+    return `OpsCrew forgets the standby of ${db} on ${serverWords(record.server)}: ${db} no longer runs.`;
   }
   return `The standby of ${db} on ${serverWords(record.server)} is removed: ${db} restarts once (a few seconds) at the next deploy to turn replication off, and \`${PROVISION_COMMAND}\` then drops its replication slot on ${serverWords(primaryServer(service))}, once you approve it.`;
 }
@@ -414,7 +414,7 @@ async function removalStep(
     });
     return next;
   };
-  if (service === undefined) return forget(`${db} is no longer in the plan`);
+  if (service === undefined) return forget(`${db} no longer runs`);
   const slot = replicaSlot({ name: db, replica: { server: record.server } });
   const target = { app: plan.app.name, db, server: record.server, slot };
   const primary = await step.shell(primaryServer(service));

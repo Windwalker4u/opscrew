@@ -2125,8 +2125,8 @@ async function provisionFlow(
   // A service moving between the app's servers continues once everything else is set up.
   if (plan.move !== undefined) plan = await runMove(deps, { plan, services });
   // A PostgreSQL standby's first copy once the deploy turned replication on, or a removed one's
-  // slot, each after its own approval (057).
-  plan = await provisionReplicas(deps, { plan, services });
+  // slot, each after its own approval (057); `opscrew dns` leaves them to provision.
+  if (phase === "provision") plan = await provisionReplicas(deps, { plan, services });
   // Previews below the app's zone answer once Cloudflare issues their pack (FR-2232).
   if (belowZone !== undefined && cloudflare !== undefined) {
     await waitForPreviewsPack(
