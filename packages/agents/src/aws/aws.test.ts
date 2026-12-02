@@ -16,6 +16,7 @@ import {
   MemoryAuditLog,
   OpsCrewError,
   Redactor,
+  registerBundledManagedProvider,
   resolveProjectPaths,
 } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
@@ -45,6 +46,7 @@ import {
   runAwsStatus,
   runAwsVerify,
 } from "./index";
+import { loadAwsPlugin } from "./loader";
 import { awsSecretNames } from "./provision";
 
 const PLAN_HASH = "a".repeat(64);
@@ -356,6 +358,40 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
     expect(saved).toContain("ec2-compose");
   });
 
+  it("lists the app's detected environment variables in the plan, secrets marked, each for the user to set (#87)", async () => {
+    const { deps } = await createTestDeps();
+    const facts = sampleFacts();
+    await writeArtifact("architecture", deps.paths.files.architecture, {
+      ...sampleArchitecture(),
+      facts: {
+        ...facts,
+        envVars: [
+          ...facts.envVars,
+          {
+            name: "LOG_LEVEL",
+            files: ["src/log.ts"],
+            clientExposed: false,
+            secretLikely: false,
+            hasDefault: true,
+          },
+          { name: "PORT", files: ["src/server.ts"], clientExposed: false, secretLikely: false },
+        ],
+      },
+    });
+    const { plan } = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    // Nothing on AWS fills a value for the app (not even DATABASE_URL from RDS), and the port is
+    // the plan's own.
+    expect(plan.app.env).toEqual([
+      { name: "APP_SECRET", secret: true, source: "user" },
+      { name: "DATABASE_URL", secret: true, source: "user" },
+      { name: "LOG_LEVEL", secret: false, source: "user", optional: true },
+    ]);
+    expect(awsSecretNames(plan)).toEqual(["APP_SECRET", "DATABASE_URL"]);
+  });
+
   it("blocks AWS provision when SecOps policy detects an unsafe resource (never asks approval or applies)", async () => {
     const { deps, audit } = await createTestDeps();
     const designed = await runAwsDesign(deps, {
@@ -630,6 +666,10 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
           );
         }
       }
+      // The deploy registers the same references (the workflow carries the names).
+      const workflowPath = result.renderedFiles.find((f) => f.startsWith(".github/workflows/"));
+      const workflow = await readFile(path.join(root, workflowPath ?? ""), "utf8");
+      expect(workflow).toContain('\\"secrets\\":[{\\"name\\":\\"APP_SECRET\\"');
       // No value in any file provision wrote (HCL, first-boot file, workflow).
       expect(result.renderedFiles.length).toBeGreaterThan(5);
       for (const file of result.renderedFiles) {
@@ -637,6 +677,27 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
         for (const { value } of secrets) expect(content, file).not.toContain(value);
       }
     }
+  });
+
+  it("hands a Lightsail deploy the names of the secrets it reads at run time (#87)", async () => {
+    const { deps, root } = await createTestDeps();
+    const designed = await runAwsDesign(deps, {
+      optionId: "aws-lean",
+      setFlags: ["compute.service=lightsail-containers"],
+      allowWorkspaceFallback: true,
+    });
+    const result = await runAwsProvision(deps, {
+      plan: designed.plan,
+      engine: fakeEngine(),
+      githubRepo: "acme/shop",
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+      cloudflare: fakeManagedZone().managed,
+    });
+    const workflowPath = result.renderedFiles.find((f) => f.startsWith(".github/workflows/"));
+    const workflow = await readFile(path.join(root, workflowPath ?? ""), "utf8");
+    expect(workflow).toContain('SECRET_NAMES: "APP_SECRET DATABASE_URL"');
+    expect(workflow).toContain('SSM_PATH: "/opscrew/shop-api/prod"');
   });
 
   it("refuses secret values the app would never get, before anything changes (#87)", async () => {
@@ -882,7 +943,8 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
       });
       const plan = {
         ...designed.plan,
-        app: { ...designed.plan.app, port: 3000, healthPath: "/up" },
+        // No secrets: drift doesn't pass the plan's secret names to the renderer yet (#87, open).
+        app: { ...designed.plan.app, port: 3000, healthPath: "/up", env: [] },
       };
       const result = await runAwsProvision(deps, {
         plan,
@@ -1169,5 +1231,38 @@ describe("AWS apply result ok=false fails closed (issue #87)", () => {
         (e) => e.kind === "iac" && e.target === DESTROY_HASH && e.decision === "refused",
       ),
     ).toBe(true);
+  });
+});
+
+// Last in the file: it registers the AWS plugin as bundled, as the CLI does, with a fake connector.
+describe("opscrew provision on AWS passes the app's secret values from the environment (#87)", () => {
+  it("writes each secret of app.env that has a value, and skips one without, as on Google Cloud", async () => {
+    const { deps } = await createTestDeps();
+    const designed = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    // No domain, so no Cloudflare zone is needed.
+    const { domain: _domain, ...dns } = designed.plan.dns;
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...designed.plan,
+      dns: { ...dns, provider: "none" },
+    });
+    const connector = fakeConnector();
+    const plugin = await loadAwsPlugin(deps, { allowWorkspaceFallback: true });
+    registerBundledManagedProvider({ ...plugin, createConnector: () => connector });
+    const value = fakeSecret("stripe-live-key", "APP_SECRET");
+    const engine = fakeEngine();
+
+    await runProvision(
+      { ...deps, env: { APP_SECRET: value } },
+      { services: { engine: async () => engine } },
+    );
+
+    // DATABASE_URL has no value in the environment, so nothing is written for it.
+    expect(vi.mocked(connector.writeSecrets).mock.calls[0]?.[0].secrets).toEqual([
+      { store: "ssm-parameter", name: "/opscrew/shop-api/prod/APP_SECRET", value },
+    ]);
+    expect(engine.applyCalls).toBe(1);
   });
 });

@@ -187,15 +187,22 @@ image.
 
 ## 7. App secrets
 
-The app's secrets are the variables `app.env` in `opscrew/plan.yaml` marks `secret: true`. OpsCrew
-writes their values after you approve the infrastructure plan, straight to AWS, never into the
-HCL, the OpenTofu state or the workflow:
+`opscrew design` lists the environment variables your code reads in `app.env` in
+`opscrew/plan.yaml`, and marks the ones that look like secrets `secret: true`. On AWS you set every
+one yourself: OpsCrew fills none of them, not even a database URL such as `DATABASE_URL` for the
+RDS database it creates.
+
+`npx opscrew provision` reads each secret's value from the environment variable of the same name
+(`DATABASE_URL=… npx opscrew provision`). A secret with no value there is skipped, and AWS keeps
+any value written before. OpsCrew writes the values after you approve the infrastructure plan,
+straight to AWS, never into the HCL, the OpenTofu state or the workflow:
 
 - **SSM Parameter Store** (`ssm-parameter-store-standard`, the default): one `SecureString`
   parameter each, `/opscrew/<app>/<environment>/<NAME>`.
 - **Secrets Manager** (`secrets-manager-bundle`, on `production-ha`): one JSON secret
   `opscrew/<app>/<environment>/app-env` holding them all, one key each. OpsCrew writes it whole,
-  so give every secret a value when you provision.
+  so when you set any secret, set them all: provision stops before it changes anything if one is
+  missing.
 
 Choose with `--set secrets.service=ssm-parameter-store-standard` or `secrets-manager-bundle`. Each
 compute receives them in its own way:
@@ -207,8 +214,10 @@ compute receives them in its own way:
 | Lightsail Containers | A Lightsail deployment takes its environment as values. The deploy job reads them with the deploy role, which can read only the app's secrets, hides them in the job's log and deletes its copy afterwards. Lightsail keeps them in the deployment, where anyone who can read your container service's deployments can see them. |
 | EC2 + Compose | Not yet. The app's environment file reaches the instance with OpsCrew's server deploy path, which isn't wired in yet (see section 5). |
 
-A secret without a value stops the app from starting on ECS: the task stops with an error naming
-the missing parameter or key. The Lightsail deploy stops before it changes anything and names it.
+**Every declared secret needs a value before the app can start.** On ECS a task whose secret has
+no value doesn't start: it stops with an error naming the missing parameter or key, and the
+service keeps trying. The Lightsail deploy stops before it changes anything and names the missing
+secret. If your app doesn't need a variable `opscrew design` listed, remove it from `app.env`.
 
 After you change a secret's value, start a deploy: ECS and Lightsail read secrets only when a
 task or a deployment starts.

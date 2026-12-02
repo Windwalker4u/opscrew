@@ -260,7 +260,7 @@ export async function runAwsDesign(
       name: appName,
       port: facts.port ?? 3000,
       healthPath: facts.healthEndpoint ?? "/health",
-      env: [],
+      env: awsAppEnv(facts),
     },
     target: finalTarget,
     processes: { workers: [], cron: [] },
@@ -319,4 +319,21 @@ export async function runAwsDesign(
     costLines: baseDesign.costLines,
     appliedOverrides,
   };
+}
+
+/**
+ * The app's environment variables in the plan (#87): each one the code reads (not `PORT`, which
+ * is the plan's own), a secret when it looks like one. Each is the user's to set: nothing on AWS
+ * fills a value yet, not even a database URL for RDS. A variable with a code default may stay
+ * unset, unless it is a secret (its default is a development placeholder).
+ */
+function awsAppEnv(facts: ProjectFacts): DeployPlan["app"]["env"] {
+  return facts.envVars
+    .filter((variable) => variable.name !== "PORT")
+    .map((variable) => ({
+      name: variable.name,
+      secret: variable.secretLikely,
+      source: "user" as const,
+      ...(variable.hasDefault === true && !variable.secretLikely ? { optional: true } : {}),
+    }));
 }

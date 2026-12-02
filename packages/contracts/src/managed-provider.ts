@@ -248,6 +248,8 @@ export interface ManagedCloudProviderDefinition {
     readonly containerPort?: number;
     /** The app's health route (the plan's `app.healthPath`). */
     readonly healthPath?: string;
+    /** The app's secret environment variables (names only), as `renderHcl`'s `secretNames`. */
+    readonly secretNames?: readonly string[];
     readonly imageRegistry?: "ghcr" | "ecr" | "acr" | "artifact-registry";
     readonly roleArnVar?: string;
     readonly clientIdVar?: string;

@@ -90,6 +90,7 @@ function awsSecretWrites(
   environment: string,
   values: readonly AwsAppSecretValue[],
 ): ManagedCloudSecretWrite[] {
+  if (values.length === 0) return [];
   const names = awsSecretNames(plan);
   const undeclared = values.filter((v) => !names.includes(v.name)).map((v) => v.name);
   if (undeclared.length > 0) {
@@ -240,6 +241,7 @@ export async function runAwsProvision(
     branch: plan.cicd.branch,
     containerPort: plan.app.port,
     healthPath: plan.app.healthPath,
+    secretNames: awsSecretNames(plan),
     imageRegistry: plan.cicd.registry === "ghcr" ? "ghcr" : "ecr",
   });
 
