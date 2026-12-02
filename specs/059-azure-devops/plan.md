@@ -342,3 +342,5 @@ Not on Microsoft Learn, so check them against a real organisation:
 
 An environment of OpsCrew's name that OpsCrew didn't create is refused before any change. Limiting
 it to OpsCrew's pipeline would stop the user's other pipelines.
+- That the image step still sets `APP_IMAGE` under `commands: restricted` with
+  `settableVariables: [APP_IMAGE]` (from T5905's review).

@@ -99,7 +99,7 @@
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/git-azure-devops && pnpm lint`
   - **Effort:** xhigh
 
-- [ ] T5905 [US2] [US3] The Azure Pipelines renderer
+- [x] T5905 [US2] [US3] The Azure Pipelines renderer
   - **Owns:** `packages/iac-templates/src/workflow/azure-pipelines.ts` and its test (new),
     `packages/iac-templates/src/workflow/pipeline-shell.ts` (new: GitLab's shell helpers that hold no
     GitLab syntax), `packages/iac-templates/src/workflow/gitlab.ts` (imports them; output unchanged),
