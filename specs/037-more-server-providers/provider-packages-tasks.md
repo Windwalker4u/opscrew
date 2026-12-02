@@ -361,7 +361,10 @@ breaks the rule goes back to its task.
 
 ## Phase 7: Wave 6, the proof and the close
 
-- [ ] T3724 [P] The offline fixture-provider smoke test
+- [x] T3724 [P] The offline fixture-provider smoke test
+  - Done: the interview flag is `--target`; adding a provider needs install, gen, install, gen
+    (the CLI manifests load the registry before pnpm links the new package); the contracts test
+    now follows the generated list (lead, at merge).
   - Owns: `scripts/provider-fixture-smoke.mjs`
   - Reads: ADR 0041 D12; `scripts/pack-smoke.mjs` (its `run` helper and checks); `scripts/__fixtures__/provider-fixture/**`
   - Depends: T3719, T3720, T3721, T3722, T3723
