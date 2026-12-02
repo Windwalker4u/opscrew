@@ -198,6 +198,8 @@ export interface CostEntry {
   phase: PhaseName;
   model?: string;
   costUsd: number;
+  /** `local`: a model on this machine or a private network, so no charge (the compute is the user's). */
+  priced?: "local";
 }
 
 const costEntrySchema: z.ZodType<CostEntry> = z.object({
@@ -205,6 +207,7 @@ const costEntrySchema: z.ZodType<CostEntry> = z.object({
   phase: z.enum(PHASES),
   model: z.string().optional(),
   costUsd: z.number().finite().nonnegative(),
+  priced: z.literal("local").optional(),
 });
 
 /** Append-only JSONL ledger of model spend per phase. */
@@ -228,6 +231,7 @@ export class CostLedger {
       phase: entry.phase,
       ...(entry.model === undefined ? {} : { model: entry.model }),
       costUsd: entry.costUsd,
+      ...(entry.priced === undefined ? {} : { priced: entry.priced }),
     };
     await appendJsonLine(this.file, record);
   }
