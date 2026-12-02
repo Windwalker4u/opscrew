@@ -126,22 +126,37 @@ function byHandLines(names: readonly ManagedDnsName[]): string[] {
 /**
  * Tells the user which records to delete by hand, `where`, and why OpsCrew did not (`reason`):
  * the destroy is done, so a later run finds nothing to delete and can't remove them either.
+ * Answers the same records in one line, for what the destroy leaves.
  */
 function warnByHand(
   deps: Pick<PhaseDeps, "reporter" | "redactor">,
   input: { domain: string; provider: string; names: readonly ManagedDnsName[] },
   reason: string,
   where: string,
-): void {
+): string {
+  const risk = takeoverRisk(input.domain, input.provider);
   deps.reporter.warn(
     deps.redactor.redact(
       [
         `${reason} Delete these records of ${input.domain} ${where}:`,
         ...byHandLines(input.names),
-        takeoverRisk(input.domain, input.provider),
+        risk,
       ].join("\n"),
     ),
   );
+  const listed = input.names.map(({ name, types }) => `${orText([...types])} ${name}`);
+  return deps.redactor.redact(
+    `The DNS records of ${input.domain}, to delete ${where}: ${listed.join("; ")}. ${risk}`,
+  );
+}
+
+/**
+ * What {@link removeManagedDns} did: the deletion it applied, or the records the user deletes by
+ * hand (`left`, one line) when OpsCrew could not reach them.
+ */
+export interface ManagedDnsRemoval {
+  deletion?: ManagedDnsDeletion;
+  left?: string;
 }
 
 /** The hint of a deletion that didn't happen: the records to delete by hand, and why. */
@@ -160,8 +175,8 @@ function deleteByHandHint(
  * The plan ({@link planManagedDnsDeletion}) is approved as `cloudflare-apply` with `allowDestroy`
  * and the app's name typed, read again, then each record goes through `deleteRecord`. With the
  * domain's DNS elsewhere, no `CLOUDFLARE_API_TOKEN` or no zone for the domain, the records are
- * listed for the user to delete by hand. Answers the plan it applied, or `undefined` when nothing
- * was deleted without an error.
+ * listed for the user to delete by hand, and answered as `left`. Answers the plan it applied as
+ * `deletion`; nothing when there was nothing to delete.
  * @throws PlanRefusedError when the approval is refused; `PLAN_HASH_MISMATCH` when the records
  * changed since the plan was shown. Nothing is deleted in either case, and the error lists the
  * records to delete by hand.
@@ -176,48 +191,51 @@ export async function removeManagedDns(
     provider: string;
     names: readonly ManagedDnsName[];
   },
-): Promise<ManagedDnsDeletion | undefined> {
+): Promise<ManagedDnsRemoval> {
   const { plan, provider, names } = input;
   const domain = plan.dns.domain;
-  if (domain === undefined || names.length === 0) return undefined;
+  if (domain === undefined || names.length === 0) return {};
   const app = plan.app.name;
   const left = { domain, provider, names };
   if (plan.dns.provider !== "cloudflare") {
-    warnByHand(
-      deps,
-      left,
-      `${domain}'s DNS is not on Cloudflare, so OpsCrew can't delete the records you created for ${app}.`,
-      "at your DNS provider",
-    );
-    return undefined;
+    return {
+      left: warnByHand(
+        deps,
+        left,
+        `${domain}'s DNS is not on Cloudflare, so OpsCrew can't delete the records you created for ${app}.`,
+        "at your DNS provider",
+      ),
+    };
   }
   const dashboard =
     "in the Cloudflare dashboard (DNS → Records), each only if it says Managed by OpsCrew";
   const client: ManagedDnsRemovalClient | undefined = cloudflareConnector(deps).client;
   if (client === undefined) {
-    warnByHand(
-      deps,
-      left,
-      `CLOUDFLARE_API_TOKEN is not set, so OpsCrew could not delete the DNS records it wrote for ${app}.`,
-      dashboard,
-    );
-    return undefined;
+    return {
+      left: warnByHand(
+        deps,
+        left,
+        `CLOUDFLARE_API_TOKEN is not set, so OpsCrew could not delete the DNS records it wrote for ${app}.`,
+        dashboard,
+      ),
+    };
   }
   const zone = await client.findZone(domain);
   if (zone === undefined) {
-    warnByHand(
-      deps,
-      left,
-      `Cloudflare: no zone for ${domain} is visible to this token, so OpsCrew could not delete the DNS records it wrote for ${app}.`,
-      dashboard,
-    );
-    return undefined;
+    return {
+      left: warnByHand(
+        deps,
+        left,
+        `Cloudflare: no zone for ${domain} is visible to this token, so OpsCrew could not delete the DNS records it wrote for ${app}.`,
+        dashboard,
+      ),
+    };
   }
   const request = { app, zoneId: zone.id, names };
   const deletion = await planManagedDnsDeletion(client, request);
   if (deletion === undefined) {
     deps.reporter.info(`No DNS record OpsCrew wrote for ${app} is left in Cloudflare.`);
-    return undefined;
+    return {};
   }
   const listed = deletion.records.map((record) => `${record.type} ${record.name}`);
   const approval = await deps.approvals.request({
@@ -263,5 +281,5 @@ export async function removeManagedDns(
     detail: `zone ${deletion.zoneId}: ${deletion.records.map((r) => `${r.type} ${r.id}`).join(", ")}`,
   });
   deps.reporter.success(`Deleted the Cloudflare DNS records of ${app}: ${listText(listed)}.`);
-  return deletion;
+  return { deletion };
 }

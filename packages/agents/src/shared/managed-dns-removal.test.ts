@@ -150,7 +150,7 @@ describe("removeManagedDns", () => {
     const cf = withRecords();
     const { deps, handler } = await depsFor(cf);
 
-    const deletion = await removeManagedDns(deps, {
+    const { deletion } = await removeManagedDns(deps, {
       plan: plan(),
       provider: "Google Cloud",
       names: NAMES,
@@ -188,9 +188,9 @@ describe("removeManagedDns", () => {
     cf.fake.addRecord(cf.zone, { type: "A", name: DOMAIN, content: "198.51.100.4" });
     const { deps, handler } = await depsFor(cf);
 
-    expect(
-      await removeManagedDns(deps, { plan: plan(), provider: "AWS", names: NAMES }),
-    ).toBeUndefined();
+    expect(await removeManagedDns(deps, { plan: plan(), provider: "AWS", names: NAMES })).toEqual(
+      {},
+    );
 
     expect(handler.requests).toEqual([]);
     expect(deletes(cf)).toEqual([]);
@@ -254,9 +254,16 @@ describe("removeManagedDns", () => {
     const cf = withRecords();
     const deps = await createTestPhaseDeps();
 
-    expect(
-      await removeManagedDns(deps, { plan: plan(), provider: "Google Cloud", names: NAMES }),
-    ).toBeUndefined();
+    const { deletion, left } = await removeManagedDns(deps, {
+      plan: plan(),
+      provider: "Google Cloud",
+      names: NAMES,
+    });
+
+    expect(deletion).toBeUndefined();
+    expect(left).toContain(`A, AAAA or CNAME ${DOMAIN}; CNAME ${VALIDATION}`);
+    expect(left).toContain("Cloudflare dashboard");
+    expect(left).toContain("another customer");
 
     const warning = deps.reporter.lines.find((line) => line.level === "warn")?.message ?? "";
     expect(warning).toContain("CLOUDFLARE_API_TOKEN is not set");
@@ -270,10 +277,9 @@ describe("removeManagedDns", () => {
     const cf = fakeManagedZone("other.example");
     const { deps, handler } = await depsFor(cf);
 
-    expect(
-      await removeManagedDns(deps, { plan: plan(), provider: "AWS", names: NAMES }),
-    ).toBeUndefined();
+    const { left } = await removeManagedDns(deps, { plan: plan(), provider: "AWS", names: NAMES });
 
+    expect(left).toContain(`A, AAAA or CNAME ${DOMAIN}`);
     const warning = deps.reporter.lines.find((line) => line.level === "warn")?.message ?? "";
     expect(warning).toContain(`no zone for ${DOMAIN}`);
     expect(warning).toContain(`A, AAAA or CNAME ${DOMAIN}`);
@@ -284,7 +290,13 @@ describe("removeManagedDns", () => {
   it("with the DNS elsewhere, lists the records to delete at the DNS provider", async () => {
     const deps = await createTestPhaseDeps();
 
-    await removeManagedDns(deps, { plan: plan("none"), provider: "Azure", names: NAMES });
+    const { left } = await removeManagedDns(deps, {
+      plan: plan("none"),
+      provider: "Azure",
+      names: NAMES,
+    });
+
+    expect(left).toContain("at your DNS provider");
 
     const warning = deps.reporter.lines.find((line) => line.level === "warn")?.message ?? "";
     expect(warning).toContain("not on Cloudflare");

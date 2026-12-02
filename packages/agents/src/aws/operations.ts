@@ -575,6 +575,8 @@ export async function runAwsDestroy(
 ): Promise<{
   readonly planSummary: PlanSummary;
   readonly destroyed: boolean;
+  /** The domain's records OpsCrew could not delete, for the user to delete by hand. */
+  readonly recordsLeft: readonly string[];
 }> {
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
@@ -589,7 +591,7 @@ export async function runAwsDestroy(
 
   if (planSummary.changes.length === 0) {
     deps.reporter.info("No AWS resources to destroy.");
-    return { planSummary, destroyed: false };
+    return { planSummary, destroyed: false, recordsLeft: [] };
   }
   // The names of the domain's records, read before the destroy removes the outputs that hold them.
   const recordNames = await managedDnsNames(deps, options.engine, plan, {
@@ -633,8 +635,8 @@ export async function runAwsDestroy(
 
   deps.reporter.success(`Destroyed AWS deployment ${plan.app.name} in ${target.region}.`);
   // Only now that the resources are gone: the records OpsCrew wrote for them.
-  await removeManagedDns(deps, { plan, provider: "AWS", names: recordNames });
-  return { planSummary, destroyed: true };
+  const { left } = await removeManagedDns(deps, { plan, provider: "AWS", names: recordNames });
+  return { planSummary, destroyed: true, recordsLeft: left === undefined ? [] : [left] };
 }
 
 /**

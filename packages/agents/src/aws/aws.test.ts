@@ -28,7 +28,9 @@ import {
 } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PhaseDeps } from "../context";
+import { runDestroy } from "../destroy";
 import { runProvision } from "../provision";
+import { ensureStatePassphrase } from "../shared";
 import { fakeManagedZone } from "../shared/__fixtures__/cloudflare-zone";
 import {
   planAwsRetarget,
@@ -1098,6 +1100,21 @@ describe("AWS destroy removes the domain's records (issue #86)", () => {
       confirmPhrase: "shop-api",
     });
     expect(cloudflare.records()).toEqual(['TXT shop.example.com "the user\'s own"']);
+  });
+
+  it("opscrew destroy names the records left to delete by hand in what remains, when no token is set", async () => {
+    const { deps, engine } = await setup();
+    delete deps.env.CLOUDFLARE_API_TOKEN;
+    // The state passphrase `opscrew provision` left on this computer.
+    await ensureStatePassphrase(deps.paths);
+
+    const result = await runDestroy(deps, { services: { engine: async () => engine } });
+
+    expect(engine.applied).toBe(true);
+    expect(result.remaining).toEqual([
+      expect.stringContaining("A, AAAA or CNAME shop.example.com; CNAME _abc.shop.example.com"),
+    ]);
+    expect(result.remaining[0]).toContain("another customer");
   });
 
   it("deletes no record when the destroy is refused", async () => {

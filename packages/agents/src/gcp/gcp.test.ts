@@ -881,10 +881,16 @@ describe("Google Cloud destroy removes the domain's records (issue #86)", () => 
       outputs: { alb_ip: "34.120.0.10" },
     });
 
-    expect(
-      (await runGcpDestroy(deps, { plan: designed.plan, engine, allowWorkspaceFallback: true }))
-        .destroyed,
-    ).toBe(true);
+    const result = await runGcpDestroy(deps, {
+      plan: designed.plan,
+      engine,
+      allowWorkspaceFallback: true,
+    });
+
+    expect(result.destroyed).toBe(true);
+    expect(result.recordsLeft).toEqual([
+      expect.stringContaining("A, AAAA or CNAME shop.example.com"),
+    ]);
 
     const warning = vi
       .mocked(deps.reporter.warn)
