@@ -1,0 +1,525 @@
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { afterAll, describe, expect, it } from "vitest";
+import {
+  type BuiltDeclaration,
+  collectDeclarations,
+  GENERATED,
+  listProviderDirs,
+  registryDependencies,
+  renderContractsList,
+  renderRegistryList,
+} from "../../../../scripts/gen-providers";
+
+const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
+const FIXTURE = join(ROOT, "scripts", "__fixtures__", "provider-fixture");
+const PROVIDERS = join(ROOT, "packages", "providers");
+const STALE = "run `pnpm gen:providers`";
+
+// biome-ignore lint/suspicious/noExplicitAny: a declaration.json under test, edited freely.
+type Json = Record<string, any>;
+
+const read = (path: string) => readFileSync(path, "utf8");
+const slash = (path: string) => path.split(sep).join("/");
+const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
+
+const tmp = mkdtempSync(join(tmpdir(), "opscrew-gen-providers-"));
+afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+
+let copies = 0;
+const newDir = () => {
+  copies += 1;
+  const dir = join(tmp, `provider-${copies}`);
+  mkdirSync(dir, { recursive: true });
+  return dir;
+};
+
+/**
+ * A copy of the files of the fixture package the generator reads (`package.json` and
+ * `declaration.json`) in a new temporary folder, with either edited.
+ */
+function copyFixture(edit: {
+  declaration?: (declaration: Json) => Json;
+  packageJson?: (pkg: Json) => Json;
+}): string {
+  const dir = newDir();
+  const declaration = JSON.parse(read(join(FIXTURE, "declaration.json"))) as Json;
+  writeFileSync(
+    join(dir, "declaration.json"),
+    json(edit.declaration?.(declaration) ?? declaration),
+  );
+  const pkg = JSON.parse(read(join(FIXTURE, "package.json"))) as Json;
+  writeFileSync(join(dir, "package.json"), json(edit.packageJson?.(pkg) ?? pkg));
+  return dir;
+}
+
+/** A fixture copy whose declaration has `id` and `order`, and whose package is named to match. */
+function copyAs(id: string, order = 9000): string {
+  return copyFixture({
+    declaration: (declaration) => ({ ...declaration, id, order }),
+    packageJson: (pkg) => ({ ...pkg, name: `@opscrew/provider-${id}` }),
+  });
+}
+
+/** The fixture's declaration with its one redaction rule's pattern replaced. */
+const withPattern = (pattern: unknown) => (declaration: Json) => {
+  declaration.credentials.redaction[0].pattern = pattern;
+  return declaration;
+};
+
+/** The error `collectDeclarations(dirs)` refuses them with. */
+function refusal(dirs: string[]): string {
+  try {
+    collectDeclarations(dirs);
+  } catch (error) {
+    return (error as Error).message;
+  }
+  throw new Error("collectDeclarations accepted the folders");
+}
+
+/** True when this machine lets a test create a file symlink (Windows needs developer mode). */
+const canLinkFiles = (() => {
+  const target = join(tmp, "link-target");
+  writeFileSync(target, "");
+  try {
+    symlinkSync(target, join(tmp, "link-probe"), "file");
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+describe("collectDeclarations", () => {
+  it("reads the fixture provider's declaration.json, building its patterns", () => {
+    const [declaration, ...rest] = collectDeclarations([FIXTURE]);
+    expect(rest).toEqual([]);
+    expect(declaration).toMatchObject({
+      contractVersion: 1,
+      id: "fixturecloud",
+      order: 9000,
+      credentials: { envPrefixes: ["FIXTURECLOUD"] },
+    });
+    const pattern = declaration?.credentials.redaction[0]?.pattern;
+    expect(pattern).toEqual(/\bfxc_[A-Za-z0-9]{40}\b/g);
+    expect(Object.getPrototypeOf(pattern)).toBe(RegExp.prototype);
+  });
+
+  it("skips a folder without declaration.json (the registry, the managed clouds)", () => {
+    const declarations = collectDeclarations([
+      join(PROVIDERS, "registry"),
+      join(PROVIDERS, "aws"),
+      FIXTURE,
+    ]);
+    expect(declarations.map(({ id }) => id)).toEqual(["fixturecloud"]);
+  });
+
+  it("lists every provider folder but the registry", () => {
+    const dirs = listProviderDirs(PROVIDERS);
+    expect(dirs).toContain(join(PROVIDERS, "aws"));
+    expect(dirs).not.toContain(join(PROVIDERS, "registry"));
+    expect(dirs).toEqual([...dirs].sort());
+  });
+
+  it("sorts the providers by order, then id", () => {
+    const early = copyAs("earlycloud", 5);
+    const forward = collectDeclarations([FIXTURE, early]);
+    const backward = collectDeclarations([early, FIXTURE]);
+    expect(forward.map(({ id }) => id)).toEqual(["earlycloud", "fixturecloud"]);
+    expect(backward).toEqual(forward);
+  });
+
+  describe("refuses, naming the folder and the fix", () => {
+    it.each([
+      ["upper case", "Fixturecloud"],
+      ["a dash", "fixture-cloud"],
+      ["one letter", "f"],
+      ["a leading digit", "9cloud"],
+      ["over 31 characters", `f${"x".repeat(31)}`],
+    ])("an id with %s", (_what, id) => {
+      const dir = copyAs(id);
+      const message = refusal([dir]);
+      expect(message).toContain(slash(dir));
+      expect(message).toContain(`"${id}"`);
+      expect(message).toContain("lower-case letters and digits");
+      expect(message).toContain("Fix:");
+    });
+
+    it.each([
+      "own",
+      "portainer",
+      "localhost",
+      "hosting",
+      "aws",
+      "azure",
+      "gcp",
+      "cloudflare",
+      "github",
+    ])("the reserved id %s", (id) => {
+      const dir = copyAs(id);
+      const message = refusal([dir]);
+      expect(message).toContain(slash(dir));
+      expect(message).toContain(`"${id}" is reserved`);
+      expect(message).toContain("Fix:");
+    });
+
+    it("two packages with the same id", () => {
+      const first = copyAs("twincloud", 9001);
+      const second = copyAs("twincloud", 9002);
+      const message = refusal([first, second]);
+      expect(message).toContain(
+        `${slash(first)} and ${slash(second)} both declare the id "twincloud"`,
+      );
+      expect(message).toContain("Fix:");
+    });
+
+    it("two providers with the same order", () => {
+      const other = copyAs("othercloud", 9000);
+      const message = refusal([FIXTURE, other]);
+      // A folder inside the repository is named from its root.
+      expect(message).toContain(
+        `scripts/__fixtures__/provider-fixture and ${slash(other)} both have order 9000`,
+      );
+      expect(message).toContain("Fix:");
+    });
+
+    it.each([0, -1, 1.5])("the order %s", (order) => {
+      const dir = copyFixture({ declaration: (declaration) => ({ ...declaration, order }) });
+      const message = refusal([dir]);
+      expect(message).toContain(slash(dir));
+      expect(message).toContain(`order ${order} must be a positive integer`);
+      expect(message).toContain("Fix:");
+    });
+
+    it("a package that isn't private", () => {
+      const dir = copyFixture({ packageJson: ({ private: _, ...pkg }) => pkg });
+      const message = refusal([dir]);
+      expect(message).toContain(slash(dir));
+      expect(message).toContain('"private": true');
+      expect(message).toContain("Fix:");
+    });
+
+    it("a package name that doesn't match the id", () => {
+      const dir = copyFixture({
+        packageJson: (pkg) => ({ ...pkg, name: "@opscrew/provider-othercloud" }),
+      });
+      const message = refusal([dir]);
+      expect(message).toContain(slash(dir));
+      expect(message).toContain('"@opscrew/provider-othercloud"');
+      expect(message).toContain('name it "@opscrew/provider-fixturecloud"');
+    });
+
+    it("a prefix that isn't upper case", () => {
+      const dir = copyFixture({
+        declaration: (declaration) => {
+          declaration.credentials.envPrefixes = ["Fixturecloud"];
+          return declaration;
+        },
+      });
+      const message = refusal([dir]);
+      expect(message).toContain(slash(dir));
+      expect(message).toContain('"Fixturecloud" must be upper case');
+      expect(message).toContain("Fix:");
+    });
+
+    it.each([
+      ["without the g flag", { source: "fxc_[a-z]{40}", flags: "i" }, "flags must contain g"],
+      ["with a bad source", { source: "fxc_[a-z", flags: "g" }, "is not a regular expression"],
+      ["with bad flags", { source: "fxc_", flags: "gq" }, "no flag but i, m, s or u"],
+      // Sticky: the redactor would silently miss a token anywhere but at the start.
+      ["with the y flag", { source: "fxc_", flags: "gy" }, "no flag but i, m, s or u"],
+      // ES2023's TypeScript refuses the v flag in the generated literal.
+      ["with the v flag", { source: "fxc_", flags: "gv" }, "no flag but i, m, s or u"],
+      ["with a flag twice", { source: "fxc_", flags: "gii" }, "is not a regular expression"],
+      ["as a string", "fxc_[a-z]{40}", "pattern must be an object"],
+      [
+        "with an extra field",
+        { source: "fxc_", flags: "g", lastIndex: 3 },
+        "unknown field lastIndex",
+      ],
+      ["without flags", { source: "fxc_" }, "pattern has no flags"],
+    ])("a redaction pattern %s", (_what, pattern, problem) => {
+      const dir = copyFixture({ declaration: withPattern(pattern) });
+      const message = refusal([dir]);
+      expect(message).toContain(slash(dir));
+      expect(message).toContain("credentials.redaction[0].pattern");
+      expect(message).toContain(problem);
+      expect(message).toContain("Fix:");
+    });
+
+    it.each([
+      [
+        "at the top",
+        (d: Json) => ({ ...d, run: "node -e 1" }),
+        "the declaration has an unknown field run",
+      ],
+      [
+        "in the credentials",
+        (d: Json) => ({ ...d, credentials: { ...d.credentials, envVars: [] } }),
+        "credentials has an unknown field envVars",
+      ],
+      [
+        "in a redaction rule",
+        (d: Json) => {
+          d.credentials.redaction[0].title = "x";
+          return d;
+        },
+        "credentials.redaction[0] has an unknown field title",
+      ],
+      [
+        "in the agent policy",
+        (d: Json) => ({ ...d, agentPolicy: { ...d.agentPolicy, allow: [] } }),
+        "agentPolicy has an unknown field allow",
+      ],
+    ])("an unknown field %s", (_where, edit, problem) => {
+      const dir = copyFixture({ declaration: edit });
+      const message = refusal([dir]);
+      expect(message).toContain(slash(dir));
+      expect(message).toContain(problem);
+    });
+
+    it("a missing field", () => {
+      const dir = copyFixture({ declaration: ({ defaultImage: _, ...d }) => d });
+      expect(refusal([dir])).toContain("the declaration has no defaultImage");
+    });
+
+    it("a declaration.json that isn't JSON", () => {
+      const dir = copyFixture({});
+      writeFileSync(join(dir, "declaration.json"), "{ id: fixturecloud }");
+      const message = refusal([dir]);
+      expect(message).toContain(slash(dir));
+      expect(message).toContain("declaration.json is not valid JSON");
+      expect(message).toContain("Fix: correct the JSON.");
+    });
+
+    it("a package.json that isn't JSON, or is missing", () => {
+      const broken = copyFixture({});
+      writeFileSync(join(broken, "package.json"), "{");
+      const missing = copyFixture({});
+      rmSync(join(missing, "package.json"));
+      const message = refusal([broken, missing]);
+      expect(message).toContain(`${slash(broken)}: package.json can't be read`);
+      expect(message).toContain(`${slash(missing)}: package.json can't be read (it is missing)`);
+      expect(message).toContain("Fix: give the package a valid package.json.");
+    });
+
+    it("a src/declaration.ts without declaration.json, which it never loads", () => {
+      const dir = newDir();
+      const marker = join(tmp, "ran.txt");
+      mkdirSync(join(dir, "src"));
+      writeFileSync(
+        join(dir, "src", "declaration.ts"),
+        `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(marker)}, "ran");\nexport const declaration = {};\n`,
+      );
+      writeFileSync(join(dir, "package.json"), read(join(FIXTURE, "package.json")));
+      const message = refusal([dir]);
+      expect(message).toContain(slash(dir));
+      expect(message).toContain("has src/declaration.ts, but a declaration is declaration.json");
+      expect(message).toContain("never runs");
+      expect(message).toContain("Fix:");
+      expect(existsSync(marker)).toBe(false);
+    });
+
+    it("a src/declaration.ts left beside declaration.json", () => {
+      const dir = copyFixture({});
+      mkdirSync(join(dir, "src"));
+      writeFileSync(join(dir, "src", "declaration.ts"), "export const declaration = {};\n");
+      const message = refusal([dir]);
+      expect(message).toContain(slash(dir));
+      expect(message).toContain("has src/declaration.ts beside declaration.json");
+      expect(message).toContain("Fix: delete src/declaration.ts.");
+    });
+
+    it("a provider folder that is a link", () => {
+      const link = join(tmp, `linked-${copies}`);
+      symlinkSync(copyAs("linkcloud", 9003), link, "junction");
+      const message = refusal([link]);
+      expect(message).toContain(slash(link));
+      expect(message).toContain("is a link to another folder");
+      expect(message).toContain("Fix:");
+    });
+
+    it("a provider folder that is a link, when listing", () => {
+      const providers = newDir();
+      symlinkSync(copyAs("linkcloud", 9004), join(providers, "linkcloud"), "junction");
+      expect(listProviderDirs(providers)).toEqual([join(providers, "linkcloud")]);
+    });
+
+    it.skipIf(!canLinkFiles)("a declaration.json that links outside its folder", () => {
+      const outside = copyFixture({});
+      const dir = newDir();
+      writeFileSync(join(dir, "package.json"), read(join(FIXTURE, "package.json")));
+      symlinkSync(join(outside, "declaration.json"), join(dir, "declaration.json"), "file");
+      const message = refusal([dir]);
+      expect(message).toContain(slash(dir));
+      expect(message).toContain(
+        "declaration.json is a link that leads outside the package's folder",
+      );
+      expect(message).toContain("Fix:");
+    });
+
+    it.skipIf(!canLinkFiles)("a package.json that links outside its folder", () => {
+      const outside = copyFixture({});
+      const dir = newDir();
+      writeFileSync(join(dir, "declaration.json"), read(join(FIXTURE, "declaration.json")));
+      symlinkSync(join(outside, "package.json"), join(dir, "package.json"), "file");
+      const message = refusal([dir]);
+      expect(message).toContain(slash(dir));
+      expect(message).toContain("package.json is a link that leads outside the package's folder");
+      expect(message).toContain("Fix:");
+    });
+
+    it.skipIf(!canLinkFiles)("a declaration.json that links to a missing file", () => {
+      const dir = newDir();
+      writeFileSync(join(dir, "package.json"), read(join(FIXTURE, "package.json")));
+      symlinkSync(join(dir, "gone.json"), join(dir, "declaration.json"), "file");
+      const message = refusal([dir]);
+      expect(message).toContain(slash(dir));
+      expect(message).toContain("declaration.json is a link to a file that doesn't exist");
+      expect(message).toContain("Fix:");
+    });
+
+    it("every problem at once", () => {
+      const bad = copyAs("Bad", 9001);
+      const reserved = copyAs("own", 9002);
+      const message = refusal([bad, reserved]);
+      expect(message).toContain(slash(bad));
+      expect(message).toContain(slash(reserved));
+    });
+  });
+});
+
+/** `text` written as `<tmp>/<name>/generated/cloud-providers.ts` and imported. */
+async function loadContractsList(name: string, text: string) {
+  // Its one import is `import type`, so the module loads without the contracts beside it.
+  const dir = join(tmp, name, "generated");
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, "cloud-providers.ts");
+  writeFileSync(file, text);
+  return (await import(pathToFileURL(file).href)) as {
+    CLOUD_PROVIDER_IDS: readonly string[];
+    CLOUD_PROVIDER_DECLARATIONS: readonly BuiltDeclaration[];
+  };
+}
+
+describe("the rendered outputs", () => {
+  it("name the fixture provider in each one", () => {
+    const declarations = collectDeclarations([FIXTURE]);
+    const contracts = renderContractsList(declarations);
+    expect(contracts).toContain(
+      'export const CLOUD_PROVIDER_IDS = [\n  "fixturecloud",\n] as const;',
+    );
+    expect(contracts).toContain('id: "fixturecloud",');
+    expect(contracts).toContain("pattern: /\\bfxc_[A-Za-z0-9]{40}\\b/g,");
+    expect(contracts).toContain('sample: "fxc_{{alnum:40}}",');
+
+    const registry = renderRegistryList(declarations);
+    expect(registry).toContain(
+      'import { definition as fixturecloudDefinition } from "@opscrew/provider-fixturecloud";',
+    );
+    expect(registry).toContain("  fixturecloudDefinition,\n");
+
+    const pkg = JSON.parse(read(join(PROVIDERS, "registry", "package.json")));
+    const { dependencies } = registryDependencies(declarations, pkg);
+    expect(dependencies?.["@opscrew/provider-fixturecloud"]).toBe("workspace:*");
+  });
+
+  it("write the contracts list as a module whose data equals the declarations", async () => {
+    const declarations = collectDeclarations([FIXTURE, copyAs("earlycloud", 5)]);
+    const list = await loadContractsList("contracts", renderContractsList(declarations));
+    expect(list.CLOUD_PROVIDER_IDS).toEqual(["earlycloud", "fixturecloud"]);
+    expect(list.CLOUD_PROVIDER_DECLARATIONS).toEqual(declarations);
+  });
+
+  it("write a pattern's literal as a built-in RegExp's, so a subclass can't put code in it", async () => {
+    const [declaration] = collectDeclarations([FIXTURE]);
+    if (declaration === undefined) throw new Error("no fixture declaration");
+    class Injecting extends RegExp {
+      override toString() {
+        return "/x/g, injected: (globalThis.opscrewInjected = true), y: /y/g";
+      }
+    }
+    const pattern = new Injecting("a", "g");
+    Object.defineProperty(pattern, "source", {
+      get: () => "a/, z: (globalThis.opscrewInjected = true), w: /b",
+    });
+    const rule = { ...declaration.credentials.redaction[0], id: "x", sample: "x", pattern };
+    const tampered = {
+      ...declaration,
+      credentials: { ...declaration.credentials, redaction: [rule] },
+    };
+    const list = await loadContractsList("injected", renderContractsList([tampered]));
+    expect((globalThis as { opscrewInjected?: boolean }).opscrewInjected).toBeUndefined();
+    const written = list.CLOUD_PROVIDER_DECLARATIONS[0]?.credentials.redaction[0]?.pattern;
+    expect(written?.source).toBe(new RegExp(pattern.source, "g").source);
+    expect(written?.flags).toBe("g");
+  });
+
+  it("keep the registry's other dependencies and drop removed providers", () => {
+    const declarations = collectDeclarations([FIXTURE]);
+    const pkg = {
+      name: "@opscrew/providers",
+      dependencies: {
+        zod: "^4",
+        "@opscrew/provider-gonecloud": "workspace:*",
+        "@opscrew/core": "workspace:*",
+      },
+      devDependencies: { vitest: "^5" },
+    };
+    const updated = registryDependencies(declarations, pkg);
+    expect(Object.keys(updated)).toEqual(["name", "dependencies", "devDependencies"]);
+    expect(Object.entries(updated.dependencies ?? {})).toEqual([
+      ["@opscrew/core", "workspace:*"],
+      ["@opscrew/provider-fixturecloud", "workspace:*"],
+      ["zod", "^4"],
+    ]);
+    expect(pkg.dependencies).toHaveProperty("@opscrew/provider-gonecloud");
+  });
+
+  it("leave the registry's package.json as it is for the providers it names", () => {
+    const file = join(PROVIDERS, "registry", "package.json");
+    const pkg = JSON.parse(read(file)) as { dependencies: Record<string, string> };
+    const ids = Object.keys(pkg.dependencies)
+      .filter((name) => name.startsWith("@opscrew/provider-"))
+      .map((name) => ({ id: name.slice("@opscrew/provider-".length) }));
+    expect(json(registryDependencies(ids, pkg))).toBe(read(file));
+  });
+
+  it("are the same bytes on every run, with LF line endings", () => {
+    const declarations = collectDeclarations([FIXTURE, copyAs("earlycloud", 5)]);
+    const again = collectDeclarations([copyAs("earlycloud", 5), FIXTURE]);
+    for (const render of [renderContractsList, renderRegistryList]) {
+      expect(render(again)).toBe(render(declarations));
+      expect(render(declarations)).not.toContain("\r");
+    }
+    expect(renderContractsList([...declarations].reverse())).toBe(
+      renderContractsList(declarations),
+    );
+  });
+});
+
+const committed = [GENERATED.contracts, GENERATED.registry].map((path) => join(ROOT, path));
+
+describe("the committed generated files", () => {
+  it.skipIf(!committed.every((file) => existsSync(file)))(
+    "equal the rendering of the real providers, without the fixture",
+    () => {
+      const declarations = collectDeclarations(listProviderDirs(PROVIDERS));
+      const [contracts = "", registry = ""] = committed;
+      expect(renderContractsList(declarations), STALE).toBe(read(contracts));
+      expect(renderRegistryList(declarations), STALE).toBe(read(registry));
+      const packageFile = join(ROOT, GENERATED.registryPackage);
+      const pkg = JSON.parse(read(packageFile));
+      expect(json(registryDependencies(declarations, pkg)), STALE).toBe(read(packageFile));
+    },
+  );
+});
