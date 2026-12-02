@@ -112,6 +112,14 @@ const TARGETS = {
     currency: "USD",
     pricesIncludeVat: false,
   },
+  scaleway: {
+    location: "fr-par-1",
+    serverType: "DEV1-S",
+    image: DEFAULT_IMAGES.scaleway,
+    amount: 7.27,
+    currency: "EUR",
+    pricesIncludeVat: false,
+  },
 } as const satisfies Record<CloudProvider, unknown>;
 
 /** The services design writes for an app on PostgreSQL (`db`) and one on Redis (`cache`). */

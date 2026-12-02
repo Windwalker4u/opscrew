@@ -298,6 +298,7 @@ const validatedPlans = {
   kamatera: () => testPlan({ provider: "kamatera", domain: "example.com", www: true }),
   linode: () => testPlan({ provider: "linode", domain: "example.com", www: true }),
   vultr: () => testPlan({ provider: "vultr", domain: "example.com", www: true }),
+  scaleway: () => testPlan({ provider: "scaleway", domain: "example.com", www: true }),
   "hetzner with a Portainer subdomain": () =>
     testPlan({ domain: "shop.example.com", portainer: PORTAINER_SUBDOMAIN }),
   "own server (public)": () => testPlan({ provider: "own", domain: "example.com", www: true }),

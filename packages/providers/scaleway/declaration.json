@@ -1,0 +1,20 @@
+{
+  "contractVersion": 1,
+  "id": "scaleway",
+  "order": 80,
+  "defaultImage": "ubuntu_noble",
+  "credentials": {
+    "envPrefixes": ["SCW"],
+    "redaction": [
+      {
+        "id": "scaleway-access-key",
+        "pattern": { "source": "(?<![A-Za-z0-9])SCW[A-Z0-9]{17}(?![A-Za-z0-9])", "flags": "g" },
+        "sample": "SCW{{upper:17}}"
+      }
+    ]
+  },
+  "agentPolicy": {
+    "commands": ["scw"],
+    "configDirs": ["scw"]
+  }
+}

@@ -22,6 +22,7 @@ const MODULE_DIRS: Record<CloudProvider, string> = {
   kamatera: "kamatera-instance",
   linode: "linode-instance",
   vultr: "vultr-instance",
+  scaleway: "scaleway-instance",
 };
 const CREDENTIALS_COMMENTS: Record<CloudProvider, string> = {
   hetzner: "# Token from the HCLOUD_TOKEN environment variable (never stored in files or state).",
@@ -35,6 +36,8 @@ const CREDENTIALS_COMMENTS: Record<CloudProvider, string> = {
     "# Credentials from the KAMATERA_API_CLIENT_ID and KAMATERA_API_SECRET environment variables (never stored in files or state). At plan time the provider checks the server's configuration against Kamatera's public price list, so a plan needs the network.",
   linode: "# Token from the LINODE_TOKEN environment variable (never stored in files or state).",
   vultr: "# API key from the VULTR_API_KEY environment variable (never stored in files or state).",
+  scaleway:
+    "# Credentials from the SCW_ACCESS_KEY, SCW_SECRET_KEY and SCW_DEFAULT_PROJECT_ID environment variables (never stored in files or state).",
 };
 const CLOUD_IDS = CLOUD_PROVIDERS.map(({ id }) => id as CloudProvider);
 const MOVES_ONLY: readonly LayoutName[] = ["rename", "abort-rename"];

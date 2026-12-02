@@ -8,8 +8,9 @@ import type {
   SnapshotRequest,
 } from "@opscrew/contracts";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
-import { fakeSecret } from "@opscrew/core/testing";
+import { fakeSecret, fakeToken } from "@opscrew/core/testing";
 import { type CloudProvider, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { cloudProvider } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { localPlan } from "../localhost/__fixtures__/computer";
 import { networked, splitPlan } from "../network/__fixtures__/plans";
@@ -610,6 +611,194 @@ describe("opscrew restore --server", () => {
     });
     expect(world.handler.requests[0]?.details).not.toContain("protection");
     expect(world.handler.requests[0]?.title).toContain("Droplet shop-staging");
+  });
+
+  it("reaches appHealth and surfaces retired-volume warnings when Scaleway reconciles a lost poweron or failed cleanup", async () => {
+    const scwEnv = {
+      SCW_ACCESS_KEY: fakeToken("SCW{{upper:17}}", "agent-restore"),
+      SCW_SECRET_KEY: fakeToken(
+        "{{hex:8}}-{{hex:4}}-4{{hex:3}}-8{{hex:3}}-{{hex:12}}",
+        "agent-restore-secret",
+      ),
+      SCW_DEFAULT_PROJECT_ID: fakeToken(
+        "{{hex:8}}-{{hex:4}}-4{{hex:3}}-8{{hex:3}}-{{hex:12}}",
+        "agent-restore-project",
+      ),
+    };
+    const jsonResp = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { "Content-Type": "application/json" },
+      });
+
+    const runScalewayRestore = async (
+      mode: "poweron-lost-confirmed-running" | "delete-old-root-fails",
+    ) => {
+      let serverState = "running";
+      let attachedRootId = "vol-old";
+      const deletedVolumes: string[] = [];
+      const fetchStub: FetchLike = async (input, init) => {
+        const url = new URL(String(input));
+        const method = init?.method ?? "GET";
+        if (method === "GET" && url.pathname === "/instance/v1/zones/fr-par-1/servers") {
+          return jsonResp({
+            servers: [
+              {
+                id: "srv-1",
+                name: "shop-staging",
+                state: serverState,
+                zone: "fr-par-1",
+                tags: ["opscrew-app:shop-staging"],
+              },
+            ],
+            total_count: 1,
+          });
+        }
+        if (method === "GET" && /^\/instance\/v1\/zones\/[^/]+\/servers$/.test(url.pathname)) {
+          return jsonResp({ servers: [], total_count: 0 });
+        }
+        if (method === "GET" && url.pathname === "/instance/v1/zones/fr-par-1/snapshots") {
+          return jsonResp({
+            snapshots: [
+              {
+                id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+                name: "opscrew-shop-staging",
+                state: "available",
+                size: 20_000_000_000,
+                creation_date: "2026-11-05T08:00:00Z",
+                tags: ["managed-by:opscrew", "opscrew-server:fr-par-1/srv-1"],
+              },
+            ],
+            total_count: 1,
+          });
+        }
+        if (method === "GET" && url.pathname === "/instance/v1/zones/fr-par-1/servers/srv-1") {
+          return jsonResp({
+            server: {
+              id: "srv-1",
+              name: "shop-staging",
+              state: serverState,
+              zone: "fr-par-1",
+              volumes: {
+                "0": {
+                  id: attachedRootId,
+                  volume_type: "l_ssd",
+                  size: 20_000_000_000,
+                  state: "available",
+                },
+              },
+            },
+          });
+        }
+        if (
+          method === "GET" &&
+          url.pathname ===
+            "/instance/v1/zones/fr-par-1/snapshots/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        ) {
+          return jsonResp({
+            snapshot: {
+              id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              name: "opscrew-shop-staging",
+              state: "available",
+            },
+          });
+        }
+        if (method === "POST" && url.pathname === "/instance/v1/zones/fr-par-1/volumes") {
+          return jsonResp({
+            volume: {
+              id: "vol-new",
+              volume_type: "l_ssd",
+              size: 20_000_000_000,
+              state: "available",
+            },
+          });
+        }
+        if (method === "GET" && url.pathname === "/instance/v1/zones/fr-par-1/volumes/vol-new") {
+          return jsonResp({
+            volume: {
+              id: "vol-new",
+              volume_type: "l_ssd",
+              size: 20_000_000_000,
+              state: "available",
+            },
+          });
+        }
+        if (
+          method === "POST" &&
+          url.pathname === "/instance/v1/zones/fr-par-1/servers/srv-1/action"
+        ) {
+          const action = (JSON.parse(String(init?.body)) as { action: string }).action;
+          if (action === "poweroff") {
+            serverState = "stopped";
+            return jsonResp({ task: { id: "t-off" } });
+          }
+          if (action === "poweron") {
+            serverState = "running";
+            if (mode === "poweron-lost-confirmed-running") {
+              throw new TypeError("connection reset after poweron accepted");
+            }
+            return jsonResp({ task: { id: "t-on" } });
+          }
+        }
+        if (method === "PATCH" && url.pathname === "/instance/v1/zones/fr-par-1/servers/srv-1") {
+          attachedRootId = "vol-new";
+          return jsonResp({ server: { id: "srv-1", name: "shop-staging", state: serverState } });
+        }
+        if (method === "DELETE" && url.pathname === "/instance/v1/zones/fr-par-1/volumes/vol-old") {
+          if (mode === "delete-old-root-fails") {
+            return jsonResp({ message: "volume still busy" }, 409);
+          }
+          deletedVolumes.push("vol-old");
+          return new Response(null, { status: 204 });
+        }
+        throw new Error(`Unexpected Scaleway call: ${method} ${url.pathname}`);
+      };
+
+      const world = await keyedWorld(
+        stagingPlan([], { base: testPlan({ deployed: true, provider: "scaleway" }) }),
+      );
+      const app = health([503, 200]);
+      world.deps.fetch = app.fetch;
+      const scwApi = cloudProvider("scaleway").connector({ env: scwEnv, fetch: fetchStub }).servers;
+      const restored = await restoreServerSnapshot(
+        world.deps,
+        "fr-par-1/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        {
+          services: services(world, scwApi),
+        },
+      );
+      return { restored, app, world, deletedVolumes, attachedRootId };
+    };
+
+    const lostPoweron = await runScalewayRestore("poweron-lost-confirmed-running");
+    expect(lostPoweron.restored).toMatchObject({
+      id: "fr-par-1/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      checked: true,
+      server: { provider: "scaleway", id: "fr-par-1/srv-1", name: "shop-staging" },
+    });
+    expect(lostPoweron.restored.warnings).toBeUndefined();
+    expect(lostPoweron.attachedRootId).toBe("vol-new");
+    expect(lostPoweron.deletedVolumes).toEqual(["vol-old"]);
+    expect(lostPoweron.app.urls).toEqual([
+      `http://${SERVER_IPV4}/api/health`,
+      `http://${SERVER_IPV4}/api/health`,
+    ]);
+
+    const cleanupWarn = await runScalewayRestore("delete-old-root-fails");
+    expect(cleanupWarn.restored.checked).toBe(true);
+    expect(cleanupWarn.restored.warnings).toHaveLength(1);
+    expect(cleanupWarn.restored.warnings?.[0]).toContain("fr-par-1/vol-old");
+    expect(cleanupWarn.app.urls).toEqual([
+      `http://${SERVER_IPV4}/api/health`,
+      `http://${SERVER_IPV4}/api/health`,
+    ]);
+    expect(cleanupWarn.world.deps.reporter.text()).toContain("fr-par-1/vol-old");
+    expect(cleanupWarn.world.deps.audit.entries).toContainEqual(
+      expect.objectContaining({
+        action: "rebuild warning",
+        detail: expect.stringContaining("fr-par-1/vol-old"),
+      }),
+    );
   });
 });
 

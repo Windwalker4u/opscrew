@@ -1,0 +1,92 @@
+# Deploy to Scaleway
+
+OpsCrew can create and manage your app's server on [Scaleway](https://www.scaleway.com/) (see
+[the OpsCrew guide](index.md) for all supported targets). You get the same hardened Ubuntu 24.04
+LTS server, stateful Scaleway Security Group, automatic TLS, zero-downtime GitHub Actions deploys,
+and `verify`, `secure` and `drift` checks.
+
+## Before you start
+
+1. Create an account at [Scaleway](https://console.scaleway.com/register).
+2. In the [Scaleway Console](https://console.scaleway.com/iam/api-keys), create an API key scoped to
+   your target project with the **`InstancesFullAccess`** permission set (OpsCrew injects the deploy
+   public key through `cloud-init`, so no IAM SSH-key write permissions are required).
+3. Export all three environment variables in your terminal:
+
+```bash
+export SCW_ACCESS_KEY=your-access-key
+export SCW_SECRET_KEY=your-secret-key
+export SCW_DEFAULT_PROJECT_ID=your-project-uuid
+```
+
+OpsCrew scrubs `SCW_*` variables from agent subprocesses, registers your keys with the redactor, and
+never writes credentials into your repository, generated Terraform files, or state.
+
+## Choosing Scaleway
+
+Run `npx opscrew init` (or `npx opscrew interview`): when `SCW_ACCESS_KEY`, `SCW_SECRET_KEY` and
+`SCW_DEFAULT_PROJECT_ID` are set and no other cloud provider credentials are set, OpsCrew defaults
+to `scaleway`. In scripts, set `provider: scaleway` in your answers file.
+
+## Regions, plans, and billing
+
+- **Zones:** Scaleway operates European availability zones; OpsCrew supports the full local-SSD
+  zones in Paris (`fr-par-1`, `fr-par-2`), Amsterdam (`nl-ams-1`, `nl-ams-2`), and Warsaw
+  (`pl-waw-1`, `pl-waw-2`) consistently across quotes, provisioning, and whole-server commands.
+  Non-European OpsCrew regions (`us-east`, `us-west`, `ap-southeast`) map to Paris or Amsterdam with
+  a note during design.
+- **Plans:** OpsCrew offers `DEV1-*` (shared vCPU with `l_ssd` local SSD root volume) and `GP1-*`
+  (dedicated vCPU with `l_ssd` local SSD root volume), priced in **EUR** (excluding VAT) per started
+  hour.
+- **Root storage and live prices:** Scaleway bills instance compute, the provisioned local SSD
+  (`l_ssd`) root volume (`€0.000049/GB/hour`), and routed IPv4 (`€0.005/hour`) separately. OpsCrew
+  joins Scaleway's public unauthenticated Product Catalog API
+  (`/product-catalog/v2alpha1/public-catalog/products`, including `/instance/volume/l_ssd/{zone}`)
+  with the Instance specs and zonal availability APIs (`/instance/v1/zones/{zone}/products/servers`
+  and `.../availability`), and includes the provisioned `l_ssd` root disk in each offer's server
+  price (for example `DEV1-S` with 20 GB `l_ssd` is `€0.008976/hr` compute + `€0.00098/hr` local SSD
+  ≈ `€7.27/month` on a 730-hour basis, or `€10.92/month` with routed IPv4). When offline, OpsCrew
+  falls back to a dated price table with the same combined compute + root-disk totals.
+- **Public IPv4:** Scaleway bills routed IPv4 addresses separately (`€0.005/hour`, ~`€3.65/month`);
+  routed IPv6 is free. OpsCrew includes the IPv4 line in its cost estimates.
+- **Stopped instances still bill:** Standby/stopped instances, attached volumes, and reserved IPv4
+  addresses keep billing until destroyed via `opscrew destroy`.
+
+## Firewall (Security Group)
+
+OpsCrew creates a stateful **Scaleway Instance Security Group** (`scaleway_instance_security_group`)
+with `inbound_default_policy = "drop"` and `outbound_default_policy = "accept"`, attached to the
+Instance at birth. Because Scaleway supports up to 500 security rules per organization, Cloudflare
+origin edge IP ranges fit natively in Terraform without connector reconciliation.
+
+## Snapshots and restores
+
+- **Automatic backups:** Scaleway Instances have no automatic daily backup toggle; OpsCrew's
+  snapshots cover the app's data.
+- **Whole-server snapshots:** `npx opscrew snapshot --server` captures the single local-SSD root
+  volume (`POST /instance/v1/zones/{zone}/snapshots`, billed at `€0.000049/GB/hour`, ~`€0.0358/GB/mo`),
+  and `npx opscrew restore --server <id>` restores safely in place: it allocates and waits for the
+  replacement root volume **before** stopping the server, re-verifies the single-volume layout after
+  stopping, swaps slot `0`, boots and confirms the replacement attachment, and only then removes the
+  replaced volume (preserving volumes and inspecting actual state on any partial failure).
+  Multi-volume layouts are rejected before capture and before restore so extra volumes are never
+  missed or orphaned. Snapshots outlive Instance deletion and bill until deleted.
+
+## Resizing and moving
+
+Scaleway Instances are not resized in place by OpsCrew (`resize: false`; see
+[Advice on size, cost and upkeep](advise.md)). You have two ways to change size:
+
+- **Move to another provider** with `npx opscrew retarget --to <provider>` (controlled move with a
+  short maintenance window; `retarget` moves between providers, not within the same provider — see
+  [Moving your app somewhere else](retarget.md)).
+- **Move to another size on Scaleway** with a short downtime: take a data snapshot with an encrypted
+  offsite copy (`npx opscrew snapshot`), run `npx opscrew destroy`, update the size in
+  `opscrew/plan.yaml` and run `npx opscrew design` + `npx opscrew provision`, then restore the data
+  with `npx opscrew restore <id> --from offsite --key-file <path>`.
+
+## Rotating credentials
+
+Create a new Scaleway API key at `https://console.scaleway.com/iam/api-keys`, export the updated
+`SCW_ACCESS_KEY` / `SCW_SECRET_KEY`, run `npx opscrew rotate scaleway`, and revoke the old key in
+the Scaleway Console (see [Rotating credentials](credential-rotation.md)).
