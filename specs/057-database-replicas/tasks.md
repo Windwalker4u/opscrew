@@ -138,7 +138,7 @@ and "design N." for its Design sections), [research.md](research.md). Issue #83.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && npx vitest run --root packages/agents src/replica src/provision && pnpm lint`
   - **Effort:** xhigh
 
-- [ ] T5705 [US1] Design sizes the replica's server
+- [x] T5705 [US1] Design sizes the replica's server
   - **Owns:** `packages/agents/src/design/**`.
   - **Reads:** design 5.; `design/servers.ts`, `design/sizing.ts`, `design/placement.ts`;
     `docs/guide/split-placement.md`.

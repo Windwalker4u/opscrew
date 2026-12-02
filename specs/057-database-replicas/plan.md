@@ -403,3 +403,8 @@ None.
    option like `pooler`.
 6. **`replica.server: app`:** accepted, for the rebuilt old primary after a promotion.
 7. **The pooler beside the standby (plan 16.):** accepted. It is restarted at promotion.
+
+## Follow-ups (lead)
+
+- **A standby on the app's server** (after a promotion, `replica.server: app`): design doesn't
+  yet add the standby's memory to the app server's own sizing (found in T5705).
