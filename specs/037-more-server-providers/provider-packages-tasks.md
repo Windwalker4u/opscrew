@@ -34,7 +34,7 @@ breaks the rule goes back to its task.
 
 ## Phase 1: Contract (lead)
 
-- [ ] T3712 The contract types, the root script and the CLI's dependencies (lead)
+- [x] T3712 The contract types, the root script and the CLI's dependencies (lead)
   - Owns: `packages/contracts/src/provider.ts`, `packages/contracts/src/index.ts`, `package.json`, `packages/cli/package.json`, `pnpm-lock.yaml`, `docs/adr/0041-*.md`
   - Reads: ADR 0041 D1, D3, D8, D10
   - Accept:
