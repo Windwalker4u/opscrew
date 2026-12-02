@@ -690,6 +690,66 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
     expect(ecsResult.renderedFiles.some((f) => f.endsWith("cloud-init.yaml"))).toBe(false);
   });
 
+  it("points an ec2-compose host's domain at its public DNS name (app_endpoint), with no missing-address warning", async () => {
+    const { deps } = await createTestDeps();
+    const designed = await runAwsDesign(deps, {
+      optionId: "aws-lean",
+      setFlags: ["compute.service=ec2-compose"],
+      allowWorkspaceFallback: true,
+    });
+    const publicDns = "ec2-3-120-0-10.eu-central-1.compute.amazonaws.com";
+    const engine = fakeEngine({
+      outputs: { app_endpoint: publicDns, instance_public_ip: "3.120.0.10" },
+    });
+    const cloudflare = fakeManagedZone();
+
+    await runAwsProvision(deps, {
+      plan: designed.plan,
+      engine,
+      githubRepo: "acme/shop",
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+      cloudflare: cloudflare.managed,
+    });
+
+    expect(cloudflare.records()).toEqual([`CNAME shop.example.com ${publicDns}`]);
+    expect(deps.reporter.warn).not.toHaveBeenCalledWith(expect.stringContaining("has no address"));
+  });
+
+  it("removes the ec2-compose first-boot file once the target moves to ECS, and keeps the user's own files", async () => {
+    const { deps, root } = await createTestDeps();
+    const ec2 = await runAwsDesign(deps, {
+      optionId: "aws-lean",
+      setFlags: ["compute.service=ec2-compose"],
+      allowWorkspaceFallback: true,
+    });
+    const infraDir = path.join(root, ec2.plan.infra.dir);
+    const provision = (plan: typeof ec2.plan) =>
+      runAwsProvision(deps, {
+        plan,
+        engine: fakeEngine(),
+        githubRepo: "acme/shop",
+        connector: fakeConnector(),
+        allowWorkspaceFallback: true,
+        cloudflare: fakeManagedZone().managed,
+      });
+    await provision(ec2.plan);
+    await expect(readFile(path.join(infraDir, "cloud-init.yaml"), "utf8")).resolves.toContain(
+      "#cloud-config",
+    );
+    await writeFile(path.join(infraDir, "mine.tf"), "# mine\n", "utf8");
+
+    const balanced = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    await provision(balanced.plan);
+    const left = await readdir(infraDir);
+    expect(left).not.toContain("cloud-init.yaml");
+    expect(left).toContain("mine.tf");
+    expect(left).toContain("compute.tf");
+  });
+
   it("runs status, logs, verify, drift, snapshot list/take/drill, rotate, advise, and retarget", async () => {
     const { deps } = await createTestDeps();
     const designed = await runAwsDesign(deps, {

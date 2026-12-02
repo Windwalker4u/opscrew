@@ -6,9 +6,13 @@
 import { rm } from "node:fs/promises";
 import path from "node:path";
 
-/** The `.tf` files OpsCrew renders into an AWS root, by name. */
+/**
+ * The files OpsCrew renders into an AWS root, by name: the HCL, and an ec2-compose host's
+ * first-boot file.
+ */
 export const AWS_RENDERED_FILES = [
   "acm.tf",
+  "cloud-init.yaml",
   "compute.tf",
   "database.tf",
   "iam-oidc.tf",

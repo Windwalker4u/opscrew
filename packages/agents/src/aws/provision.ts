@@ -25,7 +25,6 @@ import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
-import { awsHostFiles } from "./host";
 import {
   type ManagedDnsRecord,
   type ManagedDnsZone,
@@ -35,6 +34,7 @@ import {
   validationPairs,
 } from "../shared/managed-dns";
 import { AWS_RENDERED_FILES, removeUnrendered } from "../shared/managed-files";
+import { awsHostFiles } from "./host";
 import {
   type AwsPluginOptions,
   loadAwsPlugin,
@@ -195,14 +195,16 @@ export async function runAwsProvision(
     return rel;
   };
 
-  for (const file of [...hclFiles, ...awsHostFiles(target)]) {
+  const infraFiles = [...hclFiles, ...awsHostFiles(target)];
+  for (const file of infraFiles) {
     await writeRendered(infraDir, file);
   }
-  // A file rendered before and not now (a binding whose domain went) leaves the plan with it.
+  // A file rendered before and not now (an ec2-compose host's first-boot file after a move to ECS)
+  // leaves the plan with it.
   await removeUnrendered(
     infraDir,
     AWS_RENDERED_FILES,
-    hclFiles.map((file) => file.path),
+    infraFiles.map((file) => file.path),
   );
   await writeRendered(deps.paths.root, {
     ...workflowFile,
