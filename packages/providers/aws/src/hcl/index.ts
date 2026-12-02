@@ -358,19 +358,31 @@ function renderDeployPolicyStatements(ctx: RenderAwsHclContext): string {
       }`;
   }
   if (compute === "ec2-compose") {
+    // Run Command on the app's host only (by its Name tag, so the policy is known at plan time),
+    // with the stock shell-script document; reading a command's result has no resource scope.
     return `,
       {
-        Sid    = "Ec2SsmDeploy"
-        Effect = "Allow"
-        Action = [
-          "ec2:DescribeInstances",
-          "ssm:SendCommand",
-          "ssm:GetCommandInvocation"
-        ]
-        Resource = [
-          aws_instance.app.arn,
-          "arn:aws:ssm:\${var.aws_region}::document/AWS-RunShellScript"
-        ]
+        Sid      = "RunCommandOnAppHost"
+        Effect   = "Allow"
+        Action   = ["ssm:SendCommand"]
+        Resource = "arn:aws:ec2:\${var.aws_region}:\${data.aws_caller_identity.current.account_id}:instance/*"
+        Condition = {
+          StringEquals = {
+            "ssm:resourceTag/Name" = "opscrew-\${var.app_name}-\${var.environment}"
+          }
+        }
+      },
+      {
+        Sid      = "RunShellScriptDocument"
+        Effect   = "Allow"
+        Action   = ["ssm:SendCommand"]
+        Resource = "arn:aws:ssm:\${var.aws_region}::document/AWS-RunShellScript"
+      },
+      {
+        Sid      = "ReadRunCommandResult"
+        Effect   = "Allow"
+        Action   = ["ssm:ListCommandInvocations"]
+        Resource = "*"
       }`;
   }
   return `,
@@ -452,9 +464,9 @@ resource "aws_iam_role_policy" "github_deploy_least_privilege" {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid    = "EcrAuth"
-        Effect = "Allow"
-        Action = ["ecr:GetAuthorizationToken"]
+        Sid      = "EcrAuth"
+        Effect   = "Allow"
+        Action   = ["ecr:GetAuthorizationToken"]
         Resource = "*"
       },
       {
@@ -501,6 +513,25 @@ ${ingress}
 }
 `;
 }
+
+/** The ec2-compose host's ingress: Caddy's HTTP, HTTPS and HTTP/3 from the internet, no SSH. */
+const EC2_WEB_INGRESS = [
+  ["HTTP", 80, "tcp"],
+  ["HTTPS", 443, "tcp"],
+  ["HTTP/3", 443, "udp"],
+]
+  .map(
+    ([what, port, protocol]) => `
+  ingress {
+    description = "${what} from the internet to Caddy"
+    from_port   = ${port}
+    to_port     = ${port}
+    protocol    = "${protocol}"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+`,
+  )
+  .join("");
 
 /**
  * Whether the target's ECS compute serves web traffic behind an Application Load Balancer
@@ -670,17 +701,80 @@ resource "aws_lightsail_container_service" "app" {
     const instanceType = hclString(
       typeof cfg.instanceType === "string" ? cfg.instanceType : "t4g.micro",
     );
-    return `${renderAppSecurityGroupBlock()}
-data "aws_ssm_parameter" "al2023_arm64" {
-  name = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64"
+    return `# One Graviton host running the app with Docker Compose behind Caddy, as on OpsCrew's servers.
+# Caddy answers HTTP and HTTPS (HTTP/3 too); there is no SSH from the internet: deploys run
+# through Systems Manager Run Command.
+${renderAppSecurityGroupBlock(EC2_WEB_INGRESS)}
+data "aws_caller_identity" "current" {}
+
+# Ubuntu 24.04, which OpsCrew's first-boot file (cloud-init.yaml) is written for.
+data "aws_ssm_parameter" "ubuntu_arm64" {
+  name = "/aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id"
 }
 
+# The host's role: registers with Systems Manager (Run Command) and pulls the app's images.
+resource "aws_iam_role" "instance" {
+  name = "opscrew-\${var.app_name}-\${var.environment}-host"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect    = "Allow"
+        Principal = { Service = "ec2.amazonaws.com" }
+        Action    = "sts:AssumeRole"
+      }
+    ]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "instance_ssm" {
+  role       = aws_iam_role.instance.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
+resource "aws_iam_role_policy" "instance_ecr_pull" {
+  name = "opscrew-\${var.app_name}-\${var.environment}-host-ecr-pull"
+  role = aws_iam_role.instance.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "EcrAuth"
+        Effect   = "Allow"
+        Action   = ["ecr:GetAuthorizationToken"]
+        Resource = "*"
+      },
+      {
+        Sid    = "AppRepositoryPull"
+        Effect = "Allow"
+        Action = [
+          "ecr:BatchCheckLayerAvailability",
+          "ecr:BatchGetImage",
+          "ecr:GetDownloadUrlForLayer"
+        ]
+        Resource = "arn:aws:ecr:\${var.aws_region}:\${data.aws_caller_identity.current.account_id}:repository/opscrew-\${var.app_name}-\${var.environment}"
+      }
+    ]
+  })
+}
+
+resource "aws_iam_instance_profile" "app" {
+  name = "opscrew-\${var.app_name}-\${var.environment}-host"
+  role = aws_iam_role.instance.name
+}
+
+# user_data: OpsCrew's server first-boot file, which OpsCrew writes beside this HCL (Docker and
+# Compose, the deploy user and its folders, the host firewall).
 resource "aws_instance" "app" {
-  ami                         = data.aws_ssm_parameter.al2023_arm64.value
+  ami                         = data.aws_ssm_parameter.ubuntu_arm64.value
   instance_type               = "${instanceType}"
   subnet_id                   = local.public_subnet_ids[0]
   vpc_security_group_ids      = [aws_security_group.app.id]
   associate_public_ip_address = true
+  iam_instance_profile        = aws_iam_instance_profile.app.name
+  user_data                   = file("\${path.module}/cloud-init.yaml")
 
   metadata_options {
     http_tokens = "required"
@@ -693,6 +787,11 @@ resource "aws_instance" "app" {
 
   tags = {
     Name = "opscrew-\${var.app_name}-\${var.environment}"
+  }
+
+  lifecycle {
+    # A newer Ubuntu image or first-boot file never replaces the host (and its deployed app).
+    ignore_changes = [ami, user_data]
   }
 }
 `;
@@ -1065,7 +1164,24 @@ output "app_endpoint" {
   value       = aws_lb.app.dns_name
 }
 `
-    : "";
+    : ctx.target.compute === "ec2-compose"
+      ? `
+output "app_endpoint" {
+  description = "The host's public DNS name: the app's address, and the CNAME target for its domain."
+  value       = aws_instance.app.public_dns
+}
+
+output "instance_public_ip" {
+  description = "The host's public IPv4 address (the A record target for its domain)."
+  value       = aws_instance.app.public_ip
+}
+
+output "instance_id" {
+  description = "The host's EC2 instance id (Systems Manager Run Command target)."
+  value       = aws_instance.app.id
+}
+`
+      : "";
 
   return `output "deploy_role_arn" {
   description = "GitHub Actions OIDC IAM role ARN for keyless deployments."

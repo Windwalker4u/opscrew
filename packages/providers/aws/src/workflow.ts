@@ -32,6 +32,76 @@ export interface RenderAwsWorkflowInput {
   readonly healthUrl?: string;
 }
 
+/**
+ * The ec2-compose rollout: a Systems Manager Run Command on the host tagged `serviceName` (no SSH
+ * from the internet), which pulls the pushed image from ECR with the host's own role (the ECR
+ * credential helper) and starts it in the app's folder as `deploy`, the layout OpsCrew's first-boot
+ * file creates. The job waits for the command and fails with its output unless it succeeded.
+ */
+function ec2ComposeDeployStep(serviceName: string, appName: string): string {
+  return `      - name: Roll out the image on the EC2 host through Run Command
+        timeout-minutes: 25
+        env:
+          SERVICE_NAME: ${yamlString(serviceName)}
+          ECR_REGISTRY: \${{ steps.ecr.outputs.registry }}
+        run: |
+          set -euo pipefail
+          SCRIPT=$(cat <<EOF
+          set -eu
+          APP_DIR=/srv/apps/${appName}
+          if ! test -f /var/lib/opscrew-ready; then
+            echo "The host is not ready, so nothing changed: its first boot is still running or failed (see /var/log/cloud-init-output.log). Wait a few minutes and run the deploy again." >&2
+            exit 1
+          fi
+          if ! test -f "\\$APP_DIR/compose.yaml"; then
+            echo "The app's Compose file is not in \\$APP_DIR on the host, so nothing changed. Put its compose.yaml and app.env there, then run the deploy again." >&2
+            exit 1
+          fi
+          if ! command -v docker-credential-ecr-login > /dev/null; then
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get -o DPkg::Lock::Timeout=600 update
+            apt-get -o DPkg::Lock::Timeout=600 install -y amazon-ecr-credential-helper
+          fi
+          install -d -m 0700 -o deploy -g deploy /home/deploy/.docker
+          printf '{"credHelpers":{"%s":"ecr-login"}}\\n' "$ECR_REGISTRY" > /home/deploy/.docker/config.json
+          chown deploy:deploy /home/deploy/.docker/config.json
+          cd "\\$APP_DIR"
+          runuser -u deploy -- env HOME=/home/deploy APP_IMAGE="$IMAGE_URI" docker compose pull app
+          runuser -u deploy -- env HOME=/home/deploy APP_IMAGE="$IMAGE_URI" docker compose up -d --wait
+          EOF
+          )
+          jq -n --arg script "$SCRIPT" '{commands: [$script]}' > ssm-params.json
+          COMMAND_ID=$(aws ssm send-command \\
+            --targets "Key=tag:Name,Values=$SERVICE_NAME" \\
+            --document-name "AWS-RunShellScript" \\
+            --comment "OpsCrew deploy \${GITHUB_SHA::12}" \\
+            --parameters file://ssm-params.json \\
+            --query 'Command.CommandId' --output text)
+          output() {
+            aws ssm list-command-invocations --command-id "$COMMAND_ID" --details \\
+              --query 'CommandInvocations[0].CommandPlugins[0].Output' --output text
+          }
+          for _ in $(seq 1 120); do
+            sleep 10
+            STATUS=$(aws ssm list-command-invocations --command-id "$COMMAND_ID" \\
+              --query 'CommandInvocations[0].Status' --output text)
+            case "$STATUS" in
+              Success)
+                output
+                exit 0
+                ;;
+              None | Pending | InProgress | Delayed) ;;
+              *)
+                output
+                echo "::error::The rollout on the EC2 host ended with $STATUS (Run Command $COMMAND_ID); its output is above."
+                exit 1
+                ;;
+            esac
+          done
+          echo "::error::The rollout on the EC2 host did not finish in 20 minutes (Run Command $COMMAND_ID). Check that the host $SERVICE_NAME is running and online in Systems Manager."
+          exit 1`;
+}
+
 /** Renders the keyless OIDC GitHub Actions deploy workflow for an AWS managed target. */
 export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedCloudRenderedFile {
   const { appName, environment, branch, target } = input;
@@ -64,18 +134,7 @@ export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedC
           aws lambda wait function-updated \\
             --function-name "$SERVICE_NAME"`
         : target.compute === "ec2-compose"
-          ? `      - name: Roll out container image on EC2 host via SSM Run Command
-        env:
-          SERVICE_NAME: ${yamlString(serviceName)}
-        run: |
-          set -euo pipefail
-          INSTANCE_ID=$(aws ec2 describe-instances \\
-            --filters "Name=tag:Name,Values=$SERVICE_NAME" "Name=instance-state-name,Values=running" \\
-            --query 'Reservations[0].Instances[0].InstanceId' --output text)
-          aws ssm send-command \\
-            --instance-ids "$INSTANCE_ID" \\
-            --document-name "AWS-RunShellScript" \\
-            --parameters commands="["docker pull $IMAGE_URI && docker compose -f /opt/opscrew/compose.yaml up -d"]"`
+          ? ec2ComposeDeployStep(serviceName, appName)
           : `      - name: Register new ECS task definition with built image and roll out
         env:
           SERVICE_NAME: ${yamlString(serviceName)}

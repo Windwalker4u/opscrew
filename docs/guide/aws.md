@@ -97,6 +97,17 @@ leaves the app without a running copy. The `app_endpoint` output is the load bal
 your app's address, and the `CNAME` target for your domain. A worker app with no web port gets no
 load balancer.
 
+On EC2 + Compose, your app runs on one Graviton instance (Ubuntu 24.04) that starts with the same
+first-boot setup as OpsCrew's servers: Docker with Compose, the `deploy` user and its folders, and
+the host firewall. Its security group takes ports 80 and 443 (and HTTP/3 on UDP 443) from the
+internet and nothing else: there is no SSH from the internet. Deploys reach the instance through
+AWS Systems Manager Run Command: the workflow's short-lived OIDC role may run commands only on the
+instance tagged with your app's name, and the instance pulls your image from ECR with its own
+role, which reads only your app's repository. The deploy job waits for the command and fails with
+its output if the rollout failed. The `app_endpoint` output is the instance's public DNS name (a
+`CNAME` target), and `instance_public_ip` its public IPv4 address (an `A` record target). A later
+apply never replaces the instance for a newer Ubuntu image, so it keeps what you deployed.
+
 The first apply creates the ACM certificate and serves your app over HTTP while AWS validates it.
 Once ACM shows the certificate as issued, turn on HTTPS:
 
