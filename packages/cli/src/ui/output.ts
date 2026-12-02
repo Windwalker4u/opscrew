@@ -1,4 +1,5 @@
 import type { PhaseDeps } from "@opscrew/agents";
+import type { CostEntry } from "@opscrew/core";
 import type { CliContext } from "../context";
 
 /** `$0.0123` for small amounts, `$1.23` from one dollar up. */
@@ -8,17 +9,22 @@ export function formatUsd(amount: number): string {
 
 /**
  * Prints the model spend of this run and the project total from `.opscrew/costs.jsonl`. Call it
- * only when a model ran.
+ * only when a model ran. A free run whose ledger entry is a local model says so instead of $0.
  */
 export async function printCosts(ctx: CliContext, deps: PhaseDeps, runUsd: number): Promise<void> {
-  let total: number | undefined;
+  let entries: CostEntry[] | undefined;
   try {
-    total = await deps.costs.total();
+    entries = await deps.costs.entries();
   } catch {
-    total = undefined;
+    entries = undefined;
   }
+  const total = entries?.reduce((sum, entry) => sum + entry.costUsd, 0);
   const project = total === undefined ? "" : `; ${formatUsd(total)} in total for this project`;
-  ctx.stdout(`Model cost: ${formatUsd(runUsd)} for this run${project}.\n`);
+  const run =
+    runUsd === 0 && entries?.at(-1)?.priced === "local"
+      ? "local model, no charge (compute is yours)"
+      : `${formatUsd(runUsd)} for this run`;
+  ctx.stdout(`Model cost: ${run}${project}.\n`);
 }
 
 /** `rows` (the header first) as plain text: each column as wide as its widest cell. */

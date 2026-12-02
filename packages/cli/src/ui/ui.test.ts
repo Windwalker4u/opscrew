@@ -1,9 +1,11 @@
-import { OWN_SERVER_LOCATION, PORTAINER_SERVER_TYPE } from "@opscrew/agents";
+import { OWN_SERVER_LOCATION, type PhaseDeps, PORTAINER_SERVER_TYPE } from "@opscrew/agents";
+import type { CostEntry } from "@opscrew/core";
 import type { DesignOption, Question } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import type { CliContext } from "../context";
 import { CANCEL, ScriptedPrompts } from "./__fixtures__/harness";
 import { chooseOption, RECOMMENDED_MARKER, renderOptionsTable } from "./options";
-import { formatUsd } from "./output";
+import { formatUsd, printCosts } from "./output";
 import { askQuestions } from "./questions";
 
 const questions: Question[] = [
@@ -245,5 +247,39 @@ describe("formatUsd", () => {
   it("keeps four decimals below a dollar", () => {
     expect(formatUsd(0.0215)).toBe("$0.0215");
     expect(formatUsd(2.5)).toBe("$2.50");
+  });
+});
+
+describe("printCosts", () => {
+  async function printed(entries: CostEntry[], runUsd: number): Promise<string> {
+    let out = "";
+    const stdout = (text: string) => {
+      out += text;
+    };
+    const ctx = { stdout } as unknown as CliContext;
+    const deps = { costs: { entries: async () => entries } } as unknown as PhaseDeps;
+    await printCosts(ctx, deps, runUsd);
+    return out;
+  }
+  const at = "2026-12-01T00:00:00.000Z";
+
+  it("says a local model costs nothing, and keeps the project total", async () => {
+    expect(
+      await printed(
+        [
+          { at, phase: "analyze", model: "claude-haiku-5-5", costUsd: 0.02 },
+          { at, phase: "adapt", model: "local-coder", costUsd: 0, priced: "local" },
+        ],
+        0,
+      ),
+    ).toBe(
+      "Model cost: local model, no charge (compute is yours); $0.0200 in total for this project.\n",
+    );
+  });
+
+  it("prints dollars for a priced run", async () => {
+    expect(await printed([{ at, phase: "analyze", costUsd: 0.5 }], 0.5)).toBe(
+      "Model cost: $0.5000 for this run; $0.5000 in total for this project.\n",
+    );
   });
 });
