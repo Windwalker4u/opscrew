@@ -6,6 +6,7 @@ import type {
   ProviderSecOps,
 } from "@opscrew/contracts";
 import { isRecord, listText } from "@opscrew/core";
+import declaration from "../declaration.json";
 import {
   OVHCLOUD_CREDENTIALS_HINT,
   OVHCLOUD_CREDENTIALS_URL,
@@ -149,7 +150,7 @@ const SECOPS: ProviderSecOps = {
 /** OVHcloud Public Cloud, as OpsCrew creates servers there (ADR 0029). */
 export const definition: CloudProviderDefinition = {
   contractVersion: 1,
-  id: "ovhcloud",
+  id: declaration.id,
   displayName: "OVHcloud",
   name: "OVHcloud",
   serverNoun: "server",
@@ -172,7 +173,7 @@ export const definition: CloudProviderDefinition = {
     createUrl: OVHCLOUD_CREDENTIALS_URL,
     // A service account's id and secret and a project's id have no recognisable format.
     tokenRules: [],
-    envPrefixes: ["OVH"],
+    envPrefixes: declaration.credentials.envPrefixes,
     apiPattern: /api\.eu\.ovhcloud\.com|eu\.api\.ovh\.com|auth\.eu\.ovhcloud\.com|ovh_cloud_/i,
   },
   connector: (deps) => ovhcloudConnector(deps),
@@ -216,7 +217,7 @@ export const definition: CloudProviderDefinition = {
     currency: "EUR",
     // Hourly instances are metered per second after one minute, until they are deleted.
     billing: { model: "hourly", counts: "second", setupFee: false },
-    defaultImage: "Ubuntu 24.04",
+    defaultImage: declaration.defaultImage,
     backupPercent: 0,
     // OVHcloud's automated backups are images that outlive the server; OpsCrew's own data
     // snapshots cover the data instead.
@@ -354,5 +355,18 @@ export const definition: CloudProviderDefinition = {
       tokenHint: (command) => `${OVHCLOUD_CREDENTIALS_HINT} Then run \`${command}\` again.`,
     },
     secops: SECOPS,
+  },
+  samples: {
+    location: "GRA11",
+    serverType: "d2-4",
+    monthly: 15.04,
+    pricesIncludeVat: false,
+    server: { id: "11111111-2222-4333-8444-555555555555", status: "READY", nameOnly: true },
+    newServer: {
+      id: "11111111-2222-4333-8444-666666666666",
+      ipv4: "198.51.100.50",
+      ipv6: "2001:db8:50::1",
+    },
+    snapshotId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
   },
 };

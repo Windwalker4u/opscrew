@@ -1,0 +1,14 @@
+{
+  "contractVersion": 1,
+  "id": "ovhcloud",
+  "order": 40,
+  "defaultImage": "Ubuntu 24.04",
+  "credentials": {
+    "envPrefixes": ["OVH"],
+    "redaction": []
+  },
+  "agentPolicy": {
+    "commands": ["ovhcloud", "openstack"],
+    "configDirs": []
+  }
+}

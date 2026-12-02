@@ -1,0 +1,14 @@
+{
+  "contractVersion": 1,
+  "id": "kamatera",
+  "order": 50,
+  "defaultImage": "Ubuntu 24.04",
+  "credentials": {
+    "envPrefixes": ["KAMATERA", "CLOUDCLI"],
+    "redaction": []
+  },
+  "agentPolicy": {
+    "commands": ["cloudcli"],
+    "configDirs": []
+  }
+}

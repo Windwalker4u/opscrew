@@ -1,0 +1,14 @@
+{
+  "contractVersion": 1,
+  "id": "contabo",
+  "order": 30,
+  "defaultImage": "d64d5c6c-9dda-4e38-8174-0ee282474d8a",
+  "credentials": {
+    "envPrefixes": ["CNTB", "CONTABO"],
+    "redaction": []
+  },
+  "agentPolicy": {
+    "commands": ["cntb"],
+    "configDirs": []
+  }
+}

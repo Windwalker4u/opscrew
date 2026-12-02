@@ -3,9 +3,6 @@ import type { ComputeOffer, Money } from "@opscrew/contracts";
 /** When the static fallback price table was verified against `GET /v4/linode/types`. */
 export const STATIC_PRICES_AS_OF = "2026-11-29T00:00:00.000Z";
 
-/** Ubuntu 24.04 LTS public image id on Linode (verified on `GET /v4/images`). */
-export const UBUNTU_24_04_IMAGE = "linode/ubuntu24.04";
-
 /** Approximate backup addon percentage (~$2.50 on $12, $5 on $24, $10 on $48 = 20.8%). */
 export const STATIC_BACKUP_PERCENT = 21;
 

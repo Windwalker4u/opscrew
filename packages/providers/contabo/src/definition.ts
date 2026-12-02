@@ -6,6 +6,7 @@ import type {
   ProviderSecOps,
 } from "@opscrew/contracts";
 import { isRecord, listText } from "@opscrew/core";
+import declaration from "../declaration.json";
 import { CONTABO_CREDENTIALS_HINT, CONTABO_CREDENTIALS_URL, CONTABO_ENV } from "./client";
 import { contaboConnector } from "./connector";
 import { MODULE_FILES } from "./generated/module";
@@ -13,13 +14,6 @@ import { MODULE_FILES } from "./generated/module";
 const ENV_VARS = Object.values(CONTABO_ENV);
 const PANEL = "Contabo's Customer Control Panel";
 const SECURITY_PAGE = `${PANEL} (${CONTABO_CREDENTIALS_URL}, Account → Security)`;
-
-/**
- * Ubuntu 24.04's image id at Contabo. The Terraform provider takes an image by id only (its
- * `contabo_image` data source needs the id too). `GET /v1/compute/images` lists it as the standard
- * image `ubuntu-24.04` (research R6).
- */
-const UBUNTU_24_04_IMAGE_ID = "d64d5c6c-9dda-4e38-8174-0ee282474d8a";
 
 const COMMON_ARGUMENTS = {
   sshKey: ["ssh_public_key", "var.deploy_ssh_public_key"],
@@ -152,7 +146,7 @@ const SECOPS: ProviderSecOps = {
 /** Contabo, as OpsCrew creates Cloud VPS servers there (ADR 0029). */
 export const definition: CloudProviderDefinition = {
   contractVersion: 1,
-  id: "contabo",
+  id: declaration.id,
   displayName: "Contabo",
   name: "Contabo",
   serverNoun: "server",
@@ -173,7 +167,7 @@ export const definition: CloudProviderDefinition = {
     createUrl: CONTABO_CREDENTIALS_URL,
     // Contabo's client id, secret, API user and password have no recognisable format.
     tokenRules: [],
-    envPrefixes: ["CNTB", "CONTABO"],
+    envPrefixes: declaration.credentials.envPrefixes,
     apiPattern: /api\.contabo\.com|auth\.contabo\.com|contabo_/i,
   },
   connector: (deps) => contaboConnector(deps),
@@ -207,7 +201,10 @@ export const definition: CloudProviderDefinition = {
     currency: "EUR",
     // The full monthly price at each term's start; Cloud VPS 4 charges a setup fee on a monthly term.
     billing: { model: "monthly", setupFee: true },
-    defaultImage: UBUNTU_24_04_IMAGE_ID,
+    // Ubuntu 24.04's image id. The Terraform provider takes an image by id only (its
+    // `contabo_image` data source needs the id too). `GET /v1/compute/images` lists it as the
+    // standard image `ubuntu-24.04` (research R6).
+    defaultImage: declaration.defaultImage,
     backupPercent: 0,
     // Auto Backup (027 R15): Contabo publishes no price per plan for it, only its order page.
     providerBackups: true,
@@ -348,5 +345,14 @@ export const definition: CloudProviderDefinition = {
       storageConsole: "the Contabo Customer Control Panel (Object Storage)",
     },
     secops: SECOPS,
+  },
+  samples: {
+    location: "EU",
+    serverType: "V153",
+    monthly: 5.5,
+    pricesIncludeVat: true,
+    server: { id: "202611001", status: "running" },
+    newServer: { id: "202611002", ipv4: "198.51.100.40", ipv6: "2001:db8:40::1" },
+    snapshotId: "202611001:snap1762862400",
   },
 };
