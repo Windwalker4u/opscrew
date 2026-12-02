@@ -25,6 +25,7 @@ import {
   workerVariables,
 } from "./index";
 import { POOLER_HEALTHCHECK, POOLER_MEMORY_MB, POOLER_PORT, poolerStart } from "./pooler";
+import { REPLICATOR_PASSWORD_ENV } from "./replica";
 import type { ServiceContext } from "./types";
 
 type ComposeService = Record<string, unknown> & {
@@ -178,6 +179,15 @@ describe("PgBouncer beside PostgreSQL (050)", () => {
     expect(text).toContain(
       "unset POSTGRES_PASSWORD OPSCREW_OWNER_PASSWORD OPSCREW_RUNTIME_PASSWORD; exec pgbouncer",
     );
+  });
+
+  it("drops the standby's replication password too beside a primary or a standby (057)", () => {
+    const text = poolerStart(db, true)[2] ?? "";
+    expect(text).toContain(
+      `unset POSTGRES_PASSWORD OPSCREW_OWNER_PASSWORD OPSCREW_RUNTIME_PASSWORD ${REPLICATOR_PASSWORD_ENV}; exec pgbouncer`,
+    );
+    expect(text.replace(` ${REPLICATOR_PASSWORD_ENV}`, "")).toBe(script(db));
+    expect(poolerStart(db, false)).toEqual(poolerStart(db));
   });
 
   it("is healthy once it accepts a connection, which needs no password", () => {
