@@ -69,6 +69,18 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
   - `059` Azure DevOps git platform adapter (`#85`).
 - **After Azure DevOps Git (059):** `062` Bitbucket Git platform adapter. Start with Bitbucket Cloud.
   [#125](https://github.com/opscrew-hub/opscrew/issues/125)
+- **`065` OpsCrew in the AI apps' desktop and editor versions** (the founder, 2026-12-02). The
+  plugins are built for the command lines. Cover each app's desktop and editor versions too, with
+  the same skills, tools and approval dialogs:
+  - **Claude Desktop:** a Desktop Extension (`.mcpb`) with OpsCrew's MCP server and skills,
+    instead of today's hand-written MCP entry. Check first whether it shows the approval dialogs
+    OpsCrew needs. Where it doesn't, the changing tools stay in the terminal there and say so.
+  - **Claude Code's desktop app and VS Code and JetBrains extensions:** check that the plugin
+    loads and that approvals work, then document it.
+  - **The Codex IDE extension:** it loads no plugin today. Use its plugin support once it has
+    one; until then, the MCP entry plus the skills where it reads them.
+  - **Antigravity:** the IDE and its CLI both get 051's plugin. Check both.
+  - **Each app:** a live check, a guide section, and its row in `docs/e2e-coverage.md`.
 
 ## 019 Rollback
 
