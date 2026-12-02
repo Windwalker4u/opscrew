@@ -15,6 +15,8 @@ const remoteOf = (url: string): GitPlatformRemote => {
 const remote = remoteOf("https://dev.azure.com/acme/Shop/_git/web");
 const MARKER = "Managed by OpsCrew (opscrew-production); do not edit.";
 const ENV = { environment: "production" };
+/** The non-secret variable every OpsCrew group holds, since Azure DevOps refuses an empty group. */
+const MANAGED = { value: "true", isSecret: false };
 /** The Exclusive lock check's type, as Azure DevOps's web page writes it (not on Microsoft Learn). */
 const EXCLUSIVE_LOCK = { id: "2ef31ad6-baa0-403a-8b45-2cbc9b4e5563", name: "ExclusiveLock" };
 const TASK_CHECK = { id: "fe1de3ee-a436-41b4-bb20-f6eb4cb879a7", name: "Task Check" };
@@ -316,7 +318,10 @@ describe("secrets in the variable group", () => {
       name: "opscrew-production",
       description: MARKER,
       type: "Vsts",
-      variables: { OPSCREW_HOST: { value: "203.0.113.7", isSecret: true } },
+      variables: {
+        OPSCREW_MANAGED: MANAGED,
+        OPSCREW_HOST: { value: "203.0.113.7", isSecret: true },
+      },
       variableGroupProjectReferences: [
         {
           name: "opscrew-production",
@@ -354,6 +359,7 @@ describe("secrets in the variable group", () => {
     });
     expect(JSON.stringify(put?.body)).not.toContain(first);
     expect(api.state.groups[0]?.variables).toEqual({
+      OPSCREW_MANAGED: MANAGED,
       OPSCREW_DB_PASSWORD: { value: first, isSecret: true },
       OPSCREW_HOST: { value: "203.0.113.7", isSecret: true },
       OPSCREW_API_KEY: { value: second, isSecret: true },
@@ -365,9 +371,47 @@ describe("secrets in the variable group", () => {
     await client.setSecret(remote, "OPSCREW_HOST", "203.0.113.7", ENV);
     await client.setSecret(remote, "OPSCREW_USER", "deploy-user", ENV);
     await client.deleteSecret(remote, "OPSCREW_HOST", ENV);
-    expect(Object.keys(api.state.groups[0]?.variables ?? {})).toEqual(["OPSCREW_USER"]);
+    expect(Object.keys(api.state.groups[0]?.variables ?? {})).toEqual([
+      "OPSCREW_MANAGED",
+      "OPSCREW_USER",
+    ]);
     expect(await client.secretExists(remote, "OPSCREW_HOST", ENV)).toBe(false);
     await client.deleteSecret(remote, "OPSCREW_NEVER", ENV);
+  });
+
+  it("keep OPSCREW_MANAGED, so deleting the last secret never empties the group", async () => {
+    const { api, client } = setup();
+    await client.setSecret(remote, "OPSCREW_HOST", "203.0.113.7", ENV);
+    await client.deleteSecret(remote, "OPSCREW_HOST", ENV);
+    expect(api.state.groups[0]?.variables).toEqual({ OPSCREW_MANAGED: MANAGED });
+    expect(await client.secretExists(remote, "OPSCREW_HOST", ENV)).toBe(false);
+  });
+
+  it("refuse on any read when the environment's group, environment or key file isn't OpsCrew's", async () => {
+    const marked = {
+      id: 5,
+      name: "opscrew-production",
+      description: MARKER,
+      type: "Vsts",
+      variables: { OPSCREW_HOST: { isSecret: true } },
+    };
+    const theirs = { id: "theirs", name: "opscrew-production-ssh-key", content: "x" };
+    for (const seed of [
+      (api: ReturnType<typeof setup>["api"]) =>
+        api.state.environments.push({ id: 3, name: "production", description: "Ours." }),
+      (api: ReturnType<typeof setup>["api"]) => {
+        api.state.groups.push(structuredClone(marked));
+        api.state.secureFiles.push({ ...theirs });
+      },
+      (api: ReturnType<typeof setup>["api"]) =>
+        api.state.groups.push({ ...structuredClone(marked), description: "Ours." }),
+    ]) {
+      const { api, client } = setup();
+      seed(api);
+      const error = await caught(client.secretExists(remote, "OPSCREW_HOST", ENV));
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(api.calls.filter((c) => c.method !== "GET")).toEqual([]);
+    }
   });
 
   it("never change an opscrew- group without OpsCrew's marker", async () => {
@@ -404,7 +448,7 @@ describe("the deploy key's secure file", () => {
     const { api, client } = await provisioned();
     const key = deployKey("first");
     await client.setSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", key, ENV);
-    expect(api.state.groups[0]?.variables).toEqual({});
+    expect(api.state.groups[0]?.variables).toEqual({ OPSCREW_MANAGED: MANAGED });
     const [file] = api.state.secureFiles;
     expect(file).toMatchObject({
       name: "opscrew-production-ssh-key",
@@ -436,6 +480,22 @@ describe("the deploy key's secure file", () => {
     expect(await client.secretExists(remote, "OPSCREW_SSH_PRIVATE_KEY", ENV)).toBe(false);
   });
 
+  it("is deleted again when marking it fails, so the next run doesn't call it foreign", async () => {
+    const { api, client } = await provisioned();
+    api.reply("PATCH /Shop/_apis/distributedtask/securefiles/", {
+      status: 500,
+      body: { message: "Busy." },
+    });
+    const error = await caught(
+      client.setSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", deployKey("unmarked"), ENV),
+    );
+    expect(error.code).toBe("PROVIDER_ERROR");
+    expect(error.message).toContain("mark secure file opscrew-production-ssh-key");
+    expect(api.state.secureFiles).toEqual([]);
+    await client.setSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", deployKey("again"), ENV);
+    expect(api.state.secureFiles).toHaveLength(1);
+  });
+
   it("is never replaced when it lacks OpsCrew's marker", async () => {
     const { api, client } = setup();
     api.state.secureFiles.push({ id: "theirs", name: "opscrew-production-ssh-key", content: "x" });
@@ -464,7 +524,9 @@ describe("ensurePipeline", () => {
       },
     });
     const group = api.state.groups[0];
-    expect(group).toMatchObject({ name: "opscrew-production", description: MARKER, variables: {} });
+    expect(group).toMatchObject({ name: "opscrew-production", description: MARKER });
+    // Azure DevOps refuses an empty group: one non-secret variable marks it as OpsCrew's.
+    expect(group?.variables).toEqual({ OPSCREW_MANAGED: MANAGED });
     const environment = api.state.environments[0];
     for (const key of [`variablegroup/${group?.id}`, `environment/${environment?.id}`]) {
       expect(api.state.permissions.get(key), key).toEqual({
@@ -517,33 +579,70 @@ describe("ensurePipeline", () => {
     expect(api.state.checks).toHaveLength(3);
   });
 
-  it("takes another pipeline's access away and covers an existing secure file", async () => {
+  it("takes another pipeline's access away, and leaves the key file to its re-upload", async () => {
     const { api, client } = setup();
+    await client.setSecret(remote, "OPSCREW_HOST", "203.0.113.7", ENV);
     await client.setSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", deployKey("before"), ENV);
+    const group = api.state.groups[0];
     const file = api.state.secureFiles[0];
-    api.state.permissions.set(`securefile/${file?.id}`, {
+    api.state.permissions.set(`variablegroup/${group?.id}`, {
       allPipelines: { authorized: true },
       pipelines: [{ id: 7, authorized: true }],
     });
-    await client.ensurePipeline(remote, {
-      workflowFile: ".azure-pipelines/opscrew-deploy-staging.yml",
-      environment: "staging",
-      branch: "main",
-    });
-    await client.ensurePipeline(remote, {
+    const input = {
       workflowFile: ".azure-pipelines/opscrew-deploy.yml",
       environment: "production",
       branch: "main",
-    });
+    };
+    await client.ensurePipeline(remote, input);
     const pipeline = api.state.pipelines.find((p) => p.name === "opscrew-deploy")?.id;
-    expect(api.state.permissions.get(`securefile/${file?.id}`)).toEqual({
+    expect(api.state.permissions.get(`variablegroup/${group?.id}`)).toEqual({
       allPipelines: { authorized: false },
       pipelines: [
         { id: 7, authorized: false },
         { id: pipeline, authorized: true },
       ],
     });
-    expect(api.state.checks.filter((c) => c.resource.type === "securefile")).toHaveLength(1);
+    // Provision deletes and uploads the key file right after: nothing is set on this one.
+    expect(api.calls.filter((c) => c.path.includes(`securefile/${file?.id}`))).toEqual([]);
+    expect(api.state.checks.filter((c) => c.resource.id === file?.id)).toEqual([]);
+    await client.setSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", deployKey("after"), ENV);
+    const uploaded = api.state.secureFiles[0];
+    expect(api.state.permissions.get(`securefile/${uploaded?.id}`)).toEqual({
+      allPipelines: { authorized: false },
+      pipelines: [{ id: pipeline, authorized: true }],
+    });
+    expect(api.state.checks.filter((c) => c.resource.id === uploaded?.id)).toHaveLength(1);
+  });
+
+  it("re-provision on another branch: one Branch control check, for the new branch, on each resource", async () => {
+    const { api, client } = await provisioned();
+    await client.setSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", deployKey("main"), ENV);
+    const before = api.calls.length;
+    await client.ensurePipeline(remote, {
+      workflowFile: ".azure-pipelines/opscrew-deploy.yml",
+      environment: "production",
+      branch: "release",
+    });
+    await client.setSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", deployKey("release"), ENV);
+    const ids = {
+      variablegroup: String(api.state.groups[0]?.id),
+      environment: String(api.state.environments[0]?.id),
+      securefile: String(api.state.secureFiles[0]?.id),
+    };
+    for (const [type, id] of Object.entries(ids)) {
+      const allowed = api.state.checks
+        .filter((c) => isTask(c.type) && c.resource.type === type && c.resource.id === id)
+        .map((c) => (c.settings as { inputs: { allowedBranches: string } }).inputs.allowedBranches);
+      expect(allowed, type).toEqual(["refs/heads/release"]);
+    }
+    expect(api.state.checks.filter((c) => isLock(c.type))).toHaveLength(1);
+    // Each resource gets the new check before the old one goes, so none is ever without one.
+    const changes = api.calls
+      .slice(before)
+      .filter((c) => c.path.includes("checks/configurations") && c.method !== "GET")
+      .map((c) => c.method);
+    expect(changes).toEqual(["POST", "DELETE", "POST", "DELETE", "POST"]);
   });
 
   it("never reuses or changes an environment OpsCrew didn't create, and changes nothing", async () => {
