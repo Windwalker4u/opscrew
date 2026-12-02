@@ -341,7 +341,7 @@ function renderDeployPolicyStatements(ctx: RenderAwsHclContext): string {
           "lightsail:CreateContainerServiceDeployment",
           "lightsail:GetContainerServices"
         ]
-        Resource = "arn:aws:lightsail:\${var.aws_region}:*:ContainerService/*"
+        Resource = "arn:\${local.partition}:lightsail:\${var.aws_region}:\${local.account_id}:ContainerService/*"
       }`;
   }
   if (compute === "lambda-web") {
@@ -354,23 +354,30 @@ function renderDeployPolicyStatements(ctx: RenderAwsHclContext): string {
           "lambda:GetFunction",
           "lambda:GetFunctionConfiguration"
         ]
-        Resource = aws_lambda_function.app.arn
+        Resource = "arn:\${local.partition}:lambda:\${var.aws_region}:\${local.account_id}:function:\${local.resource_name}"
       }`;
   }
   if (compute === "ec2-compose") {
+    // Run Command on the app's host only (by its Name tag, so the policy is known at plan time),
+    // with the stock shell-script document. Not ssm:ListCommandInvocations: it can't be scoped and
+    // would read every app's Run Command output in the account.
     return `,
       {
-        Sid    = "Ec2SsmDeploy"
-        Effect = "Allow"
-        Action = [
-          "ec2:DescribeInstances",
-          "ssm:SendCommand",
-          "ssm:GetCommandInvocation"
-        ]
-        Resource = [
-          aws_instance.app.arn,
-          "arn:aws:ssm:\${var.aws_region}::document/AWS-RunShellScript"
-        ]
+        Sid      = "RunCommandOnAppHost"
+        Effect   = "Allow"
+        Action   = ["ssm:SendCommand"]
+        Resource = "arn:\${local.partition}:ec2:\${var.aws_region}:\${local.account_id}:instance/*"
+        Condition = {
+          StringEquals = {
+            "ssm:resourceTag/Name" = local.resource_name
+          }
+        }
+      },
+      {
+        Sid      = "RunShellScriptDocument"
+        Effect   = "Allow"
+        Action   = ["ssm:SendCommand"]
+        Resource = "arn:\${local.partition}:ssm:\${var.aws_region}::document/AWS-RunShellScript"
       }`;
   }
   return `,
@@ -384,15 +391,15 @@ function renderDeployPolicyStatements(ctx: RenderAwsHclContext): string {
           "ecs:UpdateService"
         ]
         Resource = [
-          "arn:aws:ecs:\${var.aws_region}:*:service/opscrew-\${var.app_name}-\${var.environment}/*",
-          "arn:aws:ecs:\${var.aws_region}:*:task-definition/opscrew-\${var.app_name}-\${var.environment}:*"
+          "arn:\${local.partition}:ecs:\${var.aws_region}:\${local.account_id}:service/\${local.resource_name}/*",
+          "arn:\${local.partition}:ecs:\${var.aws_region}:\${local.account_id}:task-definition/\${local.resource_name}:*"
         ]
       },
       {
-        Sid    = "PassEcsExecutionRole"
-        Effect = "Allow"
-        Action = ["iam:PassRole"]
-        Resource = aws_iam_role.ecs_task_execution.arn
+        Sid      = "PassEcsExecutionRole"
+        Effect   = "Allow"
+        Action   = ["iam:PassRole"]
+        Resource = "arn:\${local.partition}:iam::\${local.account_id}:role/\${local.resource_name}-ecs-exec"
       }`;
 }
 
@@ -407,7 +414,7 @@ function renderIamOidcTf(ctx: RenderAwsHclContext): string {
 }
 
 locals {
-  github_oidc_arn = aws_iam_openid_connect_provider.github.arn
+  github_oidc_arn = "arn:\${local.partition}:iam::\${local.account_id}:oidc-provider/token.actions.githubusercontent.com"
 }`
       : `data "aws_iam_openid_connect_provider" "github" {
   url = "https://token.actions.githubusercontent.com"
@@ -418,6 +425,19 @@ locals {
 }`;
 
   return `# Keyless GitHub Actions OIDC deploy role (strict StringEquals on aud and exact sub; zero wildcards).
+data "aws_caller_identity" "current" {}
+
+data "aws_partition" "current" {}
+
+# IAM documents name the app's resources by their ARNs built from these, never from the resources
+# themselves: OpenTofu then knows every document at plan time, before the first apply creates them,
+# so OpsCrew's policy gate can read it.
+locals {
+  account_id    = data.aws_caller_identity.current.account_id
+  partition     = data.aws_partition.current.partition
+  resource_name = "opscrew-\${var.app_name}-\${var.environment}"
+}
+
 ${oidcResource}
 
 resource "aws_iam_role" "github_deploy" {
@@ -441,7 +461,7 @@ resource "aws_iam_role" "github_deploy" {
         }
       }
     ]
-  })
+  })${ctx.createOidcProvider === true ? "\n\n  depends_on = [aws_iam_openid_connect_provider.github]" : ""}
 }
 
 resource "aws_iam_role_policy" "github_deploy_least_privilege" {
@@ -452,9 +472,9 @@ resource "aws_iam_role_policy" "github_deploy_least_privilege" {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid    = "EcrAuth"
-        Effect = "Allow"
-        Action = ["ecr:GetAuthorizationToken"]
+        Sid      = "EcrAuth"
+        Effect   = "Allow"
+        Action   = ["ecr:GetAuthorizationToken"]
         Resource = "*"
       },
       {
@@ -467,7 +487,7 @@ resource "aws_iam_role_policy" "github_deploy_least_privilege" {
           "ecr:PutImage",
           "ecr:UploadLayerPart"
         ]
-        Resource = aws_ecr_repository.app.arn
+        Resource = "arn:\${local.partition}:ecr:\${var.aws_region}:\${local.account_id}:repository/\${local.resource_name}"
       }${renderDeployPolicyStatements(ctx)}
     ]
   })
@@ -501,6 +521,25 @@ ${ingress}
 }
 `;
 }
+
+/** The ec2-compose host's ingress: Caddy's HTTP, HTTPS and HTTP/3 from the internet, no SSH. */
+const EC2_WEB_INGRESS = [
+  ["HTTP", 80, "tcp"],
+  ["HTTPS", 443, "tcp"],
+  ["HTTP/3", 443, "udp"],
+]
+  .map(
+    ([what, port, protocol]) => `
+  ingress {
+    description = "${what} from the internet to Caddy"
+    from_port   = ${port}
+    to_port     = ${port}
+    protocol    = "${protocol}"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+`,
+  )
+  .join("");
 
 /**
  * Whether the target's ECS compute serves web traffic behind an Application Load Balancer
@@ -670,17 +709,78 @@ resource "aws_lightsail_container_service" "app" {
     const instanceType = hclString(
       typeof cfg.instanceType === "string" ? cfg.instanceType : "t4g.micro",
     );
-    return `${renderAppSecurityGroupBlock()}
-data "aws_ssm_parameter" "al2023_arm64" {
-  name = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64"
+    return `# One Graviton host running the app with Docker Compose behind Caddy, as on OpsCrew's servers.
+# Caddy answers HTTP and HTTPS (HTTP/3 too); there is no SSH from the internet: deploys run
+# through Systems Manager Run Command.
+${renderAppSecurityGroupBlock(EC2_WEB_INGRESS)}
+# Ubuntu 24.04, which OpsCrew's first-boot file (cloud-init.yaml) is written for.
+data "aws_ssm_parameter" "ubuntu_arm64" {
+  name = "/aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id"
 }
 
+# The host's role: registers with Systems Manager (Run Command) and pulls the app's images.
+resource "aws_iam_role" "instance" {
+  name = "opscrew-\${var.app_name}-\${var.environment}-host"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect    = "Allow"
+        Principal = { Service = "ec2.amazonaws.com" }
+        Action    = "sts:AssumeRole"
+      }
+    ]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "instance_ssm" {
+  role       = aws_iam_role.instance.name
+  policy_arn = "arn:\${local.partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
+resource "aws_iam_role_policy" "instance_ecr_pull" {
+  name = "opscrew-\${var.app_name}-\${var.environment}-host-ecr-pull"
+  role = aws_iam_role.instance.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "EcrAuth"
+        Effect   = "Allow"
+        Action   = ["ecr:GetAuthorizationToken"]
+        Resource = "*"
+      },
+      {
+        Sid    = "AppRepositoryPull"
+        Effect = "Allow"
+        Action = [
+          "ecr:BatchCheckLayerAvailability",
+          "ecr:BatchGetImage",
+          "ecr:GetDownloadUrlForLayer"
+        ]
+        Resource = "arn:\${local.partition}:ecr:\${var.aws_region}:\${local.account_id}:repository/\${local.resource_name}"
+      }
+    ]
+  })
+}
+
+resource "aws_iam_instance_profile" "app" {
+  name = "opscrew-\${var.app_name}-\${var.environment}-host"
+  role = aws_iam_role.instance.name
+}
+
+# user_data: OpsCrew's server first-boot file, which OpsCrew writes beside this HCL (Docker and
+# Compose, the deploy user and its folders, the host firewall).
 resource "aws_instance" "app" {
-  ami                         = data.aws_ssm_parameter.al2023_arm64.value
+  ami                         = data.aws_ssm_parameter.ubuntu_arm64.value
   instance_type               = "${instanceType}"
   subnet_id                   = local.public_subnet_ids[0]
   vpc_security_group_ids      = [aws_security_group.app.id]
   associate_public_ip_address = true
+  iam_instance_profile        = aws_iam_instance_profile.app.name
+  user_data                   = file("\${path.module}/cloud-init.yaml")
 
   metadata_options {
     http_tokens = "required"
@@ -693,6 +793,11 @@ resource "aws_instance" "app" {
 
   tags = {
     Name = "opscrew-\${var.app_name}-\${var.environment}"
+  }
+
+  lifecycle {
+    # A newer Ubuntu image or first-boot file never replaces the host (and its deployed app).
+    ignore_changes = [ami, user_data]
   }
 }
 `;
@@ -730,10 +835,10 @@ resource "aws_iam_role_policy" "lambda_logs" {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid    = "LambdaLogGroupWrite"
-        Effect = "Allow"
-        Action = ["logs:CreateLogStream", "logs:PutLogEvents"]
-        Resource = "\${aws_cloudwatch_log_group.lambda.arn}:*"
+        Sid      = "LambdaLogGroupWrite"
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = "arn:\${local.partition}:logs:\${var.aws_region}:\${local.account_id}:log-group:/aws/lambda/\${local.resource_name}:*"
       }
     ]
   })
@@ -838,7 +943,7 @@ resource "aws_iam_role" "ecs_task_execution" {
 
 resource "aws_iam_role_policy_attachment" "ecs_task_execution" {
   role       = aws_iam_role.ecs_task_execution.name
-  policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+  policy_arn = "arn:\${local.partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
 }
 
 resource "aws_ecs_task_definition" "app" {
@@ -1065,7 +1170,24 @@ output "app_endpoint" {
   value       = aws_lb.app.dns_name
 }
 `
-    : "";
+    : ctx.target.compute === "ec2-compose"
+      ? `
+output "app_endpoint" {
+  description = "The host's public DNS name: the app's address, and the CNAME target for its domain."
+  value       = aws_instance.app.public_dns
+}
+
+output "instance_public_ip" {
+  description = "The host's public IPv4 address (the A record target for its domain)."
+  value       = aws_instance.app.public_ip
+}
+
+output "instance_id" {
+  description = "The host's EC2 instance id (Systems Manager Run Command target)."
+  value       = aws_instance.app.id
+}
+`
+      : "";
 
   return `output "deploy_role_arn" {
   description = "GitHub Actions OIDC IAM role ARN for keyless deployments."

@@ -118,8 +118,21 @@ leaves the app without a running copy. The `app_endpoint` output is the load bal
 your app's address, and the `CNAME` target for your domain. A worker app with no web port gets no
 load balancer.
 
-The first apply creates the ACM certificate and serves your app over HTTP while AWS validates it.
-Once ACM shows the certificate as issued, turn on HTTPS:
+On EC2 + Compose, your app runs on one Graviton instance (Ubuntu 24.04) that starts with the same
+first-boot setup as OpsCrew's servers: Docker with Compose, the `deploy` user and its folders, and
+the host firewall. Its security group takes ports 80 and 443 (and HTTP/3 on UDP 443) from the
+internet and nothing else: there is no SSH from the internet. The `app_endpoint` output is the
+instance's public DNS name (a `CNAME` target), and `instance_public_ip` its public IPv4 address (an
+`A` record target). A later apply never replaces the instance for a newer Ubuntu image.
+
+**The EC2 + Compose deploy step isn't finished yet.** The workflow sends the rollout to the
+instance through AWS Systems Manager Run Command, but your app's Compose and environment files
+don't reach the instance until OpsCrew's server deploy path is wired in, so a deploy stops before
+it changes anything. The job also doesn't wait for the command: check its result in Systems
+Manager's Run Command history.
+
+On ECS, the first apply creates the ACM certificate and the load balancer serves your app over
+HTTP while AWS validates it. Once ACM shows the certificate as issued, turn on HTTPS:
 
 ```bash
 npx opscrew design --set edge.httpsListener=true

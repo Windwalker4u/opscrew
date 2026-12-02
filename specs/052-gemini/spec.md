@@ -49,8 +49,10 @@ and cost ledger as the other runtimes.
    servers ignore it); when set, it is sent and never printed.
 3. **Given** the base URL is a loopback or private address, **Then** each phase costs USD 0 in the
    cost ledger, marked as a local model, and the phase still stops at its turn and token limits.
-   **Given** any other address with no price known and `--max-budget` set, **Then** the phase
-   refuses to start, saying why.
+   **Given** any other address and `--max-budget` set, **Then** the phase continues only while the
+   server's responses carry a cost (`usage.cost`); the first response without one stops it before
+   any tool runs, saying why. (A gateway can only report cost in a response, so one request goes
+   out first; the lead, 2026-12-02.)
 4. **Given** the base URL is `http://` to a non-private address, **Then** OpsCrew warns that code
    and tool results travel unencrypted.
 5. **Given** no model is named, **Then** OpsCrew stops with a plain-English error asking for

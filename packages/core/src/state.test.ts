@@ -203,6 +203,20 @@ describe("CostLedger", () => {
     expect(await ledger.total()).toBeCloseTo(1.75);
   });
 
+  it("keeps the local-model marker", async () => {
+    const ledger = new CostLedger(join(root, "costs.jsonl"), tickingClock());
+    await ledger.append({ phase: "analyze", model: "local-coder", costUsd: 0, priced: "local" });
+    expect(await ledger.entries()).toEqual([
+      {
+        at: "2026-10-11T12:00:00.000Z",
+        phase: "analyze",
+        model: "local-coder",
+        costUsd: 0,
+        priced: "local",
+      },
+    ]);
+  });
+
   it("skips corrupt lines", async () => {
     const file = join(root, "costs.jsonl");
     await writeFile(

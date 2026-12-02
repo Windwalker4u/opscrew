@@ -25,6 +25,7 @@ import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
+import { awsHostFiles } from "./host";
 import {
   type ManagedDnsRecord,
   type ManagedDnsZone,
@@ -194,7 +195,7 @@ export async function runAwsProvision(
     return rel;
   };
 
-  for (const file of hclFiles) {
+  for (const file of [...hclFiles, ...awsHostFiles(target)]) {
     await writeRendered(infraDir, file);
   }
   // A file rendered before and not now (a binding whose domain went) leaves the plan with it.

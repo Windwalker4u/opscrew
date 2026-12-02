@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type {
@@ -642,6 +642,52 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
     });
     expect(verify.ok).toBe(true);
     expect(fetched).toEqual([`http://${lb}${designed.plan.app.healthPath}`]);
+  });
+
+  it("writes OpsCrew's server first-boot file beside an ec2-compose host's HCL, and none for ECS (#87)", async () => {
+    const { deps, root } = await createTestDeps();
+    const ec2 = await runAwsDesign(deps, {
+      optionId: "aws-lean",
+      setFlags: ["compute.service=ec2-compose"],
+      allowWorkspaceFallback: true,
+    });
+    const result = await runAwsProvision(deps, {
+      plan: ec2.plan,
+      engine: fakeEngine(),
+      githubRepo: "acme/shop",
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+      cloudflare: fakeManagedZone().managed,
+    });
+    const infraDir = path.join(root, ec2.plan.infra.dir);
+    expect(result.renderedFiles).toContain(`${ec2.plan.infra.dir}/cloud-init.yaml`);
+    const cloudInit = await readFile(path.join(infraDir, "cloud-init.yaml"), "utf8");
+    expect(cloudInit.startsWith("#cloud-config\n")).toBe(true);
+    expect(cloudInit).toContain("  - name: deploy\n");
+    expect(cloudInit).toContain("/usr/local/sbin/opscrew-install-docker");
+    expect(cloudInit).toContain("  - [ufw, allow, 80/tcp]\n");
+    expect(cloudInit).toContain("  - [ufw, allow, 443/tcp]\n");
+    expect(cloudInit).toContain("/srv/apps");
+    // No SSH key: deploys reach the host through Systems Manager, never SSH.
+    expect(cloudInit).toContain('    ssh_authorized_keys:\n      - ""\n');
+    const compute = await readFile(path.join(infraDir, "compute.tf"), "utf8");
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: HCL interpolation, not JavaScript.
+    expect(compute).toContain('file("${path.module}/cloud-init.yaml")');
+
+    const ecs = await createTestDeps();
+    const balanced = await runAwsDesign(ecs.deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    const ecsResult = await runAwsProvision(ecs.deps, {
+      plan: balanced.plan,
+      engine: fakeEngine(),
+      githubRepo: "acme/shop",
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+      cloudflare: fakeManagedZone().managed,
+    });
+    expect(ecsResult.renderedFiles.some((f) => f.endsWith("cloud-init.yaml"))).toBe(false);
   });
 
   it("runs status, logs, verify, drift, snapshot list/take/drill, rotate, advise, and retarget", async () => {

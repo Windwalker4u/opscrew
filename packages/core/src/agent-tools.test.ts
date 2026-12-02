@@ -1,13 +1,24 @@
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { BuiltinTool, CommandResult, CommandRunner } from "@opscrew/contracts";
+import type {
+  ApprovalRequest,
+  AuditInput,
+  BuiltinTool,
+  CommandResult,
+  CommandRunner,
+  RuntimeEvent,
+  ToolCall,
+  ToolDecision,
+} from "@opscrew/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 // Imported through core's public root on purpose: T5201 requires these to be exported from
 // `@opscrew/core`, not only from `./agent-tools`.
 import {
+  type BuiltinToolGate,
   builtinToolSchemas,
   executeBuiltinTool,
+  gateAndRunBuiltinTool,
   resolveBashCommand,
   resolveGitBashWindows,
   type ToolExecResult,
@@ -466,5 +477,334 @@ describe("executeBuiltinTool", () => {
     const empty = await executeBuiltinTool("Bash", { command: "  " }, bashCtx);
     expect(empty.ok).toBe(false);
     expect(runner.calls).toHaveLength(1);
+  });
+});
+
+describe("gateAndRunBuiltinTool", () => {
+  const SECRET = fakeSecret("github-token");
+  const redact = (text: string) => text.split(SECRET).join("[REDACTED]");
+
+  interface Harness {
+    gate: BuiltinToolGate;
+    runner: RecordingRunner;
+    audit: AuditInput[];
+    events: RuntimeEvent[];
+    policyCalls: ToolCall[];
+    approvalRequests: ApprovalRequest[];
+  }
+
+  function harness(
+    root: string,
+    decision: ToolDecision,
+    overrides: Partial<BuiltinToolGate> = {},
+  ): Harness {
+    const runner = new RecordingRunner();
+    const audit: AuditInput[] = [];
+    const events: RuntimeEvent[] = [];
+    const policyCalls: ToolCall[] = [];
+    const approvalRequests: ApprovalRequest[] = [];
+    const gate: BuiltinToolGate = {
+      projectRoot: root,
+      env: { PATH: "/usr/bin" },
+      runner,
+      platform: "linux",
+      findBin: (name) => (name === "bash" ? "/usr/bin/bash" : undefined),
+      policy: {
+        evaluate: (call) => {
+          policyCalls.push(call);
+          return decision;
+        },
+      },
+      audit: {
+        append: async (entry) => {
+          audit.push(entry);
+        },
+      },
+      redact,
+      emit: (event) => events.push(event),
+      phase: "adapt",
+      profile: "edit-repo",
+      enabledTools: new Set(["Read", "Write", "Bash"]),
+      ...overrides,
+    };
+    return { gate, runner, audit, events, policyCalls, approvalRequests };
+  }
+
+  function approving(h: Harness, answer: () => Promise<{ approved: boolean }>) {
+    return {
+      request: async (request: ApprovalRequest) => {
+        h.approvalRequests.push(request);
+        return answer();
+      },
+    };
+  }
+
+  it("runs an allowed call, audits it as allowed and redacts the output", async () => {
+    const root = await makeTempProject();
+    await writeFile(path.join(root, "notes.txt"), `token ${SECRET}\n`);
+    const h = harness(root, { decision: "allow" }, { sessionId: "sess-1" });
+
+    const result = await gateAndRunBuiltinTool(
+      "Read",
+      JSON.stringify({ file_path: "notes.txt" }),
+      h.gate,
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.output).toContain("token [REDACTED]");
+    expect(result.output).not.toContain(SECRET);
+    expect(h.policyCalls).toEqual([
+      {
+        tool: "Read",
+        input: { file_path: "notes.txt" },
+        phase: "adapt",
+        profile: "edit-repo",
+        projectRoot: root,
+      },
+    ]);
+    expect(h.audit).toEqual([
+      {
+        kind: "tool-call",
+        actor: "agent",
+        action: "Read",
+        phase: "adapt",
+        sessionId: "sess-1",
+        target: "notes.txt",
+        decision: "allow",
+      },
+    ]);
+    expect(h.events).toEqual([
+      { kind: "tool-call", tool: "Read", message: "Read: notes.txt" },
+      { kind: "tool-result", tool: "Read", message: "Read finished" },
+    ]);
+  });
+
+  it("takes arguments already parsed into an object, and empty arguments as {}", async () => {
+    const root = await makeTempProject();
+    await writeFile(path.join(root, "a.txt"), "hello\n");
+    const h = harness(root, { decision: "allow" });
+
+    const parsed = await gateAndRunBuiltinTool("Read", { file_path: "a.txt" }, h.gate);
+    expect(parsed.ok).toBe(true);
+    expect(parsed.output).toContain("hello");
+
+    await gateAndRunBuiltinTool("Read", "  ", h.gate);
+    expect(h.policyCalls[1]?.input).toEqual({});
+  });
+
+  it("audits a failed tool run with its redacted, shortened output", async () => {
+    const root = await makeTempProject();
+    const h = harness(root, { decision: "allow" });
+    h.runner.next = {
+      exitCode: 1,
+      stdout: "",
+      stderr: `${SECRET} ${"x".repeat(400)}`,
+      timedOut: false,
+    };
+
+    const result = await gateAndRunBuiltinTool("Bash", { command: "ls" }, h.gate);
+
+    expect(result.ok).toBe(false);
+    expect(result.output).not.toContain(SECRET);
+    const entry = h.audit[0];
+    expect(entry?.decision).toBe("allow");
+    expect(entry?.detail?.startsWith("failed: ")).toBe(true);
+    expect(entry?.detail).not.toContain(SECRET);
+    expect(entry?.detail?.endsWith("…")).toBe(true);
+    expect(h.events.at(-1)).toEqual({ kind: "tool-result", tool: "Bash", message: "Bash failed" });
+  });
+
+  it("denies what the policy denies: audited, reported, and the tool never runs", async () => {
+    const root = await makeTempProject();
+    const h = harness(root, { decision: "deny", reason: `Blocked ${SECRET}.` });
+
+    const result = await gateAndRunBuiltinTool("Bash", { command: `echo ${SECRET}` }, h.gate);
+
+    expect(result).toEqual({ ok: false, output: "Tool call denied: Blocked [REDACTED]." });
+    expect(h.runner.calls).toHaveLength(0);
+    expect(h.audit).toEqual([
+      {
+        kind: "tool-denied",
+        actor: "opscrew",
+        action: "Bash",
+        phase: "adapt",
+        target: "echo [REDACTED]",
+        decision: "deny",
+        detail: "Blocked [REDACTED].",
+      },
+    ]);
+    expect(h.events).toEqual([
+      { kind: "tool-denied", tool: "Bash", message: "Bash denied: Blocked [REDACTED]." },
+    ]);
+  });
+
+  it("denies an `ask` when no approval handler is there, and the tool never runs", async () => {
+    const root = await makeTempProject();
+    const h = harness(root, { decision: "ask", reason: "Bash needs approval." });
+
+    const result = await gateAndRunBuiltinTool("Bash", { command: "make" }, h.gate);
+
+    const reason =
+      "Bash needs approval. No one is available to approve it in this run, so it was denied.";
+    expect(result).toEqual({ ok: false, output: `Tool call denied: ${reason}` });
+    expect(h.runner.calls).toHaveLength(0);
+    expect(h.audit).toEqual([
+      {
+        kind: "tool-denied",
+        actor: "opscrew",
+        action: "Bash",
+        phase: "adapt",
+        target: "make",
+        decision: "deny",
+        detail: reason,
+      },
+    ]);
+  });
+
+  it("runs an approved `ask` and audits it as approved", async () => {
+    const root = await makeTempProject();
+    const h = harness(root, { decision: "ask", reason: `Bash needs approval (${SECRET}).` });
+    const gate = { ...h.gate, approvals: approving(h, async () => ({ approved: true })) };
+
+    const result = await gateAndRunBuiltinTool("Bash", { command: "make" }, gate);
+
+    expect(result.ok).toBe(true);
+    expect(h.runner.calls).toHaveLength(1);
+    expect(h.approvalRequests).toEqual([
+      {
+        kind: "tool-call",
+        title: "Allow the adapt agent to use Bash?",
+        details: "Bash: make\nBash needs approval ([REDACTED]).",
+      },
+    ]);
+    expect(h.audit).toEqual([
+      {
+        kind: "tool-call",
+        actor: "agent",
+        action: "Bash",
+        phase: "adapt",
+        target: "make",
+        decision: "approved",
+      },
+    ]);
+  });
+
+  it("shows the redacted new content of a GitHub Actions file in its approval request", async () => {
+    const root = await makeTempProject();
+    const h = harness(root, { decision: "ask", reason: "Workflow change." });
+    const gate = { ...h.gate, approvals: approving(h, async () => ({ approved: false })) };
+    const content = `token: ${SECRET}\n${"y".repeat(4100)}`;
+
+    await gateAndRunBuiltinTool("Write", { file_path: ".github/workflows/ci.yml", content }, gate);
+
+    const details = h.approvalRequests[0]?.details ?? "";
+    expect(
+      details.startsWith(
+        "Write: .github/workflows/ci.yml\nWorkflow change.\n\nThe new content:\ntoken: [REDACTED]\n",
+      ),
+    ).toBe(true);
+    expect(details).not.toContain(SECRET);
+    const shown = redact(content);
+    expect(details).toContain(`\n… ${shown.length - 4000} more characters not shown`);
+  });
+
+  it("denies an `ask` the user refuses or whose approval handler throws, audited as refused", async () => {
+    const root = await makeTempProject();
+    for (const answer of [
+      async () => ({ approved: false }),
+      async (): Promise<{ approved: boolean }> => {
+        throw new Error("prompt closed");
+      },
+    ]) {
+      const h = harness(root, { decision: "ask", reason: "Bash needs approval." });
+      const gate = { ...h.gate, approvals: approving(h, answer) };
+
+      const result = await gateAndRunBuiltinTool("Bash", { command: "make" }, gate);
+
+      const reason = "Bash needs approval. The request was not approved.";
+      expect(result).toEqual({ ok: false, output: `Tool call denied: ${reason}` });
+      expect(h.runner.calls).toHaveLength(0);
+      expect(h.audit).toEqual([
+        {
+          kind: "tool-denied",
+          actor: "opscrew",
+          action: "Bash",
+          phase: "adapt",
+          target: "make",
+          decision: "refused",
+          detail: reason,
+        },
+      ]);
+      expect(h.events).toEqual([
+        { kind: "tool-denied", tool: "Bash", message: `Bash denied: ${reason}` },
+      ]);
+    }
+  });
+
+  it("denies a tool not enabled for the phase without asking the policy", async () => {
+    const root = await makeTempProject();
+    const h = harness(
+      root,
+      { decision: "allow" },
+      { profile: "read-only", enabledTools: new Set(["Read"]) },
+    );
+
+    const result = await gateAndRunBuiltinTool("Bash", { command: "ls" }, h.gate);
+
+    const reason = "Bash is not enabled for this phase (read-only profile).";
+    expect(result).toEqual({ ok: false, output: `Tool call denied: ${reason}` });
+    expect(h.policyCalls).toHaveLength(0);
+    expect(h.runner.calls).toHaveLength(0);
+    expect(h.audit).toEqual([
+      {
+        kind: "tool-denied",
+        actor: "opscrew",
+        action: "Bash",
+        phase: "adapt",
+        target: "ls",
+        decision: "deny",
+        detail: reason,
+      },
+    ]);
+  });
+
+  it("denies bad JSON arguments and arguments that are not an object", async () => {
+    const root = await makeTempProject();
+    const h = harness(root, { decision: "allow" });
+
+    const bad = await gateAndRunBuiltinTool("Read", "{not json", h.gate);
+    const notObject = await gateAndRunBuiltinTool("Read", "[1, 2]", h.gate);
+
+    expect(bad).toEqual({
+      ok: false,
+      output: "Tool call denied: Invalid JSON arguments for tool `Read`.",
+    });
+    expect(notObject).toEqual({
+      ok: false,
+      output: "Tool call denied: Tool `Read` requires a JSON object of arguments.",
+    });
+    expect(h.policyCalls).toHaveLength(0);
+    expect(h.audit.map((entry) => [entry.kind, entry.decision, entry.target])).toEqual([
+      ["tool-denied", "deny", undefined],
+      ["tool-denied", "deny", undefined],
+    ]);
+  });
+
+  it("keeps going when the audit log fails to write", async () => {
+    const root = await makeTempProject();
+    const failing = {
+      append: async () => {
+        throw new Error("disk full");
+      },
+    };
+    const allowed = harness(root, { decision: "allow" }, { audit: failing });
+    const denied = harness(root, { decision: "deny", reason: "No." }, { audit: failing });
+
+    const ran = await gateAndRunBuiltinTool("Bash", { command: "ls" }, allowed.gate);
+    const refused = await gateAndRunBuiltinTool("Bash", { command: "ls" }, denied.gate);
+
+    expect(ran.ok).toBe(true);
+    expect(refused).toEqual({ ok: false, output: "Tool call denied: No." });
+    expect(denied.runner.calls).toHaveLength(0);
   });
 });
