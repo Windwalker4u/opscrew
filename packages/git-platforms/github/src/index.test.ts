@@ -1,19 +1,15 @@
 import type { ProviderRedactor } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
-import { fakeFetch, fakeSecret } from "@opscrew/core/testing";
+import { fakeFetch, fakeSecret, fakeToken } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { definition, githubContainerImage, parseGitHubRemote } from "./index";
-
-/** `template` with each `{{alnum:N}}` filled with N letters. */
-const fill = (template: string) =>
-  template.replace(/\{\{alnum:(\d+)\}\}/g, (_, n: string) => "a".repeat(Number(n)));
 
 describe("@opscrew/git-github", () => {
   it("has a token sample its pattern matches exactly once, filled", () => {
     const [rule] = definition.credentials.tokenRules;
     if (!rule) throw new Error("expected a token rule");
     expect(rule.id).toBe("github-token");
-    expect([...`token: ${fill(rule.sample)}`.matchAll(rule.pattern)]).toHaveLength(1);
+    expect([...`token: ${fakeToken(rule.sample)}`.matchAll(rule.pattern)]).toHaveLength(1);
   });
 
   const remote = parseGitHubRemote("git@github.com:acme/shop.git");

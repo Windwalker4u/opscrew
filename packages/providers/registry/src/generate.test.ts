@@ -507,19 +507,15 @@ describe("the rendered outputs", () => {
   });
 });
 
-const committed = [GENERATED.contracts, GENERATED.registry].map((path) => join(ROOT, path));
-
 describe("the committed generated files", () => {
-  it.skipIf(!committed.every((file) => existsSync(file)))(
-    "equal the rendering of the real providers, without the fixture",
-    () => {
-      const declarations = collectDeclarations(listProviderDirs(PROVIDERS));
-      const [contracts = "", registry = ""] = committed;
-      expect(renderContractsList(declarations), STALE).toBe(read(contracts));
-      expect(renderRegistryList(declarations), STALE).toBe(read(registry));
-      const packageFile = join(ROOT, GENERATED.registryPackage);
-      const pkg = JSON.parse(read(packageFile));
-      expect(json(registryDependencies(declarations, pkg)), STALE).toBe(read(packageFile));
-    },
-  );
+  it("equal the rendering of the real providers, without the fixture", () => {
+    const declarations = collectDeclarations(listProviderDirs(PROVIDERS));
+    const committed = (path: string) => read(join(ROOT, path));
+    expect(renderContractsList(declarations), STALE).toBe(committed(GENERATED.contracts));
+    expect(renderRegistryList(declarations), STALE).toBe(committed(GENERATED.registry));
+    const pkg = JSON.parse(committed(GENERATED.registryPackage));
+    expect(json(registryDependencies(declarations, pkg)), STALE).toBe(
+      committed(GENERATED.registryPackage),
+    );
+  });
 });

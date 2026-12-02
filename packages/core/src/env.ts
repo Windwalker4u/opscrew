@@ -67,12 +67,11 @@ const ALWAYS_PREFIXES = [
   "GEMINI_",
   "GOOGLE_GENAI_",
   "OPSCREW_COMPATIBLE_",
+  // Each cloud server provider's variables, by its declaration's prefixes (ADR 0041 D5).
+  ...CLOUD_PROVIDER_DECLARATIONS.flatMap((declaration) =>
+    declaration.credentials.envPrefixes.map((prefix) => `${prefix}_`),
+  ),
 ];
-
-/** Each cloud server provider's variables, by its declaration's prefixes (ADR 0041 D5). */
-const PROVIDER_PREFIXES = CLOUD_PROVIDER_DECLARATIONS.flatMap((declaration) =>
-  declaration.credentials.envPrefixes.map((prefix) => `${prefix}_`),
-);
 
 /** Model credentials the agent SDK needs; never removed. */
 const MODEL_CREDENTIALS = new Set(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]);
@@ -104,7 +103,6 @@ function isRemoved(name: string, env: Record<string, string | undefined>): boole
   const upper = name.toUpperCase();
   if (CREDENTIAL_PARTS.has(upper)) return true;
   if (ALWAYS_PREFIXES.some((prefix) => upper.startsWith(prefix))) return true;
-  if (PROVIDER_PREFIXES.some((prefix) => upper.startsWith(prefix))) return true;
   if (MODEL_CREDENTIALS.has(upper)) return false;
   for (const family of CLOUD_FAMILIES) {
     if (family.matches(upper)) return env[family.flag] !== "1";

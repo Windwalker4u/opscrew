@@ -37,7 +37,7 @@ export const GENERATED = {
 const NEXT_STEPS = [
   "pnpm gen:provider-modules",
   "pnpm --filter @opscrew/plan-schema gen:schemas",
-  "pnpm --filter opscrew run --if-present gen:manifests",
+  "pnpm --filter opscrew gen:manifests",
 ];
 
 /** A provider package's declaration, at its root (D13). */
