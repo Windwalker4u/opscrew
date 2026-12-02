@@ -955,7 +955,10 @@ wave comes, built as a provider package on #118's contract (a package alone, no 
   adopts it like Contabo's monthly servers;
 - its billing (monthly terms, minimum contract periods, setup fees) and what that means for
   `destroy` and for scaling copies;
-- its firewall, snapshots and backups, and whether a Terraform or OpenTofu provider is maintained.
+- its firewall, snapshots and backups, and whether a Terraform or OpenTofu provider is maintained;
+- its storage servers (the founder, 2026-12-02): whether they fit as a server with a large disk for
+  an app's data, or as an off-site destination for OpenTofu state, snapshots and database backups
+  (beside the object storage OpsCrew already supports), and what each would take.
 
 ### 038 Azure and 039 Google Cloud
 
