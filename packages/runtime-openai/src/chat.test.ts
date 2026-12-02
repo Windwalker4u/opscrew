@@ -435,7 +435,12 @@ describe("OpenAICompatibleAgentRuntime cost", () => {
   it("records a local server at USD 0 and lets it run under a budget", async () => {
     const root = await makeTempProject();
     for (const url of [LOCAL, "http://192.168.1.20:8000/v1", "http://[::1]:1234/v1"]) {
-      const ledger: Array<{ phase: PhaseName; model?: string; costUsd: number }> = [];
+      const ledger: Array<{
+        phase: PhaseName;
+        model?: string;
+        costUsd: number;
+        priced?: "local";
+      }> = [];
       const { runtime } = makeRuntime({
         env: { OPSCREW_COMPATIBLE_BASE_URL: url },
         costLedger: { append: async (entry) => void ledger.push(entry) },
@@ -450,7 +455,9 @@ describe("OpenAICompatibleAgentRuntime cost", () => {
       const res = await runtime.runPhase(phase(root, { maxBudgetUsd: 0.01 }));
       expect(res.stopReason).toBe("completed");
       expect(res.costUsd).toBe(0);
-      expect(ledger).toEqual([{ phase: "analyze", model: "local-coder", costUsd: 0 }]);
+      expect(ledger).toEqual([
+        { phase: "analyze", model: "local-coder", costUsd: 0, priced: "local" },
+      ]);
     }
   });
 
@@ -478,7 +485,7 @@ describe("OpenAICompatibleAgentRuntime cost", () => {
     expect(noBudget.stopReason).toBe("completed");
     expect(noBudget.costUsd).toBe(0);
 
-    const ledger: Array<{ costUsd: number }> = [];
+    const ledger: Array<{ costUsd: number; priced?: "local" }> = [];
     const { runtime: priced } = makeRuntime({
       env,
       costLedger: { append: async (entry) => void ledger.push(entry) },
@@ -494,6 +501,7 @@ describe("OpenAICompatibleAgentRuntime cost", () => {
     expect(ok.stopReason).toBe("completed");
     expect(ok.costUsd).toBeCloseTo(0.75);
     expect(ledger[0]?.costUsd).toBeCloseTo(0.75);
+    expect(ledger[0]).not.toHaveProperty("priced");
 
     const { runtime: costly } = makeRuntime({
       env,

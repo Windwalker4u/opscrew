@@ -1,28 +1,21 @@
-import path from "node:path";
 import type {
   AgentRuntime,
   ApprovalRequest,
   AuditLog,
-  BuiltinTool,
   CommandRunner,
   FetchLike,
   PhaseName,
   PhaseRequest,
   PhaseResult,
-  PhaseStopReason,
   RuntimeAvailability,
-  RuntimeEvent,
   ToolPolicy,
 } from "@opscrew/contracts";
 import {
   builtinToolSchemas,
   errorMessage,
-  executeBuiltinTool,
   isRecord,
-  modelOutputMismatch,
   NodeCommandRunner,
   OpsCrewError,
-  PROFILE_TOOLS,
 } from "@opscrew/core";
 import OpenAI from "openai";
 import type {
@@ -32,9 +25,7 @@ import type {
 } from "openai/resources/chat/completions";
 import { z } from "zod";
 import { isLocalUrl } from "./local-url";
-
-const DEFAULT_MAX_TURNS = 40;
-const SHOWN_CONTENT = 4000;
+import { DEFAULT_MAX_TURNS, isAbortError, outputJsonSchema, PhaseRun } from "./loop-shared";
 
 /**
  * Tokens (prompt plus completion, summed over the phase's turns) after which a phase stops asking
@@ -70,7 +61,13 @@ export interface OpenAICompatibleAgentRuntimeOptions {
   /** Asked when the policy returns `ask`. Without it, such calls are denied. */
   approvals?: { request(request: ApprovalRequest): Promise<{ approved: boolean }> };
   costLedger?: {
-    append(entry: { phase: PhaseName; model?: string; costUsd: number }): Promise<void>;
+    append(entry: {
+      phase: PhaseName;
+      model?: string;
+      costUsd: number;
+      /** Set for a server on this machine or a private network: no charge. */
+      priced?: "local";
+    }): Promise<void>;
   };
   /** The model named with `--model` or `OPSCREW_MODEL`. There is no default open model. */
   defaultModel?: string;
@@ -127,7 +124,6 @@ const ChatResponseSchema = z.looseObject({
 });
 
 type ChatResponse = z.infer<typeof ChatResponseSchema>;
-type ToolCall = z.infer<typeof ToolCallSchema>;
 
 /**
  * `AgentRuntime` for open models behind an OpenAI-compatible Chat Completions server (Ollama,
@@ -184,56 +180,49 @@ function baseUrlOf(env: Record<string, string | undefined>): URL | string {
   return url;
 }
 
-class CompatiblePhaseRun<T> {
-  readonly #model: string;
-  #sessionId: string | undefined;
-  #lastText = "";
-  #costUsd = 0;
+class CompatiblePhaseRun<T> extends PhaseRun<T> {
   #tokens = 0;
-  #turns = 0;
 
   constructor(
     private readonly options: OpenAICompatibleAgentRuntimeOptions,
-    private readonly env: Record<string, string | undefined>,
+    env: Record<string, string | undefined>,
     defaultModel: string | undefined,
-    private readonly request: PhaseRequest<T>,
+    request: PhaseRequest<T>,
   ) {
-    this.#model = request.model?.trim() || defaultModel || "";
+    super(options, env, request, request.model?.trim() || defaultModel || "");
   }
 
   async run(): Promise<PhaseResult<T>> {
-    if (this.#isAborted()) return this.#finish(this.#aborted());
-    if (this.#model === "")
-      return this.#finish(this.#failed(`${NO_MODEL_MESSAGE} ${NO_MODEL_HINT}`));
+    if (this.isAborted()) return this.finish(this.aborted());
+    if (this.model === "") return this.finish(this.failed(`${NO_MODEL_MESSAGE} ${NO_MODEL_HINT}`));
     const url = baseUrlOf(this.env);
-    if (typeof url === "string") return this.#finish(this.#failed(`${url} ${CONFIG_HINT}`));
+    if (typeof url === "string") return this.finish(this.failed(`${url} ${CONFIG_HINT}`));
 
     const local = isLocalUrl(url);
     if (url.protocol === "http:" && !local) {
-      this.#emit({
+      this.emit({
         kind: "status",
         message: `Warning: OPSCREW_COMPATIBLE_BASE_URL uses http:// to ${url.host}, which is not on this machine or a private network, so code and tool results travel unencrypted. Use an https:// address.`,
       });
     }
-    this.#emit({ kind: "status", message: `Agent session started (${this.#model}).` });
+    this.emit({ kind: "status", message: `Agent session started (${this.model}).` });
 
     const result = await this.#loop(url, local);
-    if (this.#turns > 0) {
+    if (this.turns > 0) {
       await this.options.costLedger?.append({
         phase: this.request.phase,
-        model: this.#model,
-        costUsd: this.#costUsd,
+        model: this.model,
+        costUsd: this.costUsd,
+        ...(local ? { priced: "local" as const } : {}),
       });
     }
-    return this.#finish(result);
+    return this.finish(result);
   }
 
   async #loop(url: URL, local: boolean): Promise<PhaseResult<T>> {
     const { request } = this;
     const create = this.options.chatCreate ?? this.#clientTransport(url);
-    const builtins = (PROFILE_TOOLS[request.profile] ?? []).filter(
-      (name) => request.builtinTools === undefined || request.builtinTools.includes(name),
-    );
+    const builtins = this.enabledBuiltins();
     const enabled = new Set<string>(builtins);
     const tools = builtinToolSchemas(builtins).map(
       (schema): ChatCompletionFunctionTool => ({
@@ -246,14 +235,14 @@ class CompatiblePhaseRun<T> {
       }),
     );
     const messages: ChatCompletionMessageParam[] = [
-      { role: "system", content: this.#redact(request.systemPrompt) },
-      { role: "user", content: this.#redact(request.prompt) },
+      { role: "system", content: this.redact(request.systemPrompt) },
+      { role: "user", content: this.redact(request.prompt) },
     ];
     const maxTurns = request.maxTurns ?? DEFAULT_MAX_TURNS;
     const runner = this.options.runner ?? new NodeCommandRunner();
 
     while (true) {
-      if (this.#isAborted()) return this.#aborted();
+      if (this.isAborted()) return this.aborted();
 
       let raw: unknown;
       try {
@@ -262,26 +251,26 @@ class CompatiblePhaseRun<T> {
           request.signal === undefined ? undefined : { signal: request.signal },
         );
       } catch (error) {
-        if (this.#isAborted() || isAbortError(error)) return this.#aborted();
-        return this.#failed(this.#apiError(error, url));
+        if (this.isAborted() || isAbortError(error)) return this.aborted();
+        return this.failed(this.#apiError(error, url));
       }
 
       const validated = ChatResponseSchema.safeParse(raw);
       if (!validated.success) {
-        return this.#failed(
+        return this.failed(
           `The model server returned an unexpected response format (${validated.error.issues[0]?.message ?? "invalid payload"}).`,
         );
       }
       const response = validated.data;
-      if (response.id !== undefined) this.#sessionId ??= response.id;
-      this.#turns += 1;
+      if (response.id !== undefined) this.sessionId ??= response.id;
+      this.turns += 1;
       this.#countUsage(response);
 
       const cost = response.usage?.cost;
       const reportedCost = typeof cost === "number" && Number.isFinite(cost) && cost >= 0;
       if (!local) {
-        if (reportedCost) this.#costUsd += cost;
-        else if (request.maxBudgetUsd !== undefined) return this.#failed(unpricedMessage(url));
+        if (reportedCost) this.costUsd += cost;
+        else if (request.maxBudgetUsd !== undefined) return this.failed(unpricedMessage(url));
       }
 
       // biome-ignore lint/style/noNonNullAssertion: the schema requires one choice.
@@ -291,30 +280,21 @@ class CompatiblePhaseRun<T> {
         (typeof message.refusal === "string" && message.refusal.trim() !== "") ||
         choice.finish_reason === "content_filter"
       ) {
-        return this.#result(
-          "refused",
-          this.#errorText("refused", message.refusal ?? "blocked by content filter"),
-        );
+        return this.stopped("refused", message.refusal ?? "blocked by content filter");
       }
 
       const text = message.content ?? "";
       if (text.trim() !== "") {
-        this.#lastText = text;
-        this.#emit({ kind: "assistant-text", message: text });
+        this.lastText = text;
+        this.emit({ kind: "assistant-text", message: text });
       }
       const calls = message.tool_calls ?? [];
 
-      if (
-        request.maxBudgetUsd !== undefined &&
-        (this.#costUsd > request.maxBudgetUsd ||
-          (calls.length > 0 && this.#costUsd >= request.maxBudgetUsd))
-      ) {
-        return this.#result("budget_exceeded", this.#errorText("budget_exceeded"));
-      }
-      if (calls.length === 0) return this.#finalizeAnswer(text);
-      if (this.#turns >= maxTurns) return this.#result("max_turns", this.#errorText("max_turns"));
+      if (this.overBudget(calls.length > 0)) return this.stopped("budget_exceeded");
+      if (calls.length === 0) return this.finalizeAnswer(text);
+      if (this.turns >= maxTurns) return this.stopped("max_turns");
       if (this.#tokens >= DEFAULT_MAX_TOTAL_TOKENS) {
-        return this.#result(
+        return this.result(
           "budget_exceeded",
           `The ${request.phase} phase stopped after using its limit of ${DEFAULT_MAX_TOTAL_TOKENS.toLocaleString("en-US")} tokens. Try again with a narrower request.`,
         );
@@ -322,16 +302,21 @@ class CompatiblePhaseRun<T> {
 
       messages.push({
         role: "assistant",
-        content: text === "" ? null : this.#redact(text),
+        content: text === "" ? null : this.redact(text),
         tool_calls: calls.map((call) => ({
           id: call.id,
           type: "function",
-          function: { name: call.function.name, arguments: this.#redact(call.function.arguments) },
+          function: { name: call.function.name, arguments: this.redact(call.function.arguments) },
         })),
       });
       for (const call of calls) {
-        if (this.#isAborted()) return this.#aborted();
-        const content = await this.#handleToolCall(call, enabled, runner);
+        if (this.isAborted()) return this.aborted();
+        const content = await this.handleToolCall(
+          call.function.name,
+          call.function.arguments,
+          enabled,
+          runner,
+        );
         messages.push({ role: "tool", tool_call_id: call.id, content });
       }
     }
@@ -370,191 +355,12 @@ class CompatiblePhaseRun<T> {
     tools: ChatCompletionFunctionTool[],
   ): ChatCompletionCreateParamsNonStreaming {
     const { output } = this.request;
-    const params: ChatCompletionCreateParamsNonStreaming = { model: this.#model, messages };
+    const params: ChatCompletionCreateParamsNonStreaming = { model: this.model, messages };
     if (tools.length > 0) params.tools = tools;
     if (output !== undefined) {
-      params.response_format = {
-        type: "json_schema",
-        json_schema: {
-          name: sanitizeSchemaName(output.name),
-          ...(output.description === undefined ? {} : { description: output.description }),
-          schema: z.toJSONSchema(output.schema, { target: "draft-07" }) as Record<string, unknown>,
-          strict: false,
-        },
-      };
+      params.response_format = { type: "json_schema", json_schema: outputJsonSchema(output) };
     }
     return params;
-  }
-
-  async #handleToolCall(
-    call: ToolCall,
-    enabledTools: ReadonlySet<string>,
-    runner: CommandRunner,
-  ): Promise<string> {
-    const toolName = call.function.name;
-    let input: unknown;
-    try {
-      input = call.function.arguments.trim() === "" ? {} : JSON.parse(call.function.arguments);
-    } catch {
-      return this.#deny(
-        toolName,
-        undefined,
-        "deny",
-        `Invalid JSON arguments for tool \`${toolName}\`.`,
-      );
-    }
-    if (!isRecord(input)) {
-      return this.#deny(
-        toolName,
-        undefined,
-        "deny",
-        `Tool \`${toolName}\` requires a JSON object of arguments.`,
-      );
-    }
-
-    const target = describeInput(toolName, input);
-    if (!enabledTools.has(toolName)) {
-      return this.#deny(
-        toolName,
-        target,
-        "deny",
-        `${toolName} is not enabled for this phase (${this.request.profile} profile).`,
-      );
-    }
-
-    const decision = this.options.policy.evaluate({
-      tool: toolName,
-      input,
-      phase: this.request.phase,
-      profile: this.request.profile,
-      projectRoot: this.request.projectRoot,
-    });
-
-    let auditDecision: "allow" | "approved" = "allow";
-    if (decision.decision === "deny") {
-      return this.#deny(toolName, target, "deny", decision.reason);
-    }
-    if (decision.decision === "ask") {
-      const approvals = this.options.approvals;
-      if (approvals === undefined) {
-        return this.#deny(
-          toolName,
-          target,
-          "deny",
-          `${decision.reason} No one is available to approve it in this run, so it was denied.`,
-        );
-      }
-      let details = this.#redact(
-        [target ? `${toolName}: ${target}` : toolName, decision.reason].join("\n"),
-      );
-      const content = actionsFileContent(toolName, input, this.request.projectRoot);
-      if (content !== undefined) {
-        const shown = this.#redact(content);
-        const left = shown.length - SHOWN_CONTENT;
-        details += `\n\nThe new content:\n${shown.slice(0, SHOWN_CONTENT)}`;
-        if (left > 0) details += `\n… ${left} more characters not shown`;
-      }
-      let approved = false;
-      try {
-        const answer = await approvals.request({
-          kind: "tool-call",
-          title: `Allow the ${this.request.phase} agent to use ${toolName}?`,
-          details,
-        });
-        approved = answer.approved === true;
-      } catch {
-        approved = false;
-      }
-      if (!approved) {
-        return this.#deny(
-          toolName,
-          target,
-          "refused",
-          `${decision.reason} The request was not approved.`,
-        );
-      }
-      auditDecision = "approved";
-    }
-
-    this.#emit({
-      kind: "tool-call",
-      tool: toolName,
-      message: target ? `${toolName}: ${target}` : toolName,
-    });
-    const exec = await executeBuiltinTool(toolName as BuiltinTool, input, {
-      projectRoot: this.request.projectRoot,
-      env: this.env,
-      runner,
-      ...(this.request.signal === undefined ? {} : { signal: this.request.signal }),
-      ...(this.options.platform === undefined ? {} : { platform: this.options.platform }),
-      ...(this.options.fileExists === undefined ? {} : { fileExists: this.options.fileExists }),
-      ...(this.options.findBin === undefined ? {} : { findBin: this.options.findBin }),
-    });
-    try {
-      await this.options.audit.append({
-        kind: "tool-call",
-        actor: "agent",
-        ...this.#toolFields(toolName, target),
-        decision: auditDecision,
-        ...(exec.ok ? {} : { detail: this.#redact(`failed: ${shorten(exec.output)}`) }),
-      });
-    } catch {
-      // A failed audit write must not break the agent loop after the tool already ran.
-    }
-    this.#emit({
-      kind: "tool-result",
-      tool: toolName,
-      message: exec.ok ? `${toolName} finished` : `${toolName} failed`,
-    });
-    // Constitution IV: redact every tool output before it is sent back to the model.
-    return this.#redact(exec.output);
-  }
-
-  /** Audits and reports a denied call; returns the text the model gets back. */
-  async #deny(
-    tool: string,
-    target: string | undefined,
-    decision: "deny" | "refused",
-    rawReason: string,
-  ): Promise<string> {
-    const reason = this.#redact(rawReason);
-    try {
-      await this.options.audit.append({
-        kind: "tool-denied",
-        actor: "opscrew",
-        ...this.#toolFields(tool, target),
-        decision,
-        detail: reason,
-      });
-    } catch {
-      // The denial still stands if the audit write fails.
-    }
-    this.#emit({ kind: "tool-denied", tool, message: `${tool} denied: ${reason}` });
-    return `Tool call denied: ${reason}`;
-  }
-
-  #toolFields(tool: string, target: string | undefined) {
-    return {
-      action: tool,
-      phase: this.request.phase,
-      ...(this.#sessionId === undefined ? {} : { sessionId: this.#sessionId }),
-      ...(target === undefined ? {} : { target: shorten(this.#redact(target)) }),
-    };
-  }
-
-  #finalizeAnswer(text: string): PhaseResult<T> {
-    const base = this.#baseResult(this.#redact(text));
-    const { output } = this.request;
-    if (output === undefined) return { ...base, ok: true, stopReason: "completed" };
-    const parsed = output.schema.safeParse(parseJson(text));
-    if (!parsed.success) {
-      return {
-        ...base,
-        stopReason: "invalid_output",
-        error: this.#redact(modelOutputMismatch(output.name, parsed.error)),
-      };
-    }
-    return { ...base, ok: true, stopReason: "completed", output: parsed.data };
   }
 
   #apiError(error: unknown, url: URL): string {
@@ -563,145 +369,15 @@ class CompatiblePhaseRun<T> {
       return `The server at ${url.origin} refused the request (HTTP ${status}). Set OPSCREW_COMPATIBLE_API_KEY to the key it expects, then try again.`;
     }
     if (status === 404) {
-      return `The server at ${url.origin} answered HTTP 404. Check that it serves model "${this.#model}" and that OPSCREW_COMPATIBLE_BASE_URL includes its API path (often /v1).`;
+      return `The server at ${url.origin} answered HTTP 404. Check that it serves model "${this.model}" and that OPSCREW_COMPATIBLE_BASE_URL includes its API path (often /v1).`;
     }
     if (error instanceof Error && error.name === "APIConnectionError") {
       return `OpsCrew could not reach the server at ${url.origin}. Check that it is running and that OPSCREW_COMPATIBLE_BASE_URL is right.`;
     }
     return `The model server failed: ${errorMessage(error)}`;
   }
-
-  #errorText(stopReason: PhaseStopReason, detail?: string): string {
-    const { request } = this;
-    switch (stopReason) {
-      case "max_turns":
-        return `The ${request.phase} phase stopped after reaching its limit of ${request.maxTurns ?? DEFAULT_MAX_TURNS} turns. Try again with a higher limit or a narrower request.`;
-      case "budget_exceeded":
-        return `The ${request.phase} phase stopped because it reached its spending limit${request.maxBudgetUsd === undefined ? "" : ` of $${request.maxBudgetUsd}`}. Raise the budget to continue.`;
-      case "refused":
-        return `The model declined to complete the ${request.phase} phase: ${detail}`;
-      case "aborted":
-        return `The ${request.phase} phase was cancelled.`;
-      default:
-        return detail ?? "The model server stopped because of an error.";
-    }
-  }
-
-  #baseResult(text: string): PhaseResult<T> {
-    return {
-      ok: false,
-      stopReason: "error",
-      text,
-      costUsd: this.#costUsd,
-      turns: this.#turns,
-      model: this.#model,
-      ...(this.#sessionId === undefined ? {} : { sessionId: this.#sessionId }),
-    };
-  }
-
-  #result(stopReason: PhaseStopReason, error: string): PhaseResult<T> {
-    return {
-      ...this.#baseResult(this.#redact(this.#lastText)),
-      stopReason,
-      error: this.#redact(error),
-    };
-  }
-
-  #aborted(): PhaseResult<T> {
-    return this.#result("aborted", this.#errorText("aborted"));
-  }
-
-  #failed(message: string): PhaseResult<T> {
-    return this.#result("error", message);
-  }
-
-  async #finish(result: PhaseResult<T>): Promise<PhaseResult<T>> {
-    try {
-      await this.options.audit.append({
-        kind: "phase",
-        actor: "agent",
-        action: this.request.phase,
-        phase: this.request.phase,
-        ...(result.sessionId === undefined ? {} : { sessionId: result.sessionId }),
-        detail: `${result.stopReason}; ${result.turns} turns; $${result.costUsd.toFixed(4)}`,
-      });
-    } catch {
-      // The phase result matters more than its summary line in the audit log.
-    }
-    this.#emit({ kind: "status", message: `Phase ${this.request.phase}: ${result.stopReason}.` });
-    return result;
-  }
-
-  #emit(event: RuntimeEvent): void {
-    const handler = this.request.onEvent;
-    if (handler === undefined) return;
-    try {
-      handler({ ...event, message: shorten(this.#redact(event.message), 500) });
-    } catch {
-      // A failing progress listener must not break the agent loop.
-    }
-  }
-
-  #redact(text: string): string {
-    return this.options.redact(text);
-  }
-
-  #isAborted(): boolean {
-    return this.request.signal?.aborted === true;
-  }
 }
 
 function unpricedMessage(url: URL): string {
   return `OpsCrew has no price for models at ${url.host} and the server did not report a cost (usage.cost), so it cannot keep to the spending limit. Run without a spending limit, or use a server that reports usage.cost.`;
-}
-
-function sanitizeSchemaName(name: string): string {
-  const cleaned = name.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
-  return cleaned === "" ? "phase_output" : cleaned;
-}
-
-function describeInput(tool: string, input: Record<string, unknown>): string | undefined {
-  const pick = (key: string) =>
-    typeof input[key] === "string" ? (input[key] as string) : undefined;
-  return tool === "Bash" ? pick("command") : (pick("file_path") ?? pick("pattern") ?? pick("path"));
-}
-
-/** The new content of a GitHub Actions file the call writes, shown in its approval request. */
-function actionsFileContent(
-  tool: string,
-  input: Record<string, unknown>,
-  root: string,
-): string | undefined {
-  if (typeof input.file_path !== "string") return undefined;
-  const segments = path
-    .relative(root, path.resolve(root, input.file_path))
-    .toLowerCase()
-    .split(/[\\/]+/);
-  const base = segments.at(-1);
-  if (segments[0] !== ".github" && base !== "action.yml" && base !== "action.yaml") {
-    return undefined;
-  }
-  const text = (value: unknown) => (typeof value === "string" ? value : "");
-  if (tool === "Write") return text(input.content);
-  if (tool === "Edit") return text(input.new_string);
-  return undefined;
-}
-
-function shorten(text: string, max = 300): string {
-  return text.length > max ? `${text.slice(0, max)}…` : text;
-}
-
-function parseJson(text: string): unknown {
-  const trimmed = text.trim();
-  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/.exec(trimmed);
-  try {
-    return JSON.parse(fenced?.[1] ?? trimmed);
-  } catch {
-    return undefined;
-  }
-}
-
-function isAbortError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  return error.name === "AbortError" || error.name === "APIUserAbortError";
 }
