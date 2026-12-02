@@ -2,16 +2,24 @@
 
 ## Design Decisions
 
-1. **Multi-tool manifest placement (`plugin/.antigravity-plugin/plugin.json`):** Per Antigravity's official Build Plugins specification, `.antigravity-plugin/plugin.json` coexists with `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json` in `plugin/` while sharing the single `plugin/skills/` directory.
+1. **Multi-tool manifest placement (`plugin/.antigravity-plugin/plugin.json`):** Per Antigravity's official Build Plugins specification, `.antigravity-plugin/plugin.json` coexists with `.claude-plugin/plugin.json` and `.codex-plugin/plugin.json` in `plugin/` while sharing the single `plugin/skills/` directory. Its `description` is kept concise (80–160 chars) for Marketplace cards.
 2. **Bundled logo at `plugin/assets/logo.png`:** Copied from `plugin/.claude-plugin/icon.png` (512×512 PNG) so Antigravity Marketplace packaging (which excludes `.claude-plugin/`) keeps the icon intact.
-3. **No `variables` in `plugin/mcp_config.json`:** OpsCrew's cloud/DNS/hosting tokens are optional and provider-dependent, and read-only scanning/design need none. Relying on Antigravity's stdio environment inheritance keeps the plugin enabled immediately on install and keeps secrets out of config files.
-4. **30-minute timeout (`timeoutSeconds: 1800`):** Prevents Antigravity's default 180 s tool-call timeout from terminating long-running `opscrew_apply` / Terraform provisioning calls.
-5. **CLI `--client antigravity`:** Reuses `jsonApp` in `packages/cli/src/mcp-clients/apps.ts` to manage `~/.gemini/config/mcp_config.json` with the exact same `antigravityEntry(version)` object as `plugin/mcp_config.json`.
+3. **Manifest generation (`packages/cli/src/manifests.ts`):** `gen:manifests` (`pnpm gen:providers`) generates `keywords` in `plugin/.antigravity-plugin/plugin.json` and `mcpServers` in `plugin/mcp_config.json` alongside Claude Code and Codex so version bumps and new providers never drift.
+4. **No `variables` in `plugin/mcp_config.json` & 30-minute timeout (`timeoutSeconds: 1800`):** Keeps read-only scanning/design enabled immediately on install without prompting for optional provider tokens, and prevents Antigravity's 180 s default tool-call timeout from cancelling `opscrew_apply`. Stdio env inheritance is marked unverified in `research.md` pending live `agy` check.
+5. **Skill progressive disclosure (`plugin/skills/opscrew-deploy/`):** Split the ~50 KB `SKILL.md` into a <11 KB core `SKILL.md` plus four bundled reference files (`targets-and-providers.md`, `provisioning-plans.md`, `day2-and-operations.md`, `bug-reporting.md`), preserving verbatim safety wording for `destroy`, `retarget`, and `cloudflare move` while staying well under Antigravity's 24,000-byte UTF-8 body limit.
+6. **Bug-reporting architecture (reusable by Feature 060):**
+   - `@opscrew/core` (`packages/core/src/bug-report/` + `resolveOpsCrewHomeDir` in `paths.ts`): Zod validation matching `.github/ISSUE_TEMPLATE/bug-report.yml`, `computeReviewHash`, automatic personal redaction (`homedir`, repo root, git remote owner/repo, `.opscrew/server.json`), `redactBugReportQuery`, and atomic `<homeDir>/settings.json` persistence (username only; malformed files backed up to `settings.json.bak`).
+   - `@opscrew/connector-github` (`packages/connectors/github/src/bug-report.ts`): All `gh` mutations/probes through `CommandRunner` (`gh auth status --json hosts`, `gh issue list`, `gh auth switch` with `finally` restoration of the user's previous active account, `gh api user` identity verification, `gh issue create`, and narrowed label-permission fallback with oversized URL warning).
+   - `opscrew` CLI (`packages/cli/src/commands/bug-report.ts`): `opscrew bug-report status|search|prepare|publish` using `--approve <reviewHash>` and `--input -` (stdin) or temp file hygiene.
+7. **CLI `--client antigravity`:** Reuses `jsonApp` in `packages/cli/src/mcp-clients/apps.ts` to manage `~/.gemini/config/mcp_config.json` with `antigravityEntry(version)`.
+8. **Single source of validation truth (`plugin/validate.mjs`):** Exports `validatePlugin(repoRoot)` so Vitest executes the real validator on both the repo and mutated temp checkouts instead of duplicating validation rules.
 
 ## Verification Plan
 
-- `node plugin/validate.mjs` (validates Claude Code, Codex, Antigravity, and Gemini CLI in lockstep).
-- `node --test scripts/gemini-extension.test.mjs`.
-- `pnpm --filter opscrew exec vitest run src/mcp-clients/ src/commands/mcp.test.ts`.
+- `pnpm --filter opscrew run gen:manifests` (verifies generated Antigravity manifest & MCP config stay fresh).
+- `node plugin/validate.mjs` and `node --test scripts/gemini-extension.test.mjs`.
 - `pnpm exec biome check` on all touched TS/JS/JSON files.
-- `pnpm turbo run typecheck --filter=opscrew` and `pnpm --filter opscrew build`.
+- `pnpm turbo run typecheck`.
+- Vitest: `@opscrew/core` (`paths.test.ts`, `bug-report.test.ts`), `@opscrew/connector-github` (`bug-report.test.ts`), `opscrew` (`manifests.test.ts`, `src/mcp-clients/`, `src/commands/mcp.test.ts`, `src/commands/bug-report.test.ts`, `src/program.test.ts`).
+- `pnpm --filter opscrew build`.
+- Live checks (documented in PR for founder/user verification): `agy` token inheritance, real `gh` multi-account switch/restore, sign-out recovery, new-session account reuse, `GH_TOKEN` override pause, and `--label bug` fallback without push access.

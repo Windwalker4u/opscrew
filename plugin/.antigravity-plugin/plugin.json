@@ -3,7 +3,7 @@
   "name": "opscrew",
   "displayName": "OpsCrew",
   "version": "0.2.13",
-  "description": "OpsCrew: the ops crew you didn't hire. Scan your app for security problems, plan a deployment that fits your budget, prepare the code and deploy to your own cloud with Terraform or OpenTofu, with your approval at every step.",
+  "description": "Scan your app for security issues, compare cloud costs, prepare code, and deploy to your own cloud with OpenTofu or Terraform and approval at every step.",
   "logo": "assets/logo.png",
   "skills": "./skills/",
   "suggestedPrompts": [
@@ -30,6 +30,7 @@
     "kamatera",
     "linode",
     "vultr",
+    "scaleway",
     "cloudflare",
     "security",
     "supabase"

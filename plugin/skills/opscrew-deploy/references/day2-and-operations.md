@@ -237,30 +237,69 @@ advanced certificate; ACM stays on (and billed) until turned off in the dashboar
 
 ## Tearing down, retargeting, and moving Cloudflare accounts
 
-- **Tearing down.** Terminal-only: `npx opscrew destroy` offers a snapshot first, asks the user to
-  type the server/app/hostname name, and removes deploy secrets from GitHub.
-  - Contabo: cancels the server (billed to end of term, shut down at once).
-  - OVHcloud: server billing stops, snapshots keep billing per GB until deleted in the console.
-  - Kamatera: terminates the server (alone ends billing; delete unwanted whole-server snapshots
-    first).
-  - Buckets stay unless `--delete-data`. Own servers keep the server intact and reverse host changes
-    only with `--undo-host` (separate approved plan); data and snapshots stay unless `--delete-data`.
-    Offsite encrypted copies stay in their bucket (`npx opscrew snapshot offsite off` only stops new
-    uploads). Existing Portainer removes only what OpsCrew created (volumes stay unless
-    `--delete-data`). Cloudflare hosting / GitHub Pages remove DNS records first on Pages
-    (`--delete-verification` for TXT). Shared Cloudflare rules remove only this app's hostnames.
-- **Moving the app somewhere else (`retarget`).** Terminal-only:
-  `npx opscrew retarget --to <hetzner|digitalocean|contabo|ovhcloud|kamatera|linode|vultr|scaleway|own|portainer>`.
-  Prepares the new side beside the old one, copies data in a maintenance window (`--empty <service>`
-  in scripts), switches DNS, then `npx opscrew retarget --finish` removes the old side after typing
-  the app name (`--abort` restores before the DNS switch). Cloud servers bill until `--finish`.
-  `opscrew_status` shows where a move stands.
-- **Moving to another Cloudflare account.** Terminal-only: set `OPSCREW_NEW_CLOUDFLARE_API_TOKEN`,
-  commit any `npx opscrew provision` updates, then run in order:
-  1. `npx opscrew cloudflare move --to <account id or exact name>` in each repository in the zone;
-  2. `npx opscrew cloudflare move --switch` once (asks for domain typed; handles registrar
-     nameservers and DNSSEC DS removal with 24h wait; shows brief HTTPS issuance gap);
-  3. `npx opscrew cloudflare move --finish` in each repository (short maintenance window for R2,
-     removes old account pieces after typed app and bucket names).
-  `npx opscrew cloudflare move --abort` undoes prepare before `--switch`. `opscrew_status` shows the
-  current step and next command.
+- **Tearing down.** There is no tool for it on purpose. Tell the user to run `npx opscrew destroy`
+  in their own terminal: it offers a snapshot first (the database is deleted with the server), asks
+  them to type the server name and removes the deploy secrets from GitHub. On Contabo it cancels
+  the server instead: billed to the end of its term, shut down at once, its end date shown. On
+  OVHcloud the server's billing stops, but its snapshots stay and keep billing per GB until the
+  user deletes them in the control panel. On Kamatera it terminates the server, which alone ends
+  its billing (a stopped server still bills); delete unwanted whole-server snapshots before it, as
+  OpsCrew reaches them only through the server. The app's bucket stays, with its files, unless they
+  add `--delete-data`. On their own server it never deletes or reinstalls the server: it removes
+  the app and its Cloudflare records after they type the app's name, keeps the app's data unless
+  they add `--delete-data`, and reverses OpsCrew's own changes to the server only with
+  `--undo-host` (a separate plan they approve). OpsCrew's snapshots of the app's data stay there
+  too unless they add `--delete-data`. On every target, the encrypted copies off the server stay in
+  their bucket, which OpsCrew never deletes (`npx opscrew snapshot offsite off` only stops new
+  uploads). In their existing Portainer it removes only what OpsCrew created (the app's stacks, its
+  registry entry, the deploy secrets and the Cloudflare resources) after they type the app's name,
+  never Portainer itself or another stack, and keeps the app's data volumes unless they add
+  `--delete-data`. A site on Cloudflare's hosting or GitHub Pages is removed after they type the
+  app's name (on GitHub Pages its DNS records first, then the site, so nobody can take the domain
+  over); GitHub's domain verification record stays unless they add `--delete-verification`. On a
+  hosting account it removes only what OpsCrew made there after they type the hostname; what the
+  panel can't remove through its API is a step it names for the panel. On every target it also
+  removes the app's hostnames from OpsCrew's shared Cloudflare rules (deleting a rule only when no
+  other OpsCrew app is in it), and the account's Zero Trust organization and one-time PIN login
+  stay for the other apps.
+- **Moving the app somewhere else.** Moving a live app to another cloud provider, to a server the
+  user owns or into their Portainer (and from any of these to another) is terminal-only on purpose;
+  there is no tool for it, and you must not try to perform its steps yourself. Tell the user to run
+  `npx opscrew retarget --to <hetzner|digitalocean|contabo|ovhcloud|kamatera|linode|vultr|own|portainer>`
+  in their own terminal (`npx opscrew retarget --help` explains the flags). For their own server or
+  Portainer it asks the same questions as the interview (how to reach the server; Portainer's
+  address, certificate and environment, and its host's public address). It prepares the new side
+  next to the old one and deploys the app there, then copies the app's data in a maintenance
+  window: it shows each data mount's size and the expected minutes first, and asks for each service
+  whether to copy its data or start it empty (`--empty <service>` in scripts). Then it switches
+  DNS. After checking the app, the user runs `npx opscrew retarget --finish` to remove the old side
+  (it asks them to type the app name): an old server OpsCrew created is deleted, and from their own
+  server or Portainer only the app and its data are removed, never the server or Portainer itself.
+  `npx opscrew retarget --abort` restores the old deployment, but only before the DNS switch. A
+  server at a cloud provider is billed until the move is finished. `opscrew_status` (or
+  `npx opscrew status`) shows where a move stands; while it is in progress, design, provision and
+  drift stop with the commands to continue, finish or abort it, so pass those on to the user.
+- **Moving the app to another Cloudflare account.** When the user wants the app's zone in another
+  Cloudflare account (a new account of their own, or a company's), the app stays where it runs and
+  only its Cloudflare pieces move. It is terminal-only on purpose, with no tool: every approval and
+  every typed name happens in the user's own terminal, so never approve, type or pass one yourself.
+  They first make the new account and its token, set it as `OPSCREW_NEW_CLOUDFLARE_API_TOKEN`
+  (`CLOUDFLARE_API_TOKEN` stays the current account's), and commit what `npx opscrew provision`
+  brings up to date. Then, in order:
+  1. `npx opscrew cloudflare move --to <account id or exact name>` in each repository whose app is
+     in the zone: it prepares the app in the new account while the current one keeps serving and
+     shows each plan to approve.
+  2. `npx opscrew cloudflare move --switch` once, from any of them: it asks for the domain to be
+     typed. With the registrar's API keys set (`PORKBUN_API_KEY` and `PORKBUN_SECRET_API_KEY`,
+     `NAMECHEAP_API_USER` and `NAMECHEAP_API_KEY`, or `GODADDY_API_TOKEN`) it changes the
+     nameservers itself; at Cloudflare Registrar or another registrar it prints what to do there
+     and goes on when run again. With DNSSEC on, the first run removes the DS record (Porkbun) or
+     says where to turn DNSSEC off, and stops: the user runs it again after the time it prints and
+     approves again. HTTPS fails until the new account's certificate is issued, usually within
+     minutes; the switch shows that gap before it is approved.
+  3. `npx opscrew cloudflare move --finish` in each repository: a short maintenance window when the
+     app has an R2 bucket, then the current account's pieces are removed after the user types the
+     app's and each bucket's name. Its last line names the files to commit and push.
+  `npx opscrew cloudflare move --abort` undoes a prepare, but only before the switch changed
+  anything. `opscrew_status` shows each environment's step (and the apps prepared, when the new
+  token is set) and names the command to run next: pass it on to the user.

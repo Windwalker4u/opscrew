@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { CommandOptions, CommandResult, CommandRunner } from "@opscrew/contracts";
@@ -15,6 +15,7 @@ interface CliGhFixture {
   installed?: boolean;
   accounts: Array<{ username: string; active: boolean }>;
   effectiveLogin?: string;
+  searchQueries: string[];
   created: Array<{ args: readonly string[]; body: string }>;
 }
 
@@ -69,6 +70,10 @@ function ghRunner(fixture: CliGhFixture): CommandRunner {
         };
       }
       if (args[0] === "issue" && args[1] === "list") {
+        const idx = args.indexOf("--search");
+        if (idx >= 0 && args[idx + 1] !== undefined) {
+          fixture.searchQueries.push(args[idx + 1] as string);
+        }
         return { exitCode: 0, stdout: "[]", stderr: "" };
       }
       throw new Error(`unhandled gh ${args.join(" ")}`);
@@ -90,29 +95,40 @@ afterEach(async () => {
 });
 
 describe("opscrew bug-report CLI", () => {
-  it("reports status, redacts prepare output, refuses unapproved publish, publishes once, and reuses saved account in a new session", async () => {
+  it("auto-redacts personal details, binds publish to reviewHash, restores previous gh account, and reuses saved account across sessions", async () => {
     const token = fakeSecret("hcloud-token");
-    const draftPath = path.join(dir, "draft.json");
+    await mkdir(path.join(dir, ".git"), { recursive: true });
+    await mkdir(path.join(dir, ".opscrew"), { recursive: true });
     await writeFile(
-      draftPath,
-      JSON.stringify({
-        title: "opscrew_verify fails on IPv6-only home server",
-        opscrewVersion: "0.2.13",
-        commandOrTool: "opscrew_verify --env prod",
-        harness: "Google Antigravity 1.5.20",
-        environment: "Windows 11, Node.js 22, home server",
-        expected: "opscrew_verify checks the AAAA record.",
-        actual: "opscrew_verify failed looking up an A record.",
-        reproduction: "Run opscrew_verify with target.home.ipv4: false.",
-        redactedOutput: `HCLOUD_TOKEN=${token} DNS lookup failed for private.internal.corp`,
-      }),
+      path.join(dir, ".git", "config"),
+      '[remote "origin"]\n\turl = git@github.com:secret-org/private-app.git\n',
     );
+    await writeFile(
+      path.join(dir, ".opscrew", "server.json"),
+      JSON.stringify({ own: { host: "203.0.113.55" } }),
+    );
+
+    // Keep draft in OS temp outside the repo (matching references/bug-reporting.md hygiene).
+    const draftPath = path.join(homeDir, "draft.json");
+    const baseDraft = {
+      title: "opscrew_verify fails on IPv6-only home server",
+      opscrewVersion: "0.2.13",
+      commandOrTool: `opscrew_verify --env prod --cwd ${dir}`,
+      harness: "Google Antigravity 1.5.20",
+      environment: "Windows 11, Node.js 22, home server",
+      expected: "opscrew_verify checks the AAAA record.",
+      actual: `opscrew_verify failed on 203.0.113.55 for secret-org/private-app (${homeDir})`,
+      reproduction: "Run opscrew_verify with target.home.ipv4: false.",
+      redactedOutput: `HCLOUD_TOKEN=${token} DNS lookup failed for private.internal.corp`,
+    };
+    await writeFile(draftPath, JSON.stringify(baseDraft));
 
     const fixture: CliGhFixture = {
       accounts: [
         { username: "alice", active: true },
         { username: "bob", active: false },
       ],
+      searchQueries: [],
       created: [],
     };
     const runner = ghRunner(fixture);
@@ -126,7 +142,28 @@ describe("opscrew bug-report CLI", () => {
       reason: "first-use-multiple",
     });
 
-    // 2. Prepare validates fields, redacts token & private host, and renders approval text.
+    // 2. Search automatically redacts local repo/remote/server details from the query.
+    const ctxSearch = withServices(createTestContext({ cwd: dir, env }), {
+      runner,
+      homedir: homeDir,
+    });
+    expect(
+      await main(
+        argv(
+          "bug-report",
+          "search",
+          `opscrew_verify secret-org/private-app 203.0.113.55 ${dir}`,
+          "--json",
+        ),
+        ctxSearch,
+      ),
+    ).toBe(0);
+    expect(fixture.searchQueries[0]).not.toContain("secret-org");
+    expect(fixture.searchQueries[0]).not.toContain("private-app");
+    expect(fixture.searchQueries[0]).not.toContain("203.0.113.55");
+    expect(fixture.searchQueries[0]).not.toContain(dir);
+
+    // 3. Prepare validates fields, auto-redacts personal info + token + --private, and emits reviewHash.
     const ctx2 = withServices(createTestContext({ cwd: dir, env }), { runner, homedir: homeDir });
     expect(
       await main(
@@ -146,12 +183,22 @@ describe("opscrew bug-report CLI", () => {
     ).toBe(0);
     const prepared = JSON.parse(ctx2.output);
     expect(prepared.title).toBe("[Bug] opscrew_verify fails on IPv6-only home server");
-    expect(prepared.body).not.toContain(token);
-    expect(prepared.body).not.toContain("private.internal.corp");
+    expect(prepared.reviewHash).toMatch(/^[0-9a-f]{64}$/);
+    for (const leaked of [
+      token,
+      "private.internal.corp",
+      "secret-org",
+      "private-app",
+      "203.0.113.55",
+      dir,
+      homeDir,
+    ]) {
+      expect(prepared.body).not.toContain(leaked);
+    }
     expect(prepared.approvalText).toContain("Posting GitHub.com account: @bob");
-    expect(prepared.approvalText).toContain("Change account");
+    expect(prepared.approvalText).toContain(`Review hash: ${prepared.reviewHash}`);
 
-    // 3. Publish without --approved declines and posts nothing.
+    // 4. Publish without --approve declines and posts nothing.
     const ctx3 = withServices(createTestContext({ cwd: dir, env }), { runner, homedir: homeDir });
     expect(
       await main(
@@ -162,7 +209,31 @@ describe("opscrew bug-report CLI", () => {
     expect(JSON.parse(ctx3.output).outcome).toBe("declined");
     expect(fixture.created).toHaveLength(0);
 
-    // 4. Approved publish posts under @bob and remembers ONLY the username.
+    // 5. Publish with a different --private set or account fails with changed-since-review.
+    const ctxChanged = withServices(createTestContext({ cwd: dir, env }), {
+      runner,
+      homedir: homeDir,
+    });
+    expect(
+      await main(
+        argv(
+          "bug-report",
+          "publish",
+          "--input",
+          draftPath,
+          "--account",
+          "bob",
+          "--approve",
+          prepared.reviewHash,
+          "--json",
+        ),
+        ctxChanged,
+      ),
+    ).toBe(1);
+    expect(JSON.parse(ctxChanged.output).outcome).toBe("changed-since-review");
+    expect(fixture.created).toHaveLength(0);
+
+    // 6. Publish with exact --approve <reviewHash> posts under @bob, restores @alice, and saves ONLY username.
     const ctx4 = withServices(createTestContext({ cwd: dir, env }), { runner, homedir: homeDir });
     expect(
       await main(
@@ -173,7 +244,8 @@ describe("opscrew bug-report CLI", () => {
           draftPath,
           "--account",
           "bob",
-          "--approved",
+          "--approve",
+          prepared.reviewHash,
           "--private",
           "private.internal.corp",
           "--json",
@@ -190,12 +262,15 @@ describe("opscrew bug-report CLI", () => {
     expect(fixture.created).toHaveLength(1);
     expect(fixture.created[0]?.body).not.toContain(token);
     expect(fixture.created[0]?.body).not.toContain("private.internal.corp");
+    expect(fixture.created[0]?.body).not.toContain("203.0.113.55");
+    // Previously active account @alice was restored in finally.
+    expect(fixture.accounts.find((a) => a.active)?.username).toBe("alice");
     expect(JSON.parse(await readFile(userSettingsFile({ env }), "utf8"))).toEqual({
       schemaVersion: 1,
       bugReport: { githubAccount: "bob" },
     });
 
-    // 5. New session automatically reuses @bob without a separate account-selection question.
+    // 7. New session automatically reuses @bob without a separate account-selection question.
     const ctx5 = withServices(createTestContext({ cwd: dir, env }), { runner, homedir: homeDir });
     expect(await main(argv("bug-report", "status", "--json"), ctx5)).toBe(0);
     expect(JSON.parse(ctx5.output).decision).toMatchObject({
@@ -203,7 +278,7 @@ describe("opscrew bug-report CLI", () => {
       account: "bob",
     });
 
-    // 6. When @bob signs out, new session keeps draft and asks user to choose/sign in again.
+    // 8. When @bob signs out, new session keeps draft and asks user to choose/sign in again.
     fixture.accounts = [{ username: "alice", active: true }];
     const ctx6 = withServices(createTestContext({ cwd: dir, env }), { runner, homedir: homeDir });
     expect(await main(argv("bug-report", "status", "--json"), ctx6)).toBe(0);

@@ -12,9 +12,8 @@ The default provider is the one whose credentials are already set in the environ
 (`HCLOUD_TOKEN`, `DIGITALOCEAN_TOKEN`, all four of Contabo's `CNTB_OAUTH2_CLIENT_ID`,
 `CNTB_OAUTH2_CLIENT_SECRET`, `CNTB_OAUTH2_USER` and `CNTB_OAUTH2_PASS`, all four of OVHcloud's
 `OVH_ENDPOINT`, `OVH_CLIENT_ID`, `OVH_CLIENT_SECRET` and `OVH_CLOUD_PROJECT_SERVICE`, both of
-Kamatera's `KAMATERA_API_CLIENT_ID` and `KAMATERA_API_SECRET`, Linode's `LINODE_TOKEN`, Vultr's
-`VULTR_API_KEY`, or Scaleway's `SCW_ACCESS_KEY`, `SCW_SECRET_KEY` and `SCW_DEFAULT_PROJECT_ID`),
-otherwise Hetzner Cloud; let the user choose.
+Kamatera's `KAMATERA_API_CLIENT_ID` and `KAMATERA_API_SECRET`, Linode's `LINODE_TOKEN`, or
+Vultr's `VULTR_API_KEY`), otherwise Hetzner Cloud; let the user choose.
 
 ### Own server (`own`)
 

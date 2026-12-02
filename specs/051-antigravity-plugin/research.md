@@ -48,7 +48,13 @@ Per `https://antigravity.google/docs/mcp.md` and `https://antigravity.google/doc
 - **Server command:** Because Antigravity does not run `npm install` from a plugin's `package.json`, the plugin pins the release with `npx -y opscrew@<version> mcp` (identical to Codex and Gemini CLI, no floating `@latest`).
 - **Timeouts (`timeoutSeconds`):** Antigravity defaults to 300 s to connect and **180 s (3 minutes) per tool call**. Infrastructure `opscrew_plan` / `opscrew_apply` runs can exceed 3 minutes, so setting `"timeoutSeconds": 1800` (30 minutes, matching Codex's `tool_timeout_sec: 1800`) prevents premature cancellation.
 - **Environment variable forwarding vs. `variables`:**
-  - Local `stdio` MCP servers inherit the user's environment (shell environment for CLI, user environment for desktop App/IDE).
+  - **Unverified:** Antigravity's official docs state that `env` entries in `mcp_config.json` are
+    injected and `PLUGIN_ROOT` / `PLUGIN_DATA` are exported to plugin processes, but do **not**
+    explicitly document whether a local `stdio` MCP server inherits all arbitrary variables from the
+    user's shell or desktop environment. **Live verification step:** export a provider token (e.g.
+    `HCLOUD_TOKEN`) in a shell, start `agy`, invoke an OpsCrew MCP tool that reads it (such as
+    `opscrew_init_check`), and confirm whether the MCP server sees the variable without declaring it
+    in `mcp_config.json`.
   - Declaring `mcpServers.opscrew.variables` leaves the plugin **disabled on install** until every variable is filled in. Because OpsCrew supports 10+ optional providers and read-only tools (`opscrew_scan`, `opscrew_detect`, `opscrew_design_options`) need zero tokens, `plugin/mcp_config.json` MUST NOT declare mandatory `variables` and MUST NOT store any secret values in `env`.
 
 ## 4. Installation, Discovery, and Validation

@@ -51,6 +51,12 @@ If you want only OpsCrew's MCP tools in Antigravity's global `~/.gemini/config/m
 npx opscrew mcp install --client antigravity
 ```
 
+> **Use either the plugin or the global MCP entry, not both.** Running `npx opscrew mcp install`
+> without `--client` also detects Antigravity and writes `~/.gemini/config/mcp_config.json`; if
+> the Antigravity plugin is already installed, Antigravity will see two `opscrew` MCP servers.
+> Remove the global entry with `npx opscrew mcp uninstall --client antigravity` when using the
+> plugin.
+
 That adds (after showing the change and asking first):
 
 ```json
@@ -136,12 +142,18 @@ redacted bug report to `opscrew-hub/opscrew` using `.github/ISSUE_TEMPLATE/bug-r
   on the next report when still available. If that account signs out or becomes unavailable,
   OpsCrew retains the draft and asks you to pick an available account or sign in again — it never
   silently switches accounts.
-- **Explicit approval and identity recheck:** Before posting, OpsCrew shows the selected
-  `@username`, the complete redacted report, and the public destination (`opscrew-hub/opscrew`)
-  with options to change accounts or sign in to another account. Right before submission, it
-  rechecks the effective GitHub identity (`gh api user`) and pauses with the draft unposted on any
-  mismatch. If your account cannot apply labels through `gh`, OpsCrew gives you a prefilled link to
-  the repository's bug form so the form applies the `bug` label.
+- **Automatic personal redaction, explicit approval, and identity recheck:** Before posting,
+  OpsCrew automatically redacts tokens as well as local personal details (your home directory,
+  repository path, git remote owner/repo, and any `.opscrew/server.json` addresses) from both
+  duplicate-issue searches and the report draft. It shows the selected `@username`, the complete
+  redacted report, its SHA-256 `reviewHash`, and the public destination (`opscrew-hub/opscrew`) with
+  options to change accounts or sign in to another account. Publishing requires `--approve
+  <reviewHash>` (refusing if the draft, `--private` values, or account changed since review),
+  rechecks the effective GitHub identity (`gh api user`), restores your previous active `gh` account
+  afterwards if it switched, and pauses with the draft unposted on any mismatch. If your account
+  cannot apply the `bug` label through `gh`, OpsCrew gives you a prefilled link to the repository's
+  bug form (or instructs you to paste the redacted body if the prefilled URL exceeds GitHub's URL
+  length limit).
 
 ## Data and privacy
 

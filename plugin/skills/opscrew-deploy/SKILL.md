@@ -12,7 +12,7 @@ infrastructure. Follow these steps in order and keep the user informed in plain 
 ## Rules (always)
 
 - Never run `tofu`, `terraform`, `hcloud`, `doctl`, `cntb`, `ovhcloud`, `openstack`, `cloudcli`,
-  `linode-cli`, `vultr-cli`, `scw`, `aws`, `gcloud`, `az`, `ssh` or `curl` yourself for this flow.
+  `linode-cli`, `vultr-cli`, `aws`, `gcloud`, `az`, `ssh` or `curl` yourself for this flow.
   Infrastructure changes happen only through OpsCrew, after the user approves a plan.
 - Never ask the user to paste tokens, passwords, passphrases, private keys or `.env` values into
   this chat, and never print them. Secrets are entered in the user's own terminal by
@@ -40,7 +40,8 @@ reference file before giving target-specific or day-2 guidance:
   add-on, split placement, VPN devices, teardown (`destroy`), retargeting (`retarget`), and
   Cloudflare account moves.
 - `references/bug-reporting.md` — Read when an OpsCrew command or tool produces concrete evidence
-  of a likely OpsCrew product bug (first rollout in Google Antigravity).
+  of a likely OpsCrew product bug. Only in Google Antigravity; in any other app, don't offer a
+  public report.
 
 ## Steps
 
@@ -149,5 +150,5 @@ reference file before giving target-specific or day-2 guidance:
 If a tool returns an error, read its message and hint to the user and suggest the next step; do not
 work around OpsCrew's checks. When an OpsCrew command or tool gives concrete evidence of a likely
 OpsCrew defect (not a normal configuration error or a duplicate issue), follow
-`references/bug-reporting.md` (first rollout in Google Antigravity) to prepare a redacted,
-user-reviewed bug report.
+`references/bug-reporting.md` to prepare a redacted, user-reviewed bug report. Only in Google
+Antigravity; in any other app, don't offer a public report.

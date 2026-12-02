@@ -1,21 +1,25 @@
 import type { CommandRunner } from "@opscrew/contracts";
-import { NodeCommandRunner } from "../exec";
 import {
+  BUG_REPORT_FORM_BASE_URL,
   BUG_REPORT_LABEL,
   BUG_REPORT_REPO,
   type BugReportDraft,
+  collectBugReportPersonalRedactions,
+  computeReviewHash,
+  GITHUB_USERNAME_PATTERN,
+  NodeCommandRunner,
   type PreparedBugReport,
   prepareBugReport,
   type RedactBugReportOptions,
-} from "./form";
-import {
-  GITHUB_USERNAME_PATTERN,
   readSavedBugReportAccount,
+  redactBugReportQuery,
   saveBugReportAccount,
   type UserSettingsOptions,
-} from "./settings";
+} from "@opscrew/core";
 
 export const GH_LOGIN_COMMAND = "gh auth login --hostname github.com";
+
+export type GitHubEnvTokenVar = "GH_TOKEN" | "GITHUB_TOKEN";
 
 export interface GitHubAccountInfo {
   username: string;
@@ -31,8 +35,7 @@ export type GitHubCliProbe =
       status: "ready";
       accounts: readonly GitHubAccountInfo[];
       activeAccount?: string;
-      envTokenOverride: boolean;
-      envTokenVar?: "GH_TOKEN" | "GITHUB_TOKEN";
+      envTokenVar?: GitHubEnvTokenVar;
     };
 
 export type PostingAccountDecision =
@@ -51,8 +54,7 @@ export type PostingAccountDecision =
       accounts: readonly GitHubAccountInfo[];
       canChangeAccount: true;
       loginCommand: string;
-      envTokenOverride: boolean;
-      envTokenVar?: "GH_TOKEN" | "GITHUB_TOKEN";
+      envTokenVar?: GitHubEnvTokenVar;
     }
   | {
       action: "preselect-single";
@@ -60,8 +62,7 @@ export type PostingAccountDecision =
       accounts: readonly GitHubAccountInfo[];
       canChangeAccount: true;
       loginCommand: string;
-      envTokenOverride: boolean;
-      envTokenVar?: "GH_TOKEN" | "GITHUB_TOKEN";
+      envTokenVar?: GitHubEnvTokenVar;
     }
   | {
       action: "choose-or-login";
@@ -70,8 +71,7 @@ export type PostingAccountDecision =
       accounts: readonly GitHubAccountInfo[];
       keepDraft: true;
       loginCommand: string;
-      envTokenOverride: boolean;
-      envTokenVar?: "GH_TOKEN" | "GITHUB_TOKEN";
+      envTokenVar?: GitHubEnvTokenVar;
     };
 
 export interface BugReportRunnerDeps {
@@ -89,13 +89,12 @@ export interface DuplicateIssueMatch {
 }
 
 export type EffectiveIdentityResult =
-  | { ok: true; username: string }
+  | { ok: true; username: string; previousActiveAccount?: string }
   | {
       ok: false;
       expectedUsername: string;
       effectiveUsername?: string;
-      envTokenOverride: boolean;
-      envTokenVar?: "GH_TOKEN" | "GITHUB_TOKEN";
+      envTokenVar?: GitHubEnvTokenVar;
       reason: string;
     };
 
@@ -105,11 +104,17 @@ export type PublishBugReportResult =
       reason: string;
     }
   | {
+      outcome: "changed-since-review";
+      expectedReviewHash: string;
+      actualReviewHash: string;
+      reason: string;
+      keepDraft: true;
+    }
+  | {
       outcome: "identity-mismatch";
       expectedUsername: string;
       effectiveUsername?: string;
-      envTokenOverride: boolean;
-      envTokenVar?: "GH_TOKEN" | "GITHUB_TOKEN";
+      envTokenVar?: GitHubEnvTokenVar;
       reason: string;
       keepDraft: true;
     }
@@ -119,6 +124,7 @@ export type PublishBugReportResult =
       title: string;
       body: string;
       formUrl: string;
+      formUrlTooLong: boolean;
       reason: string;
     }
   | {
@@ -130,17 +136,10 @@ export type PublishBugReportResult =
       settingsFile: string;
     };
 
-function envTokenInfo(env: Record<string, string | undefined>): {
-  envTokenOverride: boolean;
-  envTokenVar?: "GH_TOKEN" | "GITHUB_TOKEN";
-} {
-  if (env.GH_TOKEN && env.GH_TOKEN.trim().length > 0) {
-    return { envTokenOverride: true, envTokenVar: "GH_TOKEN" };
-  }
-  if (env.GITHUB_TOKEN && env.GITHUB_TOKEN.trim().length > 0) {
-    return { envTokenOverride: true, envTokenVar: "GITHUB_TOKEN" };
-  }
-  return { envTokenOverride: false };
+function detectEnvTokenVar(env: Record<string, string | undefined>): GitHubEnvTokenVar | undefined {
+  if (env.GH_TOKEN && env.GH_TOKEN.trim().length > 0) return "GH_TOKEN";
+  if (env.GITHUB_TOKEN && env.GITHUB_TOKEN.trim().length > 0) return "GITHUB_TOKEN";
+  return undefined;
 }
 
 function classifySpawnFailure(err: unknown): "missing" | "blocked" {
@@ -191,7 +190,7 @@ export function parseGhAuthStatusJson(stdout: string): GitHubAccountInfo[] | und
       >;
     };
     const entries = parsed.hosts?.["github.com"];
-    if (!Array.isArray(entries)) return undefined;
+    if (!Array.isArray(entries)) return [];
     const accounts: GitHubAccountInfo[] = [];
     for (const entry of entries) {
       if (typeof entry.login !== "string") continue;
@@ -208,31 +207,10 @@ export function parseGhAuthStatusJson(stdout: string): GitHubAccountInfo[] | und
   }
 }
 
-/** Parses plain-text `gh auth status --hostname github.com` output (for older `gh` without `--json`). */
-export function parseGhAuthStatusText(output: string): GitHubAccountInfo[] {
-  const accounts: GitHubAccountInfo[] = [];
-  const lines = output.split(/\r?\n/);
-  let current: GitHubAccountInfo | undefined;
-  for (const line of lines) {
-    const loggedIn = /Logged in to github\.com account ([A-Za-z0-9-]+)\b/i.exec(line);
-    if (loggedIn?.[1]) {
-      current = { username: loggedIn[1], active: false };
-      accounts.push(current);
-      const tokenSrc = /\(([^)]+)\)/.exec(line)?.[1];
-      if (tokenSrc) current.tokenSource = tokenSrc;
-      continue;
-    }
-    if (current && /Active account:\s*true\b/i.test(line)) {
-      current.active = true;
-    }
-  }
-  if (accounts.length === 1 && accounts[0] && !accounts[0].active) {
-    accounts[0].active = true;
-  }
-  return dedupeAccounts(accounts);
-}
-
-/** Checks whether `gh` is installed, runnable, and signed in to `github.com` (never exposes tokens). */
+/**
+ * Checks whether `gh` is installed, runnable, and signed in to `github.com` (never exposes tokens).
+ * Requires a GitHub CLI release supporting `gh auth status --json hosts`.
+ */
 export async function probeGitHubCli(deps: BugReportRunnerDeps = {}): Promise<GitHubCliProbe> {
   const runner = deps.runner ?? new NodeCommandRunner();
   const env = deps.env ?? process.env;
@@ -267,13 +245,19 @@ export async function probeGitHubCli(deps: BugReportRunnerDeps = {}): Promise<Gi
     );
     accounts = parseGhAuthStatusJson(jsonStatus.stdout);
     if (accounts === undefined) {
-      // Fallback for older `gh` versions without `--json hosts` support.
-      const textStatus = await runner.run(
-        "gh",
-        ["auth", "status", "--hostname", "github.com"],
-        runOpts,
-      );
-      accounts = parseGhAuthStatusText(`${textStatus.stdout}\n${textStatus.stderr}`);
+      const combined = `${jsonStatus.stderr}\n${jsonStatus.stdout}`.trim();
+      if (/unknown flag.*--json/i.test(combined)) {
+        return {
+          status: "missing",
+          reason:
+            "Installed GitHub CLI (`gh`) does not support `gh auth status --json hosts`; upgrade `gh` to report bugs from OpsCrew.",
+        };
+      }
+      return {
+        status: "signed-out",
+        loginCommand: GH_LOGIN_COMMAND,
+        reason: "GitHub CLI is installed but not signed in to github.com.",
+      };
     }
   } catch (err) {
     const status = classifySpawnFailure(err);
@@ -295,11 +279,12 @@ export async function probeGitHubCli(deps: BugReportRunnerDeps = {}): Promise<Gi
   }
 
   const activeAccount = accounts.find((a) => a.active)?.username ?? accounts[0]?.username;
+  const envTokenVar = detectEnvTokenVar(env);
   return {
     status: "ready",
     accounts,
     ...(activeAccount ? { activeAccount } : {}),
-    ...envTokenInfo(env),
+    ...(envTokenVar ? { envTokenVar } : {}),
   };
 }
 
@@ -333,10 +318,7 @@ export function resolvePostingAccount(
     };
   }
 
-  const envMeta = {
-    envTokenOverride: probe.envTokenOverride,
-    ...(probe.envTokenVar ? { envTokenVar: probe.envTokenVar } : {}),
-  };
+  const envMeta = probe.envTokenVar ? { envTokenVar: probe.envTokenVar } : {};
 
   if (savedUsername !== undefined) {
     const match = probe.accounts.find(
@@ -405,13 +387,24 @@ export async function checkBugReportAccountStatus(deps: BugReportRunnerDeps = {}
   };
 }
 
-/** Searches existing `opscrew-hub/opscrew` issues to avoid filing duplicates. */
+/**
+ * Searches existing `opscrew-hub/opscrew` issues to avoid filing duplicates.
+ * Automatically redacts secrets and local personal details (home/repo paths, git remote owner/repo,
+ * `.opscrew/server.json` addresses) from the query before sending it to GitHub.
+ */
 export async function searchDuplicateIssues(
   query: string,
-  deps: BugReportRunnerDeps = {},
+  deps: BugReportRunnerDeps & { redactOptions?: RedactBugReportOptions } = {},
 ): Promise<DuplicateIssueMatch[]> {
-  const trimmed = query.trim();
-  if (!trimmed) return [];
+  const personal = await collectBugReportPersonalRedactions({
+    ...(deps.cwd ? { cwd: deps.cwd } : {}),
+    ...(deps.homedir ? { homedir: deps.homedir } : {}),
+  });
+  const redactedQuery = redactBugReportQuery(query, {
+    ...deps.redactOptions,
+    personal,
+  });
+  if (!redactedQuery) return [];
   const runner = deps.runner ?? new NodeCommandRunner();
   const env = deps.env ?? process.env;
   const runOpts = { ...(deps.cwd ? { cwd: deps.cwd } : {}), env, timeoutMs: 20_000 };
@@ -423,7 +416,7 @@ export async function searchDuplicateIssues(
       "--repo",
       BUG_REPORT_REPO,
       "--search",
-      trimmed,
+      redactedQuery,
       "--state",
       "all",
       "--limit",
@@ -449,10 +442,23 @@ export async function searchDuplicateIssues(
   }
 }
 
+async function restoreGhAccount(
+  runner: CommandRunner,
+  previousAccount: string | undefined,
+  runOpts: { cwd?: string; env: Record<string, string | undefined>; timeoutMs: number },
+): Promise<void> {
+  if (!previousAccount) return;
+  await runner
+    .run("gh", ["auth", "switch", "--hostname", "github.com", "--user", previousAccount], runOpts)
+    .catch(() => {});
+}
+
 /**
  * Switches `gh` to `expectedUsername` when needed (and no env token overrides it), then rechecks
  * the real effective GitHub.com identity (`gh api user --hostname github.com --jq .login`) right
- * before publishing.
+ * before publishing. If this function switched accounts and verification fails, it immediately
+ * restores the previously active account; when verification succeeds, `previousActiveAccount` is
+ * returned so the caller can restore it in a `finally` block after publishing.
  */
 export async function verifyEffectiveIdentity(
   expectedUsername: string,
@@ -461,7 +467,7 @@ export async function verifyEffectiveIdentity(
   const runner = deps.runner ?? new NodeCommandRunner();
   const env = deps.env ?? process.env;
   const runOpts = { ...(deps.cwd ? { cwd: deps.cwd } : {}), env, timeoutMs: 20_000 };
-  const { envTokenOverride, envTokenVar } = envTokenInfo(env);
+  const envTokenVar = detectEnvTokenVar(env);
   const expected = expectedUsername.trim();
 
   const probe = await probeGitHubCli(deps);
@@ -469,23 +475,23 @@ export async function verifyEffectiveIdentity(
     return {
       ok: false,
       expectedUsername: expected,
-      envTokenOverride,
       ...(envTokenVar ? { envTokenVar } : {}),
       reason: `Cannot verify GitHub.com account @${expected}: ${probe.reason}`,
     };
   }
 
   const matched = probe.accounts.find((a) => a.username.toLowerCase() === expected.toLowerCase());
-  if (!matched && !envTokenOverride) {
+  if (!matched && !envTokenVar) {
     return {
       ok: false,
       expectedUsername: expected,
-      envTokenOverride,
       reason: `Selected GitHub.com account @${expected} is no longer signed in to gh. Keep the draft and choose an available account or sign in again.`,
     };
   }
 
-  if (matched && !matched.active && !envTokenOverride) {
+  let switchedFrom: string | undefined;
+  if (matched && !matched.active && !envTokenVar) {
+    const prev = probe.activeAccount;
     const switched = await runner.run(
       "gh",
       ["auth", "switch", "--hostname", "github.com", "--user", matched.username],
@@ -495,9 +501,11 @@ export async function verifyEffectiveIdentity(
       return {
         ok: false,
         expectedUsername: expected,
-        envTokenOverride,
         reason: `Could not switch GitHub CLI to @${matched.username}. Leave the draft unposted until the account is active.`,
       };
+    }
+    if (prev && prev.toLowerCase() !== matched.username.toLowerCase()) {
+      switchedFrom = prev;
     }
   }
 
@@ -507,10 +515,10 @@ export async function verifyEffectiveIdentity(
     runOpts,
   );
   if (whoami.exitCode !== 0) {
+    await restoreGhAccount(runner, switchedFrom, runOpts);
     return {
       ok: false,
       expectedUsername: expected,
-      envTokenOverride,
       ...(envTokenVar ? { envTokenVar } : {}),
       reason: `Could not verify effective GitHub.com identity for @${expected} before publishing.`,
     };
@@ -518,26 +526,32 @@ export async function verifyEffectiveIdentity(
 
   const effective = whoami.stdout.trim();
   if (!effective || effective.toLowerCase() !== expected.toLowerCase()) {
-    const overrideNote = envTokenOverride
+    await restoreGhAccount(runner, switchedFrom, runOpts);
+    const overrideNote = envTokenVar
       ? ` (${envTokenVar} in the environment takes precedence over gh's active account)`
       : "";
     return {
       ok: false,
       expectedUsername: expected,
       ...(effective ? { effectiveUsername: effective } : {}),
-      envTokenOverride,
       ...(envTokenVar ? { envTokenVar } : {}),
       reason: `Effective GitHub.com identity is @${effective || "unknown"}, which differs from approved account @${expected}${overrideNote}. Paused with the draft unposted.`,
     };
   }
 
-  return { ok: true, username: effective };
+  return {
+    ok: true,
+    username: effective,
+    ...(switchedFrom ? { previousActiveAccount: switchedFrom } : {}),
+  };
 }
 
+/**
+ * Matches only specific label-application failures from `gh issue create`, never generic HTTP 403 /
+ * Forbidden / Resource-not-accessible errors (which can come from SSO, rate limits, or blocked accounts).
+ */
 function isLabelPermissionFailure(stderr: string): boolean {
-  return /could not add label|label.*permission|resource not accessible|403|forbidden|not allowed to set labels/i.test(
-    stderr,
-  );
+  return /could not add label|not allowed to set labels|label.*permission/i.test(stderr);
 }
 
 function extractIssueUrl(stdout: string): string | undefined {
@@ -548,35 +562,60 @@ function extractIssueUrl(stdout: string): string | undefined {
 export interface PublishBugReportInput {
   draft: BugReportDraft;
   account: string;
-  approved: boolean;
+  /** Exact SHA-256 reviewHash shown by `opscrew bug-report prepare`; omit/empty to decline. */
+  approveHash?: string;
   redactOptions?: RedactBugReportOptions;
 }
 
 /**
  * Publishes at most one user-reviewed OpsCrew bug report to `opscrew-hub/opscrew` with label `bug`.
- * Never publishes when declined or when effective GitHub identity fails verification.
- * Falls back to the prefilled `bug-report.yml` web form URL when the contributor cannot apply
- * labels via the CLI. Saves ONLY the GitHub.com username on successful publication.
+ * - Refuses when `approveHash` is missing (`declined`) or does not match the re-prepared
+ *   `sha256(account + "\n" + title + "\n" + body)` (`changed-since-review`, keeping the draft).
+ * - Automatically redacts local personal details (home/repo paths, git remote, `.opscrew/server.json`).
+ * - Restores the user's previously active `gh` account in a `finally` block whenever it switched.
+ * - Falls back to the prefilled `bug-report.yml` web form URL only on label-application errors.
+ * - Saves ONLY the GitHub.com username on successful publication.
  */
 export async function publishBugReport(
   input: PublishBugReportInput,
   deps: BugReportRunnerDeps = {},
 ): Promise<PublishBugReportResult> {
-  if (!input.approved) {
+  const expectedHash = input.approveHash?.trim().toLowerCase();
+  if (!expectedHash) {
     return {
       outcome: "declined",
-      reason: "Publication was not approved; no GitHub issue was created.",
+      reason:
+        "Publication was not approved (missing --approve <reviewHash>); no GitHub issue was created.",
     };
   }
 
-  const prepared: PreparedBugReport = prepareBugReport(input.draft, input.redactOptions);
+  const personal = await collectBugReportPersonalRedactions({
+    ...(deps.cwd ? { cwd: deps.cwd } : {}),
+    ...(deps.homedir ? { homedir: deps.homedir } : {}),
+  });
+  const prepared: PreparedBugReport = prepareBugReport(input.draft, {
+    ...input.redactOptions,
+    personal,
+  });
+
+  const actualHash = computeReviewHash(input.account, prepared.title, prepared.body);
+  if (actualHash !== expectedHash) {
+    return {
+      outcome: "changed-since-review",
+      expectedReviewHash: expectedHash,
+      actualReviewHash: actualHash,
+      reason:
+        "Bug report content, private redactions, or posting account changed since review. Re-run `opscrew bug-report prepare` and get fresh approval before publishing.",
+      keepDraft: true,
+    };
+  }
+
   const identity = await verifyEffectiveIdentity(input.account, deps);
   if (!identity.ok) {
     return {
       outcome: "identity-mismatch",
       expectedUsername: identity.expectedUsername,
       ...(identity.effectiveUsername ? { effectiveUsername: identity.effectiveUsername } : {}),
-      envTokenOverride: identity.envTokenOverride,
       ...(identity.envTokenVar ? { envTokenVar: identity.envTokenVar } : {}),
       reason: identity.reason,
       keepDraft: true,
@@ -585,60 +624,79 @@ export async function publishBugReport(
 
   const runner = deps.runner ?? new NodeCommandRunner();
   const env = deps.env ?? process.env;
-  const runOpts = {
-    ...(deps.cwd ? { cwd: deps.cwd } : {}),
-    env,
-    input: prepared.body,
-    timeoutMs: 30_000,
-  };
+  const switchRunOpts = { ...(deps.cwd ? { cwd: deps.cwd } : {}), env, timeoutMs: 20_000 };
 
-  const created = await runner.run(
-    "gh",
-    [
-      "issue",
-      "create",
-      "--repo",
-      BUG_REPORT_REPO,
-      "--title",
-      prepared.title,
-      "--label",
-      BUG_REPORT_LABEL,
-      "--body-file",
-      "-",
-    ],
-    runOpts,
-  );
-
-  if (created.exitCode !== 0) {
-    const combined = `${created.stderr}\n${created.stdout}`.trim();
-    if (isLabelPermissionFailure(combined)) {
+  try {
+    const verifiedHash = computeReviewHash(identity.username, prepared.title, prepared.body);
+    if (verifiedHash !== expectedHash) {
       return {
-        outcome: "manual-form-fallback",
-        account: identity.username,
-        title: prepared.title,
-        body: prepared.body,
-        formUrl: prepared.formUrl,
+        outcome: "changed-since-review",
+        expectedReviewHash: expectedHash,
+        actualReviewHash: verifiedHash,
         reason:
-          "GitHub CLI could not apply the `bug` label with this account's repository permissions. Open the prefilled OpsCrew bug form URL so the form applies the `bug` label.",
+          "Verified GitHub.com account no longer matches the reviewed approval hash. Re-run `opscrew bug-report prepare` and get fresh approval before publishing.",
+        keepDraft: true,
       };
     }
-    throw new Error(
-      `Could not create GitHub issue via gh: ${combined || `exit ${created.exitCode}`}`,
+
+    const created = await runner.run(
+      "gh",
+      [
+        "issue",
+        "create",
+        "--repo",
+        BUG_REPORT_REPO,
+        "--title",
+        prepared.title,
+        "--label",
+        BUG_REPORT_LABEL,
+        "--body-file",
+        "-",
+      ],
+      {
+        ...(deps.cwd ? { cwd: deps.cwd } : {}),
+        env,
+        input: prepared.body,
+        timeoutMs: 30_000,
+      },
     );
+
+    if (created.exitCode !== 0) {
+      const combined = `${created.stderr}\n${created.stdout}`.trim();
+      if (isLabelPermissionFailure(combined)) {
+        const reason = prepared.formUrlTooLong
+          ? `GitHub CLI could not apply the \`bug\` label with this account's repository permissions, and the prefilled URL may exceed GitHub's URL length limit (${prepared.formUrl.length} chars). Open ${BUG_REPORT_FORM_BASE_URL} and paste the redacted title and body below.`
+          : "GitHub CLI could not apply the `bug` label with this account's repository permissions. Open the prefilled OpsCrew bug form URL so the form applies the `bug` label.";
+        return {
+          outcome: "manual-form-fallback",
+          account: identity.username,
+          title: prepared.title,
+          body: prepared.body,
+          formUrl: prepared.formUrl,
+          formUrlTooLong: prepared.formUrlTooLong,
+          reason,
+        };
+      }
+      throw new Error(
+        `Could not create GitHub issue via gh: ${combined || `exit ${created.exitCode}`}`,
+      );
+    }
+
+    const url = extractIssueUrl(created.stdout) ?? created.stdout.trim();
+    const settingsFile = await saveBugReportAccount(identity.username, {
+      ...(deps.env ? { env: deps.env } : {}),
+      ...(deps.homedir ? { homedir: deps.homedir } : {}),
+    });
+
+    return {
+      outcome: "published",
+      account: identity.username,
+      url,
+      title: prepared.title,
+      body: prepared.body,
+      settingsFile,
+    };
+  } finally {
+    await restoreGhAccount(runner, identity.previousActiveAccount, switchRunOpts);
   }
-
-  const url = extractIssueUrl(created.stdout) ?? created.stdout.trim();
-  const settingsFile = await saveBugReportAccount(identity.username, {
-    ...(deps.env ? { env: deps.env } : {}),
-    ...(deps.homedir ? { homedir: deps.homedir } : {}),
-  });
-
-  return {
-    outcome: "published",
-    account: identity.username,
-    url,
-    title: prepared.title,
-    body: prepared.body,
-    settingsFile,
-  };
 }

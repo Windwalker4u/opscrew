@@ -2,14 +2,18 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import {
-  BugReportDraftSchema,
   checkBugReportAccountStatus,
+  publishBugReport,
+  searchDuplicateIssues,
+} from "@opscrew/connector-github";
+import {
+  BugReportDraftSchema,
+  collectBugReportPersonalRedactions,
+  computeReviewHash,
   formatBugReportApproval,
   NodeCommandRunner,
   OpsCrewError,
   prepareBugReport,
-  publishBugReport,
-  searchDuplicateIssues,
 } from "@opscrew/core";
 import type { Command } from "commander";
 import type { CliContext } from "../context";
@@ -68,7 +72,8 @@ function runnerDeps(ctx: CliContext) {
 
 /**
  * `opscrew bug-report`: reusable user-reviewed OpsCrew bug-reporting helpers backed by
- * `.github/ISSUE_TEMPLATE/bug-report.yml` and local per-user GitHub.com account memory.
+ * `.github/ISSUE_TEMPLATE/bug-report.yml`, `@opscrew/connector-github`, and local per-user
+ * GitHub.com account memory.
  */
 export function register(program: Command, ctx: CliContext): void {
   const bugReport = program
@@ -117,9 +122,21 @@ export function register(program: Command, ctx: CliContext): void {
   bugReport
     .command("search <query>")
     .description("Search existing opscrew-hub/opscrew issues before drafting a bug report")
+    .option(
+      "--private <value>",
+      "Private string to redact from the search query",
+      collectOption,
+      [],
+    )
     .option("--json", "Print machine-readable JSON")
-    .action(async (query: string, options: { json?: boolean }) => {
-      const matches = await searchDuplicateIssues(query, runnerDeps(ctx));
+    .action(async (query: string, options: { private: string[]; json?: boolean }) => {
+      const matches = await searchDuplicateIssues(query, {
+        ...runnerDeps(ctx),
+        redactOptions: {
+          privateValues: options.private,
+          redactor: ctx.redactor,
+        },
+      });
       if (options.json) {
         ctx.stdout(`${JSON.stringify({ matches }, null, 2)}\n`);
         return;
@@ -151,11 +168,20 @@ export function register(program: Command, ctx: CliContext): void {
         private: string[];
         json?: boolean;
       }) => {
+        const deps = runnerDeps(ctx);
         const draft = await readDraftInput(ctx, options.input);
+        const personal = await collectBugReportPersonalRedactions({
+          cwd: deps.cwd,
+          homedir: deps.homedir,
+        });
         const prepared = prepareBugReport(draft, {
           privateValues: options.private,
           redactor: ctx.redactor,
+          personal,
         });
+        const reviewHash = options.account
+          ? computeReviewHash(options.account, prepared.title, prepared.body)
+          : undefined;
         const approvalText = options.account
           ? formatBugReportApproval({
               prepared,
@@ -168,6 +194,7 @@ export function register(program: Command, ctx: CliContext): void {
             `${JSON.stringify(
               {
                 ...prepared,
+                ...(reviewHash === undefined ? {} : { reviewHash }),
                 ...(approvalText === undefined ? {} : { approvalText }),
               },
               null,
@@ -186,8 +213,8 @@ export function register(program: Command, ctx: CliContext): void {
     .requiredOption("--input <path>", "Path to JSON draft file, or - for stdin")
     .requiredOption("--account <username>", "Approved github.com username to post under")
     .option(
-      "--approved",
-      "Confirm the user reviewed and explicitly approved publishing this report",
+      "--approve <reviewHash>",
+      "SHA-256 reviewHash from `opscrew bug-report prepare` confirming the exact reviewed report",
     )
     .option("--private <value>", "Private string to redact from all fields", collectOption, [])
     .option("--json", "Print machine-readable JSON")
@@ -195,7 +222,7 @@ export function register(program: Command, ctx: CliContext): void {
       async (options: {
         input: string;
         account: string;
-        approved?: boolean;
+        approve?: string;
         private: string[];
         json?: boolean;
       }) => {
@@ -204,7 +231,7 @@ export function register(program: Command, ctx: CliContext): void {
           {
             draft,
             account: options.account,
-            approved: options.approved === true,
+            ...(options.approve === undefined ? {} : { approveHash: options.approve }),
             redactOptions: {
               privateValues: options.private,
               redactor: ctx.redactor,
@@ -221,7 +248,11 @@ export function register(program: Command, ctx: CliContext): void {
         } else {
           ctx.stderr(`${result.reason}\n`);
         }
-        if (result.outcome === "declined" || result.outcome === "identity-mismatch") {
+        if (
+          result.outcome === "declined" ||
+          result.outcome === "changed-since-review" ||
+          result.outcome === "identity-mismatch"
+        ) {
           throw new CliExit(1);
         }
       },

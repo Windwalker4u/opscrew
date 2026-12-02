@@ -38,7 +38,7 @@ user the terminal command to run.
 | Codex (the CLI, the IDE extension and the desktop app share the file) | `~/.codex/config.toml` (`$CODEX_HOME/config.toml` when that is set) | Yes |
 | Cursor | `~/.cursor/mcp.json` | Yes |
 | VS Code (GitHub Copilot) | `~/.copilot/mcp-config.json` (`$COPILOT_HOME/mcp-config.json` when that is set) | Yes, during an active turn |
-| Google Antigravity (App, CLI and IDE) | `~/.gemini/config/mcp_config.json` (or install [the Antigravity plugin](antigravity-plugin.md) for skills too) | Falls back to terminal when unsupported |
+| Google Antigravity (App, CLI and IDE) | `~/.gemini/config/mcp_config.json` (or install [the Antigravity plugin](antigravity-plugin.md) for skills too) | Not documented (falls back to terminal when unsupported) |
 
 Claude Desktop from the Microsoft Store keeps its file under
 `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\` (from users' reports; Anthropic's
