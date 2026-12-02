@@ -59,6 +59,7 @@ export {
   inspectExpressTrustedProxy,
   inspectLaravelTrustedProxy,
   inspectUvicornTrustedProxy,
+  isDockerfilePath,
   isInDir,
   isRootDir,
   MAX_SOURCE_FILES,

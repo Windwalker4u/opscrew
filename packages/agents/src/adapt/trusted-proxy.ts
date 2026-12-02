@@ -7,11 +7,13 @@
 import { join } from "node:path";
 import { readTextIfExists } from "@opscrew/core";
 import {
+  DJANGO_SETTINGS,
   EXPRESS_SAFE_TRUST_PROXY,
   inspectDjangoTrustedProxy,
   inspectExpressTrustedProxy,
   inspectLaravelTrustedProxy,
   inspectUvicornTrustedProxy,
+  isDockerfilePath,
   SAFE_TRUSTED_PROXY_CIDRS,
   UVICORN_SAFE_FORWARDED_ALLOW_IPS,
 } from "@opscrew/detect";
@@ -39,6 +41,17 @@ export function editExpressTrustedProxy(filePath: string, source: string): Trust
   }
   if (/\r(?!\n)/.test(source)) return manual(`${filePath} has unusual line endings.`);
   const { text, restore } = normalized(source);
+
+  // Never rewrite only one call when multiple `trust proxy` calls exist (e.g. a safe setting
+  // followed by a later wildcard call): leave it for manual review so no wildcard is hidden.
+  const expressTrustCalls =
+    [...text.matchAll(/\.enable\(\s*["'`]trust proxy["'`]\s*\)/g)].length +
+    [...text.matchAll(/\.set\(\s*["'`]trust proxy["'`]\s*,/g)].length;
+  if (expressTrustCalls > 1) {
+    return manual(
+      `${filePath} calls "trust proxy" multiple times; consolidate them into a single app.set("trust proxy", ${EXPRESS_SAFE_TRUST_PROXY}) manually.`,
+    );
+  }
 
   // 1. Replace unsafe `app.enable("trust proxy")`.
   const enablePattern = /(\b[A-Za-z_$][\w$]*)\.enable\(\s*(["'`])trust proxy\2\s*\)/;
@@ -112,6 +125,15 @@ export function editLaravelTrustedProxy(filePath: string, source: string): Trust
   const { text, restore } = normalized(source);
 
   if (filePath.endsWith("bootstrap/app.php")) {
+    // Never rewrite only one call when multiple trustProxies() calls exist (e.g. a safe call
+    // followed by a later wildcard call).
+    const trustCalls = [...text.matchAll(/->trustProxies\s*\(/g)].length;
+    if (trustCalls > 1) {
+      return manual(
+        `${filePath} calls trustProxies() multiple times; consolidate them into a single $middleware->trustProxies(at: ${LARAVEL_CIDR_ARRAY}); manually.`,
+      );
+    }
+
     // Replace simple wildcard or null/empty `trustProxies(at: ...)` call in place.
     const existingCall =
       /(->trustProxies\(\s*(?:at\s*:\s*)?)(?:['"]\*['"]|\[\s*['"]\*['"]\s*\]|null|\[\s*\])(\s*\))/i;
@@ -175,6 +197,11 @@ export function editDjangoTrustedProxy(filePath: string, source: string): Truste
   if (inspected.state === "safe") {
     return { action: "none", reason: `${inspected.detail}.` };
   }
+  if (filePath === "settings/__init__.py" || filePath.endsWith("/settings/__init__.py")) {
+    return manual(
+      `${filePath} is a Django settings/ package initializer; add ${DJANGO_HEADER_LINE} to your active settings module (for example base.py or production.py) manually so DJANGO_SETTINGS_MODULE reads it.`,
+    );
+  }
   if (/\r(?!\n)/.test(source)) return manual(`${filePath} has unusual line endings.`);
   const { text, restore } = normalized(source);
 
@@ -215,9 +242,8 @@ export function editUvicornTrustedProxy(filePath: string, source: string): Trust
   }
   if (/\r(?!\n)/.test(source)) return manual(`${filePath} has unusual line endings.`);
   const { text, restore } = normalized(source);
-  const base = filePath.split("/").at(-1) ?? filePath;
 
-  if (base === "Dockerfile" || base.startsWith("Dockerfile.")) {
+  if (isDockerfilePath(filePath)) {
     let edited = text;
     let changed = false;
 
@@ -342,13 +368,11 @@ export async function trustedProxyEdit(
   if (filePath.endsWith("bootstrap/app.php") || filePath.endsWith("TrustProxies.php")) {
     return editLaravelTrustedProxy(filePath, source);
   }
-  if (/(?:^|\/)settings(?:\/[^/]+)?\.py$/.test(filePath) && has("django")) {
+  if (DJANGO_SETTINGS.test(filePath) && has("django")) {
     return editDjangoTrustedProxy(filePath, source);
   }
-  const base = filePath.split("/").at(-1) ?? filePath;
   if (
-    base === "Dockerfile" ||
-    base.startsWith("Dockerfile.") ||
+    isDockerfilePath(filePath) ||
     (filePath.endsWith(".py") && /\buvicorn\.run\s*\(/.test(source))
   ) {
     return editUvicornTrustedProxy(filePath, source);

@@ -18,7 +18,7 @@ import {
   type CodeChangeKind,
   type DeployPlan,
   type ImageBuilder,
-  isCloudProvider,
+  onOneServer,
   type ProjectFacts,
   RepoPathSchema,
 } from "@opscrew/plan-schema";
@@ -127,14 +127,8 @@ export function appDirOf(facts: ProjectFacts): string {
  * managed clouds (`aws`, `azure`, `gcp`), serverless sites (`cloudflare-workers`, `github-pages`),
  * and shared hosting (`hosting`), where platform proxies use different address spaces.
  */
-function usesOpsCrewEdge(provider: string | undefined): boolean {
-  return (
-    provider === undefined ||
-    isCloudProvider(provider) ||
-    provider === "own" ||
-    provider === "portainer" ||
-    provider === "localhost"
-  );
+function usesOpsCrewEdge(provider: DeployPlan["target"]["provider"]): boolean {
+  return onOneServer(provider) || provider === "portainer" || provider === "localhost";
 }
 
 /**
@@ -294,7 +288,7 @@ export function deriveCodeChanges(
   builder: ImageBuilder | undefined,
   scan?: ScanFindings,
   signals: CodeChangeSignals = {},
-  targetProvider?: string,
+  targetProvider?: DeployPlan["target"]["provider"],
 ): CodeChange[] {
   const changes: CodeChange[] = [];
   const add = (id: string, kind: CodeChangeKind, path: string, reason: string) => {
@@ -393,8 +387,24 @@ export function deriveCodeChanges(
     );
   }
 
-  if (builder !== undefined && facts.appKind !== "static-spa" && usesOpsCrewEdge(targetProvider)) {
-    const proxyChanges = (signals.trustedProxy ?? []).filter((f) => f.state !== "safe");
+  if (
+    builder !== undefined &&
+    facts.appKind !== "static-spa" &&
+    targetProvider !== undefined &&
+    usesOpsCrewEdge(targetProvider)
+  ) {
+    // OpsCrew's generated FastAPI/uvicorn Dockerfile always runs uvicorn via CLI with
+    // `ENV FORWARDED_ALLOW_IPS=...`, so skip `.py` `uvicorn.run(...)` edits under
+    // `generated-dockerfile` (keep them for Railpack/Buildpacks when the app runs Python directly).
+    const proxyChanges = (signals.trustedProxy ?? []).filter(
+      (f) =>
+        f.state !== "safe" &&
+        !(
+          builder === "generated-dockerfile" &&
+          f.framework === "uvicorn" &&
+          f.path.endsWith(".py")
+        ),
+    );
     proxyChanges.forEach((finding, i) => {
       const id = proxyChanges.length === 1 ? "trusted-proxy" : `trusted-proxy-${i + 1}`;
       const reason =

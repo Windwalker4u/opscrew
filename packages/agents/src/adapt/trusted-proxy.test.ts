@@ -1,7 +1,12 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { type ProjectFacts, ProjectFactsSchema, readArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  type ProjectFacts,
+  ProjectFactsSchema,
+  readArtifact,
+} from "@opscrew/plan-schema";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { collectCodeChangeSignals, deriveCodeChanges } from "../design/code-changes";
 import { ScriptedApprovalHandler } from "../testing";
@@ -75,6 +80,11 @@ describe("trusted-proxy deterministic editors (never wildcard '*')", () => {
         'const app = express();\napp.set("trust proxy", ["loopback", "uniquelocal"]);\n',
       );
     }
+
+    // Later wildcard call after a safe call must return manual (never hide the wildcard).
+    const laterWildcard =
+      'const app = express();\napp.set("trust proxy", ["loopback"]);\napp.set("trust proxy", true);\n';
+    expect(editExpressTrustedProxy("src/server.js", laterWildcard).action).toBe("manual");
   });
 
   it("configures Laravel 11+ and Laravel 10 safely, replaces simple '*', and returns manual on unreplaceable wildcards", () => {
@@ -115,6 +125,10 @@ describe("trusted-proxy deterministic editors (never wildcard '*')", () => {
     const mixedArrayWildcard =
       "<?php\nreturn Application::configure(basePath: dirname(__DIR__))\n    ->withMiddleware(function (Middleware $middleware) {\n        $middleware->trustProxies(at: ['10.0.0.0/8', '*']);\n    })\n    ->create();\n";
     expect(editLaravelTrustedProxy("bootstrap/app.php", mixedArrayWildcard).action).toBe("manual");
+
+    const laterWildcard =
+      "<?php\nreturn Application::configure(basePath: dirname(__DIR__))\n    ->withMiddleware(function (Middleware $middleware) {\n        $middleware->trustProxies(at: ['10.0.0.0/8']);\n        $middleware->trustProxies(at: '*');\n    })\n    ->create();\n";
+    expect(editLaravelTrustedProxy("bootstrap/app.php", laterWildcard).action).toBe("manual");
 
     const legacyStar =
       "<?php\nclass TrustProxies extends Middleware\n{\n    protected $proxies = '*';\n}\n";
@@ -242,7 +256,13 @@ describe("design + adapt trusted-proxy target gating and runAdapt integration", 
     const facts = baseFacts({ frameworks: [{ name: "express", path: "." }] });
     const signals = await collectCodeChangeSignals(root, facts);
 
-    for (const edgeTarget of ["hetzner", "own", "portainer", "localhost"]) {
+    const edgeTargets: DeployPlan["target"]["provider"][] = [
+      "hetzner",
+      "own",
+      "portainer",
+      "localhost",
+    ];
+    for (const edgeTarget of edgeTargets) {
       const changes = deriveCodeChanges(
         facts,
         "generated-dockerfile",
@@ -256,14 +276,15 @@ describe("design + adapt trusted-proxy target gating and runAdapt integration", 
       ).toMatchObject({ id: "trusted-proxy", kind: "trusted-proxy", path: "src/index.ts" });
     }
 
-    for (const nonEdge of [
+    const nonEdgeTargets: DeployPlan["target"]["provider"][] = [
       "aws",
       "azure",
       "gcp",
       "cloudflare-workers",
       "github-pages",
       "hosting",
-    ]) {
+    ];
+    for (const nonEdge of nonEdgeTargets) {
       const changes = deriveCodeChanges(
         facts,
         nonEdge === "cloudflare-workers" || nonEdge === "github-pages" || nonEdge === "hosting"
@@ -279,6 +300,13 @@ describe("design + adapt trusted-proxy target gating and runAdapt integration", 
       ).toBeUndefined();
     }
 
+    // Omitting targetProvider fails closed (never assumes an OpsCrew edge).
+    expect(
+      deriveCodeChanges(facts, "generated-dockerfile", undefined, signals).find(
+        (c) => c.kind === "trusted-proxy",
+      ),
+    ).toBeUndefined();
+
     // Applying the edit makes re-inspection safe so design no longer derives a change.
     const edit = await trustedProxyEdit(root, "src/index.ts", facts);
     expect(edit.action).toBe("write");
@@ -291,6 +319,73 @@ describe("design + adapt trusted-proxy target gating and runAdapt integration", 
         (c) => c.kind === "trusted-proxy",
       ),
     ).toBeUndefined();
+  });
+
+  it("drops uvicorn .py edits under generated-dockerfile (kept for railpack/buildpacks) and returns manual for Django settings/__init__.py", async () => {
+    // 1. FastAPI with Procfile `web: python main.py`: generated Dockerfile runs uvicorn CLI with
+    // ENV FORWARDED_ALLOW_IPS, so generated-dockerfile must not emit a dead main.py edit.
+    const fastapiDir = path.join(root, "fastapi-procfile");
+    await mkdir(fastapiDir, { recursive: true });
+    await writeFile(
+      path.join(fastapiDir, "main.py"),
+      'from fastapi import FastAPI\nimport uvicorn\napp = FastAPI()\nif __name__ == "__main__":\n    uvicorn.run(app, host="0.0.0.0", port=8000)\n',
+      "utf8",
+    );
+    const fastapiFacts = baseFacts({
+      languages: ["python"],
+      frameworks: [{ name: "fastapi", path: "." }],
+      build: { startCommand: "python main.py" },
+    });
+    const fastapiSignals = await collectCodeChangeSignals(fastapiDir, fastapiFacts);
+    expect(
+      deriveCodeChanges(
+        fastapiFacts,
+        "generated-dockerfile",
+        undefined,
+        fastapiSignals,
+        "hetzner",
+      ).find((c) => c.kind === "trusted-proxy"),
+    ).toBeUndefined();
+    expect(
+      deriveCodeChanges(fastapiFacts, "railpack", undefined, fastapiSignals, "hetzner").find(
+        (c) => c.kind === "trusted-proxy",
+      ),
+    ).toMatchObject({ kind: "trusted-proxy", path: "main.py" });
+
+    // 2. Django settings/ package layout tested end-to-end through collectCodeChangeSignals:
+    // __init__.py is not edited silently because DJANGO_SETTINGS_MODULE points at production.py.
+    const djangoDir = path.join(root, "django-pkg");
+    await mkdir(path.join(djangoDir, "proj", "settings"), { recursive: true });
+    await writeFile(path.join(djangoDir, "proj", "settings", "__init__.py"), "", "utf8");
+    await writeFile(
+      path.join(djangoDir, "proj", "settings", "base.py"),
+      "DEBUG = False\nALLOWED_HOSTS = ['example.com']\n",
+      "utf8",
+    );
+    await writeFile(
+      path.join(djangoDir, "proj", "settings", "production.py"),
+      "from .base import *\n",
+      "utf8",
+    );
+    const djangoFacts = baseFacts({
+      languages: ["python"],
+      frameworks: [{ name: "django", path: "." }],
+    });
+    const djangoSignals = await collectCodeChangeSignals(djangoDir, djangoFacts);
+    const djangoChange = deriveCodeChanges(
+      djangoFacts,
+      "generated-dockerfile",
+      undefined,
+      djangoSignals,
+      "hetzner",
+    ).find((c) => c.kind === "trusted-proxy");
+    expect(djangoChange?.path).toBe("proj/settings/__init__.py");
+    const djangoEdit = await trustedProxyEdit(
+      djangoDir,
+      djangoChange?.path ?? "proj/settings/__init__.py",
+      djangoFacts,
+    );
+    expect(djangoEdit.action).toBe("manual");
   });
 
   it.skipIf(GIT === undefined)(

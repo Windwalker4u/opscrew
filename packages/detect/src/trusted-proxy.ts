@@ -58,17 +58,34 @@ export function pathDepth(file: string): number {
   return file.split("/").length;
 }
 
+/** True when `filePath`'s basename is `Dockerfile` or starts with `Dockerfile.`. */
+export function isDockerfilePath(filePath: string): boolean {
+  const base = filePath.split("/").at(-1) ?? filePath;
+  return base === "Dockerfile" || base.startsWith("Dockerfile.");
+}
+
+/** True when a comma-separated uvicorn `forwarded_allow_ips` value contains a wildcard `*` entry. */
+function hasUvicornWildcard(value: string): boolean {
+  return value.split(",").some(
+    (part) =>
+      part
+        .trim()
+        .replace(/^["']|["']$/g, "")
+        .trim() === "*",
+  );
+}
+
 function hasFramework(facts: ProjectFacts, name: string): boolean {
   return facts.frameworks.some((f) => f.name.toLowerCase() === name);
 }
 
-/** Inspects an Express source file for `trust proxy` configuration. */
+/** Inspects an Express source file for `trust proxy` configuration across every call. */
 export function inspectExpressTrustedProxy(
   content: string,
 ): { state: TrustedProxyState; detail: string } | undefined {
   if (!/\bexpress\(\s*\)/.test(content)) return undefined;
 
-  // Explicit unsafe wildcard forms: app.enable("trust proxy"), app.set("trust proxy", true | "*")
+  // Explicit unsafe wildcard form: app.enable("trust proxy")
   if (/\.enable\(\s*["'`]trust proxy["'`]\s*\)/.test(content)) {
     return {
       state: "unsafe-wildcard",
@@ -76,30 +93,37 @@ export function inspectExpressTrustedProxy(
     };
   }
 
-  const setMatch = /\.set\(\s*["'`]trust proxy["'`]\s*,\s*([^)\n]+)/.exec(content);
-  if (!setMatch?.[1]) {
+  const calls = [...content.matchAll(/\.set\(\s*["'`]trust proxy["'`]\s*,\s*([^)\n]+)/g)];
+  if (calls.length === 0) {
     return {
       state: "missing",
       detail: 'creates an Express app without setting "trust proxy"',
     };
   }
 
-  const rawValue = setMatch[1].trim();
-  if (/^false\b/.test(rawValue)) {
+  let safeValue: string | undefined;
+  for (const call of calls) {
+    const rawValue = (call[1] ?? "").trim();
+    if (/^true\b/.test(rawValue) || /["'`]\s*\*\s*["'`]/.test(rawValue)) {
+      return {
+        state: "unsafe-wildcard",
+        detail: `sets "trust proxy" to ${rawValue}, which trusts all proxies and allows X-Forwarded-For spoofing`,
+      };
+    }
+    if (!/^false\b/.test(rawValue)) {
+      safeValue = rawValue;
+    }
+  }
+
+  if (safeValue === undefined) {
     return {
       state: "missing",
       detail: 'sets "trust proxy" to false',
     };
   }
-  if (/^true\b/.test(rawValue) || /["'`]\s*\*\s*["'`]/.test(rawValue)) {
-    return {
-      state: "unsafe-wildcard",
-      detail: `sets "trust proxy" to ${rawValue}, which trusts all proxies and allows X-Forwarded-For spoofing`,
-    };
-  }
   return {
     state: "safe",
-    detail: `already configures "trust proxy" (${rawValue})`,
+    detail: `already configures "trust proxy" (${safeValue})`,
   };
 }
 
@@ -109,22 +133,28 @@ export function inspectLaravelTrustedProxy(
   content: string,
 ): { state: TrustedProxyState; detail: string } | undefined {
   if (filePath.endsWith("bootstrap/app.php")) {
-    const call = /->trustProxies\(([^)]*)\)/s.exec(content);
-    if (!call) {
+    const calls = [...content.matchAll(/->trustProxies\(([^)]*)\)/gs)];
+    if (calls.length === 0) {
       if (!/->withMiddleware\s*\(/.test(content)) return undefined;
       return {
         state: "missing",
         detail: "bootstrap/app.php does not call $middleware->trustProxies(at: ...)",
       };
     }
-    const args = call[1] ?? "";
-    if (/['"]\*['"]/.test(args)) {
-      return {
-        state: "unsafe-wildcard",
-        detail: "bootstrap/app.php trusts wildcard '*' proxies in trustProxies()",
-      };
+    let hasSafe = false;
+    for (const call of calls) {
+      const args = call[1] ?? "";
+      if (/['"]\*['"]/.test(args)) {
+        return {
+          state: "unsafe-wildcard",
+          detail: "bootstrap/app.php trusts wildcard '*' proxies in trustProxies()",
+        };
+      }
+      if (!/\bat\s*:\s*null\b/i.test(args) && !/\bat\s*:\s*\[\s*\]/.test(args)) {
+        hasSafe = true;
+      }
     }
-    if (/\bat\s*:\s*null\b/i.test(args) || /\bat\s*:\s*\[\s*\]/.test(args)) {
+    if (!hasSafe) {
       return {
         state: "missing",
         detail: "bootstrap/app.php sets trustProxies(at: null/[])",
@@ -196,23 +226,29 @@ export function inspectUvicornTrustedProxy(
   filePath: string,
   content: string,
 ): { state: TrustedProxyState; detail: string } | undefined {
-  const base = filePath.split("/").at(-1) ?? filePath;
-
-  if (base === "Dockerfile" || base.startsWith("Dockerfile.")) {
+  if (isDockerfilePath(filePath)) {
     const cmdLine = /^\s*(?:CMD|ENTRYPOINT)\s+.*(?:\buvicorn\b|UvicornWorker\b).*$/im.exec(
       content,
     )?.[0];
     if (!cmdLine) return undefined;
-    const envWildcard = /^\s*ENV\s+FORWARDED_ALLOW_IPS\s*(?:=|\s+)\s*["']?\*["']?/im.test(content);
-    const envSafe =
-      /^\s*ENV\s+FORWARDED_ALLOW_IPS\s*(?:=|\s+)\s*["']?([^"'\s*][^"'\s]*)["']?/im.test(content);
-    const flagWildcard = /--forwarded-allow-ips(?:=|\s+|"\s*,\s*")["']?\*["']?/.test(cmdLine);
-    const flagSafe = /--forwarded-allow-ips(?:=|\s+|"\s*,\s*")["']?([^"'\s*][^"'\s]*)["']?/.test(
-      cmdLine,
-    );
+
+    const envMatches = [
+      ...content.matchAll(
+        /^\s*ENV\s+FORWARDED_ALLOW_IPS(?:\s*=\s*|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))/gim,
+      ),
+    ];
+    const flagMatches = [
+      ...cmdLine.matchAll(
+        /--forwarded-allow-ips(?:=|\s+|"\s*,\s*)(?:"([^"]+)"|'([^']+)'|([^\s,\]]+))/g,
+      ),
+    ];
+    const values = [
+      ...envMatches.map((m) => m[1] ?? m[2] ?? m[3] ?? ""),
+      ...flagMatches.map((m) => m[1] ?? m[2] ?? m[3] ?? ""),
+    ].filter((v) => v !== "");
     const disabled = /--no-proxy-headers\b/.test(cmdLine);
 
-    if (flagWildcard || envWildcard) {
+    if (values.some((v) => hasUvicornWildcard(v))) {
       return {
         state: "unsafe-wildcard",
         detail: `${filePath} runs uvicorn with wildcard "*" forwarded_allow_ips`,
@@ -224,7 +260,7 @@ export function inspectUvicornTrustedProxy(
         detail: `${filePath} disables uvicorn proxy headers with --no-proxy-headers`,
       };
     }
-    if (flagSafe || envSafe) {
+    if (values.length > 0) {
       return {
         state: "safe",
         detail: `${filePath} already restricts uvicorn forwarded_allow_ips`,
@@ -240,10 +276,15 @@ export function inspectUvicornTrustedProxy(
     const call = /\buvicorn\.run\s*\(([\s\S]*?)\)/.exec(content);
     if (!call?.[1]) return undefined;
     const args = call[1];
-    if (/forwarded_allow_ips\s*=\s*["']\s*\*\s*["']/.test(args)) {
+    const strArg = /forwarded_allow_ips\s*=\s*(["'])([^"']*)\1/.exec(args);
+    const listArg = /forwarded_allow_ips\s*=\s*\[([^\]]*)\]/.exec(args);
+    if (
+      (strArg?.[2] !== undefined && hasUvicornWildcard(strArg[2])) ||
+      (listArg?.[1] !== undefined && hasUvicornWildcard(listArg[1]))
+    ) {
       return {
         state: "unsafe-wildcard",
-        detail: `${filePath} calls uvicorn.run() with forwarded_allow_ips="*"`,
+        detail: `${filePath} calls uvicorn.run() with wildcard "*" in forwarded_allow_ips`,
       };
     }
     if (/proxy_headers\s*=\s*False\b/.test(args)) {
@@ -320,32 +361,27 @@ export async function detectTrustedProxy(
     if (laravelFinding) findings.push(laravelFinding);
   }
 
-  // 3. Django (reuses `signals.djangoSettings.path` when supplied)
-  if (hasFramework(facts, "django")) {
+  // 3. Django (uses `signals.djangoSettings.path` supplied by `collectCodeChangeSignals`)
+  if (hasFramework(facts, "django") && options.djangoSettingsPath !== undefined) {
     const settingsFiles = appFiles.filter((f) => DJANGO_SETTINGS.test(f));
-    if (settingsFiles.length > 0) {
-      const main =
-        options.djangoSettingsPath ??
-        settingsFiles.find((f) => f.endsWith("/settings.py") || f === "settings.py") ??
-        (settingsFiles[0] as string);
-      let safeFound = false;
-      for (const file of settingsFiles) {
-        if (inspectDjangoTrustedProxy(await read(file)).state === "safe") {
-          safeFound = true;
-          break;
-        }
+    const main = options.djangoSettingsPath;
+    let safeFound = false;
+    for (const file of settingsFiles) {
+      if (inspectDjangoTrustedProxy(await read(file)).state === "safe") {
+        safeFound = true;
+        break;
       }
-      if (safeFound) {
-        findings.push({
-          framework: "django",
-          path: main,
-          state: "safe",
-          detail: "Django settings already configure SECURE_PROXY_SSL_HEADER",
-        });
-      } else {
-        const result = inspectDjangoTrustedProxy(await read(main));
-        findings.push({ framework: "django", path: main, ...result });
-      }
+    }
+    if (safeFound) {
+      findings.push({
+        framework: "django",
+        path: main,
+        state: "safe",
+        detail: "Django settings already configure SECURE_PROXY_SSL_HEADER",
+      });
+    } else {
+      const result = inspectDjangoTrustedProxy(await read(main));
+      findings.push({ framework: "django", path: main, ...result });
     }
   }
 

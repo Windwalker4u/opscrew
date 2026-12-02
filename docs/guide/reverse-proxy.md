@@ -227,10 +227,10 @@ applies safe private-range configuration automatically for these frameworks:
   `settings.py` (or the detected settings module under `settings/`).
 - **uvicorn / FastAPI:** sets
   `ENV FORWARDED_ALLOW_IPS="127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"`
-  in OpsCrew's generated FastAPI Dockerfile and in user Dockerfiles (working uniformly for uvicorn
-  CLI, `sh -c`, and gunicorn `UvicornWorker`, replacing wildcard `"*"`; CIDR support requires
-  uvicorn 0.31.0 or newer, and OpsCrew pins `0.54.0`). When an app starts via Python directly
-  (`python main.py`), `adapt` updates `uvicorn.run(...)` instead.
+  in OpsCrew's generated FastAPI/uvicorn Dockerfile and in user Dockerfiles (working uniformly for
+  uvicorn CLI, `sh -c`, and gunicorn `UvicornWorker`, replacing wildcard `"*"`; CIDR support
+  requires uvicorn 0.31.0 or newer, and OpsCrew pins `0.54.0`). With Buildpacks or Railpack when an
+  app starts via Python directly (`python main.py`), `adapt` updates `uvicorn.run(...)` instead.
 - **Ruby on Rails and Next.js:** Rails' `ActionDispatch::RemoteIp::TRUSTED_PROXIES` already trusts
   loopback and RFC 1918/ULA private ranges by default; Next.js reads forwarded headers directly, so
   neither requires an automatic edit.

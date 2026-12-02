@@ -57,6 +57,12 @@ describe("trusted-proxy inspectors (already configured vs missing vs unsafe wild
     expect(
       inspectExpressTrustedProxy('const app = express();\napp.set("trust proxy", 1);\n'),
     ).toMatchObject({ state: "safe" });
+    // Later wildcard call after an earlier safe call must still be flagged unsafe-wildcard.
+    expect(
+      inspectExpressTrustedProxy(
+        'const app = express();\napp.set("trust proxy", ["loopback"]);\napp.set("trust proxy", true);\n',
+      ),
+    ).toMatchObject({ state: "unsafe-wildcard" });
   });
 
   it("inspects Laravel 11+ bootstrap/app.php and legacy TrustProxies.php", () => {
@@ -73,6 +79,12 @@ describe("trusted-proxy inspectors (already configured vs missing vs unsafe wild
     const bootSafe = `<?php\nreturn Application::configure(basePath: dirname(__DIR__))\n  ->withMiddleware(function (Middleware $middleware) {\n    $middleware->trustProxies(at: ['172.16.0.0/12']);\n  })\n  ->create();\n`;
     expect(inspectLaravelTrustedProxy("bootstrap/app.php", bootSafe)).toMatchObject({
       state: "safe",
+    });
+
+    // Later wildcard call after an earlier safe call must still be flagged unsafe-wildcard.
+    const bootLaterWildcard = `<?php\nreturn Application::configure(basePath: dirname(__DIR__))\n  ->withMiddleware(function (Middleware $middleware) {\n    $middleware->trustProxies(at: ['10.0.0.0/8']);\n    $middleware->trustProxies(at: '*');\n  })\n  ->create();\n`;
+    expect(inspectLaravelTrustedProxy("bootstrap/app.php", bootLaterWildcard)).toMatchObject({
+      state: "unsafe-wildcard",
     });
 
     // Classic Laravel 10 bootstrap/app.php has no ->withMiddleware() and returns undefined.
@@ -158,6 +170,19 @@ describe("trusted-proxy inspectors (already configured vs missing vs unsafe wild
         `FROM python:3.12\nENV FORWARDED_ALLOW_IPS="${LITERAL_RANGES}"\nCMD ["gunicorn", "main:app", "-k", "uvicorn.workers.UvicornWorker"]\n`,
       ),
     ).toMatchObject({ state: "safe" });
+    // Any `*` entry inside a comma-separated list is treated as unsafe-wildcard.
+    expect(
+      inspectUvicornTrustedProxy(
+        "Dockerfile",
+        'FROM python:3.12\nENV FORWARDED_ALLOW_IPS="10.0.0.1,*"\nCMD ["uvicorn", "main:app"]\n',
+      ),
+    ).toMatchObject({ state: "unsafe-wildcard" });
+    expect(
+      inspectUvicornTrustedProxy(
+        "main.py",
+        'uvicorn.run(app, host="0.0.0.0", port=8000, forwarded_allow_ips="10.0.0.1,*")\n',
+      ),
+    ).toMatchObject({ state: "unsafe-wildcard" });
   });
 });
 
