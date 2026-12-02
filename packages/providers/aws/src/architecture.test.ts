@@ -139,5 +139,79 @@ describe("034 AWS image architecture matches the compute's design, HCL and build
     expect(() =>
       awsComputeArchitecture(target("balanced", ["compute.architecture=amd64"])),
     ).toThrow(/compute\.architecture "amd64".*arm64 or x86_64/);
+    // The same message at --set time, before anything is rendered.
+    const designed = target("balanced");
+    expect(() => applyAwsOverrides(designed, ["compute.architecture=amd64"])).toThrow(
+      /compute\.architecture "amd64".*arm64 or x86_64/,
+    );
+  });
+
+  it("refuses an architecture the EC2 instance type or Lightsail doesn't run, naming what to change", () => {
+    const lean = target("lean");
+    expect(() =>
+      applyAwsOverrides(lean, ["compute.service=ec2-compose", "compute.architecture=x86_64"]),
+    ).toThrow(/ec2-compose runs the instance type's architecture \(arm64.*compute\.instanceType/);
+    expect(() =>
+      applyAwsOverrides(lean, [
+        "compute.service=ecs-ec2",
+        "compute.instanceType=t3.medium",
+        "compute.architecture=arm64",
+      ]),
+    ).toThrow(/compute\.instanceType/);
+    expect(() =>
+      applyAwsOverrides(lean, [
+        "compute.service=lightsail-containers",
+        "compute.architecture=arm64",
+      ]),
+    ).toThrow(/Lightsail Containers run only x86_64/);
+    // A matching value is fine.
+    expect(
+      awsComputeArchitecture(
+        applyAwsOverrides(lean, [
+          "compute.service=ec2-compose",
+          "compute.instanceType=t3.small",
+          "compute.architecture=x86_64",
+        ]).target,
+      ),
+    ).toBe("x86_64");
+  });
+
+  it("switching from Fargate or Lambda to EC2 or Lightsail drops their designed architecture", () => {
+    const fargate = target("balanced");
+    expect(fargate.components.compute?.config.architecture).toBe("arm64");
+    for (const sets of [
+      ["compute.service=lightsail-containers"],
+      ["compute=lightsail-containers"],
+      ["compute.service=ec2-compose", "compute.instanceType=t3.small"],
+    ]) {
+      const switched = applyAwsOverrides(fargate, sets).target;
+      expect(switched.components.compute?.config.architecture, sets.join(" ")).toBeUndefined();
+      expect(awsComputeArchitecture(switched)).toBe("x86_64");
+    }
+    // Lambda keeps it: it runs either.
+    expect(
+      applyAwsOverrides(fargate, ["compute.service=lambda-web"]).target.components.compute?.config
+        .architecture,
+    ).toBe("arm64");
+  });
+
+  it.each([
+    ["t4g.micro", "arm64"],
+    ["m7gd.large", "arm64"],
+    ["c6gn.large", "arm64"],
+    ["a1.medium", "arm64"],
+    ["r8g.xlarge", "arm64"],
+    ["g5g.xlarge", "arm64"],
+    ["g5.xlarge", "x86_64"],
+    ["g4dn.xlarge", "x86_64"],
+    ["t3.micro", "x86_64"],
+    ["c6in.large", "x86_64"],
+    ["m5zn.large", "x86_64"],
+  ] as const)("instance type %s runs %s", (instanceType, arch) => {
+    const t = target("lean", [
+      "compute.service=ec2-compose",
+      `compute.instanceType=${instanceType}`,
+    ]);
+    expect(awsComputeArchitecture(t)).toBe(arch);
   });
 });

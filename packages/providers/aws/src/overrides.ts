@@ -5,6 +5,7 @@
  */
 import { type AwsTarget, AwsTargetSchema } from "@opscrew/plan-schema";
 import { AwsProviderError } from "./connector";
+import { awsComputeArchitecture, FIXED_ARCHITECTURE_COMPUTES } from "./design";
 import { AWS_UNIT_RATES_USD, estimateAwsMonthlyCost, regionalUsd, roundUsd } from "./pricing";
 
 export interface AwsOverrideEntry {
@@ -20,6 +21,18 @@ export interface AwsOverrideResult {
   readonly deltaMonthlyUsd: number;
   readonly changes: readonly string[];
   readonly warnings: readonly string[];
+}
+
+/**
+ * Switches the target's compute service. On EC2 or Lightsail the hardware decides the architecture,
+ * so the old compute's designed `compute.architecture` (Fargate's or Lambda's) goes.
+ */
+function switchCompute(draft: AwsTarget, service: string): void {
+  (draft as unknown as Record<string, unknown>).compute = service;
+  const comp = draft.components.compute;
+  if (comp === undefined) return;
+  comp.service = service;
+  if (FIXED_ARCHITECTURE_COMPUTES.includes(service)) delete comp.config.architecture;
 }
 
 /** Parses `true`/`false`/number/string literals from a CLI `--set key=value` string. */
@@ -101,13 +114,10 @@ export function applyAwsOverrides(
 
     if (parts.length === 1 && (head === "region" || head === "preset" || head === "compute")) {
       const prev = draft[head];
-      (draft as unknown as Record<string, unknown>)[head] = entry.value;
-      if (
-        head === "compute" &&
-        typeof entry.value === "string" &&
-        draft.components.compute !== undefined
-      ) {
-        draft.components.compute.service = entry.value;
+      if (head === "compute" && typeof entry.value === "string") {
+        switchCompute(draft, entry.value);
+      } else {
+        (draft as unknown as Record<string, unknown>)[head] = entry.value;
       }
       changes.push(`${head}: ${String(prev)} → ${String(entry.value)}`);
       continue;
@@ -145,9 +155,10 @@ export function applyAwsOverrides(
       }
       if (field === "service" && parts.length === 2 && typeof entry.value === "string") {
         const prev = comp.service;
-        comp.service = entry.value;
         if (head === "compute") {
-          (draft as unknown as Record<string, unknown>).compute = entry.value;
+          switchCompute(draft, entry.value);
+        } else {
+          comp.service = entry.value;
         }
         comp.monthlyCostUsd = repriceComponent(
           head,
@@ -186,6 +197,8 @@ export function applyAwsOverrides(
     );
   }
 
+  // Refuses an architecture AWS doesn't run, or one the compute's hardware doesn't, at --set time.
+  awsComputeArchitecture(parsed.data);
   const after = estimateAwsMonthlyCost(parsed.data);
   return {
     target: parsed.data,

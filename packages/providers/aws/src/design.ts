@@ -51,6 +51,13 @@ export type AwsCpuArchitecture = "arm64" | "x86_64";
 /** Graviton (arm64) EC2 instance types: `a1`, or a `g` in the family's suffix (t4g, m7gd, c6gn). */
 const GRAVITON_INSTANCE_TYPE = /^(?:a1|[a-z]+\d+[a-z]*g[a-z]*)\./;
 
+/** The computes whose architecture follows their hardware, not `compute.architecture`. */
+export const FIXED_ARCHITECTURE_COMPUTES: readonly string[] = [
+  "ec2-compose",
+  "ecs-ec2",
+  "lightsail-containers",
+];
+
 /**
  * The CPU architecture the target's compute runs, read from its design config: the one source the
  * HCL runs and the deploy workflow builds the image for (#87).
@@ -58,22 +65,36 @@ const GRAVITON_INSTANCE_TYPE = /^(?:a1|[a-z]+\d+[a-z]*g[a-z]*)\./;
  * - Lightsail Containers: x86_64. Its docs name no architecture and no setting for one; its nodes
  *   run amd64 images (arm64-only images fail there with "exec format error").
  * - Fargate and Lambda: `compute.architecture` (`arm64`, the default the design prices, or `x86_64`).
+ *
+ * A `compute.architecture` that isn't arm64 or x86_64, or that differs from what an EC2 or
+ * Lightsail compute runs, is refused in plain words.
  */
 export function awsComputeArchitecture(target: AwsTarget): AwsCpuArchitecture {
   const cfg = target.components.compute?.config ?? {};
-  if (target.compute === "lightsail-containers") return "x86_64";
-  if (target.compute === "ec2-compose" || target.compute === "ecs-ec2") {
-    if (typeof cfg.instanceType !== "string") return "arm64";
-    return GRAVITON_INSTANCE_TYPE.test(cfg.instanceType) ? "arm64" : "x86_64";
-  }
-  const architecture = cfg.architecture ?? "arm64";
-  if (architecture !== "arm64" && architecture !== "x86_64") {
+  const set = cfg.architecture;
+  if (set !== undefined && set !== "arm64" && set !== "x86_64") {
     throw new AwsProviderError(
       "INVALID_INPUT",
-      `compute.architecture "${String(architecture)}" is not one AWS runs. Set it to arm64 or x86_64 (--set compute.architecture=arm64) and try again.`,
+      `compute.architecture "${String(set)}" is not one AWS runs. Set it to arm64 or x86_64 (--set compute.architecture=arm64) and try again.`,
     );
   }
-  return architecture;
+  if (!FIXED_ARCHITECTURE_COMPUTES.includes(target.compute)) return set ?? "arm64";
+
+  const runs: AwsCpuArchitecture =
+    target.compute === "lightsail-containers"
+      ? "x86_64"
+      : typeof cfg.instanceType !== "string" || GRAVITON_INSTANCE_TYPE.test(cfg.instanceType)
+        ? "arm64"
+        : "x86_64";
+  if (set !== undefined && set !== runs) {
+    throw new AwsProviderError(
+      "INVALID_INPUT",
+      target.compute === "lightsail-containers"
+        ? `compute.architecture is ${set}, but Lightsail Containers run only x86_64. Set compute.architecture=x86_64, or pick a compute that runs ${set} (--set compute.service=ecs-fargate).`
+        : `compute.architecture is ${set}, but ${target.compute} runs the instance type's architecture (${runs} for ${typeof cfg.instanceType === "string" ? cfg.instanceType : "the default t4g"}). Pick an instance type for ${set} with --set compute.instanceType=<type> (Graviton types such as t4g are arm64), or set compute.architecture=${runs}.`,
+    );
+  }
+  return runs;
 }
 
 /** Chooses the default AWS preset from interview requirements when the user didn't pick one explicitly. */
