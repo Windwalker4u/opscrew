@@ -1,34 +1,17 @@
-// The provider ids are built from the generated list of cloud server providers (ADR 0041 D5) and
-// equal the unions kept by hand before it (T3715). tsc checks the type assertions.
+// The provider ids are built from the generated list of cloud server providers (ADR 0041 D5), so a
+// new provider package changes no hand-kept list here (D10). tsc checks the type assertions.
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { CLOUD_PROVIDER_IDS, type CloudProviderId, type ProviderId, type VpsProviderId } from ".";
 
-type BuiltIn =
-  | "hetzner"
-  | "digitalocean"
-  | "contabo"
-  | "ovhcloud"
-  | "kamatera"
-  | "linode"
-  | "vultr"
-  | "scaleway";
-
 describe("provider ids", () => {
-  it("equal the unions kept by hand before the generated list", () => {
-    expectTypeOf<CloudProviderId>().toEqualTypeOf<BuiltIn>();
+  it("come from the generated list of cloud server providers", () => {
+    expectTypeOf<CloudProviderId>().toEqualTypeOf<(typeof CLOUD_PROVIDER_IDS)[number]>();
     expectTypeOf<ProviderId>().toEqualTypeOf<
-      BuiltIn | "cloudflare" | "github" | "own" | "portainer"
+      CloudProviderId | "cloudflare" | "github" | "own" | "portainer"
     >();
-    expectTypeOf<VpsProviderId>().toEqualTypeOf<BuiltIn | "own">();
-    expect(CLOUD_PROVIDER_IDS).toEqual([
-      "hetzner",
-      "digitalocean",
-      "contabo",
-      "ovhcloud",
-      "kamatera",
-      "linode",
-      "vultr",
-      "scaleway",
-    ]);
+    expectTypeOf<VpsProviderId>().toEqualTypeOf<CloudProviderId | "own">();
+    expect(CLOUD_PROVIDER_IDS.length).toBeGreaterThan(0);
+    expect(new Set(CLOUD_PROVIDER_IDS).size).toBe(CLOUD_PROVIDER_IDS.length);
+    for (const id of CLOUD_PROVIDER_IDS) expect(id).toMatch(/^[a-z][a-z0-9-]*$/);
   });
 });
