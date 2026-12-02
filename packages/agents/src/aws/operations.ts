@@ -637,12 +637,12 @@ export async function runAwsDestroy(
   deps.reporter.success(`Destroyed AWS deployment ${plan.app.name} in ${target.region}.`);
   // Only now that the resources are gone: the records OpsCrew wrote for them.
   // As `runAwsProvision` wrote them: ACM's validation CNAMEs and the record to `app_endpoint`.
-  const records = writtenRecords(plan, outputs, {
+  const { domain, records } = writtenRecords(plan, outputs, {
     validation: "acm_validation_records",
     type: "CNAME",
     address: outputs.app_endpoint,
   });
-  const { left } = await removeManagedDns(deps, { plan, provider: "AWS", records });
+  const { left } = await removeManagedDns(deps, { plan, provider: "AWS", domain, records });
   return { planSummary, destroyed: true, recordsLeft: left === undefined ? [] : [left] };
 }
 

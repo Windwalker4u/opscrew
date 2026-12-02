@@ -607,17 +607,17 @@ export async function runAzureDestroy(
   // Only now that the resources are gone: the records OpsCrew wrote for them.
   // As `runAzureProvision` wrote them: the `asuid` TXT records and the CNAME to `app_fqdn`, or,
   // at the zone's root, a Container App's A record to `static_ip`.
-  const records = writtenRecords(plan, outputs, {
+  const { domain, records } = writtenRecords(plan, outputs, {
     validation: "asuid_validation_records",
     type: "TXT",
     hideContent: true,
     address: outputs.app_fqdn,
   });
-  const domain = plan.dns.domain;
   const staticIp = outputs.static_ip;
   const { left } = await removeManagedDns(deps, {
     plan,
     provider: "Azure",
+    domain,
     records,
     ...(domain !== undefined &&
     target.compute === "container-apps" &&

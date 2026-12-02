@@ -51,8 +51,8 @@ function withRecords(zoneName = ZONE) {
     content: TARGET,
     comment: OPSCREW_MANAGED_COMMENT,
   });
-  // The user's own TXT at the domain, OpsCrew's CAA there (another type), OpsCrew's record of
-  // another name and another deployment's A at the domain (another address): they stay.
+  // The user's own TXT at the domain, OpsCrew's CAA there (another type) and OpsCrew's record of
+  // another name: they stay.
   fake.addRecord(zone, { type: "TXT", name: DOMAIN, content: '"the user\'s own"' });
   fake.addRecord(zone, {
     type: "CAA",
@@ -64,12 +64,6 @@ function withRecords(zoneName = ZONE) {
     type: "A",
     name: `blog.${ZONE}`,
     content: IP,
-    comment: OPSCREW_MANAGED_COMMENT,
-  });
-  fake.addRecord(zone, {
-    type: "A",
-    name: DOMAIN,
-    content: "34.120.0.99",
     comment: OPSCREW_MANAGED_COMMENT,
   });
   return { ...cf, app, validation };
@@ -94,17 +88,15 @@ const remove = (
   deps: Parameters<typeof removeManagedDns>[0],
   records = RECORDS,
   provider = "AWS",
-) => removeManagedDns(deps, { plan: plan(), provider, records });
+) => removeManagedDns(deps, { plan: plan(), provider, domain: DOMAIN, records });
 
 describe("outputsBeforeDestroy", () => {
-  it("reads nothing without a domain", async () => {
+  it("reads the outputs also when the plan has no domain any more", async () => {
     const deps = await createTestPhaseDeps();
-    const engine = {
-      output: async () => {
-        throw new Error("not read");
-      },
-    } as Pick<IacEngine, "output">;
-    expect(await outputsBeforeDestroy(deps, engine, plan("cloudflare", null))).toEqual({});
+    const engine = { output: async () => ({ alb_ip: IP }) } as Pick<IacEngine, "output">;
+    expect(await outputsBeforeDestroy(deps, engine, plan("cloudflare", null))).toEqual({
+      alb_ip: IP,
+    });
   });
 
   it("stops before anything is deleted when the outputs can't be read, saying what to do", async () => {
@@ -133,7 +125,7 @@ describe("writtenRecords", () => {
         validation: "acm_validation_records",
         type: "CNAME",
         address: IP,
-      }).map((r) => [r.type, r.name, r.content]),
+      }).records.map((r) => [r.type, r.name, r.content]),
     ).toEqual([
       ["CNAME", `${VALIDATION}.`, `${TARGET}.`],
       ["A", DOMAIN, IP],
@@ -147,7 +139,26 @@ describe("writtenRecords", () => {
         {},
         { validation: "acm_validation_records", type: "CNAME", address: undefined },
       ),
-    ).toEqual([]);
+    ).toEqual({ domain: DOMAIN, records: [] });
+  });
+
+  it("takes the domain from the validation records' names, whatever the plan says now", () => {
+    const outputs = {
+      asuid_validation_records: [{ name: "asuid.old.example.com", value: "ID" }],
+      acme_validation_records: [{ name: "_acme-challenge.old.example.com.", value: "t.goog." }],
+    };
+    for (const [validation, type] of [
+      ["asuid_validation_records", "TXT"],
+      ["acme_validation_records", "CNAME"],
+    ] as const) {
+      const written = writtenRecords(plan("none", null), outputs, {
+        validation,
+        type,
+        address: IP,
+      });
+      expect(written.domain).toBe("old.example.com");
+      expect(written.records.at(-1)).toMatchObject({ type: "A", name: "old.example.com" });
+    }
   });
 });
 
@@ -188,7 +199,6 @@ describe("removeManagedDns", () => {
     // Another deployment's A at the domain (another address) stays.
     expect(remaining(cf)).toEqual([
       `A blog.${ZONE} ${IP}`,
-      `A ${DOMAIN} 34.120.0.99`,
       `CAA ${DOMAIN} `,
       `TXT ${DOMAIN} "the user's own"`,
     ]);
@@ -218,7 +228,7 @@ describe("removeManagedDns", () => {
       comment: OPSCREW_MANAGED_COMMENT,
     });
     const { deps, handler } = await depsFor(cf);
-    const records = writtenRecords(
+    const { records } = writtenRecords(
       plan(),
       {},
       {
@@ -257,6 +267,7 @@ describe("removeManagedDns", () => {
 
     const { deletion } = await removeManagedDns(deps, {
       plan: plan("cloudflare", ZONE),
+      domain: ZONE,
       provider: "Azure",
       records: [appRecord(ZONE, "app.azurecontainerapps.io", "x")],
       rootRecord: appRecord(ZONE, "20.1.2.3", "x"),
@@ -366,6 +377,7 @@ describe("removeManagedDns", () => {
     const { left } = await removeManagedDns(deps, {
       plan: plan(),
       provider: "Azure",
+      domain: DOMAIN,
       records: [
         {
           type: "TXT",
@@ -402,6 +414,7 @@ describe("removeManagedDns", () => {
 
     const { left } = await removeManagedDns(deps, {
       plan: plan("none"),
+      domain: DOMAIN,
       provider: "Azure",
       records: RECORDS,
       rootRecord: appRecord(DOMAIN, "20.1.2.3", "x"),
@@ -411,5 +424,116 @@ describe("removeManagedDns", () => {
     expect(left).toContain(`A ${DOMAIN} → 20.1.2.3, instead of the record at ${DOMAIN} above`);
     const warning = deps.reporter.lines.find((line) => line.level === "warn")?.message ?? "";
     expect(warning).toContain("not on Cloudflare");
+  });
+
+  it("keeps the validation records while another deployment's address record sits at the domain", async () => {
+    const cf = withRecords();
+    cf.fake.addRecord(cf.zone, {
+      type: "A",
+      name: DOMAIN,
+      content: "34.120.0.99",
+      comment: OPSCREW_MANAGED_COMMENT,
+    });
+    const { deps, handler } = await depsFor(cf);
+
+    const { deletion, left } = await remove(deps);
+
+    expect(deletion?.records.map((r) => r.id)).toEqual([cf.app.id]);
+    expect(handler.requests[0]?.details).not.toContain(VALIDATION);
+    expect(remaining(cf)).toContain(`CNAME ${VALIDATION} ${TARGET}`);
+    expect(remaining(cf)).toContain(`A ${DOMAIN} 34.120.0.99`);
+    expect(left).toContain(`Kept the validation records CNAME ${VALIDATION}`);
+    expect(left).toContain(`A ${DOMAIN} → 34.120.0.99`);
+    expect(deps.reporter.lines.some((l) => l.message.includes("None of the DNS records"))).toBe(
+      false,
+    );
+  });
+
+  it("says only the validation records stay when the domain's record is already gone and another deployment's is there", async () => {
+    const cf = withRecords();
+    cf.zone.records.splice(
+      cf.zone.records.findIndex((record) => record.id === cf.app.id),
+      1,
+    );
+    cf.fake.addRecord(cf.zone, {
+      type: "AAAA",
+      name: DOMAIN,
+      content: "2001:db8::9",
+      comment: OPSCREW_MANAGED_COMMENT,
+    });
+    const { deps, handler } = await depsFor(cf);
+
+    const { deletion, left } = await remove(deps);
+
+    expect(deletion).toBeUndefined();
+    expect(handler.requests).toEqual([]);
+    expect(left).toContain("Kept the validation records");
+    expect(deps.reporter.lines.some((l) => l.message.includes("None of the DNS records"))).toBe(
+      false,
+    );
+  });
+
+  it("removes the records of the domain the deployment was provisioned for when the plan names another, and says so", async () => {
+    const cf = withRecords();
+    const { deps } = await depsFor(cf);
+
+    const { deletion } = await removeManagedDns(deps, {
+      plan: plan("cloudflare", `new.${ZONE}`),
+      provider: "AWS",
+      domain: DOMAIN,
+      records: RECORDS,
+    });
+
+    expect(deletion?.records).toHaveLength(2);
+    const warning = deps.reporter.lines.find((line) => line.level === "warn")?.message ?? "";
+    expect(warning).toContain(`provisioned for ${DOMAIN}, not the plan's new.${ZONE}`);
+  });
+
+  it("removes them when the plan has no domain any more, through Cloudflare when the token sees the zone", async () => {
+    const cf = withRecords();
+    const { deps } = await depsFor(cf);
+
+    const { deletion } = await removeManagedDns(deps, {
+      plan: plan("none", null),
+      provider: "Google Cloud",
+      domain: DOMAIN,
+      records: RECORDS,
+    });
+
+    expect(deletion?.records).toHaveLength(2);
+    const warning = deps.reporter.lines.find((line) => line.level === "warn")?.message ?? "";
+    expect(warning).toContain("no domain any more");
+  });
+
+  it("tells an EC2 public DNS name as an address another customer may be given", async () => {
+    const deps = await createTestPhaseDeps();
+
+    const { left } = await remove(deps, [
+      appRecord(DOMAIN, "ec2-3-120-0-10.eu-central-1.compute.amazonaws.com", "x"),
+    ]);
+
+    expect(left).toContain("another customer");
+    expect(left).not.toContain("left dangling");
+  });
+
+  it("before the zone is known, lists the root record only as the alternative in a failure's hint", async () => {
+    const cf = fakeManagedZone(ZONE);
+    const { deps } = await depsFor(cf);
+    deps.fetch = async () => {
+      throw new Error("network down");
+    };
+
+    const error = (await removeManagedDns(deps, {
+      plan: plan(),
+      provider: "Azure",
+      domain: DOMAIN,
+      records: [appRecord(DOMAIN, "app.azurecontainerapps.io", "x")],
+      rootRecord: appRecord(DOMAIN, "20.1.2.3", "x"),
+    }).catch((e: unknown) => e)) as OpsCrewError;
+
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect(error.hint).toContain(
+      `A ${DOMAIN} → 20.1.2.3, instead of the record at ${DOMAIN} above if ${DOMAIN} is the root of its zone`,
+    );
   });
 });
