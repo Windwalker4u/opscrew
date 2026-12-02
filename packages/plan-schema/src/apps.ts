@@ -37,6 +37,7 @@ function parts(app: string | undefined, env: string | undefined): string[] {
  * - `.github/workflows/opscrew-deploy[-<key>][-<env>].yml` for GitHub Actions;
  * - `.forgejo/workflows/opscrew-deploy[-<key>][-<env>].yml` for Forgejo Actions;
  * - `.gitea/workflows/opscrew-deploy[-<key>][-<env>].yml` for Gitea Actions;
+ * - `.azure-pipelines/opscrew-deploy[-<key>][-<env>].yml` for Azure Pipelines;
  * - `.gitlab-ci.yml` (`.gitlab/opscrew-deploy-<key>[-<env>].yml` for further apps/environments)
  *   for GitLab CI.
  * `env` is the environment's name; `prod` or none is prod.
@@ -44,7 +45,12 @@ function parts(app: string | undefined, env: string | undefined): string[] {
 export function workflowPathFor(
   app?: string,
   env?: string,
-  provider: "github-actions" | "gitlab-ci" | "forgejo-actions" | "gitea-actions" = "github-actions",
+  provider:
+    | "github-actions"
+    | "gitlab-ci"
+    | "forgejo-actions"
+    | "gitea-actions"
+    | "azure-pipelines" = "github-actions",
 ): string {
   const joined = parts(app, env);
   if (provider === "gitlab-ci") {
@@ -58,7 +64,9 @@ export function workflowPathFor(
       ? ".forgejo/workflows"
       : provider === "gitea-actions"
         ? ".gitea/workflows"
-        : ".github/workflows";
+        : provider === "azure-pipelines"
+          ? ".azure-pipelines"
+          : ".github/workflows";
   return `${folder}/opscrew-deploy${suffix}.yml`;
 }
 

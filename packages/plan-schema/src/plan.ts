@@ -2538,7 +2538,7 @@ const DeployPlanFieldsSchema = z.strictObject({
   }),
   cicd: z.strictObject({
     provider: z
-      .enum(["github-actions", "gitlab-ci", "forgejo-actions", "gitea-actions"])
+      .enum(["github-actions", "gitlab-ci", "forgejo-actions", "gitea-actions", "azure-pipelines"])
       .default("github-actions"),
     /**
      * Defaults to the app's environment's own, `workflowPathFor(app.key, environment.name, provider)`.
@@ -2548,12 +2548,26 @@ const DeployPlanFieldsSchema = z.strictObject({
     /**
      * Defaults to the provider's own registry (`ghcr` for GitHub Actions, `gitlab-registry` for
      * GitLab CI, `forgejo-registry` for Forgejo Actions, `gitea-registry` for Gitea Actions).
+     * Azure DevOps has none, so Azure Pipelines pushes to the user's: `acr` (Azure Container
+     * Registry, the default), `ghcr` or `docker-hub`.
      */
-    registry: z.enum(["ghcr", "gitlab-registry", "forgejo-registry", "gitea-registry"]).optional(),
+    registry: z
+      .enum(["ghcr", "gitlab-registry", "forgejo-registry", "gitea-registry", "acr", "docker-hub"])
+      .optional(),
     /** Self-managed git platform host (e.g. `gitlab.company.internal`, `forgejo.example.com`); absent uses the platform default. */
     host: z.string().min(1).optional(),
-    /** Custom container registry host; absent uses the platform default (`ghcr.io`, `registry.gitlab.com`, `codeberg.org`, or `gitea.com`). */
+    /**
+     * Custom container registry host; absent uses the platform default (`ghcr.io`,
+     * `registry.gitlab.com`, `codeberg.org`, or `gitea.com`). Required with Azure Pipelines, in
+     * its registry's shape: `<name>.azurecr.io[/<namespace>]`, `ghcr.io/<owner>` or
+     * `docker.io/<namespace>`.
+     */
     registryHost: z.string().min(1).optional(),
+    /**
+     * Azure Pipelines only: an agent pool the user already runs, for Azure DevOps Server (which has
+     * no Microsoft-hosted agents); absent runs on `ubuntu-latest`. OpsCrew registers no agent.
+     */
+    pool: z.string().min(1).optional(),
     /** Deploys run on pushes to this branch. */
     branch: z.string().min(1).default("main"),
     /** A `deploy-<UTC time>` tag on the commit after each healthy deploy. */
@@ -2819,21 +2833,57 @@ const DEFAULT_CICD_REGISTRY = {
   "gitlab-ci": "gitlab-registry",
   "forgejo-actions": "forgejo-registry",
   "gitea-actions": "gitea-registry",
+  "azure-pipelines": "acr",
+} as const;
+
+/** One OCI repository path component: lower-case letters and digits, joined by `.`, `_` or `-`. */
+const OCI_PATH_COMPONENT = "[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*";
+
+/**
+ * The registries Azure Pipelines pushes to (Azure DevOps has none of its own), and the shape of
+ * `cicd.registryHost` for each.
+ */
+const AZURE_PIPELINES_REGISTRY_HOSTS = {
+  // A registry's name is 5-50 letters and digits.
+  acr: {
+    pattern: new RegExp(`^[a-z0-9]{5,50}\\.azurecr\\.io(?:/${OCI_PATH_COMPONENT})?$`),
+    shape: "<name>.azurecr.io or <name>.azurecr.io/<namespace>",
+  },
+  // A GitHub account's name: letters, digits and single hyphens, at most 39.
+  ghcr: { pattern: /^ghcr\.io\/[a-z0-9](?:-?[a-z0-9]){0,38}$/, shape: "ghcr.io/<owner>" },
+  "docker-hub": {
+    pattern: new RegExp(`^docker\\.io/${OCI_PATH_COMPONENT}$`),
+    shape: "docker.io/<namespace>",
+  },
 } as const;
 
 /**
- * CI/CD provider rules: `cicd.registry` matches `cicd.provider`, and non-GitHub CI/CD providers
- * (`gitlab-ci`, `forgejo-actions`, `gitea-actions`) target only cloud VPS and own-server
- * deployments until other targets have matching pipelines.
+ * CI/CD provider rules: `cicd.registry` matches `cicd.provider` (Azure Pipelines pushes to the
+ * user's registry, `checkAzurePipelines`), `cicd.pool` is Azure Pipelines' alone, and non-GitHub
+ * CI/CD providers target only cloud VPS and own-server deployments until other targets have
+ * matching pipelines.
  */
 function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
-  const expectedRegistry = DEFAULT_CICD_REGISTRY[plan.cicd.provider];
-  if (plan.cicd.registry !== undefined && plan.cicd.registry !== expectedRegistry) {
-    ctx.addIssue({
-      code: "custom",
-      path: ["cicd", "registry"],
-      message: `must be "${expectedRegistry}" when cicd.provider is "${plan.cicd.provider}"`,
-    });
+  const { provider, registry } = plan.cicd;
+  if (provider === "azure-pipelines") {
+    checkAzurePipelines(plan, ctx);
+  } else {
+    const expectedRegistry = DEFAULT_CICD_REGISTRY[provider];
+    if (registry !== undefined && registry !== expectedRegistry) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["cicd", "registry"],
+        message: `must be "${expectedRegistry}" when cicd.provider is "${provider}"`,
+      });
+    }
+    if (plan.cicd.pool !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["cicd", "pool"],
+        message:
+          'is only for cicd.provider "azure-pipelines": the agent pool its pipeline runs on; remove cicd.pool',
+      });
+    }
   }
   if (
     plan.cicd.provider !== "github-actions" &&
@@ -2845,6 +2895,50 @@ function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       path: ["cicd", "provider"],
       message: `is supported only for cloud server and own-server targets (not "${plan.target.provider}")`,
     });
+  }
+}
+
+/**
+ * Azure Pipelines' rules (spec 059 FR-5917, US4): the user's registry with its host in that
+ * registry's shape, no previews, and only the hosted runner.
+ */
+function checkAzurePipelines(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
+  const issue = (path: string[], message: string) =>
+    ctx.addIssue({ code: "custom", path, message });
+  const registry = plan.cicd.registry ?? DEFAULT_CICD_REGISTRY["azure-pipelines"];
+  const { registryHost } = plan.cicd;
+  if (!Object.hasOwn(AZURE_PIPELINES_REGISTRY_HOSTS, registry)) {
+    const allowed = Object.keys(AZURE_PIPELINES_REGISTRY_HOSTS).map((id) => `"${id}"`);
+    issue(
+      ["cicd", "registry"],
+      `must be ${orText(allowed)} when cicd.provider is "azure-pipelines": Azure DevOps has no container registry of its own, so the pipeline pushes to yours`,
+    );
+  } else if (registryHost === undefined) {
+    issue(
+      ["cicd", "registryHost"],
+      'is required when cicd.provider is "azure-pipelines": the registry the pipeline pushes the image to, such as acmeshop.azurecr.io; set cicd.registryHost to it',
+    );
+  } else {
+    const host =
+      AZURE_PIPELINES_REGISTRY_HOSTS[registry as keyof typeof AZURE_PIPELINES_REGISTRY_HOSTS];
+    if (!host.pattern.test(registryHost)) {
+      issue(
+        ["cicd", "registryHost"],
+        `must be ${host.shape}, in lower case, with cicd.registry "${registry}"; set cicd.registryHost to your registry's address`,
+      );
+    }
+  }
+  if (plan.environment?.previews !== undefined) {
+    issue(
+      ["environment", "previews"],
+      `can't be used with cicd.provider "azure-pipelines" yet: Azure Repos pipelines can't start on a pull request from the pipeline file (a branch policy would be needed), so previews come in a later release; remove environment.previews`,
+    );
+  }
+  if (plan.environment !== undefined && plan.environment.runner !== "github") {
+    issue(
+      ["environment", "runner"],
+      `must be "github" (the platform's hosted machines) with cicd.provider "azure-pipelines": Azure DevOps has no short-lived agent registration token, so OpsCrew would have to put a PAT on the server; v1 deploys from Microsoft-hosted agents over SSH; set environment.runner to "github", or remove it`,
+    );
   }
 }
 

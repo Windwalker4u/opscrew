@@ -1,5 +1,10 @@
+import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
-import { DeployPlanSchema } from "./plan";
+import { previewPlanOf } from "./__fixtures__/preview-plan";
+import { workflowPathFor } from "./apps";
+import { DeployPlanSchema, parseArtifact } from "./index";
+
+const PLAN_FIXTURE = new URL("./__fixtures__/plan.yaml", import.meta.url);
 
 function basePlan(overrides: Record<string, unknown> = {}) {
   return {
@@ -171,5 +176,215 @@ describe("CI/CD provider and registry validation (042)", () => {
         ).toBe(true);
       }
     }
+  });
+});
+
+describe("Azure Pipelines (059)", () => {
+  const azure = (cicd: Record<string, unknown> = {}) => ({
+    provider: "azure-pipelines",
+    registryHost: "acmeshop.azurecr.io",
+    branch: "main",
+    ...cicd,
+  });
+  const issuesOf = (plan: Record<string, unknown>) => {
+    const result = DeployPlanSchema.safeParse(plan);
+    expect(result.success).toBe(false);
+    return result.error?.issues.map((i) => ({ path: i.path.join("."), message: i.message })) ?? [];
+  };
+
+  it("parses with acr as the default registry and the .azure-pipelines file", () => {
+    const plan = DeployPlanSchema.parse(basePlan({ cicd: azure() }));
+    expect(plan.cicd.provider).toBe("azure-pipelines");
+    expect(plan.cicd.registry).toBe("acr");
+    expect(plan.cicd.registryHost).toBe("acmeshop.azurecr.io");
+    expect(plan.cicd.workflowPath).toBe(".azure-pipelines/opscrew-deploy.yml");
+  });
+
+  it("accepts acr, ghcr and docker-hub, each with its own host's shape", () => {
+    const good = [
+      ["acr", "acmeshop.azurecr.io"],
+      ["acr", "acmeshop.azurecr.io/team"],
+      ["ghcr", "ghcr.io/acme"],
+      ["ghcr", "ghcr.io/acme-shop"],
+      ["docker-hub", "docker.io/acme"],
+      ["docker-hub", "docker.io/acme2"],
+    ] as const;
+    for (const [registry, registryHost] of good) {
+      const parsed = DeployPlanSchema.safeParse(
+        basePlan({ cicd: azure({ registry, registryHost }) }),
+      );
+      expect(parsed.success, `${registry} ${registryHost}`).toBe(true);
+    }
+  });
+
+  it("refuses another registry with azure-pipelines", () => {
+    for (const registry of ["gitlab-registry", "forgejo-registry", "gitea-registry"]) {
+      expect(issuesOf(basePlan({ cicd: azure({ registry }) }))).toEqual([
+        {
+          path: "cicd.registry",
+          message:
+            'must be "acr", "ghcr" or "docker-hub" when cicd.provider is "azure-pipelines": Azure DevOps has no container registry of its own, so the pipeline pushes to yours',
+        },
+      ]);
+    }
+    expect(DeployPlanSchema.safeParse(basePlan({ cicd: azure({ registry: "ecr" }) })).success).toBe(
+      false,
+    );
+  });
+
+  it("refuses acr and docker-hub with every other provider", () => {
+    for (const provider of ["github-actions", "gitlab-ci", "forgejo-actions", "gitea-actions"]) {
+      for (const registry of ["acr", "docker-hub"]) {
+        const found = issuesOf(basePlan({ cicd: { provider, registry, branch: "main" } }));
+        expect(found.map((i) => i.path)).toEqual(["cicd.registry"]);
+        expect(found[0]?.message).toContain(`when cicd.provider is "${provider}"`);
+      }
+    }
+  });
+
+  it("requires cicd.registryHost", () => {
+    expect(issuesOf(basePlan({ cicd: azure({ registryHost: undefined }) }))).toEqual([
+      {
+        path: "cicd.registryHost",
+        message:
+          'is required when cicd.provider is "azure-pipelines": the registry the pipeline pushes the image to, such as acmeshop.azurecr.io; set cicd.registryHost to it',
+      },
+    ]);
+  });
+
+  it("refuses a registryHost without its registry's shape, naming the shape", () => {
+    const bad = [
+      ["acr", "AcmeShop.azurecr.io"],
+      ["acr", "acmeshop.azurecr.io/"],
+      ["acr", "acmeshop.azurecr.io/team/web"],
+      ["acr", "https://acmeshop.azurecr.io"],
+      ["acr", "ghcr.io/acme"],
+      ["acr", "acme-shop.azurecr.io"],
+      ["acr", "evil.example.com/.azurecr.io"],
+      ["ghcr", "ghcr.io"],
+      ["ghcr", "ghcr.io/Acme"],
+      ["ghcr", "ghcr.io/acme/web"],
+      ["ghcr", "acmeshop.azurecr.io"],
+      ["docker-hub", "docker.io"],
+      ["docker-hub", "docker.io/Acme"],
+      ["docker-hub", "hub.docker.com/acme"],
+      ["docker-hub", "docker.io/acme web"],
+    ] as const;
+    const shapes = {
+      acr: "<name>.azurecr.io or <name>.azurecr.io/<namespace>",
+      ghcr: "ghcr.io/<owner>",
+      "docker-hub": "docker.io/<namespace>",
+    } as const;
+    for (const [registry, registryHost] of bad) {
+      const found = issuesOf(basePlan({ cicd: azure({ registry, registryHost }) }));
+      expect(found, `${registry} ${registryHost}`).toEqual([
+        {
+          path: "cicd.registryHost",
+          message: `must be ${shapes[registry]}, in lower case, with cicd.registry "${registry}"; set cicd.registryHost to your registry's address`,
+        },
+      ]);
+    }
+  });
+
+  it("takes cicd.pool only with azure-pipelines", () => {
+    const plan = DeployPlanSchema.parse(basePlan({ cicd: azure({ pool: "Default" }) }));
+    expect(plan.cicd.pool).toBe("Default");
+    expect(DeployPlanSchema.safeParse(basePlan({ cicd: azure({ pool: "" }) })).success).toBe(false);
+    const defaults = {
+      "github-actions": "ghcr",
+      "gitlab-ci": "gitlab-registry",
+      "forgejo-actions": "forgejo-registry",
+      "gitea-actions": "gitea-registry",
+    };
+    for (const [provider, registry] of Object.entries(defaults)) {
+      const cicd = { provider, registry, pool: "Default", branch: "main" };
+      expect(issuesOf(basePlan({ cicd }))).toEqual([
+        {
+          path: "cicd.pool",
+          message:
+            'is only for cicd.provider "azure-pipelines": the agent pool its pipeline runs on; remove cicd.pool',
+        },
+      ]);
+    }
+  });
+
+  it("refuses previews", async () => {
+    const prod = parseArtifact("plan", await readFile(PLAN_FIXTURE, "utf8"), "fixture");
+    const { workflowPath: _path, registry: _registry, ...cicd } = prod.cicd;
+    const preview = previewPlanOf(prod) as unknown as Record<string, unknown>;
+    expect(DeployPlanSchema.safeParse(preview).success).toBe(true);
+    expect(issuesOf({ ...preview, cicd: { ...cicd, ...azure() } })).toEqual([
+      {
+        path: "environment.previews",
+        message:
+          "can't be used with cicd.provider \"azure-pipelines\" yet: Azure Repos pipelines can't start on a pull request from the pipeline file (a branch policy would be needed), so previews come in a later release; remove environment.previews",
+      },
+    ]);
+  });
+
+  it("refuses a runner other than the hosted default", () => {
+    const message =
+      'must be "github" (the platform\'s hosted machines) with cicd.provider "azure-pipelines": Azure DevOps has no short-lived agent registration token, so OpsCrew would have to put a PAT on the server; v1 deploys from Microsoft-hosted agents over SSH; set environment.runner to "github", or remove it';
+    const staging = (runner: string) =>
+      basePlan({
+        app: { name: "shop-staging", port: 3000, healthPath: "/health", env: [] },
+        environment: {
+          name: "staging",
+          runner,
+          ...(runner === "host" ? { runnerHost: { name: "builder", arch: "amd64" } } : {}),
+        },
+      });
+    for (const runner of ["server", "host"]) {
+      expect(DeployPlanSchema.safeParse(staging(runner)).success, runner).toBe(true);
+      expect(issuesOf({ ...staging(runner), cicd: azure() })).toEqual([
+        { path: "environment.runner", message },
+      ]);
+    }
+    // `local` is refused on a server anyway; Azure Pipelines refuses it too.
+    expect(issuesOf({ ...staging("local"), cicd: azure() })).toContainEqual({
+      path: "environment.runner",
+      message,
+    });
+    expect(DeployPlanSchema.safeParse({ ...staging("github"), cicd: azure() }).success).toBe(true);
+  });
+
+  it("refuses a target other than a cloud server or the user's own server, as for GitLab", () => {
+    const found = issuesOf(
+      basePlan({
+        target: {
+          provider: "portainer",
+          mode: "portainer-stack",
+          environmentId: 1,
+          arch: "amd64",
+          redeploy: "updater",
+          web: { mode: "proxy", port: 8080 },
+        },
+        cicd: azure(),
+      }),
+    );
+    expect(found).toEqual([
+      {
+        path: "cicd.provider",
+        message: 'is supported only for cloud server and own-server targets (not "portainer")',
+      },
+    ]);
+  });
+
+  it("names a further app's and environment's file by key and environment", () => {
+    expect(workflowPathFor(undefined, undefined, "azure-pipelines")).toBe(
+      ".azure-pipelines/opscrew-deploy.yml",
+    );
+    expect(workflowPathFor(undefined, "prod", "azure-pipelines")).toBe(
+      ".azure-pipelines/opscrew-deploy.yml",
+    );
+    expect(workflowPathFor("docs", undefined, "azure-pipelines")).toBe(
+      ".azure-pipelines/opscrew-deploy-docs.yml",
+    );
+    expect(workflowPathFor(undefined, "staging", "azure-pipelines")).toBe(
+      ".azure-pipelines/opscrew-deploy-staging.yml",
+    );
+    expect(workflowPathFor("docs", "staging", "azure-pipelines")).toBe(
+      ".azure-pipelines/opscrew-deploy-docs-staging.yml",
+    );
   });
 });

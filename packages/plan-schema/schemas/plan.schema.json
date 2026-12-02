@@ -2901,7 +2901,13 @@
         "provider": {
           "default": "github-actions",
           "type": "string",
-          "enum": ["github-actions", "gitlab-ci", "forgejo-actions", "gitea-actions"]
+          "enum": [
+            "github-actions",
+            "gitlab-ci",
+            "forgejo-actions",
+            "gitea-actions",
+            "azure-pipelines"
+          ]
         },
         "workflowPath": {
           "type": "string",
@@ -2909,13 +2915,24 @@
         },
         "registry": {
           "type": "string",
-          "enum": ["ghcr", "gitlab-registry", "forgejo-registry", "gitea-registry"]
+          "enum": [
+            "ghcr",
+            "gitlab-registry",
+            "forgejo-registry",
+            "gitea-registry",
+            "acr",
+            "docker-hub"
+          ]
         },
         "host": {
           "type": "string",
           "minLength": 1
         },
         "registryHost": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pool": {
           "type": "string",
           "minLength": 1
         },
