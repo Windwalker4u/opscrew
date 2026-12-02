@@ -216,7 +216,7 @@ breaks the rule goes back to its task.
 
 ## Phase 5: Wave 4, the registry and its consumers (parallel)
 
-- [ ] T3719 [P] The registry reads the generated list and checks everything a provider brings
+- [x] T3719 [P] The registry reads the generated list and checks everything a provider brings
   - Owns: `packages/providers/registry/src/**` except `src/generated/**` and `src/generate.test.ts`
   - Reads: ADR 0041 D4, D8
   - Depends: T3715, T3716, T3717
