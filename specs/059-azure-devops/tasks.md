@@ -40,7 +40,7 @@
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/core && pnpm lint`
   - **Effort:** medium
 
-- [ ] T5903 [US2] [US4] The plan's fields (shared: `packages/plan-schema`, the lead approves)
+- [x] T5903 [US2] [US4] The plan's fields (shared: `packages/plan-schema`, the lead approves)
   - **Owns:** `packages/plan-schema/src/plan.ts` (the `cicd` block, `checkCicd`, the environment
     refusals), `packages/plan-schema/src/apps.ts` (`workflowPathFor`),
     `packages/plan-schema/schemas/plan.schema.json` (regenerated), and their tests.
