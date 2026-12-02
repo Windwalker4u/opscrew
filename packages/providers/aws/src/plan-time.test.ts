@@ -23,7 +23,17 @@ const VARIANTS: ReadonlyArray<{
   appKind?: "fullstack" | "worker";
 }> = [
   { name: "lambda-web", preset: "lean", sets: ["compute.service=lambda-web"] },
+  {
+    name: "lambda-web, Secrets Manager",
+    preset: "lean",
+    sets: ["compute.service=lambda-web", "secrets.service=secrets-manager-bundle"],
+  },
   { name: "lightsail-containers", preset: "lean", sets: ["compute.service=lightsail-containers"] },
+  {
+    name: "lightsail-containers, Secrets Manager",
+    preset: "lean",
+    sets: ["compute.service=lightsail-containers", "secrets.service=secrets-manager-bundle"],
+  },
   {
     name: "ecs-fargate lean, no NAT",
     preset: "lean",
@@ -57,6 +67,8 @@ function renderVariant(variant: (typeof VARIANTS)[number], createOidcProvider: b
     domain: "shop.example.com",
     github: { owner: "acme", repo: "shop", environmentName: "prod" },
     containerPort: 3000,
+    // The app's secrets add the reads of them to the roles (#87).
+    secretNames: ["DATABASE_URL", "API_KEY"],
     createOidcProvider,
   });
   return files.map((f) => f.content).join("\n");
@@ -171,7 +183,7 @@ function strings(statement: string, key: string): string[] {
  * Service Authorization Reference (the programmatic copies at
  * https://servicereference.us-east-1.amazonaws.com/v1/<service>/<service>.json), read 2026-12-02
  * for every service the renderer's policies use: ecs, lambda, logs, iam, sts, lightsail, ssm, ec2
- * and ecr. Every action the renderer emits was checked there: all others take a resource type.
+ * and ecr; secretsmanager's GetSecretValue and DescribeSecret take its secret resource type. Every action the renderer emits was checked there: all others take a resource type.
  */
 const NO_RESOURCE_TYPE_ACTIONS = new Set([
   "ecs:DescribeTaskDefinition",

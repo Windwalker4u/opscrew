@@ -138,6 +138,7 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       },
       ...(input.containerPort === undefined ? {} : { containerPort: input.containerPort }),
       ...(input.healthPath === undefined ? {} : { healthPath: input.healthPath }),
+      ...(input.secretNames === undefined ? {} : { secretNames: input.secretNames }),
       ...(input.endpointUrl === undefined ? {} : { endpointUrl: input.endpointUrl }),
     });
   },

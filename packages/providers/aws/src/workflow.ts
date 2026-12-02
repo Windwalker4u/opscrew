@@ -11,9 +11,10 @@
  */
 import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
 import type { AwsTarget } from "@opscrew/plan-schema";
+import { type AwsAppSecrets, awsAppSecrets } from "./app-secrets";
 import { awsComputeArchitecture } from "./architecture";
 import { AwsProviderError } from "./connector";
-import { ecsTaskSettings } from "./ecs-task";
+import { ecsAppContainer, ecsTaskSettings } from "./ecs-task";
 
 /** Commit-pinned official GitHub Actions (avoiding mutable tags). */
 const ACTIONS_CHECKOUT = "actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd"; // v6.0.2
@@ -39,6 +40,53 @@ export interface RenderAwsWorkflowInput {
   readonly containerPort?: number;
   /** The app's health route (the plan's `app.healthPath`); default `/health`. */
   readonly healthPath?: string;
+  /** The app's secret environment variables (names only), as the HCL's `secretNames`. */
+  readonly secretNames?: readonly string[];
+}
+
+/**
+ * The shell that reads the app's secret values into `ENV_JSON` (a JSON object of name to value)
+ * with the deploy role's scoped read, and masks each value in the job's log. Nothing prints them.
+ */
+function readSecretsScript(secrets: AwsAppSecrets): string {
+  const read =
+    secrets.store === "secrets-manager"
+      ? `SECRET_JSON=$(aws secretsmanager get-secret-value --secret-id "$APP_SECRET_ID" --query SecretString --output text)
+          MISSING=$(jq -r --arg names "$SECRET_NAMES" '. as $all | [$names | split(" ")[] | select(. as $n | $all | has($n) | not)] | join(", ")' <<< "$SECRET_JSON")
+          if [ -n "$MISSING" ]; then
+            echo "::error::The app's secret $APP_SECRET_ID has no value for $MISSING, so nothing was deployed. Set them with opscrew provision, then run the deploy again."
+            exit 1
+          fi
+          ENV_JSON=$(jq -c --arg names "$SECRET_NAMES" '($names | split(" ")) as $n | with_entries(select(.key as $k | $n | index($k)))' <<< "$SECRET_JSON")`
+      : `read -ra NAMES <<< "$SECRET_NAMES"
+          # GetParameters takes at most 10 names a call.
+          for ((i = 0; i < \${#NAMES[@]}; i += 10)); do
+            PARAMS=()
+            for NAME in "\${NAMES[@]:i:10}"; do PARAMS+=("$SSM_PATH/$NAME"); done
+            RESULT=$(aws ssm get-parameters --with-decryption --names "\${PARAMS[@]}" --output json)
+            MISSING=$(jq -r '.InvalidParameters | join(", ")' <<< "$RESULT")
+            if [ -n "$MISSING" ]; then
+              echo "::error::The app's secret parameters $MISSING have no value, so nothing was deployed. Set them with opscrew provision, then run the deploy again."
+              exit 1
+            fi
+            jq -c '.Parameters | map({key: (.Name | split("/") | last), value: .Value}) | from_entries' <<< "$RESULT" >> secrets.jsonl
+          done
+          ENV_JSON=$(jq -cs 'add' secrets.jsonl)`;
+  return `${read}
+          jq -r '.[]' <<< "$ENV_JSON" | while IFS= read -r LINE; do
+            if [ -n "$LINE" ]; then echo "::add-mask::$LINE"; fi
+          done`;
+}
+
+/** The step's env entries naming where the app's secrets are (never a value). */
+function secretsEnv(secrets: AwsAppSecrets): string {
+  const where =
+    secrets.store === "secrets-manager"
+      ? `APP_SECRET_ID: ${yamlString(secrets.secretName)}`
+      : `SSM_PATH: ${yamlString(secrets.ssmPath)}`;
+  return `
+          SECRET_NAMES: ${yamlString(secrets.names.join(" "))}
+          ${where}`;
 }
 
 /**
@@ -48,7 +96,12 @@ export interface RenderAwsWorkflowInput {
  * `lightsail:GetContainerServiceDeployments`, which has no resource type and so can't be scoped to
  * one app, so the role doesn't get it (#87).
  */
-function lightsailDeployStep(serviceName: string, port: number, healthPath: string): string {
+function lightsailDeployStep(
+  serviceName: string,
+  port: number,
+  healthPath: string,
+  secrets: AwsAppSecrets,
+): string {
   // GitHub evaluates `${{ … }}` anywhere in a workflow, `env:` values included.
   if (healthPath.includes("${{")) {
     throw new AwsProviderError(
@@ -56,14 +109,22 @@ function lightsailDeployStep(serviceName: string, port: number, healthPath: stri
       `The app's health route "${healthPath}" holds "\${{", which GitHub Actions would evaluate as an expression. Fix app.healthPath in opscrew/plan.yaml and try again.`,
     );
   }
+  // A Lightsail deployment takes its environment as values: the job reads them with the deploy
+  // role's scoped read, keeps them out of its log, and removes the file it hands Lightsail (#87).
+  const containers =
+    secrets.names.length === 0
+      ? `jq -n --arg img "$IMAGE_URI" --arg port "$APP_PORT" '{app: {image: $img, ports: {($port): "HTTP"}}}' > containers.json`
+      : `trap 'rm -f containers.json secrets.jsonl' EXIT
+          ${readSecretsScript(secrets)}
+          jq --arg img "$IMAGE_URI" --arg port "$APP_PORT" '{app: {image: $img, ports: {($port): "HTTP"}, environment: .}}' <<< "$ENV_JSON" > containers.json`;
   return `      - name: Deploy the image to Lightsail
         env:
           SERVICE_NAME: ${yamlString(serviceName)}
           APP_PORT: ${yamlString(String(port))}
-          HEALTH_PATH: ${yamlString(healthPath)}
+          HEALTH_PATH: ${yamlString(healthPath)}${secrets.names.length === 0 ? "" : secretsEnv(secrets)}
         run: |
           set -euo pipefail
-          jq -n --arg img "$IMAGE_URI" --arg port "$APP_PORT" '{app: {image: $img, ports: {($port): "HTTP"}}}' > containers.json
+          ${containers}
           jq -n --arg port "$APP_PORT" --arg path "$HEALTH_PATH" '{containerName: "app", containerPort: ($port | tonumber), healthCheck: {path: $path, successCodes: "200-399"}}' > public-endpoint.json
           VERSION=$(aws lightsail create-container-service-deployment \\
             --service-name "$SERVICE_NAME" \\
@@ -132,6 +193,7 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): string {
   const { appName, environment, target } = input;
   const serviceName = `opscrew-${appName}-${environment}`;
   const task = ecsTaskSettings(target, input.containerPort);
+  const secrets = awsAppSecrets(target, appName, environment, input.secretNames);
   const taskDefinition = {
     family: serviceName,
     networkMode: "awsvpc",
@@ -140,24 +202,34 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): string {
     memory: String(task.memoryMb),
     runtimePlatform: { cpuArchitecture: task.cpuArchitecture, operatingSystemFamily: "LINUX" },
     containerDefinitions: [
-      {
-        name: "app",
-        image: "",
-        essential: true,
-        ...(task.port === undefined
-          ? {}
-          : { portMappings: [{ containerPort: task.port, protocol: "tcp" }] }),
-        logConfiguration: {
-          logDriver: "awslogs",
-          options: {
-            "awslogs-group": `/opscrew/${appName}/${environment}/app`,
-            "awslogs-region": target.region,
-            "awslogs-stream-prefix": "app",
-          },
+      ecsAppContainer(
+        task,
+        {
+          image: "",
+          logGroup: `/opscrew/${appName}/${environment}/app`,
+          region: target.region,
+          // Each ARN's start (which holds the account) is put before it at run time.
+          secretValueFrom: (name) =>
+            secrets.store === "secrets-manager"
+              ? `:${name}::`
+              : `parameter${secrets.ssmPath}/${name}`,
         },
-      },
+        secrets.names,
+      ),
     ],
   };
+  // A parameter's ARN is built from the account; the secret's ends in six characters AWS picked,
+  // so the job reads it (the secret's metadata, never its value).
+  const hasSecrets = secrets.names.length > 0;
+  const secretArnStart = !hasSecrets
+    ? ""
+    : secrets.store === "secrets-manager"
+      ? `\n          SECRET_ARN_START=$(aws secretsmanager describe-secret --secret-id ${yamlString(secrets.secretName)} --query ARN --output text)`
+      : `\n          SECRET_ARN_START="arn:$PARTITION:ssm:${target.region}:$ACCOUNT_ID:"`;
+  const secretsArg = hasSecrets ? ` --arg secret "$SECRET_ARN_START"` : "";
+  const secretsFilter = hasSecrets
+    ? " | .containerDefinitions[0].secrets |= map(.valueFrom = $secret + .valueFrom)"
+    : "";
   return `      - name: Register the release's ECS task definition and roll it out
         env:
           SERVICE_NAME: ${yamlString(serviceName)}
@@ -170,10 +242,10 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): string {
             echo "::error::AWS did not return this job's account (sts get-caller-identity). Check the OIDC role's login step above."
             exit 1
           fi
-          PARTITION=$(echo "$CALLER_ARN" | cut -d: -f2)
+          PARTITION=$(echo "$CALLER_ARN" | cut -d: -f2)${secretArnStart}
           printf '%s' "$TASK_DEFINITION" | jq --arg img "$IMAGE_URI" \\
-            --arg exec "arn:$PARTITION:iam::$ACCOUNT_ID:role/$SERVICE_NAME-ecs-exec" \\
-            '.executionRoleArn = $exec | .containerDefinitions[0].image = $img' > task-definition.json
+            --arg exec "arn:$PARTITION:iam::$ACCOUNT_ID:role/$SERVICE_NAME-ecs-exec"${secretsArg} \\
+            '.executionRoleArn = $exec | .containerDefinitions[0].image = $img${secretsFilter}' > task-definition.json
           NEW_TD_ARN=$(aws ecs register-task-definition --cli-input-json file://task-definition.json --query 'taskDefinition.taskDefinitionArn' --output text)
           aws ecs update-service \\
             --cluster "$SERVICE_NAME" \\
@@ -202,7 +274,12 @@ export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedC
     : "";
   const deployStep =
     target.compute === "lightsail-containers"
-      ? lightsailDeployStep(serviceName, input.containerPort ?? 8080, input.healthPath ?? "/health")
+      ? lightsailDeployStep(
+          serviceName,
+          input.containerPort ?? 8080,
+          input.healthPath ?? "/health",
+          awsAppSecrets(target, appName, environment, input.secretNames),
+        )
       : target.compute === "lambda-web"
         ? `      - name: Update Lambda Web Function revision with built image
         env:

@@ -21,7 +21,7 @@ import type {
   PolicyResult,
 } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
-import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
+import { type AwsTarget, type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
@@ -53,14 +53,73 @@ export interface RunAwsProvisionOptions extends AwsPluginOptions {
   readonly githubRepoId?: string;
   /** Explicit plan override (default: `opscrew/plan.yaml`). */
   readonly plan?: DeployPlan;
-  /** App secrets to populate out-of-band AFTER approved apply (never embedded in state). */
-  readonly secrets?: readonly ManagedCloudSecretWrite[];
+  /**
+   * The app's secret values by environment variable name (each a secret of the plan's `app.env`),
+   * written out-of-band AFTER the approved apply to where the compute reads them (never in state).
+   */
+  readonly secrets?: readonly AwsAppSecretValue[];
   /** The domain's Cloudflare zone, required when the plan's DNS is on Cloudflare. */
   readonly cloudflare?: ManagedDnsZone;
   /** Optional custom AWS endpoint URL (e.g., `http://localhost:4566` for `floci`). */
   readonly endpointUrl?: string;
   /** When true, stops after rendering, planning, and policy checks without applying. */
   readonly planOnly?: boolean;
+}
+
+/** One of the app's secret values, by its environment variable name. */
+export interface AwsAppSecretValue {
+  readonly name: string;
+  readonly value: string;
+}
+
+/** The app's secret environment variables: the plan's `app.env` entries marked `secret`. */
+export function awsSecretNames(plan: DeployPlan): string[] {
+  return plan.app.env.filter((variable) => variable.secret).map((variable) => variable.name);
+}
+
+/**
+ * The store writes of the app's secret values, where the AWS plugin's compute reads them: an SSM
+ * `SecureString` parameter `/opscrew/<app>/<env>/<NAME>` each, or with the Secrets Manager bundle
+ * one JSON secret `opscrew/<app>/<env>/app-env` holding them all. Refuses a value for a variable
+ * the plan doesn't mark secret (the app would never get it) and, for the bundle, which is written
+ * whole, a set missing one of the app's secrets.
+ */
+function awsSecretWrites(
+  plan: DeployPlan,
+  target: AwsTarget,
+  environment: string,
+  values: readonly AwsAppSecretValue[],
+): ManagedCloudSecretWrite[] {
+  const names = awsSecretNames(plan);
+  const undeclared = values.filter((v) => !names.includes(v.name)).map((v) => v.name);
+  if (undeclared.length > 0) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${undeclared.join(", ")} ${undeclared.length === 1 ? "is" : "are"} not among the app's secrets, so the app would never get ${undeclared.length === 1 ? "it" : "them"}. Mark ${undeclared.length === 1 ? "it" : "them"} secret in app.env in opscrew/plan.yaml, or leave ${undeclared.length === 1 ? "it" : "them"} out, and run provision again.`,
+    );
+  }
+  const base = `opscrew/${plan.app.name}/${environment}`;
+  if (target.components.secrets?.service !== "secrets-manager-bundle") {
+    return values.map((v) => ({
+      store: "ssm-parameter",
+      name: `/${base}/${v.name}`,
+      value: v.value,
+    }));
+  }
+  const missing = names.filter((name) => !values.some((v) => v.name === name));
+  if (missing.length > 0) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `The app's secrets are kept together in one Secrets Manager secret, which is written whole, and ${missing.join(", ")} ${missing.length === 1 ? "has" : "have"} no value. Give every secret of app.env a value and run provision again.`,
+    );
+  }
+  return [
+    {
+      store: "secrets-manager",
+      name: `${base}/app-env`,
+      value: JSON.stringify(Object.fromEntries(values.map((v) => [v.name, v.value]))),
+    },
+  ];
 }
 
 export interface AwsProvisionResult {
@@ -143,6 +202,7 @@ export async function runAwsProvision(
   const plan = options.plan ?? (await readArtifact("plan", deps.paths.files.plan));
   const target = requireAwsTarget(plan);
   requireManagedZone(plan, options.cloudflare, "AWS");
+  const secretWrites = awsSecretWrites(plan, target, deps.paths.environment, options.secrets ?? []);
   const plugin = await loadAwsPlugin(deps, options);
   const connector = resolveAwsConnector(plugin, deps, options);
 
@@ -169,6 +229,7 @@ export async function runAwsProvision(
     branch: plan.cicd.branch,
     containerPort: plan.app.port,
     healthPath: plan.app.healthPath,
+    secretNames: awsSecretNames(plan),
     ...(endpointUrl === undefined ? {} : { endpointUrl }),
   });
 
@@ -265,7 +326,7 @@ export async function runAwsProvision(
 
   // Secret values are written only after an approved apply, so with secrets the plan is asked
   // and applied even when it changes nothing.
-  if (planChangesNothing(planSummary) && (options.secrets?.length ?? 0) === 0) {
+  if (planChangesNothing(planSummary) && secretWrites.length === 0) {
     deps.reporter.success(`The AWS infrastructure of ${plan.app.name} is up to date.`);
     const dns = await syncAwsDns(deps, {
       ...dnsInput,
@@ -323,13 +384,13 @@ export async function runAwsProvision(
   });
 
   let writtenSecretNames: readonly string[] = [];
-  if (options.secrets !== undefined && options.secrets.length > 0) {
+  if (secretWrites.length > 0) {
     deps.reporter.step(
-      `Writing ${options.secrets.length} secret(s) out-of-band to AWS Secrets Manager / SSM (never stored in Terraform state)`,
+      `Writing ${options.secrets?.length ?? 0} secret(s) out-of-band to AWS Secrets Manager / SSM (never stored in Terraform state)`,
     );
     const secretRes = await connector.writeSecrets({
       region: target.region,
-      secrets: options.secrets,
+      secrets: secretWrites,
     });
     writtenSecretNames = secretRes.written;
     await deps.audit.append({

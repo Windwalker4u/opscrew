@@ -185,7 +185,35 @@ Changing a running Lambda event function's architecture needs a deploy right aft
 until the workflow pushes an image built for the new architecture, the function still has the old
 image.
 
-## 7. Day-2 operations and teardown
+## 7. App secrets
+
+The app's secrets are the variables `app.env` in `opscrew/plan.yaml` marks `secret: true`. OpsCrew
+writes their values after you approve the infrastructure plan, straight to AWS, never into the
+HCL, the OpenTofu state or the workflow:
+
+- **SSM Parameter Store** (`ssm-parameter-store-standard`, the default): one `SecureString`
+  parameter each, `/opscrew/<app>/<environment>/<NAME>`.
+- **Secrets Manager** (`secrets-manager-bundle`, on `production-ha`): one JSON secret
+  `opscrew/<app>/<environment>/app-env` holding them all, one key each. OpsCrew writes it whole,
+  so give every secret a value when you provision.
+
+Choose with `--set secrets.service=ssm-parameter-store-standard` or `secrets-manager-bundle`. Each
+compute receives them in its own way:
+
+| Compute | How the app gets its secrets |
+| --- | --- |
+| ECS Fargate, ECS on EC2 | As environment variables. The task definition names each parameter, or each key of the secret, and ECS reads the values with the task's execution role as each task starts. Only that role can read them, and only these. |
+| Lambda | Lambda can't fill environment variables from a store, and values there would be readable to anyone who can read the function's settings. So the function reads its secrets itself when it starts, with an AWS SDK call or AWS's Parameters and Secrets Lambda extension. Its environment says where: `OPSCREW_SSM_PARAMETER_PATH` (add `/<NAME>`) or `OPSCREW_SECRETS_MANAGER_SECRET_ID`. Only the function's role can read them. |
+| Lightsail Containers | A Lightsail deployment takes its environment as values. The deploy job reads them with the deploy role, which can read only the app's secrets, hides them in the job's log and deletes its copy afterwards. Lightsail keeps them in the deployment, where anyone who can read your container service's deployments can see them. |
+| EC2 + Compose | Not yet. The app's environment file reaches the instance with OpsCrew's server deploy path, which isn't wired in yet (see section 5). |
+
+A secret without a value stops the app from starting on ECS: the task stops with an error naming
+the missing parameter or key. The Lightsail deploy stops before it changes anything and names it.
+
+After you change a secret's value, start a deploy: ECS and Lightsail read secrets only when a
+task or a deployment starts.
+
+## 8. Day-2 operations and teardown
 
 - **Status & CloudWatch logs:** `npx opscrew status` and `npx opscrew logs` read live AWS service
   health, the app's address (`app_endpoint`), CloudWatch alarms, and redacted CloudWatch Logs.

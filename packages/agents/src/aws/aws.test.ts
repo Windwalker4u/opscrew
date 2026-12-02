@@ -18,6 +18,7 @@ import {
   Redactor,
   resolveProjectPaths,
 } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import {
   type Architecture,
   type DeployPlan,
@@ -44,6 +45,7 @@ import {
   runAwsStatus,
   runAwsVerify,
 } from "./index";
+import { awsSecretNames } from "./provision";
 
 const PLAN_HASH = "a".repeat(64);
 const DESTROY_HASH = "b".repeat(64);
@@ -56,6 +58,17 @@ afterEach(async () => {
     if (dir !== undefined) await rm(dir, { recursive: true, force: true });
   }
 });
+
+/** The plan with `names` as the app's secrets (the AWS design lists none of its own). */
+function withSecrets(plan: DeployPlan, names: readonly string[]): DeployPlan {
+  return {
+    ...plan,
+    app: {
+      ...plan.app,
+      env: names.map((name) => ({ name, secret: true, source: "user" as const })),
+    },
+  };
+}
 
 function sampleFacts(): ProjectFacts {
   return {
@@ -411,18 +424,12 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
     const request = vi.spyOn(deps.approvals, "request");
 
     const result = await runAwsProvision(deps, {
-      plan: designed.plan,
+      plan: withSecrets(designed.plan, ["APP_SECRET"]),
       engine,
       githubRepo: "acme/shop",
       connector,
       allowWorkspaceFallback: true,
-      secrets: [
-        {
-          store: "secrets-manager",
-          name: "/opscrew/shop-api/prod/APP_SECRET",
-          value: "super-secret-value-xyz",
-        },
-      ],
+      secrets: [{ name: "APP_SECRET", value: "super-secret-value-xyz" }],
       cloudflare: cloudflare.managed,
     });
 
@@ -559,25 +566,105 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
     const request = vi.spyOn(deps.approvals, "request");
 
     const result = await runAwsProvision(deps, {
-      plan: designed.plan,
+      plan: withSecrets(designed.plan, ["APP_SECRET"]),
       engine,
       githubRepo: "acme/shop",
       connector,
       allowWorkspaceFallback: true,
       cloudflare: fakeManagedZone().managed,
-      secrets: [
-        {
-          store: "secrets-manager",
-          name: "/opscrew/shop-api/prod/APP_SECRET",
-          value: "changed-aws",
-        },
-      ],
+      secrets: [{ name: "APP_SECRET", value: "changed-aws" }],
     });
 
     expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["iac-apply"]);
     expect(engine.applyCalls).toBe(1);
     expect(result.writtenSecretNames).toEqual(["/opscrew/shop-api/prod/APP_SECRET"]);
     expect(connector.writeSecrets).toHaveBeenCalled();
+  });
+
+  it("writes the app's secrets where its compute reads them, which the rendered files name and never hold (#87)", async () => {
+    for (const optionId of ["aws-balanced", "aws-production-ha"] as const) {
+      const { deps, root } = await createTestDeps();
+      const designed = await runAwsDesign(deps, { optionId, allowWorkspaceFallback: true });
+      const plan = withSecrets(designed.plan, ["APP_SECRET", "DATABASE_URL"]);
+      const names = awsSecretNames(plan);
+      expect(names).toEqual(["APP_SECRET", "DATABASE_URL"]);
+      const secrets = names.map((name) => ({ name, value: fakeSecret("stripe-live-key", name) }));
+      const connector = fakeConnector();
+
+      const result = await runAwsProvision(deps, {
+        plan,
+        engine: fakeEngine(),
+        githubRepo: "acme/shop",
+        connector,
+        allowWorkspaceFallback: true,
+        cloudflare: fakeManagedZone().managed,
+        secrets,
+      });
+
+      const writes = vi.mocked(connector.writeSecrets).mock.calls[0]?.[0].secrets ?? [];
+      const compute = await readFile(
+        path.join(root, designed.plan.infra.dir, "compute.tf"),
+        "utf8",
+      );
+      if (optionId === "aws-balanced") {
+        // SSM Parameter Store: a SecureString parameter each, each referenced by the task.
+        expect(writes.map((w) => [w.store, w.name])).toEqual(
+          names.map((name) => ["ssm-parameter", `/opscrew/shop-api/prod/${name}`]),
+        );
+        for (const name of names) {
+          expect(compute).toContain(
+            `valueFrom = "arn:\${local.partition}:ssm:\${var.aws_region}:\${local.account_id}:parameter/opscrew/\${var.app_name}/\${var.environment}/${name}"`,
+          );
+        }
+      } else {
+        // The Secrets Manager bundle: one JSON secret holding them all, a key each in the task.
+        expect(writes.map((w) => [w.store, w.name])).toEqual([
+          ["secrets-manager", "opscrew/shop-api/prod/app-env"],
+        ]);
+        expect(JSON.parse(writes[0]?.value ?? "{}")).toEqual(
+          Object.fromEntries(secrets.map((s) => [s.name, s.value])),
+        );
+        for (const name of names) {
+          expect(compute).toContain(
+            `valueFrom = "\${aws_secretsmanager_secret.app_env.arn}:${name}::"`,
+          );
+        }
+      }
+      // No value in any file provision wrote (HCL, first-boot file, workflow).
+      expect(result.renderedFiles.length).toBeGreaterThan(5);
+      for (const file of result.renderedFiles) {
+        const content = await readFile(path.join(root, file), "utf8");
+        for (const { value } of secrets) expect(content, file).not.toContain(value);
+      }
+    }
+  });
+
+  it("refuses secret values the app would never get, before anything changes (#87)", async () => {
+    const { deps } = await createTestDeps();
+    const designed = await runAwsDesign(deps, {
+      optionId: "aws-production-ha",
+      allowWorkspaceFallback: true,
+    });
+    const engine = fakeEngine();
+    const run = (secrets: { name: string; value: string }[]) =>
+      runAwsProvision(deps, {
+        plan: withSecrets(designed.plan, ["APP_SECRET", "DATABASE_URL"]),
+        engine,
+        githubRepo: "acme/shop",
+        connector: fakeConnector(),
+        allowWorkspaceFallback: true,
+        cloudflare: fakeManagedZone().managed,
+        secrets,
+      });
+
+    await expect(run([{ name: "NOT_IN_PLAN", value: "x" }])).rejects.toThrow(
+      /NOT_IN_PLAN is not among the app's secrets/,
+    );
+    // The bundle is written whole, so a set missing one would drop it.
+    await expect(run([{ name: "APP_SECRET", value: "x" }])).rejects.toThrow(
+      /one Secrets Manager secret, which is written whole, and .*DATABASE_URL/,
+    );
+    expect(engine.applyCalls).toBe(0);
   });
 
   it("--plan-only shows the records plan of the state and returns its hash, changing nothing", async () => {
@@ -1009,18 +1096,12 @@ describe("AWS apply result ok=false fails closed (issue #87)", () => {
 
     const error = await rejectionOf(
       runAwsProvision(deps, {
-        plan: designed.plan,
+        plan: withSecrets(designed.plan, ["APP_SECRET"]),
         engine,
         githubRepo: "acme/shop",
         connector,
         allowWorkspaceFallback: true,
-        secrets: [
-          {
-            store: "secrets-manager",
-            name: "/opscrew/shop-api/prod/APP_SECRET",
-            value: FAKE_SECRET_VALUE,
-          },
-        ],
+        secrets: [{ name: "APP_SECRET", value: FAKE_SECRET_VALUE }],
         cloudflare: cloudflare.managed,
       }),
     );
