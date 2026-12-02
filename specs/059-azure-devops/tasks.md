@@ -18,7 +18,7 @@
 
 ## Wave 1 (in parallel)
 
-- [ ] T5901 (lead) [US2] [US1] The contract's two optional members (shared: `packages/contracts`)
+- [x] T5901 (lead) [US2] [US1] The contract's two optional members (shared: `packages/contracts`)
   - **Owns:** `packages/contracts/src/git-platform.ts`, `docs/adr/0039-git-platform-contract.md`.
   - **Reads:** plan "Contract".
   - **Depends:** none.
@@ -28,7 +28,7 @@
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/contracts... && pnpm lint`
   - **Effort:** medium
 
-- [ ] T5902 [US1] The PAT's token pattern and fake
+- [x] T5902 [US1] The PAT's token pattern and fake
   - **Owns:** `packages/core/src/redact.ts`, `packages/core/src/redact.test.ts`,
     `packages/core/src/testing/fake-secrets.ts` and its test.
   - **Reads:** research R2 (84 characters, `AZDO` signature); how `gitlab-token` is added.
