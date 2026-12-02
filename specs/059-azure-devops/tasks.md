@@ -145,6 +145,10 @@
     `packages/git-platforms/gitlab/src/index.ts`.
   - **Depends:** T5903, T5904.
   - **Accept:**
+    - **The Exclusive lock check** (lead, from T5905's review): `ensurePipeline` also adds an
+      Exclusive lock check on the environment (beside the pipeline's `lockBehavior: sequential`), so
+      two deploys or a deploy and a rollback never run at once. This edits `client.ts` and its test
+      too. The check type id goes on the live-pass list.
     - `definition` has FR-5901's fields; `credentials.envVars` is `["AZURE_DEVOPS_TOKEN"]` with no
       CLI; its token rule (from T5902's pattern, `/g`) finds a `fakeSecret("azure-devops-token")`;
       `texts` say "pull request" and "pipeline", and the token fix hint lists FR-5903's scopes, an
