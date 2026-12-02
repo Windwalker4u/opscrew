@@ -16,7 +16,7 @@ import type {
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { renderDeployment } from "@opscrew/iac-templates";
-import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
+import { type CloudProvider, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { deploymentRenderContext } from "../provision/render";
 import { orderedStorageFile, STORAGE_KEY_VARS, storageStateFile } from "../provision/storage";
@@ -813,7 +813,7 @@ describe.skipIf(!findExecutable("git"))("runDrift", () => {
 
   describe("the app's components on the server, once deployed (FR-1331)", () => {
     /** The deployed plan with a worker and MySQL, after a deploy `opscrew verify` saw. */
-    function deployedPlan(provider: "hetzner" | "digitalocean" = "hetzner") {
+    function deployedPlan(provider: CloudProvider = "hetzner") {
       const base = testPlan({ deployed: true, provider });
       return DeployPlanSchema.parse({
         ...base,

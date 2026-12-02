@@ -36,7 +36,6 @@ import { fakeSecret } from "@opscrew/core/testing";
 import { cloudTarget } from "@opscrew/iac-templates";
 import {
   type CloudProvider,
-  DEFAULT_IMAGES,
   type DeployPlan,
   DeployPlanSchema,
   type Retarget,
@@ -82,16 +81,15 @@ export interface PlanInputOptions {
   backups?: boolean;
 }
 
-/** Plan targets per provider: location, size and image as design would choose them. */
-const TARGETS = {
-  hetzner: { location: "nbg1", serverType: "cx23" },
-  digitalocean: { location: "fra1", serverType: "s-1vcpu-2gb", image: "ubuntu-24-04-x64" },
-  contabo: { location: "EU", serverType: "V153", image: DEFAULT_IMAGES.contabo },
-  ovhcloud: { location: "GRA11", serverType: "d2-4", image: DEFAULT_IMAGES.ovhcloud },
-  kamatera: { location: "EU-FR", serverType: "A-2-4", image: DEFAULT_IMAGES.kamatera },
-  linode: { location: "eu-central", serverType: "g6-standard-1", image: DEFAULT_IMAGES.linode },
-  vultr: { location: "fra", serverType: "vc2-1c-2gb", image: DEFAULT_IMAGES.vultr },
-} as const;
+/** A plan target on `provider`: its sample location and size, and its default image. */
+function sampleTarget(provider: CloudProvider) {
+  const { samples, offering } = cloudProvider(provider);
+  return {
+    location: samples.location,
+    serverType: samples.serverType,
+    image: offering.defaultImage,
+  };
+}
 
 /** A valid `opscrew/plan.yaml` input (parsed with the schema so defaults are filled). */
 export function testPlan(options: PlanInputOptions = {}) {
@@ -116,7 +114,7 @@ export function testPlan(options: PlanInputOptions = {}) {
     target: {
       provider,
       mode: "vps-compose",
-      ...TARGETS[provider],
+      ...sampleTarget(provider),
       backups: options.backups ?? cloudProvider(provider).offering.providerBackups,
     },
     services: selfHostedServices({ postgres: options.postgres ?? true, redis: false }),

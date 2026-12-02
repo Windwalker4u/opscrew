@@ -14,6 +14,7 @@ import type {
   SnapshotRequest,
 } from "@opscrew/contracts";
 import type { CloudProvider } from "@opscrew/plan-schema";
+import { cloudProvider } from "@opscrew/providers";
 import type { DestroyGitHubApi } from "../destroy/types";
 import { FakeGitHub, SERVER_IPV4 } from "./deploy";
 import { noProviderSchemas, plainStateResources } from "./state";
@@ -311,44 +312,19 @@ export class ScriptedDestroyEngine implements IacEngine {
   async importResource(): Promise<void> {}
 }
 
-/** The app's server as each provider's fake reports it, and the id its snapshot gets. */
-const FAKE_SERVERS: Record<CloudProvider, { server: AppServer; snapshotId: string }> = {
-  hetzner: { server: { id: "4711", name: "shop", status: "running" }, snapshotId: "9001" },
-  digitalocean: {
-    server: { id: "3164444", name: "shop", status: "active" },
-    snapshotId: "6372321",
-  },
-  contabo: {
-    server: { id: "202611001", name: "shop", status: "running" },
-    snapshotId: "202611001:snap1762862400",
-  },
-  ovhcloud: {
+/** The app's server as `provider`'s fake reports it (its sample), and the id its snapshot gets. */
+function fakeServer(provider: CloudProvider): { server: AppServer; snapshotId: string } {
+  const { server, snapshotId } = cloudProvider(provider).samples;
+  return {
     server: {
-      id: "11111111-2222-4333-8444-555555555555",
+      id: server.id,
       name: "shop",
-      status: "READY",
-      nameOnly: true,
+      status: server.status,
+      ...(server.nameOnly === true ? { nameOnly: true } : {}),
     },
-    snapshotId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
-  },
-  // Kamatera finds a server by its name, its Terraform id; a snapshot is `<server>:<id>`.
-  kamatera: {
-    server: { id: "shop", name: "shop", status: "on", nameOnly: true },
-    snapshotId: "shop:4711",
-  },
-  linode: {
-    server: { id: "123456", name: "shop", status: "running" },
-    snapshotId: "private/77777",
-  },
-  vultr: {
-    server: {
-      id: "22222222-3333-4444-8555-666666666666",
-      name: "shop",
-      status: "active",
-    },
-    snapshotId: "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff",
-  },
-};
+    snapshotId,
+  };
+}
 
 /**
  * Provider-neutral snapshot fake (`ServerSnapshotApi`): one server for the app; snapshots succeed
@@ -370,8 +346,9 @@ export class FakeServers implements ServerSnapshotApi {
     readonly events: string[] = [],
     provider: CloudProvider = "hetzner",
   ) {
-    this.servers = [{ ...FAKE_SERVERS[provider].server }];
-    this.snapshotId = FAKE_SERVERS[provider].snapshotId;
+    const { server, snapshotId } = fakeServer(provider);
+    this.servers = [server];
+    this.snapshotId = snapshotId;
   }
 
   async findAppServers(app: string): Promise<AppServer[]> {

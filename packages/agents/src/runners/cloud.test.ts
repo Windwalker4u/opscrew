@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
 import type { RunnerInfo } from "@opscrew/connector-github";
 import type { ApprovalRequest } from "@opscrew/contracts";
-import { canonicalJson, findExecutable, OpsCrewError, sha256Hex } from "@opscrew/core";
+import { canonicalJson, findExecutable, OpsCrewError, orText, sha256Hex } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DEPLOY_SECRETS, IMAGES } from "@opscrew/iac-templates";
 import {
@@ -13,6 +13,7 @@ import {
   readArtifact,
   writeArtifact,
 } from "@opscrew/plan-schema";
+import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { runDestroy } from "../destroy";
 import { cloudRunnerDrift } from "../drift/host";
@@ -315,8 +316,14 @@ describe.skipIf(!findExecutable("git"))("the server's runner on a server OpsCrew
     expect(message).toBe(
       "This server was created before OpsCrew prepared its servers for a self-hosted runner: its first boot did not make /srv/runners for deploy or let deploy's services run without a login, and deploy has no root to do that now. Nothing was changed.",
     );
+    // The other cloud providers, in order.
+    const moves = orText(
+      CLOUD_PROVIDERS.filter(({ id }) => id !== "hetzner").map(
+        ({ id }) => `\`opscrew retarget --to ${id}\``,
+      ),
+    );
     expect(hint).toBe(
-      "Give the environment a new server: run `opscrew destroy` (it deletes the server and its data, after a snapshot when the server holds data), then `opscrew provision`. Or move the app to a new server at another provider with `opscrew retarget --to digitalocean`, `opscrew retarget --to contabo`, `opscrew retarget --to ovhcloud`, `opscrew retarget --to kamatera`, `opscrew retarget --to linode` or `opscrew retarget --to vultr`, which moves its Postgres and Valkey with it. To keep this server, set environment.runner to github in opscrew/plan.yaml.",
+      `Give the environment a new server: run \`opscrew destroy\` (it deletes the server and its data, after a snapshot when the server holds data), then \`opscrew provision\`. Or move the app to a new server at another provider with ${moves}, which moves its Postgres and Valkey with it. To keep this server, set environment.runner to github in opscrew/plan.yaml.`,
     );
     expect(s.handler.requests).toEqual([]);
     expect(s.engine.applied).toHaveLength(applied);

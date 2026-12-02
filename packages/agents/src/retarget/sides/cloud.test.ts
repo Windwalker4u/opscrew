@@ -15,7 +15,7 @@ const NEW = NEW_SERVERS.digitalocean;
 async function open(h: MoveHarness, command: string, approve?: string) {
   return openSession(h.deps, await readArtifact("plan", h.paths.files.plan), {
     command,
-    providers: ["hetzner", "digitalocean"],
+    providers: [h.from, h.to],
     services: h.services,
     oldServerOptional: command === FINISH_COMMAND,
     ...(approve !== undefined ? { approvePlanHash: approve } : {}),

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fakeSecret, materializeFixture } from "@opscrew/core/testing";
 import {
+  type CloudProvider,
   DeployPlanSchema,
   type ProjectFacts,
   type Question,
@@ -12,6 +13,7 @@ import {
   readArtifact,
   writeArtifact,
 } from "@opscrew/plan-schema";
+import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { runAnalyze } from "../analyze";
 import { runDesign } from "../design";
@@ -285,41 +287,7 @@ describe("provider question", () => {
       required: true,
       default: "hetzner",
       options: [
-        {
-          value: "hetzner",
-          label: "Hetzner Cloud",
-          hint: "lowest prices; servers in Germany, Finland, the US and Singapore",
-        },
-        {
-          value: "digitalocean",
-          label: "DigitalOcean",
-          hint: "use your DigitalOcean account; data centres in Germany, the Netherlands, the US and Singapore; prices in USD",
-        },
-        {
-          value: "contabo",
-          label: "Contabo",
-          hint: "cheap servers in Germany, the US and Singapore; monthly contracts, a removal ends at the end of the term; prices in EUR",
-        },
-        {
-          value: "ovhcloud",
-          label: "OVHcloud",
-          hint: "servers in Germany, France and Poland, plus Canada, Singapore and Australia; billed by the hour, per second, until deleted; prices in EUR; needs a Public Cloud project",
-        },
-        {
-          value: "kamatera",
-          label: "Kamatera",
-          hint: "servers in Frankfurt, Amsterdam, Stockholm, New York, Santa Clara and Singapore; billed by the hour, counted by the minute, until terminated (a stopped server still bills); prices in USD; cloud firewall: none; server firewall: on, from a few seconds after the server starts",
-        },
-        {
-          value: "linode",
-          label: "Akamai Cloud (Linode)",
-          hint: "use your Akamai Cloud (Linode) account; data centres across Europe, the US and Asia-Pacific; prices in USD",
-        },
-        {
-          value: "vultr",
-          label: "Vultr",
-          hint: "use your Vultr account; data centres across Europe, the US and Asia-Pacific; prices in USD",
-        },
+        ...CLOUD_PROVIDERS.map(({ id, texts }) => ({ value: id, ...texts.interview })),
         {
           value: "own",
           label: "A server you already have",
@@ -379,7 +347,7 @@ describe("provider question", () => {
   });
 
   it("defaults to the previous answer, then the inferred provider, then Hetzner", () => {
-    const def = (previous?: Requirements, inferred?: "hetzner" | "digitalocean") =>
+    const def = (previous?: Requirements, inferred?: CloudProvider) =>
       providerQuestion(
         buildQuestions(
           facts(),

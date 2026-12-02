@@ -14,6 +14,7 @@ import type {
   VpsProviderId,
 } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
+import { CloudProviderSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { kamateraAccount } from "../snapshot/__fixtures__/kamatera";
 import {
@@ -840,7 +841,7 @@ describe("remainingAfterDeletion with the snapshots taken earlier", () => {
   });
 
   it("is unchanged without snapshots taken earlier", () => {
-    for (const provider of ["hetzner", "digitalocean", "ovhcloud"] as const) {
+    for (const provider of CloudProviderSchema.options) {
       for (const backups of [true, false]) {
         const today = remainingAfterDeletion({
           provider,

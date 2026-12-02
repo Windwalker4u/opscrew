@@ -15,7 +15,13 @@ import {
 import type { FakeFile } from "@opscrew/connector-docker/testing";
 import { COMPOSE_PROJECT_LABEL, COMPOSE_SERVICE_LABEL } from "@opscrew/connector-portainer";
 import { fakeSecret } from "@opscrew/core/testing";
-import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
+import {
+  type CloudProvider,
+  type DeployPlan,
+  DeployPlanSchema,
+  isCloudProvider,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { BEFORE, SharedServer } from "../../provision/__fixtures__/second-app";
 import {
   knownHostsName,
@@ -246,7 +252,7 @@ export function mountKeptFolder(
 }
 
 /** The old sides a move onto another app's server is tested from. */
-export type OldSide = "hetzner" | "digitalocean" | "contabo" | "own" | "portainer" | "shared";
+export type OldSide = CloudProvider | "own" | "portainer" | "shared";
 
 /** The own server login of an old side over SSH at `host` (`shared`: a joined second app's). */
 function oldLogin(
@@ -299,7 +305,7 @@ export async function besideStart(
   from: OldSide,
   o: { first?: FirstAppOptions; server?: HostFacts } = {},
 ) {
-  const cloud = from === "contabo" || from === "digitalocean" ? from : "hetzner";
+  const cloud = isCloudProvider(from) ? from : "hetzner";
   const h = await moveHarness({ from: cloud });
   keyscanRunner(h);
   // The stack's Caddy in a Portainer serves with DNS only.

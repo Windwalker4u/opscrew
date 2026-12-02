@@ -13,7 +13,7 @@ import type {
   ProviderExtras,
 } from "@opscrew/contracts";
 import { Redactor } from "@opscrew/core";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type CloudProvider, type DeployPlan, isCloudProvider } from "@opscrew/plan-schema";
 import { expect } from "vitest";
 import type { ContainerReading, ResourceReading } from "../../../status";
 import { vpsConnector } from "../../../providers";
@@ -212,13 +212,14 @@ export function texts(proposal: Proposal | undefined): string {
   return (proposal?.reasons ?? []).map((r) => `${r.text} [${r.figure ?? ""}]`).join("\n");
 }
 
-/** `plan` with its app's Hetzner or DigitalOcean server of the type `serverType`. */
+/** `plan` with its app's cloud server of the type `serverType`. */
 export function withServerType(plan: DeployPlan, serverType: string): DeployPlan {
   const { target } = plan;
-  if (target.provider !== "hetzner" && target.provider !== "digitalocean") {
+  if (!isCloudProvider(target.provider)) {
     throw new Error("Not a cloud server's plan.");
   }
-  return { ...plan, target: { ...target, serverType } };
+  const cloud = target as Extract<DeployPlan["target"], { provider: CloudProvider }>;
+  return { ...plan, target: { ...cloud, serverType } };
 }
 
 /** `plan` deployed to this computer (the localhost target) instead. */

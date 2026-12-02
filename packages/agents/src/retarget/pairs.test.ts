@@ -2,7 +2,13 @@ import { readFile, rm } from "node:fs/promises";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { checkEnvironmentKey, DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import { describe, expect, it } from "vitest";
-import { type MoveSideKind, OLD_IPV4, PORTAINER_TOKEN, PORTAINER_URL } from "../testing";
+import {
+  type MoveSideKind,
+  OLD_IPV4,
+  otherCloud,
+  PORTAINER_TOKEN,
+  PORTAINER_URL,
+} from "../testing";
 import {
   DB_PASSWORD,
   NEW_IPV4,
@@ -21,7 +27,7 @@ const PAIRS: readonly [MoveSideKind, MoveSideKind][] = [
   ["portainer", "hetzner"],
   ["own", "portainer"],
   ["portainer", "own"],
-  ["hetzner", "digitalocean"],
+  ["hetzner", otherCloud("hetzner")],
 ];
 
 const DUMP_VOLUME = "opscrew-move-dump-shop";

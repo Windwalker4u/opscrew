@@ -13,6 +13,7 @@ import {
   type MoveHarness,
   moveHarness,
   NEW_HOST_KEY,
+  otherCloud,
   ScriptedRunner,
 } from "../testing";
 import { caught, drive, everythingPrinted, run } from "./__fixtures__/assert";
@@ -30,7 +31,7 @@ async function movingTo(
   options: { interactive?: boolean } = {},
 ): Promise<{ h: MoveHarness; server: FakeFirstBoot }> {
   const h = await moveHarness({
-    from: to === "hetzner" ? "digitalocean" : "hetzner",
+    from: otherCloud(to),
     to,
     ...options,
   });

@@ -79,9 +79,10 @@ function repoRunner(o: RepoOptions = {}): ScriptedRunner {
 }
 
 interface NetOptions {
-  hetzner?: 200 | 401 | "hang";
+  /** What Hetzner's API answers for the token, or a hang. */
+  hetznerApi?: 200 | 401 | "hang";
   /** Account status DigitalOcean reports for the token, or a refusal. */
-  digitalocean?: "active" | "locked" | 401;
+  digitaloceanApi?: "active" | "locked" | 401;
   cloudflare?: "active" | 401;
   /** Zone `example.com` is visible to the Cloudflare token. */
   zone?: boolean;
@@ -110,14 +111,14 @@ function fakeNet(o: NetOptions = {}): { fetch: FetchLike; calls: string[] } {
     if (url.pathname.startsWith(`/client/v4/zones/${FAKE_ZONE_ID}`))
       return rules.fetch(input, init);
     if (url.hostname === "api.hetzner.cloud") {
-      const mode = o.hetzner ?? 200;
+      const mode = o.hetznerApi ?? 200;
       if (mode === "hang") return new Promise<Response>(() => {});
       return mode === 200
         ? json(200, { locations: [{ id: 1, name: "fsn1", country: "DE" }] })
         : json(401, { error: { code: "unauthorized", message: "unable to authenticate" } });
     }
     if (url.hostname === "api.digitalocean.com" && url.pathname === "/v2/account") {
-      const mode = o.digitalocean ?? "active";
+      const mode = o.digitaloceanApi ?? "active";
       if (mode === 401) {
         return json(401, { id: "unauthorized", message: "Unable to authenticate you" });
       }
@@ -356,7 +357,7 @@ describe("runInitChecks", () => {
     expect(missing.status).toBe("warn");
     expect(missing.fix).toContain("HCLOUD_TOKEN");
     expect(missing.fix).toContain("https://console.hetzner.cloud/");
-    const rejected = await check("provider", { net: { hetzner: 401 } });
+    const rejected = await check("provider", { net: { hetznerApi: 401 } });
     expect(rejected.status).toBe("fail");
     expect(rejected.fix).toContain("Read & Write");
     expectNoTokens(rejected);
@@ -366,7 +367,7 @@ describe("runInitChecks", () => {
     const started = Date.now();
     const slow = await check(
       "provider",
-      { net: { hetzner: "hang" } },
+      { net: { hetznerApi: "hang" } },
       { services: services({}, { timeoutMs: 30 }) },
     );
     expect(slow.status).toBe("fail");
@@ -494,7 +495,7 @@ describe("runInitChecks", () => {
       const locked = await providerCheck({
         env: both,
         plan: { provider: "digitalocean" },
-        net: { digitalocean: "locked" },
+        net: { digitaloceanApi: "locked" },
       });
       expect(locked.check.status).toBe("fail");
       expect(locked.check.message).toContain("locked");
@@ -504,7 +505,7 @@ describe("runInitChecks", () => {
       const rejected = await providerCheck({
         env: both,
         plan: { provider: "digitalocean" },
-        net: { digitalocean: 401 },
+        net: { digitaloceanApi: 401 },
       });
       expect(rejected.check.status).toBe("fail");
       expect(rejected.check.fix).toContain(DO_TOKEN_PAGE);

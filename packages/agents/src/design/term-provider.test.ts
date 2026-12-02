@@ -4,7 +4,9 @@
  * in for it (`withTermProvider`), with catalogues that name the fee and the included snapshots.
  */
 import type { ComputeOffer } from "@opscrew/contracts";
+import { orText } from "@opscrew/core";
 import { type PlanService, PlanServiceSchema } from "@opscrew/plan-schema";
+import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it, vi } from "vitest";
 import {
   digitaloceanCatalog,
@@ -47,9 +49,13 @@ const requirements = makeRequirements({
   budgetMonthly: { amount: 20, currency: "USD" },
 });
 
+/** The cloud providers a move goes to from the stand-in, in order. */
+const others = CLOUD_PROVIDERS.filter(({ id }) => id !== "digitalocean");
+const moves = orText(others.map(({ id }) => `\`opscrew retarget --to ${id}\``));
+const elsewhere = orText(others.map(({ displayName }) => displayName));
+
 /** The two ways to another size the refusals name. */
-const WAYS =
-  "There are two ways to another size: `opscrew retarget --to hetzner`, `opscrew retarget --to contabo`, `opscrew retarget --to ovhcloud`, `opscrew retarget --to kamatera`, `opscrew retarget --to linode` or `opscrew retarget --to vultr` moves the app to Hetzner Cloud, Contabo, OVHcloud, Kamatera, Akamai Cloud (Linode) or Vultr with a short maintenance window for its data; or, at DigitalOcean with downtime, take a snapshot of the app's data with its encrypted copy off the Droplet (`opscrew snapshot`, after `opscrew snapshot offsite on --to <provider>` and `opscrew provision` if the copy is off), remove the Droplet with `opscrew destroy` (DigitalOcean bills it to the end of its term), run `opscrew design` and `opscrew provision` with the new size, then put the data back from that copy with `opscrew restore <id> --from offsite --key-file <path>`";
+const WAYS = `There are two ways to another size: ${moves} moves the app to ${elsewhere} with a short maintenance window for its data; or, at DigitalOcean with downtime, take a snapshot of the app's data with its encrypted copy off the Droplet (\`opscrew snapshot\`, after \`opscrew snapshot offsite on --to <provider>\` and \`opscrew provision\` if the copy is off), remove the Droplet with \`opscrew destroy\` (DigitalOcean bills it to the end of its term), run \`opscrew design\` and \`opscrew provision\` with the new size, then put the data back from that copy with \`opscrew restore <id> --from offsite --key-file <path>\``;
 
 /** What design says of a provider without automated backups. */
 const NO_BACKUPS =

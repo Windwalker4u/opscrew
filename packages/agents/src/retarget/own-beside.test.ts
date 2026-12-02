@@ -133,7 +133,14 @@ async function snapshot(h: MoveHarness): Promise<string> {
 /** No address, key file content or token in anything the run showed, planned or recorded. */
 async function expectNoLeaks(h: OwnFirstStart): Promise<void> {
   const shown = await printed(h);
-  for (const secret of [NEW_IPV4, OLD_IPV4, OLD_IPV6, h.key, TOKENS.hetzner, TOKENS.cloudflare]) {
+  for (const secret of [
+    NEW_IPV4,
+    OLD_IPV4,
+    OLD_IPV6,
+    h.key,
+    TOKENS.HCLOUD_TOKEN,
+    TOKENS.CLOUDFLARE_API_TOKEN,
+  ]) {
     expect(shown).not.toContain(secret);
   }
   // The user's key is read by its path only, by ssh: its content is nowhere.

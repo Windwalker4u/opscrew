@@ -6,7 +6,12 @@ import type { FetchLike } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DEPLOY_PAUSED_VARIABLE, renderDependabot, renderRunbook } from "@opscrew/iac-templates";
-import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import {
+  type CloudProvider,
+  DeployPlanSchema,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { environmentPaths } from "../environments";
 import { parseDotenv, readServerAddresses } from "../shared";
@@ -1810,7 +1815,7 @@ describe.skipIf(!findExecutable("git"))("runProvision hands the plan's build to 
   const MAPS_KEY = fakeSecret("google-api-key", "build");
 
   /** The plan with a builder, a strategy, signing, deploy tags, retention and two build values. */
-  function builtPlan(provider: "hetzner" | "digitalocean") {
+  function builtPlan(provider: CloudProvider) {
     const base = testPlan({ provider });
     return {
       ...base,
