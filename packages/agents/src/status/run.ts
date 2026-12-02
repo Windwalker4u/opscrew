@@ -52,6 +52,7 @@ import { type HomeRead, hideHomeAddresses, homeStatusLines, readHomeServer } fro
 import { monitoringStatusReport } from "./monitoring";
 import { networkStatusLines, type UnpublishedPort } from "./network";
 import { otherAppsLines } from "./other-apps";
+import { replicaStatusLines } from "./replica";
 import {
   type ResourceReading,
   readResources,
@@ -469,12 +470,17 @@ async function componentsReport(
       ),
     };
   }
-  const app = await appServerReport(deps, plan, options);
+  // Each database's replica (057), under its line on its primary's server.
+  const below = await replicaStatusLines(deps, plan, {
+    ...(options.services !== undefined ? { services: options.services } : {}),
+    ...(options.check !== undefined ? { check: options.check } : {}),
+  });
+  const app = await appServerReport(deps, plan, options, below);
   const network = plan.network;
   if (network === undefined) return app;
   const extras: { reading: ServerStatus; lines: string[] }[] = [];
   for (const name of extraServers(plan)) {
-    extras.push(await extraServerReport(deps, plan, name, options));
+    extras.push(await extraServerReport(deps, plan, name, options, below));
   }
   const ports = await appServerPorts(deps, plan, options);
   const servers: ServerStatus[] = [
@@ -516,6 +522,7 @@ async function extraServerReport(
   plan: DeployPlan,
   name: string,
   options: ComponentStatusOptions,
+  below: ReadonlyMap<string, readonly string[]>,
 ): Promise<{ reading: ServerStatus; lines: string[] }> {
   const app = plan.app.name;
   try {
@@ -536,7 +543,7 @@ async function extraServerReport(
       status,
       unpublished: unpublishedOnNetwork(plan, name, published),
     };
-    const lines = componentStatusLines(plan, status, name);
+    const lines = componentStatusLines(plan, status, name, below);
     try {
       const resources = await readServerResources(deps, plan, name, remote, login.own);
       return {
@@ -558,7 +565,7 @@ async function extraServerReport(
     return {
       reading: { name, unpublished: [] },
       lines: [
-        ...componentStatusLines(plan, undefined, name),
+        ...componentStatusLines(plan, undefined, name, below),
         deps.redactor.redact(`OpsCrew could not read server ${name}. ${why}`),
       ],
     };
@@ -596,6 +603,7 @@ async function appServerReport(
   deps: PhaseDeps,
   plan: DeployPlan,
   options: ComponentStatusOptions & { check?: () => Promise<void> },
+  below: ReadonlyMap<string, readonly string[]>,
 ): Promise<Omit<ComponentStatusReport, "check">> {
   const { check, ...read } = options;
   let status: ComponentStatus & { agent?: AgentState };
@@ -606,7 +614,7 @@ async function appServerReport(
     if (!isUserFacingError(error)) throw error;
     return {
       lines: [
-        ...componentStatusLines(plan, undefined),
+        ...componentStatusLines(plan, undefined, APP_SERVER, below),
         deps.redactor.redact(`OpsCrew could not check whether they run. ${errorText(error)}`),
       ],
     };
@@ -617,7 +625,7 @@ async function appServerReport(
       ? await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app)
       : "";
   const lines = [
-    ...componentStatusLines(plan, status),
+    ...componentStatusLines(plan, status, APP_SERVER, below),
     ...agentStatusLines(status.agent, `opscrew provision${flags}`),
   ];
   try {

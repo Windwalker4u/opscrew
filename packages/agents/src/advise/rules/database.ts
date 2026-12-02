@@ -12,14 +12,23 @@ import {
   type DatabaseReading,
   type Proposal,
   type Readings,
+  type ReplicaReading,
   THRESHOLDS,
   type Urgency,
 } from "../types";
 import { percent } from "./shared";
 
-/** The findings of each PostgreSQL service read. */
+/** The findings of each PostgreSQL service read, then of each standby read (057). */
 export function databaseRules(readings: Readings): Proposal[] {
-  return (readings.databases ?? []).flatMap((db) => [
+  return [
+    ...(readings.databases ?? []).flatMap((db) => databaseFindings(db, readings)),
+    ...(readings.replicas ?? []).flatMap((replica) => replicaFindings(replica, readings.flags)),
+  ];
+}
+
+/** The findings of one PostgreSQL service's statistics. */
+function databaseFindings(db: DatabaseReading, readings: Readings): Proposal[] {
+  return [
     ...timeoutFinding(db, readings.flags),
     ...blockedFinding(db),
     ...idleFinding(db),
@@ -28,21 +37,24 @@ export function databaseRules(readings: Readings): Proposal[] {
     ...slowFinding(db),
     ...sizeFinding(db, readings),
     ...indexProposals(db),
-  ]);
+  ];
 }
 
+/** What every finding needs of its reading: the service, its server, and when it was read. */
+type Read = Pick<DatabaseReading, "server" | "service" | "at">;
+
 /** `db.<server>.<what>`, with the service's name after `what` when it isn't `db`. */
-function idOf(db: DatabaseReading, what: string): string {
+function idOf(db: Read, what: string): string {
   return `db.${db.server}.${what}${db.service === "db" ? "" : `-${db.service}`}`;
 }
 
 /** `read once, at 2026-11-05 10:00 UTC`. */
-function readOnce(db: DatabaseReading): string {
+function readOnce(db: Read): string {
   return `read once, at ${db.at.slice(0, 10)} ${db.at.slice(11, 16)} UTC`;
 }
 
 /** The fields every finding of `db` shares. */
-function finding(db: DatabaseReading, what: string, urgency: Urgency) {
+function finding(db: Read, what: string, urgency: Urgency) {
   return {
     id: idOf(db, what),
     category: "reliability" as const,
@@ -52,7 +64,7 @@ function finding(db: DatabaseReading, what: string, urgency: Urgency) {
 }
 
 /** A reason with `figure`, when it has one, and the time of the reading. */
-function measured(db: DatabaseReading, text: string, figure?: string) {
+function measured(db: Read, text: string, figure?: string) {
   return {
     text,
     figure: figure === undefined ? readOnce(db) : `${figure}, ${readOnce(db)}`,
@@ -307,4 +319,53 @@ function indexProposals(db: DatabaseReading): Proposal[] {
       },
     };
   });
+}
+
+/**
+ * A standby's slot (057, plan.md design 6.): at `unreserved` the primary keeps more changes for the
+ * standby than its limit allows and may drop the ones it still needs, so a warning with the bytes
+ * left (`safe_wal_size`) and what to check; at `lost` it dropped them, so the standby must be
+ * copied again. Nothing at `reserved` or `extended`.
+ */
+function replicaFindings(replica: ReplicaReading, flags: string): Proposal[] {
+  const status = replica.slot?.walStatus;
+  const words = databaseWords(replica.server, replica.service);
+  if (status === "unreserved") {
+    const left = replica.slot?.safeWalBytes ?? 0;
+    return [
+      {
+        ...finding(replica, "replica-unreserved", "now"),
+        title: `Check the standby (server ${replica.standby}) of ${words}: it is falling too far behind`,
+        reasons: [
+          measured(
+            replica,
+            "The standby is so far behind that the primary keeps more changes for it than the replica's limit (`maxSlotWalKeepGb`) and may soon drop changes it still needs. Then the standby can no longer catch up",
+            left > 0
+              ? `${sizeText(left)} can still be written before that`
+              : "the primary's next checkpoint may drop them",
+          ),
+        ],
+        apply: {
+          kind: "manual",
+          text: `Check that server ${replica.standby} is on and that its database runs (\`opscrew status${flags}\` shows the replica's state). A standby that connects again catches up by itself`,
+        },
+      },
+    ];
+  }
+  if (status === "lost") {
+    return [
+      {
+        ...finding(replica, "replica-lost", "soon"),
+        title: `Copy the standby (server ${replica.standby}) of ${words} again`,
+        reasons: [
+          measured(
+            replica,
+            "The primary no longer keeps the changes the standby needs, so the standby can no longer catch up and must be copied again. The primary itself keeps running",
+          ),
+        ],
+        apply: { kind: "command", command: `npx opscrew db replica rebuild${flags}` },
+      },
+    ];
+  }
+  return [];
 }

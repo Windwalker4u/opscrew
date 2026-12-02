@@ -6,7 +6,13 @@ import {
   hostSettingsServices,
   serviceSpec,
 } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan, poolerName, postgresPooler } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  type DeployPlan,
+  poolerName,
+  postgresPooler,
+  replicasOn,
+} from "@opscrew/plan-schema";
 import { hasExtraServers } from "../shared/servers";
 import { AGENT_SERVICES } from "./agent";
 
@@ -53,10 +59,27 @@ export function componentServer(plan: DeployPlan, service: string): string {
   );
 }
 
-/** The planned components on `server` (including web & worker copies placed on extra servers, 033). */
+/**
+ * The standbys on `server` (057): each PostgreSQL whose `replica` runs there, under its own
+ * Compose name, with its pooler when it has one (rendered beside the standby too).
+ */
+function standbysOn(plan: DeployPlan, server: string): PlannedComponent[] {
+  return replicasOn(plan, server).flatMap((service) => [
+    { service: service.name, what: `${serviceSpec(service.kind).title} standby` },
+    ...(postgresPooler(service) ? [{ service: poolerName(service), what: "PgBouncer" }] : []),
+  ]);
+}
+
+/**
+ * The planned components on `server` (including web & worker copies placed on extra servers, 033,
+ * and the standbys there, 057).
+ */
 function componentsOn(plan: DeployPlan, server: string): PlannedComponent[] {
   if (server === APP_SERVER) {
-    return plannedComponents(plan).filter((c) => componentServer(plan, c.service) === APP_SERVER);
+    return [
+      ...plannedComponents(plan).filter((c) => componentServer(plan, c.service) === APP_SERVER),
+      ...standbysOn(plan, server),
+    ];
   }
   return [
     ...((plan.app.servers ?? []).includes(server)
@@ -66,6 +89,7 @@ function componentsOn(plan: DeployPlan, server: string): PlannedComponent[] {
       .filter((worker) => worker.enabled && (worker.servers?.includes(server) ?? false))
       .map((worker) => ({ service: worker.name, what: "the worker" })),
     ...plannedComponents(plan).filter((c) => componentServer(plan, c.service) === server),
+    ...standbysOn(plan, server),
   ];
 }
 
@@ -218,27 +242,34 @@ function stateText(state: ComponentState): string {
 /**
  * The status lines of the plan's components on `server` (FR-1331): each with whether it runs when
  * `status` was read from the server, and the app's services the plan no longer has there. With
- * extra servers, the heading names the server.
+ * extra servers, the heading names the server. `below` holds lines that follow a component's
+ * own on the server it is placed on, by its Compose service (a database's replica, 057, under the
+ * primary and not under its standby).
  */
 export function componentStatusLines(
   plan: DeployPlan,
   status: ComponentStatus | undefined,
   server = APP_SERVER,
+  below: ReadonlyMap<string, readonly string[]> = new Map(),
 ): string[] {
   const on = onServer(plan, server);
+  const under = (service: string) =>
+    componentServer(plan, service) === server ? (below.get(service) ?? []) : [];
   if (status === undefined) {
     return [
       `Components${on} (from opscrew/plan.yaml):`,
-      ...componentsOn(plan, server).map(
-        (component) => `  ${upperFirst(component.what)} (${component.service})`,
-      ),
+      ...componentsOn(plan, server).flatMap((component) => [
+        `  ${upperFirst(component.what)} (${component.service})`,
+        ...under(component.service),
+      ]),
     ];
   }
   return [
     `Components${on}:`,
-    ...status.components.map(
-      (state) => `  ${upperFirst(state.what)} (${state.service}): ${stateText(state)}`,
-    ),
+    ...status.components.flatMap((state) => [
+      `  ${upperFirst(state.what)} (${state.service}): ${stateText(state)}`,
+      ...under(state.service),
+    ]),
     ...status.others.map(
       (service) =>
         `  ${service}: on ${on === "" ? "the server" : `server ${server}`}, but no component in opscrew/plan.yaml ${on === "" ? "" : "there "}any more (the next deploy removes it)`,

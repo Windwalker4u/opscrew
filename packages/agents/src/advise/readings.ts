@@ -43,6 +43,7 @@ import {
 } from "../shared";
 import { appServers } from "../shared/servers";
 import { otherAppsOnServer } from "../shares/guard";
+import { readReplica, replicatedServices, streamingRecorded } from "../status/replica";
 import { type ResourceReading, readResources, readServerResources } from "../status/resources";
 import { serverShell } from "../status/servers";
 import { databaseWords, readDatabase } from "./database";
@@ -51,6 +52,7 @@ import {
   type DatabaseReading,
   type PriceList,
   type Readings,
+  type ReplicaReading,
   type ServerHistory,
   type ServerReadings,
   THRESHOLDS,
@@ -289,6 +291,46 @@ async function readDatabases(
   );
   return {
     databases: read.flatMap((r) => (r.value === undefined ? [] : [r.value])),
+    checked: read.flatMap((r) => r.checked),
+    notRead: read.flatMap((r) => r.notRead),
+  };
+}
+
+/**
+ * Each streaming standby (057: recorded, not fenced) as its primary reports it, read once on the
+ * primary's server with the fixed `SELECT`s (`readReplica`, audited as `remote-exec` without the
+ * address). One that can't be read is in `notRead`, and the rest goes on.
+ */
+async function readReplicas(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: ReadingsOptions["services"],
+  flags: string,
+): Promise<Lines & { replicas: ReplicaReading[] }> {
+  const read = await Promise.all(
+    replicatedServices(plan)
+      .filter((service) => streamingRecorded(plan, service))
+      .map(async (service): Promise<Read<ReplicaReading>> => {
+        const server = service.server ?? APP_SERVER;
+        return attempt(
+          deps,
+          `the replication state of ${databaseWords(server, service.name)}`,
+          async () => {
+            const { slot } = await readReplica(deps, plan, service, services);
+            return {
+              server,
+              service: service.name,
+              standby: service.replica?.server ?? APP_SERVER,
+              at: deps.clock.now().toISOString(),
+              ...(slot === undefined ? {} : { slot }),
+            };
+          },
+          unreachable(`opscrew status${flags}`),
+        );
+      }),
+  );
+  return {
+    replicas: read.flatMap((r) => (r.value === undefined ? [] : [r.value])),
     checked: read.flatMap((r) => r.checked),
     notRead: read.flatMap((r) => r.notRead),
   };
@@ -576,17 +618,19 @@ export async function readAdvice(
   // Beside the app on its server: the previews another environment runs there, or the apps from
   // other repositories (a server with those takes no previews).
   const besideMb = (sharedPreviews?.memoryMb ?? 0) + others.memoryMb;
-  const [prices, servers, history, github, cloudflare, credentials, databases] = await Promise.all([
-    priceLists(deps, deployedPlan, requirements.value),
-    Promise.all(names.map((name) => readServer(deps, plan, name, services, flags))),
-    readServerHistory(deps, plan, services, flags),
-    readGitHub(deps, plan, options.github, since),
-    readCloudflare(deps, options.cloudflare),
-    // Read only: the listing never records a token seen for the first time.
-    attempt(deps, "the credentials' dates", () => credentialInventory(deps, plan)),
-    // Cloudflare's hosting and GitHub Pages run no database of the plan.
-    names.length === 0 ? undefined : readDatabases(deps, plan, services, flags),
-  ]);
+  const [prices, servers, history, github, cloudflare, credentials, databases, replicas] =
+    await Promise.all([
+      priceLists(deps, deployedPlan, requirements.value),
+      Promise.all(names.map((name) => readServer(deps, plan, name, services, flags))),
+      readServerHistory(deps, plan, services, flags),
+      readGitHub(deps, plan, options.github, since),
+      readCloudflare(deps, options.cloudflare),
+      // Read only: the listing never records a token seen for the first time.
+      attempt(deps, "the credentials' dates", () => credentialInventory(deps, plan)),
+      // Cloudflare's hosting and GitHub Pages run no database of the plan.
+      names.length === 0 ? undefined : readDatabases(deps, plan, services, flags),
+      readReplicas(deps, plan, services, flags),
+    ]);
   const read: Lines[] = [
     requirements,
     others,
@@ -597,6 +641,7 @@ export async function readAdvice(
     cloudflare,
     credentials,
     ...(databases === undefined ? [] : [databases]),
+    replicas,
   ];
   const readings: Readings = {
     at: at.toISOString(),
@@ -630,6 +675,7 @@ export async function readAdvice(
     ...(databases === undefined || databases.databases.length === 0
       ? {}
       : { databases: databases.databases }),
+    ...(replicas.replicas.length === 0 ? {} : { replicas: replicas.replicas }),
     notRead: read.flatMap((r) => r.notRead),
     flags,
   };
