@@ -79,16 +79,30 @@ describe("034 AWS compute pricing follows the architecture (#87)", () => {
     );
   });
 
-  it("Lambda web functions: says plainly that AWS lists no x86_64 price instead of showing Arm's", () => {
-    const arm = applyAwsOverrides(designed("balanced"), ["compute.service=lambda-web"]);
-    expect(computeUsd(arm.target)).toBeGreaterThan(0);
-    expect(arm.warnings.join(" ")).not.toMatch(/x86_64 price/);
+  it("Lightsail: switching to it reprices the compute as power × scale", () => {
+    const fargate = designed("balanced");
+    const nano = applyAwsOverrides(fargate, ["compute.service=lightsail-containers"]).target;
+    expect(computeUsd(nano)).toBe(7);
+    const micro = applyAwsOverrides(nano, ["compute.power=micro", "compute.scale=2"]).target;
+    expect(computeUsd(micro)).toBe(20);
+  });
 
-    const x86 = applyAwsOverrides(arm.target, ["compute.architecture=x86_64"]);
-    expect(computeUsd(x86.target)).toBe(0);
-    expect(x86.warnings.join(" ")).toMatch(
-      /no x86_64 price for Lambda Web Functions[\s\S]*leaves the function out/,
-    );
+  it("Lightsail: a power with no known price is said plainly and left out", () => {
+    const set = applyAwsOverrides(designed("lean"), [
+      "compute.service=lightsail-containers",
+      "compute.power=xlarge",
+    ]);
+    expect(computeUsd(set.target)).toBe(0);
+    expect(set.warnings.join(" ")).toMatch(/no price for the Lightsail power xlarge/);
+  });
+
+  it("a stored target in a refused state can still take the --set that fixes it", () => {
+    const lambda = applyAwsOverrides(designed("balanced"), ["compute.service=lambda-web"]).target;
+    const bad = structuredClone(lambda);
+    (bad.components.compute as { config: Record<string, unknown> }).config.architecture = "x86_64";
+    const fixed = applyAwsOverrides(bad, ["compute.architecture=arm64"]);
+    expect(fixed.target.components.compute?.config.architecture).toBe("arm64");
+    expect(computeUsd(fixed.target)).toBeGreaterThan(0);
   });
 
   it("EC2 + Compose: the design's t4g.micro is its instance, disk and IPv4 address", () => {

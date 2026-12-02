@@ -224,6 +224,7 @@ export async function runAwsDrift(
     githubRepo: options.githubRepo,
     branch: plan.cicd.branch,
     containerPort: plan.app.port,
+    healthPath: plan.app.healthPath,
     ...(options.endpointUrl === undefined ? {} : { endpointUrl: options.endpointUrl }),
   });
 

@@ -121,7 +121,11 @@ describe("034 AWS IAM documents are known at plan time, so the first provision p
     for (const createOidcProvider of [false, true]) {
       it(`${variant.name}${createOidcProvider ? " (creating the GitHub OIDC provider)" : ""}`, () => {
         const hcl = renderVariant(variant, createOidcProvider);
-        const docs = iamDocuments(hcl);
+        // The gate reads identity policies. The ECR repository policy is a resource policy whose
+        // principal, Lightsail's image puller role, exists only once the container service does.
+        const docs = iamDocuments(hcl).filter(
+          (doc) => !doc.where.startsWith('resource "aws_ecr_repository_policy"'),
+        );
         expect(docs.length).toBeGreaterThan(1);
         const defs = locals(hcl);
         const unknown = docs
@@ -160,6 +164,53 @@ function strings(statement: string, key: string): string[] {
   const m = new RegExp(`^\\s*${key}\\s*=\\s*(\\[[\\s\\S]*?\\]|"[^"\\n]*")`, "m").exec(statement);
   return [...(m?.[1] ?? "").matchAll(/"([^"]*)"/g)].map((x) => x[1] ?? "");
 }
+
+/**
+ * IAM actions AWS documents with no resource types, which the AWS renderer could reach for: they
+ * work only with `Resource = "*"`, so a statement scoped to an ARN never grants them. From AWS's
+ * Service Authorization Reference (the programmatic copies at
+ * https://servicereference.us-east-1.amazonaws.com/v1/<service>/<service>.json for lightsail, ssm,
+ * ec2 and ecr, read 2026-12-02).
+ */
+const NO_RESOURCE_TYPE_ACTIONS = new Set([
+  "lightsail:GetContainerServices",
+  "lightsail:GetContainerServiceDeployments",
+  "lightsail:GetContainerImages",
+  "lightsail:GetContainerLog",
+  "lightsail:CreateContainerServiceRegistryLogin",
+  "ssm:ListCommandInvocations",
+  "ssm:GetCommandInvocation",
+  "ec2:DescribeInstances",
+  "ec2:DescribeImages",
+  "ec2:DescribeSecurityGroups",
+  "ec2:DescribeSubnets",
+  "ec2:DescribeVpcs",
+  "ec2:DescribeAvailabilityZones",
+  "ecr:GetAuthorizationToken",
+]);
+
+/** Names that look like IAM actions but aren't any (the same reference lists no such action). */
+const NOT_IAM_ACTIONS = new Set(["lightsail:PushContainerImage"]);
+
+describe("034 AWS IAM statements grant only what their resources allow (#87)", () => {
+  for (const variant of VARIANTS) {
+    it(variant.name, () => {
+      const scopedNoResource = iamDocuments(renderVariant(variant, false)).flatMap((doc) =>
+        statements(doc.body).flatMap((statement) => {
+          const resources = strings(statement, "Resource");
+          return strings(statement, "Action")
+            .filter(
+              (action) =>
+                NOT_IAM_ACTIONS.has(action) ||
+                (NO_RESOURCE_TYPE_ACTIONS.has(action) && !resources.includes("*")),
+            )
+            .map((action) => `${doc.where}: ${action} on ${resources.join(", ") || "no Resource"}`);
+        }),
+      );
+      expect(scopedNoResource).toEqual([]);
+    });
+  }
+});
 
 describe("034 AWS IAM statements pass the policy gate's wildcard rule (#87)", () => {
   for (const variant of VARIANTS) {

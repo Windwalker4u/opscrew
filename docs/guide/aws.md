@@ -113,7 +113,7 @@ Cloudflare records plan's hash, which you pass as one more `--approve`. `--yes` 
 On ECS (Fargate or EC2), your web app runs behind an internet-facing Application Load Balancer in
 two Availability Zones. The load balancer takes ports 80 and 443 from the internet; your app's
 tasks take traffic on the app's port from the load balancer only. The load balancer checks the
-app's health route, and a new version takes traffic only once it is healthy, so a deploy never
+app's health route (`app.healthPath`), and a new version takes traffic only once it is healthy, so a deploy never
 leaves the app without a running copy. The `app_endpoint` output is the load balancer's DNS name:
 your app's address, and the `CNAME` target for your domain. A worker app with no web port gets no
 load balancer.
@@ -130,10 +130,13 @@ On Lightsail Containers, the `app_endpoint` output is the container service's de
 (`<service>.<id>.<region>.cs.amazonlightsail.com`); on Lambda, it is the function URL's host
 (`<id>.lambda-url.<region>.on.aws`). Both are bare host names, `CNAME` targets for your domain.
 
-On Lightsail Containers, each deploy opens your app's port and serves it at the service's default
-domain, with a health check on `/health` (any status from 200 to 399 passes). The deploy job waits
-for the new version to pass that check and fails if it doesn't. Until the first deploy, the default
-domain answers "404 No Such Service".
+On Lightsail Containers, the service pulls your image straight from the app's ECR repository. Each
+deploy opens your app's port (`app.port` in `opscrew/plan.yaml`) and serves it at the service's
+default domain, with a health check on your app's health route (`app.healthPath`; any status from
+200 to 399 passes). The deploy job sends the deployment and doesn't wait for it: follow the rollout
+in the Lightsail console (Containers, your service, Deployments), or run
+`aws lightsail get-container-service-deployments --service-name opscrew-<app>-<environment>`. Until
+the first deploy, the default domain answers "404 No Such Service".
 
 **The EC2 + Compose deploy step isn't finished yet.** The workflow sends the rollout to the
 instance through AWS Systems Manager Run Command, but your app's Compose and environment files
@@ -157,27 +160,25 @@ Each compute runs one CPU architecture, and OpsCrew runs it and builds your imag
 
 | Compute | Architecture | Set by |
 | --- | --- | --- |
-| ECS Fargate, Lambda | arm64 (Graviton) | `compute.architecture` (`arm64` or `x86_64`) |
+| ECS Fargate | arm64 (Graviton) | `compute.architecture` (`arm64` or `x86_64`) |
+| Lambda Web Functions | arm64 (Graviton) | fixed: AWS lists their prices for Arm only |
 | EC2 + Compose, ECS on EC2 | arm64 on Graviton (t4g), else x86_64 | `compute.instanceType` |
 | Lightsail Containers | x86_64 | fixed by Lightsail |
 
-On EC2 and Lightsail the hardware decides: a `compute.architecture` that differs from it is
-refused, and the message says what to change instead. The price follows the architecture: Fargate
-and Lambda at their x86_64 or Arm rates, and EC2 at the instance type's own price (OpsCrew knows
-the t4g, t3 and t3a types; for any other type the design says it has no price and leaves the
-instance out of the estimate). AWS lists Lambda Web Functions prices for Arm only, so on x86_64 the
-design says so and leaves the function out of the estimate.
+On EC2 and Lightsail the hardware decides, and Lambda Web Functions run on arm64 only: a
+`compute.architecture` that differs is refused, and the message says what to change instead. The
+price follows the architecture: Fargate at its x86_64 or Arm rates, and EC2 at the instance type's
+own price (OpsCrew knows the t4g, t3 and t3a types; for any other type the design says it has no
+price and leaves the instance out of the estimate). Lightsail is priced by its power (nano, micro
+or small) times its scale.
 
 The deploy workflow builds the image on GitHub's standard runner with Docker Buildx, for the
 compute's architecture: an arm64 image through QEMU emulation, which makes the build slower than a
-native one but costs nothing extra. To run Fargate or Lambda on x86_64 instead:
+native one but costs nothing extra. To run Fargate on x86_64 instead:
 
 ```bash
 npx opscrew design --set compute.architecture=x86_64
 ```
-
-Changing a running Lambda function's architecture needs a deploy right after the apply: until the
-workflow pushes an image built for the new architecture, the function still has the old image.
 
 ## 7. Day-2 operations and teardown
 

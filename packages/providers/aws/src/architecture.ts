@@ -29,7 +29,10 @@ export const FIXED_ARCHITECTURE_COMPUTES: readonly string[] = [
  * - EC2 (`ec2-compose`, `ecs-ec2`): the instance type's (Graviton is arm64); the design picks t4g.
  * - Lightsail Containers: x86_64. Its docs name no architecture and no setting for one; its nodes
  *   run amd64 images (arm64-only images fail there with "exec format error").
- * - Fargate and Lambda: `compute.architecture` (`arm64`, the default the design prices, or `x86_64`).
+ * - Fargate and Lambda event functions: `compute.architecture` (`arm64`, the default the design
+ *   prices, or `x86_64`).
+ * - Lambda Web Functions: arm64 only. AWS's price list names their rates for Arm only, so x86_64
+ *   is refused.
  *
  * A `compute.architecture` that isn't arm64 or x86_64, or that differs from what an EC2 or
  * Lightsail compute runs, is refused in plain words.
@@ -41,6 +44,12 @@ export function awsComputeArchitecture(target: AwsComputeShape): AwsCpuArchitect
     throw new AwsProviderError(
       "INVALID_INPUT",
       `compute.architecture "${String(set)}" is not one AWS runs. Set it to arm64 or x86_64 (--set compute.architecture=arm64) and try again.`,
+    );
+  }
+  if (target.compute === "lambda-web" && set === "x86_64") {
+    throw new AwsProviderError(
+      "INVALID_INPUT",
+      "compute.architecture is x86_64, but OpsCrew's Lambda Web Functions run on arm64 only, since AWS lists their prices for Arm alone. Set compute.architecture=arm64, or pick a compute that runs x86_64 (--set compute.service=ecs-fargate).",
     );
   }
   if (!FIXED_ARCHITECTURE_COMPUTES.includes(target.compute)) return set ?? "arm64";

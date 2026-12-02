@@ -137,6 +137,7 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
         ...(input.branch === undefined ? {} : { branch: input.branch }),
       },
       ...(input.containerPort === undefined ? {} : { containerPort: input.containerPort }),
+      ...(input.healthPath === undefined ? {} : { healthPath: input.healthPath }),
       ...(input.endpointUrl === undefined ? {} : { endpointUrl: input.endpointUrl }),
     });
   },
@@ -147,6 +148,8 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       workflowPath: `.github/workflows/opscrew-deploy${input.environment === "prod" ? "" : `-${input.environment}`}.yml`,
       target: AwsTargetSchema.parse(input.target),
       branch: input.branch ?? "main",
+      ...(input.containerPort === undefined ? {} : { containerPort: input.containerPort }),
+      ...(input.healthPath === undefined ? {} : { healthPath: input.healthPath }),
     }),
 };
 

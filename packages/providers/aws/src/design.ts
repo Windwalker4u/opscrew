@@ -146,8 +146,7 @@ function selectCompute(
                 "Requires managing an EC2 host OS instead of a flat-rate managed container endpoint.",
             },
           ],
-          monthlyCostUsd: AWS_UNIT_RATES_USD.lightsailNanoMonthly,
-          config: { power: "nano", scale: 1 },
+          ...priced("lightsail-containers", { power: "nano", scale: 1 }),
         },
       };
 

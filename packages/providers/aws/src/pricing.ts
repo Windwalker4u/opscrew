@@ -10,6 +10,7 @@ import {
   type AwsCpuArchitecture,
   awsComputeArchitecture,
 } from "./architecture";
+import { AwsProviderError } from "./connector";
 
 /** Date the static baseline prices were verified against official AWS pricing pages. */
 export const AWS_PRICES_AS_OF = "2026-11-26" as const;
@@ -192,16 +193,25 @@ export function ec2HostMonthlyUsd(
 
 const EC2_PRICES_URL = "https://aws.amazon.com/ec2/pricing/on-demand/";
 
+/** Lightsail container power prices per node, from `AWS_UNIT_RATES_USD`. */
+const LIGHTSAIL_POWER_MONTHLY_USD: Readonly<Record<string, number>> = {
+  nano: AWS_UNIT_RATES_USD.lightsailNanoMonthly,
+  micro: AWS_UNIT_RATES_USD.lightsailMicroMonthly,
+  small: AWS_UNIT_RATES_USD.lightsailSmallMonthly,
+};
+
 /**
  * The compute's monthly price from its design config and the architecture it runs (#87), and,
  * when AWS lists no price for part of it, the plain sentence saying what the estimate leaves out.
- * `undefined` for a compute priced by its plan alone (Lightsail's flat power price).
+ * `undefined` for a compute OpsCrew has no price model for.
  *
  * - `ecs-fargate`: the web and worker tasks at the architecture's Fargate rate, the ALB (`alb`)
  *   and a public IPv4 address per web task plus one.
  * - `ecs-ec2`: `desiredCount` instances of `instanceType`, and the ALB.
  * - `ec2-compose`: one `instanceType` host with its disk and public IPv4 address.
- * - Lambda: the low-traffic baseline at the architecture's duration rate.
+ * - `lightsail-containers`: the power's flat monthly price × `scale` (the same in every region).
+ * - Lambda: the low-traffic baseline (Web Functions on Arm; event functions at the architecture's
+ *   duration rate).
  */
 export function awsComputeMonthlyPrice(
   target: AwsComputeShape & Pick<AwsTarget, "region">,
@@ -247,13 +257,19 @@ export function awsComputeMonthlyPrice(
         unpricedInstance(type),
       );
     }
+    case "lightsail-containers": {
+      const power = typeof cfg.power === "string" ? cfg.power : "nano";
+      const perNode = LIGHTSAIL_POWER_MONTHLY_USD[power];
+      return withNote(
+        (perNode ?? 0) * num("scale", 1),
+        perNode === undefined
+          ? `OpsCrew has no price for the Lightsail power ${power}, so the estimate leaves the container service out. See its price at https://aws.amazon.com/lightsail/pricing/.`
+          : undefined,
+      );
+    }
     case "lambda-web":
-      return arch === "arm64"
-        ? withNote(regionalUsd(AWS_UNIT_RATES_USD.lambdaWebBaselineMonthly, region), undefined)
-        : withNote(
-            0,
-            "AWS's price list has no x86_64 price for Lambda Web Functions (only Arm), so the estimate leaves the function out. Set compute.architecture=arm64 for a priced estimate.",
-          );
+      // awsComputeArchitecture refuses x86_64 here: AWS lists Web Functions prices for Arm only.
+      return withNote(regionalUsd(AWS_UNIT_RATES_USD.lambdaWebBaselineMonthly, region), undefined);
     case "lambda-event":
       return withNote(
         regionalUsd(
@@ -279,6 +295,19 @@ export function regionalUsd(usEast1Usd: number, region: string, globalFixed = fa
   return roundUsd(globalFixed ? usEast1Usd : usEast1Usd * awsRegionMultiplier(region));
 }
 
+/**
+ * What the compute's price leaves out, if anything. A target whose architecture is refused gets
+ * no note: its stored prices still add up, so the `--set` that fixes it can run.
+ */
+function unpricedCompute(target: AwsTarget): string | undefined {
+  try {
+    return awsComputeMonthlyPrice(target)?.unpriced;
+  } catch (error) {
+    if (error instanceof AwsProviderError) return undefined;
+    throw error;
+  }
+}
+
 /** Itemizes monthly USD costs across all components and observability choices of an `AwsTarget`. */
 export function estimateAwsMonthlyCost(target: AwsTarget): {
   readonly lines: readonly ManagedCloudCostLine[];
@@ -287,7 +316,7 @@ export function estimateAwsMonthlyCost(target: AwsTarget): {
 } {
   const lines: ManagedCloudCostLine[] = [];
   const warnings: string[] = [];
-  const unpriced = awsComputeMonthlyPrice(target)?.unpriced;
+  const unpriced = unpricedCompute(target);
   if (unpriced !== undefined) warnings.push(unpriced);
 
   for (const [key, comp] of Object.entries(target.components)) {

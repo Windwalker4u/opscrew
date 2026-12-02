@@ -332,17 +332,13 @@ locals {
 function renderDeployPolicyStatements(ctx: RenderAwsHclContext): string {
   const { compute } = ctx.target;
   if (compute === "lightsail-containers") {
+    // Only the deployment itself: Lightsail's Get* calls have no resource type, so they work only
+    // on "*" and would read every container service's environment in the account.
     return `,
       {
-        Sid    = "LightsailDeploy"
-        Effect = "Allow"
-        Action = [
-          "lightsail:PushContainerImage",
-          "lightsail:GetContainerImages",
-          "lightsail:CreateContainerServiceDeployment",
-          "lightsail:GetContainerServices",
-          "lightsail:GetContainerServiceDeployments"
-        ]
+        Sid      = "LightsailDeploy"
+        Effect   = "Allow"
+        Action   = ["lightsail:CreateContainerServiceDeployment"]
         Resource = "arn:\${local.partition}:lightsail:\${var.aws_region}:\${local.account_id}:ContainerService/*"
       }`;
   }
@@ -568,21 +564,6 @@ function containerPortOf(ctx: RenderAwsHclContext): number {
 }
 
 /**
- * The app's health route for a Lightsail deployment's health check (default `/health`), checked
- * against what a Lightsail tag value holds (letters, digits, spaces and `+ - = . _ : / @`).
- */
-function lightsailHealthPath(ctx: RenderAwsHclContext): string {
-  const path = ctx.healthPath ?? "/health";
-  if (!/^\/[A-Za-z0-9 +\-=._:/@]{0,255}$/.test(path)) {
-    throw new AwsProviderError(
-      "INVALID_INPUT",
-      `The app's health route "${path}" can't be used on Lightsail Containers: it must start with / and hold only letters, digits and + - = . _ : / @ (no query string). Fix app.healthPath in opscrew/plan.yaml and try again.`,
-    );
-  }
-  return path;
-}
-
-/**
  * Whether the load balancer serves HTTPS: only with the domain's ACM certificate, and only once
  * the user says it is issued (`--set edge.httpsListener=true`). OpsCrew writes the validation
  * records after the first apply, so an HTTPS listener there would wait on a certificate that
@@ -714,17 +695,37 @@ function renderComputeTf(ctx: RenderAwsHclContext): string {
     const power = hclString(typeof cfg.power === "string" ? cfg.power : "nano");
     const scale = typeof cfg.scale === "number" ? cfg.scale : 1;
     return `${renderAppSecurityGroupBlock()}
-# Each deploy (the workflow) opens the app's port and serves it as the public endpoint, health-
-# checked on the app's route: both recorded here, so a later apply never touches a deployment.
+# The service pulls the app's image straight from its ECR repository; each deploy (the workflow)
+# opens the app's port as the public endpoint, so a later apply never touches a deployment.
 resource "aws_lightsail_container_service" "app" {
   name  = "opscrew-\${var.app_name}-\${var.environment}"
   power = "${power}"
   scale = ${scale}
 
-  tags = {
-    "opscrew-app-port"    = "${containerPortOf(ctx)}"
-    "opscrew-health-path" = "${hclString(lightsailHealthPath(ctx))}"
+  private_registry_access {
+    ecr_image_puller_role {
+      is_active = true
+    }
   }
+}
+
+# Lets the service's image puller role pull from the app's repository, and nothing else.
+resource "aws_ecr_repository_policy" "lightsail_pull" {
+  repository = aws_ecr_repository.app.name
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "LightsailPull"
+        Effect = "Allow"
+        Principal = {
+          AWS = aws_lightsail_container_service.app.private_registry_access[0].ecr_image_puller_role[0].principal_arn
+        }
+        Action = ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
+      }
+    ]
+  })
 }
 `;
   }

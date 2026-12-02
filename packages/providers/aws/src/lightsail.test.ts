@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import { applyAwsOverrides, designAwsTarget, renderAwsDeployWorkflow, renderAwsHcl } from "./index";
 
 /**
- * A Lightsail deploy serves the app (#87): each deployment opens the app's port and names it as
- * the service's public endpoint, with a health check on the app's health route. The HCL records
- * the port and route on the container service; the workflow reads them at deploy time.
+ * A Lightsail deploy serves the app (#87): the container service pulls the app's image straight
+ * from its ECR repository, and each deployment opens the app's port and names it as the public
+ * endpoint, with a health check on the app's health route (both from the plan).
  */
 
 const requirements = {
@@ -24,92 +24,86 @@ function lightsailTarget() {
   return applyAwsOverrides(designed.target, ["compute.service=lightsail-containers"]).target;
 }
 
-function hcl(extra: { containerPort?: number; healthPath?: string } = {}): Map<string, string> {
+function hcl(): Map<string, string> {
   const files = renderAwsHcl({
     appName: "shop",
     environment: "prod",
     infraDir: "infra",
     target: lightsailTarget(),
     github: { owner: "acme", repo: "shop", environmentName: "prod" },
-    ...extra,
+    containerPort: 3000,
   });
   return new Map(files.map((f) => [f.path, f.content]));
 }
 
-function deployStep(): string {
+function deployStep(extra: { containerPort?: number; healthPath?: string } = {}): string {
   const content = renderAwsDeployWorkflow({
     appName: "shop",
     environment: "prod",
     workflowPath: ".github/workflows/opscrew-deploy.yml",
     branch: "main",
     target: lightsailTarget(),
+    ...extra,
   }).content;
-  return content.slice(content.indexOf("- name: Push image to Lightsail"));
+  return content.slice(content.indexOf("- name: Deploy the image to Lightsail"));
 }
 
 describe("034 Lightsail deploys serve the app (#87)", () => {
-  it("records the app's port and health route on the container service", () => {
-    const compute = hcl({ containerPort: 3000 }).get("infra/compute.tf") ?? "";
+  it("lets the container service pull the app's image from its ECR repository", () => {
+    const compute = hcl().get("infra/compute.tf") ?? "";
     expect(compute).toMatch(
-      /resource "aws_lightsail_container_service" "app" \{[\s\S]*tags = \{\n\s+"opscrew-app-port"\s+= "3000"\n\s+"opscrew-health-path" = "\/health"\n\s+\}/,
+      /private_registry_access \{\n\s+ecr_image_puller_role \{\n\s+is_active = true\n\s+\}\n\s+\}/,
     );
-  });
-
-  it("uses the plan's health route when it reaches the provider", () => {
-    const compute = hcl({ containerPort: 8080, healthPath: "/up" }).get("infra/compute.tf") ?? "";
-    expect(compute).toContain('"opscrew-app-port"    = "8080"');
-    expect(compute).toContain('"opscrew-health-path" = "/up"');
-  });
-
-  it("refuses a health route Lightsail can't hold as a tag, in plain words", () => {
-    expect(() => hcl({ healthPath: "/health?full=1" })).toThrow(/health route/);
+    expect(compute).toContain('resource "aws_ecr_repository_policy" "lightsail_pull"');
+    expect(compute).toContain("repository = aws_ecr_repository.app.name");
+    expect(compute).toContain(
+      "AWS = aws_lightsail_container_service.app.private_registry_access[0].ecr_image_puller_role[0].principal_arn",
+    );
+    expect(compute).toMatch(/Action = \["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"\]/);
   });
 
   it("creates no deployment in HCL, so a later apply never replaces the deployed image", () => {
-    const compute = hcl().get("infra/compute.tf") ?? "";
-    expect(compute).not.toContain("aws_lightsail_container_service_deployment_version");
+    expect(hcl().get("infra/compute.tf")).not.toContain(
+      "aws_lightsail_container_service_deployment_version",
+    );
   });
 
-  it("lets the deploy role read the deployments it waits on", () => {
+  it("gives the deploy role only the scoped deployment action", () => {
     const iam = hcl().get("infra/iam-oidc.tf") ?? "";
-    expect(iam).toContain('"lightsail:GetContainerServiceDeployments"');
+    const lightsail = iam.slice(iam.search(/Sid\s+= "LightsailDeploy"/));
+    expect(lightsail).toMatch(/Action\s+= \["lightsail:CreateContainerServiceDeployment"\]/);
+    expect(iam).not.toMatch(
+      /lightsail:(GetContainerServices|GetContainerServiceDeployments|GetContainerImages|PushContainerImage|CreateContainerServiceRegistryLogin)/,
+    );
   });
 
-  it("deploys the image with the app's port open and a public endpoint health-checked on its route", () => {
-    const step = deployStep();
+  it("deploys the ECR image with the plan's port open and a public endpoint health-checked on its route", () => {
+    const step = deployStep({ containerPort: 3000, healthPath: "/up" });
+    expect(step).toContain('APP_PORT: "3000"');
+    expect(step).toContain('HEALTH_PATH: "/up"');
     expect(step).toContain(
-      `aws lightsail get-container-services --service-name "$SERVICE_NAME" --query 'containerServices[0].tags' --output json > tags.json`,
-    );
-    expect(step).toContain(
-      `APP_PORT=$(jq -r '.[] | select(.key == "opscrew-app-port") | .value' tags.json)`,
-    );
-    expect(step).toContain(
-      `HEALTH_PATH=$(jq -r '.[] | select(.key == "opscrew-health-path") | .value' tags.json)`,
-    );
-    expect(step).toContain(
-      `jq -n --arg img "$LIGHTSAIL_IMG" --arg port "$APP_PORT" '{app: {image: $img, ports: {($port): "HTTP"}}}' > containers.json`,
+      `jq -n --arg img "$IMAGE_URI" --arg port "$APP_PORT" '{app: {image: $img, ports: {($port): "HTTP"}}}' > containers.json`,
     );
     expect(step).toContain(
       `jq -n --arg port "$APP_PORT" --arg path "$HEALTH_PATH" '{containerName: "app", containerPort: ($port | tonumber), healthCheck: {path: $path, successCodes: "200-399"}}' > public-endpoint.json`,
     );
     expect(step).toContain("--containers file://containers.json");
     expect(step).toContain("--public-endpoint file://public-endpoint.json");
+    expect(step).not.toMatch(/push-container-image|get-container-images|registry-login/);
   });
 
-  it("stops before deploying when the service doesn't record the port", () => {
+  it("defaults to port 8080 and /health when the plan's values don't reach the provider", () => {
     const step = deployStep();
-    const check = step.indexOf('if [ -z "$APP_PORT" ] || [ -z "$HEALTH_PATH" ]; then');
-    expect(check).toBeGreaterThan(-1);
-    expect(check).toBeLessThan(step.indexOf("create-container-service-deployment"));
+    expect(step).toContain('APP_PORT: "8080"');
+    expect(step).toContain('HEALTH_PATH: "/health"');
   });
 
-  it("waits for the new deployment and fails the job when its health check fails", () => {
+  it("sends the deployment and says where to follow it, without polling", () => {
     const step = deployStep();
     expect(step).toContain("--query 'containerService.nextDeployment.version' --output text)");
-    expect(step).toContain(
-      `jq -r --argjson v "$VERSION" '.deployments[] | select(.version == $v) | .state'`,
+    expect(step).toMatch(
+      /::notice::[\s\S]*Lightsail console[\s\S]*get-container-service-deployments/,
     );
-    expect(step).toMatch(/ACTIVE\)[\s\S]*exit 0/);
-    expect(step).toMatch(/FAILED\)[\s\S]*::error::[\s\S]*exit 1/);
+    expect(step).not.toMatch(/sleep|for _ in/);
   });
 });

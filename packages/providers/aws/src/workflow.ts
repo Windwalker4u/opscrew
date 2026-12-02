@@ -33,6 +33,35 @@ export interface RenderAwsWorkflowInput {
   readonly branch: string;
   readonly target: AwsTarget;
   readonly healthUrl?: string;
+  /** The app's container port (the plan's `app.port`); default 8080, as the HCL's. */
+  readonly containerPort?: number;
+  /** The app's health route (the plan's `app.healthPath`); default `/health`. */
+  readonly healthPath?: string;
+}
+
+/**
+ * The Lightsail rollout: a deployment of the image just pushed to ECR (the service pulls it with
+ * its image puller role), with the app's port open and named as the public endpoint, health-checked
+ * on the app's route. The job only sends it: following the rollout needs
+ * `lightsail:GetContainerServiceDeployments`, which has no resource type and so can't be scoped to
+ * one app, so the role doesn't get it (#87).
+ */
+function lightsailDeployStep(serviceName: string, port: number, healthPath: string): string {
+  return `      - name: Deploy the image to Lightsail
+        env:
+          SERVICE_NAME: ${yamlString(serviceName)}
+          APP_PORT: ${yamlString(String(port))}
+          HEALTH_PATH: ${yamlString(healthPath)}
+        run: |
+          set -euo pipefail
+          jq -n --arg img "$IMAGE_URI" --arg port "$APP_PORT" '{app: {image: $img, ports: {($port): "HTTP"}}}' > containers.json
+          jq -n --arg port "$APP_PORT" --arg path "$HEALTH_PATH" '{containerName: "app", containerPort: ($port | tonumber), healthCheck: {path: $path, successCodes: "200-399"}}' > public-endpoint.json
+          VERSION=$(aws lightsail create-container-service-deployment \\
+            --service-name "$SERVICE_NAME" \\
+            --containers file://containers.json \\
+            --public-endpoint file://public-endpoint.json \\
+            --query 'containerService.nextDeployment.version' --output text)
+          echo "::notice::Sent deployment $VERSION to Lightsail (health check on $HEALTH_PATH, port $APP_PORT). This job does not wait for it: follow it in the Lightsail console (Containers, $SERVICE_NAME, Deployments) or run aws lightsail get-container-service-deployments --service-name $SERVICE_NAME yourself."`;
 }
 
 /**
@@ -101,49 +130,7 @@ export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedC
     : "";
   const deployStep =
     target.compute === "lightsail-containers"
-      ? `      - name: Push image to Lightsail and deploy new version
-        env:
-          SERVICE_NAME: ${yamlString(serviceName)}
-        run: |
-          set -euo pipefail
-          aws lightsail push-container-image \\
-            --service-name "$SERVICE_NAME" \\
-            --label app \\
-            --image "$IMAGE_URI"
-          LIGHTSAIL_IMG=$(aws lightsail get-container-images --service-name "$SERVICE_NAME" --query 'containerImages[0].image' --output text)
-          # The app's port and health route, which OpsCrew's infrastructure records on the service.
-          aws lightsail get-container-services --service-name "$SERVICE_NAME" --query 'containerServices[0].tags' --output json > tags.json
-          APP_PORT=$(jq -r '.[] | select(.key == "opscrew-app-port") | .value' tags.json)
-          HEALTH_PATH=$(jq -r '.[] | select(.key == "opscrew-health-path") | .value' tags.json)
-          if [ -z "$APP_PORT" ] || [ -z "$HEALTH_PATH" ]; then
-            echo "::error::The Lightsail service $SERVICE_NAME doesn't record the app's port and health route, so nothing was deployed. Run OpsCrew's provision (apply) again, then rerun this deploy."
-            exit 1
-          fi
-          jq -n --arg img "$LIGHTSAIL_IMG" --arg port "$APP_PORT" '{app: {image: $img, ports: {($port): "HTTP"}}}' > containers.json
-          jq -n --arg port "$APP_PORT" --arg path "$HEALTH_PATH" '{containerName: "app", containerPort: ($port | tonumber), healthCheck: {path: $path, successCodes: "200-399"}}' > public-endpoint.json
-          VERSION=$(aws lightsail create-container-service-deployment \\
-            --service-name "$SERVICE_NAME" \\
-            --containers file://containers.json \\
-            --public-endpoint file://public-endpoint.json \\
-            --query 'containerService.nextDeployment.version' --output text)
-          # Waits up to 15 minutes for the new version to pass its health check.
-          for _ in $(seq 1 90); do
-            STATE=$(aws lightsail get-container-service-deployments --service-name "$SERVICE_NAME" --output json \\
-              | jq -r --argjson v "$VERSION" '.deployments[] | select(.version == $v) | .state')
-            case "$STATE" in
-              ACTIVE)
-                echo "Deployment $VERSION is live."
-                exit 0
-                ;;
-              FAILED)
-                echo "::error::Deployment $VERSION failed its health check on $HEALTH_PATH (port $APP_PORT), so it takes no traffic. See the container logs in the Lightsail console."
-                exit 1
-                ;;
-            esac
-            sleep 10
-          done
-          echo "::error::Deployment $VERSION is not live after 15 minutes. Check its state in the Lightsail console."
-          exit 1`
+      ? lightsailDeployStep(serviceName, input.containerPort ?? 8080, input.healthPath ?? "/health")
       : target.compute === "lambda-web"
         ? `      - name: Update Lambda Web Function revision with built image
         env:
