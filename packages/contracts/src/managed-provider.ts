@@ -160,6 +160,15 @@ export interface ManagedCloudConnector {
     readonly region: string;
     readonly secrets: readonly ManagedCloudSecretWrite[];
   }): Promise<{ readonly written: readonly string[] }>;
+  /**
+   * The current value of one secret (registered with the redactor), for a provider that keeps an
+   * app's secrets together in one, to change some of them; `undefined` when it has no value yet.
+   * Optional.
+   */
+  readSecret?(input: {
+    readonly region: string;
+    readonly name: string;
+  }): Promise<string | undefined>;
   listSnapshots(input: {
     readonly region: string;
     readonly identifierPrefix: string;
@@ -248,6 +257,8 @@ export interface ManagedCloudProviderDefinition {
     readonly containerPort?: number;
     /** The app's health route (the plan's `app.healthPath`). */
     readonly healthPath?: string;
+    /** The app's secret environment variables (names only), as `renderHcl`'s `secretNames`. */
+    readonly secretNames?: readonly string[];
     readonly imageRegistry?: "ghcr" | "ecr" | "acr" | "artifact-registry";
     readonly roleArnVar?: string;
     readonly clientIdVar?: string;

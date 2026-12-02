@@ -14,9 +14,16 @@
  */
 import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
 import type { AwsTarget } from "@opscrew/plan-schema";
+import {
+  type AwsAppSecrets,
+  awsAppSecrets,
+  hclParameterArn,
+  hclSecretDescribeStatement,
+  hclSecretsReadStatement,
+} from "../app-secrets";
 import { awsComputeArchitecture } from "../architecture";
 import { AwsProviderError } from "../connector";
-import { ecsTaskSettings, ecsWeb } from "../ecs-task";
+import { type EcsContainerValue, ecsAppContainer, ecsTaskSettings, ecsWeb } from "../ecs-task";
 
 /** Pinned AWS Terraform provider constraint (verified v6.74.0 in `specs/034-aws/research.md` R5). */
 export const AWS_PROVIDER_VERSION = "~> 6.0" as const;
@@ -41,6 +48,42 @@ export function hclString(value: string): string {
     .replace(/%\{/g, () => "%%{");
 }
 
+/** An HCL expression, written as is (a reference such as `var.app_image`). */
+class HclExpr {
+  constructor(readonly hcl: string) {}
+}
+
+/** Writes `value` as an HCL expression: literals escaped, `HclExpr`s as they are. */
+function hclValue(value: EcsContainerValue<HclExpr>, indent: string): string {
+  if (value instanceof HclExpr) return value.hcl;
+  if (typeof value === "string") return `"${hclString(value)}"`;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  const inner = `${indent}  `;
+  if (Array.isArray(value)) {
+    return `[\n${value.map((item) => `${inner}${hclValue(item, inner)}`).join(",\n")}\n${indent}]`;
+  }
+  // As `tofu fmt`: the `=` of consecutive one-line attributes lines up.
+  const entries = Object.entries(value).map(([key, item]) => ({
+    key: /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) ? key : `"${hclString(key)}"`,
+    text: hclValue(item, inner),
+  }));
+  const lines: string[] = [];
+  for (let i = 0; i < entries.length; ) {
+    let end = i;
+    while (end < entries.length && !entries[end]?.text.includes("\n")) end += 1;
+    const group = entries.slice(i, Math.max(end, i + 1));
+    const width = end > i ? Math.max(...group.map((e) => e.key.length)) : 0;
+    for (const e of group) lines.push(`${inner}${e.key.padEnd(width)} = ${e.text}`);
+    i += group.length;
+  }
+  return `{\n${lines.join("\n")}\n${indent}}`;
+}
+
+/** The app's secrets of `ctx`, checked. */
+function contextSecrets(ctx: RenderAwsHclContext): AwsAppSecrets {
+  return awsAppSecrets(ctx.target, ctx.appName, ctx.environment, ctx.secretNames);
+}
+
 export interface RenderAwsHclContext {
   readonly appName: string;
   readonly environment: string;
@@ -60,6 +103,11 @@ export interface RenderAwsHclContext {
   readonly containerPort?: number;
   /** The app's health route the load balancer checks (the plan's `app.healthPath`); default `/health`. */
   readonly healthPath?: string;
+  /**
+   * The app's secret environment variables (the plan's `app.env` entries marked `secret`): the
+   * compute reads each from the target's secrets store, by name only (never a value).
+   */
+  readonly secretNames?: readonly string[];
   /** Optional `floci` / custom endpoint URL (e.g., `http://localhost:4566`) for local emulator tests. */
   readonly endpointUrl?: string;
   /**
@@ -332,6 +380,7 @@ locals {
 
 function renderDeployPolicyStatements(ctx: RenderAwsHclContext): string {
   const { compute } = ctx.target;
+  const secrets = contextSecrets(ctx);
   if (compute === "lightsail-containers") {
     // Only the deployment itself: Lightsail's Get* calls have no resource type, so they work only
     // on "*" and would read every container service's environment in the account. A service's ARN
@@ -349,6 +398,12 @@ function renderDeployPolicyStatements(ctx: RenderAwsHclContext): string {
             "aws:ResourceTag/Environment" = var.environment
           }
         }
+      }${
+        // A Lightsail deployment takes its environment as values, so the deploy reads them (#87).
+        secrets.names.length > 0
+          ? `,
+${hclSecretsReadStatement(secrets, "ReadAppSecretsForDeployment")}`
+          : ""
       }`;
   }
   if (compute === "lambda-web") {
@@ -409,6 +464,12 @@ function renderDeployPolicyStatements(ctx: RenderAwsHclContext): string {
         Condition = {
           StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" }
         }
+      }${
+        // The task definition names the secret by its full ARN, whose suffix AWS picks.
+        secrets.store === "secrets-manager" && secrets.names.length > 0
+          ? `,
+${hclSecretDescribeStatement("DescribeAppSecret")}`
+          : ""
       }`;
 }
 
@@ -819,6 +880,42 @@ resource "aws_instance" "app" {
 
   if (compute === "lambda-web") {
     const retention = ctx.target.observability.logsRetentionDays;
+    // Lambda has no secret references in its environment, and values there would be in the state
+    // and readable with lambda:GetFunctionConfiguration. So the function reads its secrets itself
+    // at start (an AWS SDK call, or AWS's Parameters and Secrets extension), with its own role,
+    // from the place its environment names (#87).
+    const secrets = contextSecrets(ctx);
+    const where =
+      secrets.store === "secrets-manager"
+        ? `OPSCREW_SECRETS_MANAGER_SECRET_ID = "opscrew/\${var.app_name}/\${var.environment}/app-env"`
+        : `OPSCREW_SSM_PARAMETER_PATH = "/opscrew/\${var.app_name}/\${var.environment}"`;
+    const secretsPolicy =
+      secrets.names.length === 0
+        ? ""
+        : `
+resource "aws_iam_role_policy" "lambda_secrets" {
+  name = "opscrew-\${var.app_name}-\${var.environment}-lambda-secrets"
+  role = aws_iam_role.lambda_exec.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+${hclSecretsReadStatement(secrets, "ReadAppSecrets")}
+    ]
+  })
+}
+`;
+    const environment =
+      secrets.names.length === 0
+        ? ""
+        : `
+  # Where the function reads its secrets (${secrets.names.join(", ")}); no value is here.
+  environment {
+    variables = {
+      ${where}
+    }
+  }
+`;
     return `# AWS Lambda container/web function with explicit CloudWatch Log Group retention (prevents Never Expire).
 ${renderAppSecurityGroupBlock()}
 resource "aws_cloudwatch_log_group" "lambda" {
@@ -857,7 +954,7 @@ resource "aws_iam_role_policy" "lambda_logs" {
     ]
   })
 }
-
+${secretsPolicy}
 resource "aws_lambda_function" "app" {
   function_name = "opscrew-\${var.app_name}-\${var.environment}"
   role          = aws_iam_role.lambda_exec.arn
@@ -866,7 +963,7 @@ resource "aws_lambda_function" "app" {
   architectures = ["${awsComputeArchitecture(ctx.target)}"]
   timeout       = 30
   memory_size   = 512
-
+${environment}
   lifecycle {
     # The deploy workflow updates each release's image; a later apply keeps it.
     ignore_changes = [image_uri]
@@ -891,15 +988,39 @@ resource "aws_lambda_function_url" "app" {
     const assignPublicIp = useNat ? "false" : "true";
     const web = task.port !== undefined;
     const port = task.port ?? 0;
-    const portMappings = web
-      ? `
-      portMappings = [
-        {
-          containerPort = ${port}
-          protocol      = "tcp"
-        }
-      ]`
-      : "";
+    const secrets = contextSecrets(ctx);
+    const container = ecsAppContainer(
+      task,
+      {
+        image: new HclExpr("var.app_image"),
+        logGroup: new HclExpr("aws_cloudwatch_log_group.app.name"),
+        region: new HclExpr("var.aws_region"),
+        secretValueFrom: (name) =>
+          new HclExpr(
+            secrets.store === "secrets-manager"
+              ? `"\${aws_secretsmanager_secret.app_env.arn}:${name}::"`
+              : `"${hclParameterArn(name)}"`,
+          ),
+      },
+      secrets.names,
+    );
+    // The execution role reads the app's secrets as each task starts, and only those.
+    const secretsPolicy =
+      secrets.names.length === 0
+        ? ""
+        : `
+resource "aws_iam_role_policy" "ecs_task_secrets" {
+  name = "opscrew-\${var.app_name}-\${var.environment}-ecs-secrets"
+  role = aws_iam_role.ecs_task_execution.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+${hclSecretsReadStatement(secrets, "ReadAppSecrets")}
+    ]
+  })
+}
+`;
     const appIngress = web
       ? `
   ingress {
@@ -959,7 +1080,7 @@ resource "aws_iam_role_policy_attachment" "ecs_task_execution" {
   role       = aws_iam_role.ecs_task_execution.name
   policy_arn = "arn:\${local.partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
 }
-
+${secretsPolicy}
 resource "aws_ecs_task_definition" "app" {
   family                   = "opscrew-\${var.app_name}-\${var.environment}"
   network_mode             = "awsvpc"
@@ -974,19 +1095,7 @@ resource "aws_ecs_task_definition" "app" {
   }
 
   container_definitions = jsonencode([
-    {
-      name      = "app"
-      image     = var.app_image
-      essential = true${portMappings}
-      logConfiguration = {
-        logDriver = "awslogs"
-        options = {
-          "awslogs-group"         = aws_cloudwatch_log_group.app.name
-          "awslogs-region"        = var.aws_region
-          "awslogs-stream-prefix" = "app"
-        }
-      }
-    }
+    ${hclValue(container, "    ")}
   ])
 }
 

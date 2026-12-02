@@ -17,8 +17,10 @@ import {
   MemoryAuditLog,
   OpsCrewError,
   Redactor,
+  registerBundledManagedProvider,
   resolveProjectPaths,
 } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import {
   type Architecture,
   type DeployPlan,
@@ -47,6 +49,8 @@ import {
   runAwsStatus,
   runAwsVerify,
 } from "./index";
+import { loadAwsPlugin } from "./loader";
+import { awsSecretNames } from "./provision";
 
 const PLAN_HASH = "a".repeat(64);
 const DESTROY_HASH = "b".repeat(64);
@@ -59,6 +63,17 @@ afterEach(async () => {
     if (dir !== undefined) await rm(dir, { recursive: true, force: true });
   }
 });
+
+/** The plan with `names` as the app's secrets (the AWS design lists none of its own). */
+function withSecrets(plan: DeployPlan, names: readonly string[]): DeployPlan {
+  return {
+    ...plan,
+    app: {
+      ...plan.app,
+      env: names.map((name) => ({ name, secret: true, source: "user" as const })),
+    },
+  };
+}
 
 function sampleFacts(): ProjectFacts {
   return {
@@ -346,6 +361,95 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
     expect(saved).toContain("ec2-compose");
   });
 
+  it("lists the app's detected environment variables in the plan, secrets marked, each for the user to set (#87)", async () => {
+    const { deps } = await createTestDeps();
+    const facts = sampleFacts();
+    await writeArtifact("architecture", deps.paths.files.architecture, {
+      ...sampleArchitecture(),
+      facts: {
+        ...facts,
+        envVars: [
+          ...facts.envVars,
+          {
+            name: "LOG_LEVEL",
+            files: ["src/log.ts"],
+            clientExposed: false,
+            secretLikely: false,
+            hasDefault: true,
+          },
+          { name: "PORT", files: ["src/server.ts"], clientExposed: false, secretLikely: false },
+        ],
+      },
+    });
+    const { plan } = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    // Nothing on AWS fills a value for the app (not even DATABASE_URL from RDS), and the port is
+    // the plan's own.
+    expect(plan.app.env).toEqual([
+      { name: "APP_SECRET", secret: true, source: "user" },
+      { name: "DATABASE_URL", secret: true, source: "user" },
+      { name: "LOG_LEVEL", secret: false, source: "user", optional: true },
+    ]);
+    expect(awsSecretNames(plan)).toEqual(["APP_SECRET", "DATABASE_URL"]);
+  });
+
+  it("keeps the user's app.env on a re-design, and adds only what a later analysis found (#87)", async () => {
+    const { deps } = await createTestDeps();
+    const first = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    // The user removes DATABASE_URL, turns APP_SECRET into a plain setting (refused below: what
+    // detection marks secret stays secret), adds one by hand and makes it a secret.
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...first.plan,
+      app: {
+        ...first.plan.app,
+        env: [
+          { name: "APP_SECRET", secret: false, source: "user" },
+          { name: "SMTP_PASSWORD", secret: true, source: "user" },
+        ],
+      },
+      updatedAt: "2026-11-27T13:00:00.000Z",
+    });
+
+    const again = await runAwsDesign(deps, {
+      optionId: "aws-production-ha",
+      allowWorkspaceFallback: true,
+    });
+    expect(again.plan.app.env).toEqual([
+      { name: "APP_SECRET", secret: true, source: "user" },
+      { name: "SMTP_PASSWORD", secret: true, source: "user" },
+    ]);
+
+    // `opscrew analyze` ran since: what it finds that the plan lacks is added, a new variable and
+    // DATABASE_URL too, which the code still reads (the plan doesn't record what was found before).
+    const facts = sampleFacts();
+    await writeArtifact("architecture", deps.paths.files.architecture, {
+      ...sampleArchitecture(),
+      generatedAt: "2026-11-27T14:00:00.000Z",
+      facts: {
+        ...facts,
+        envVars: [
+          ...facts.envVars,
+          { name: "STRIPE_KEY", files: ["src/pay.ts"], clientExposed: false, secretLikely: true },
+        ],
+      },
+    });
+    const analyzed = await runAwsDesign(deps, {
+      optionId: "aws-production-ha",
+      allowWorkspaceFallback: true,
+    });
+    expect(analyzed.plan.app.env.map((v) => v.name)).toEqual([
+      "APP_SECRET",
+      "SMTP_PASSWORD",
+      "DATABASE_URL",
+      "STRIPE_KEY",
+    ]);
+  });
+
   it("blocks AWS provision when SecOps policy detects an unsafe resource (never asks approval or applies)", async () => {
     const { deps, audit } = await createTestDeps();
     const designed = await runAwsDesign(deps, {
@@ -414,18 +518,12 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
     const request = vi.spyOn(deps.approvals, "request");
 
     const result = await runAwsProvision(deps, {
-      plan: designed.plan,
+      plan: withSecrets(designed.plan, ["APP_SECRET"]),
       engine,
       githubRepo: "acme/shop",
       connector,
       allowWorkspaceFallback: true,
-      secrets: [
-        {
-          store: "secrets-manager",
-          name: "/opscrew/shop-api/prod/APP_SECRET",
-          value: "super-secret-value-xyz",
-        },
-      ],
+      secrets: [{ name: "APP_SECRET", value: "super-secret-value-xyz" }],
       cloudflare: cloudflare.managed,
     });
 
@@ -562,25 +660,228 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
     const request = vi.spyOn(deps.approvals, "request");
 
     const result = await runAwsProvision(deps, {
-      plan: designed.plan,
+      plan: withSecrets(designed.plan, ["APP_SECRET"]),
       engine,
       githubRepo: "acme/shop",
       connector,
       allowWorkspaceFallback: true,
       cloudflare: fakeManagedZone().managed,
-      secrets: [
-        {
-          store: "secrets-manager",
-          name: "/opscrew/shop-api/prod/APP_SECRET",
-          value: "changed-aws",
-        },
-      ],
+      secrets: [{ name: "APP_SECRET", value: "changed-aws" }],
     });
 
     expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["iac-apply"]);
     expect(engine.applyCalls).toBe(1);
     expect(result.writtenSecretNames).toEqual(["/opscrew/shop-api/prod/APP_SECRET"]);
     expect(connector.writeSecrets).toHaveBeenCalled();
+  });
+
+  it("writes the app's secrets where its compute reads them, which the rendered files name and never hold (#87)", async () => {
+    for (const optionId of ["aws-balanced", "aws-production-ha"] as const) {
+      const { deps, root } = await createTestDeps();
+      const designed = await runAwsDesign(deps, { optionId, allowWorkspaceFallback: true });
+      const plan = withSecrets(designed.plan, ["APP_SECRET", "DATABASE_URL"]);
+      const names = awsSecretNames(plan);
+      expect(names).toEqual(["APP_SECRET", "DATABASE_URL"]);
+      const secrets = names.map((name) => ({ name, value: fakeSecret("stripe-live-key", name) }));
+      const connector = fakeConnector();
+
+      const result = await runAwsProvision(deps, {
+        plan,
+        engine: fakeEngine(),
+        githubRepo: "acme/shop",
+        connector,
+        allowWorkspaceFallback: true,
+        cloudflare: fakeManagedZone().managed,
+        secrets,
+      });
+
+      const writes = vi.mocked(connector.writeSecrets).mock.calls[0]?.[0].secrets ?? [];
+      const compute = await readFile(
+        path.join(root, designed.plan.infra.dir, "compute.tf"),
+        "utf8",
+      );
+      if (optionId === "aws-balanced") {
+        // SSM Parameter Store: a SecureString parameter each, each referenced by the task.
+        expect(writes.map((w) => [w.store, w.name])).toEqual(
+          names.map((name) => ["ssm-parameter", `/opscrew/shop-api/prod/${name}`]),
+        );
+        for (const name of names) {
+          expect(compute).toContain(
+            `valueFrom = "arn:\${local.partition}:ssm:\${var.aws_region}:\${local.account_id}:parameter/opscrew/\${var.app_name}/\${var.environment}/${name}"`,
+          );
+        }
+      } else {
+        // The Secrets Manager bundle: one JSON secret holding them all, a key each in the task.
+        expect(writes.map((w) => [w.store, w.name])).toEqual([
+          ["secrets-manager", "opscrew/shop-api/prod/app-env"],
+        ]);
+        expect(JSON.parse(writes[0]?.value ?? "{}")).toEqual(
+          Object.fromEntries(secrets.map((s) => [s.name, s.value])),
+        );
+        for (const name of names) {
+          expect(compute).toContain(
+            `valueFrom = "\${aws_secretsmanager_secret.app_env.arn}:${name}::"`,
+          );
+        }
+      }
+      // The deploy registers the same references (the workflow carries the names).
+      const workflowPath = result.renderedFiles.find((f) => f.startsWith(".github/workflows/"));
+      const workflow = await readFile(path.join(root, workflowPath ?? ""), "utf8");
+      expect(workflow).toContain('\\"secrets\\":[{\\"name\\":\\"APP_SECRET\\"');
+      // No value in any file provision wrote (HCL, first-boot file, workflow).
+      expect(result.renderedFiles.length).toBeGreaterThan(5);
+      for (const file of result.renderedFiles) {
+        const content = await readFile(path.join(root, file), "utf8");
+        for (const { value } of secrets) expect(content, file).not.toContain(value);
+      }
+    }
+  });
+
+  it("hands a Lightsail deploy the names of the secrets it reads at run time (#87)", async () => {
+    const { deps, root } = await createTestDeps();
+    const designed = await runAwsDesign(deps, {
+      optionId: "aws-lean",
+      setFlags: ["compute.service=lightsail-containers"],
+      allowWorkspaceFallback: true,
+    });
+    const result = await runAwsProvision(deps, {
+      plan: designed.plan,
+      engine: fakeEngine(),
+      githubRepo: "acme/shop",
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+      cloudflare: fakeManagedZone().managed,
+    });
+    const workflowPath = result.renderedFiles.find((f) => f.startsWith(".github/workflows/"));
+    const workflow = await readFile(path.join(root, workflowPath ?? ""), "utf8");
+    expect(workflow).toContain('SECRET_NAMES: "APP_SECRET DATABASE_URL"');
+    expect(workflow).toContain('SSM_PATH: "/opscrew/shop-api/prod"');
+  });
+
+  it("rotates keys of the Secrets Manager bundle by changing only them in its current JSON (#87)", async () => {
+    const { deps, audit } = await createTestDeps();
+    const designed = await runAwsDesign(deps, {
+      optionId: "aws-production-ha",
+      allowWorkspaceFallback: true,
+    });
+    const current = {
+      APP_SECRET: fakeSecret("stripe-live-key", "old"),
+      DATABASE_URL: fakeSecret("stripe-live-key", "db"),
+    };
+    const rotatedValue = fakeSecret("stripe-live-key", "new");
+    const connector = fakeConnector({
+      readSecret: vi.fn(async () => JSON.stringify(current)),
+    });
+
+    const result = await runAwsRotateSecrets(deps, {
+      plan: designed.plan,
+      connector,
+      allowWorkspaceFallback: true,
+      secrets: [{ name: "APP_SECRET", value: rotatedValue }],
+    });
+
+    expect(connector.readSecret).toHaveBeenCalledWith({
+      region: (designed.plan.target as { region: string }).region,
+      name: "opscrew/shop-api/prod/app-env",
+    });
+    const writes = vi.mocked(connector.writeSecrets).mock.calls[0]?.[0].secrets ?? [];
+    expect(writes.map((w) => [w.store, w.name])).toEqual([
+      ["secrets-manager", "opscrew/shop-api/prod/app-env"],
+    ]);
+    // DATABASE_URL keeps its value; only APP_SECRET changed.
+    expect(JSON.parse(writes[0]?.value ?? "{}")).toEqual({ ...current, APP_SECRET: rotatedValue });
+    expect(result.written).toEqual(["opscrew/shop-api/prod/app-env"]);
+    // The values read back are hidden from anything OpsCrew prints.
+    expect(deps.redactor.redact(`x ${current.DATABASE_URL} y`)).not.toContain(current.DATABASE_URL);
+    // The approval names what changes, never a value.
+    expect(JSON.stringify(audit.entries)).not.toContain(rotatedValue);
+
+    // A bundle that isn't a JSON object of text values is left as it is.
+    const broken = fakeConnector({ readSecret: vi.fn(async () => "null") });
+    await expect(
+      runAwsRotateSecrets(deps, {
+        plan: designed.plan,
+        connector: broken,
+        allowWorkspaceFallback: true,
+        secrets: [{ name: "APP_SECRET", value: rotatedValue }],
+      }),
+    ).rejects.toThrow(/doesn't hold the app's secrets as a JSON object of text values/);
+    expect(broken.writeSecrets).not.toHaveBeenCalled();
+
+    // A variable the plan doesn't mark secret is refused before anything is asked.
+    await expect(
+      runAwsRotateSecrets(deps, {
+        plan: designed.plan,
+        connector,
+        allowWorkspaceFallback: true,
+        secrets: [{ name: "NOT_IN_PLAN", value: "x" }],
+      }),
+    ).rejects.toThrow(/NOT_IN_PLAN is not among the app's secrets/);
+  });
+
+  it("reads and writes nothing of the bundle when the rotation isn't approved, or can't be done safely (#87)", async () => {
+    const declined = await createTestDeps({ approve: false });
+    const designed = await runAwsDesign(declined.deps, {
+      optionId: "aws-production-ha",
+      allowWorkspaceFallback: true,
+    });
+    const rotate = (deps: PhaseDeps, connector: ManagedCloudConnector) =>
+      runAwsRotateSecrets(deps, {
+        plan: designed.plan,
+        connector,
+        allowWorkspaceFallback: true,
+        secrets: [{ name: "APP_SECRET", value: fakeSecret("stripe-live-key", "rotated") }],
+      });
+
+    const readSecret = vi.fn(async () => JSON.stringify({ APP_SECRET: "a", DATABASE_URL: "b" }));
+    const notAsked = fakeConnector({ readSecret });
+    await expect(rotate(declined.deps, notAsked)).rejects.toThrow(/was not approved/);
+    expect(readSecret).not.toHaveBeenCalled();
+    expect(notAsked.writeSecrets).not.toHaveBeenCalled();
+
+    const { deps } = await createTestDeps();
+    // A plugin that can't read the bundle would drop its other keys: refused.
+    const cannotRead = fakeConnector();
+    expect(cannotRead.readSecret).toBeUndefined();
+    await expect(rotate(deps, cannotRead)).rejects.toThrow(/can't read .*Nothing was rotated/);
+    expect(cannotRead.writeSecrets).not.toHaveBeenCalled();
+
+    // A bundle with no value yet: provision first, said plainly (no AWS error text).
+    const empty = fakeConnector({ readSecret: vi.fn(async () => undefined) });
+    const error = await rotate(deps, empty).catch((e: unknown) => e);
+    expect(String(error)).toMatch(
+      /has no value yet.*Nothing was rotated\. Run `opscrew provision` with all the app's secrets first/,
+    );
+    expect(String(error)).not.toMatch(/HTTP|ResourceNotFound/);
+    expect(empty.writeSecrets).not.toHaveBeenCalled();
+  });
+
+  it("refuses secret values the app would never get, before anything changes (#87)", async () => {
+    const { deps } = await createTestDeps();
+    const designed = await runAwsDesign(deps, {
+      optionId: "aws-production-ha",
+      allowWorkspaceFallback: true,
+    });
+    const engine = fakeEngine();
+    const run = (secrets: { name: string; value: string }[]) =>
+      runAwsProvision(deps, {
+        plan: withSecrets(designed.plan, ["APP_SECRET", "DATABASE_URL"]),
+        engine,
+        githubRepo: "acme/shop",
+        connector: fakeConnector(),
+        allowWorkspaceFallback: true,
+        cloudflare: fakeManagedZone().managed,
+        secrets,
+      });
+
+    await expect(run([{ name: "NOT_IN_PLAN", value: "x" }])).rejects.toThrow(
+      /NOT_IN_PLAN is not among the app's secrets/,
+    );
+    // The bundle is written whole, so a set missing one would drop it.
+    await expect(run([{ name: "APP_SECRET", value: "x" }])).rejects.toThrow(
+      /one Secrets Manager secret, which is written whole, and .*DATABASE_URL/,
+    );
+    expect(engine.applyCalls).toBe(0);
   });
 
   it("--plan-only shows the records plan of the state and returns its hash, changing nothing", async () => {
@@ -908,11 +1209,9 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
       plan: designed.plan,
       connector,
       allowWorkspaceFallback: true,
-      secrets: [
-        { store: "ssm-parameter", name: "/opscrew/shop-api/prod/JWT", value: "new-secret-123" },
-      ],
+      secrets: [{ name: "APP_SECRET", value: "new-secret-123" }],
     });
-    expect(rotated.written).toEqual(["/opscrew/shop-api/prod/JWT"]);
+    expect(rotated.written).toEqual(["/opscrew/shop-api/prod/APP_SECRET"]);
 
     const advice = await runAwsAdvise(deps, { plan: designed.plan, allowWorkspaceFallback: true });
     expect(advice.length).toBeGreaterThan(0);
@@ -1012,18 +1311,12 @@ describe("AWS apply result ok=false fails closed (issue #87)", () => {
 
     const error = await rejectionOf(
       runAwsProvision(deps, {
-        plan: designed.plan,
+        plan: withSecrets(designed.plan, ["APP_SECRET"]),
         engine,
         githubRepo: "acme/shop",
         connector,
         allowWorkspaceFallback: true,
-        secrets: [
-          {
-            store: "secrets-manager",
-            name: "/opscrew/shop-api/prod/APP_SECRET",
-            value: FAKE_SECRET_VALUE,
-          },
-        ],
+        secrets: [{ name: "APP_SECRET", value: FAKE_SECRET_VALUE }],
         cloudflare: cloudflare.managed,
       }),
     );
@@ -1185,5 +1478,45 @@ describe("AWS destroy removes the domain's records (issue #86)", () => {
 
     expect(cloudflare.writes()).toEqual([]);
     expect(cloudflare.records()).toHaveLength(3);
+  });
+});
+
+// Last in the file: it registers the AWS plugin as bundled, as the CLI does, with a fake connector.
+describe("opscrew provision on AWS passes the app's secret values from the environment (#87)", () => {
+  it("writes each secret of app.env that has a value, and skips one without, as on Google Cloud", async () => {
+    const { deps } = await createTestDeps();
+    const designed = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    // No domain, so no Cloudflare zone is needed.
+    const { domain: _domain, ...dns } = designed.plan.dns;
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...designed.plan,
+      dns: { ...dns, provider: "none" },
+    });
+    const connector = fakeConnector();
+    const plugin = await loadAwsPlugin(deps, { allowWorkspaceFallback: true });
+    registerBundledManagedProvider({ ...plugin, createConnector: () => connector });
+    const value = fakeSecret("stripe-live-key", "APP_SECRET");
+    const engine = fakeEngine();
+
+    await runProvision(
+      { ...deps, env: { APP_SECRET: value } },
+      { services: { engine: async () => engine } },
+    );
+
+    // DATABASE_URL has no value in the environment, so nothing is written for it, and it says so.
+    expect(vi.mocked(connector.writeSecrets).mock.calls[0]?.[0].secrets).toEqual([
+      { store: "ssm-parameter", name: "/opscrew/shop-api/prod/APP_SECRET", value },
+    ]);
+    expect(deps.reporter.info).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /^No value given for DATABASE_URL .*AWS keeps any value stored before, and the app needs one before it starts\.$/,
+      ),
+    );
+    // The value is hidden from anything OpsCrew prints.
+    expect(deps.redactor.redact(`token ${value}`)).not.toContain(value);
+    expect(engine.applyCalls).toBe(1);
   });
 });

@@ -56,3 +56,55 @@ export function ecsTaskSettings(
     port: ecsWeb(target) ? checkedContainerPort(containerPort) : undefined,
   };
 }
+
+/** How a rendering names the values the container takes from elsewhere. */
+export interface EcsContainerRefs<T> {
+  readonly image: T;
+  readonly logGroup: T;
+  readonly region: T;
+  /** The `valueFrom` of the secret `name` (an SSM parameter or a Secrets Manager JSON key). */
+  readonly secretValueFrom: (name: string) => T;
+}
+
+/** A container definition value: a literal, or a reference `T` the rendering fills in. */
+export type EcsContainerValue<T> =
+  | string
+  | number
+  | boolean
+  | T
+  | readonly EcsContainerValue<T>[]
+  | { readonly [key: string]: EcsContainerValue<T> };
+
+/**
+ * The app's container, in ECS's container definition shape: the one source of the HCL's
+ * `container_definitions` and of the task definition the deploy workflow registers, so the two
+ * never differ (#87). Each secret becomes an environment variable ECS reads at task start with the
+ * execution role, by reference only: no value is ever in the task definition.
+ */
+export function ecsAppContainer<T>(
+  task: AwsEcsTaskSettings,
+  refs: EcsContainerRefs<T>,
+  secretNames: readonly string[],
+): { readonly [key: string]: EcsContainerValue<T> } {
+  return {
+    name: "app",
+    image: refs.image,
+    essential: true,
+    ...(task.port === undefined
+      ? {}
+      : { portMappings: [{ containerPort: task.port, protocol: "tcp" }] }),
+    ...(secretNames.length === 0
+      ? {}
+      : {
+          secrets: secretNames.map((name) => ({ name, valueFrom: refs.secretValueFrom(name) })),
+        }),
+    logConfiguration: {
+      logDriver: "awslogs",
+      options: {
+        "awslogs-group": refs.logGroup,
+        "awslogs-region": refs.region,
+        "awslogs-stream-prefix": "app",
+      },
+    },
+  };
+}
