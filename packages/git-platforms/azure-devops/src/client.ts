@@ -531,7 +531,7 @@ export class AzureDevOpsClient implements GitPlatformClient {
     if (status === 400 || status === 404) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
-        `The Azure DevOps Server of ${remote.owner} has no pipeline environments API (REST ${ENVIRONMENTS_API}), which OpsCrew's deploy needs for its branch check, so nothing was changed.`,
+        `The Azure DevOps Server of ${remote.owner} has no pipeline environments API (REST ${ENVIRONMENTS_API}), which OpsCrew's deploy needs for its branch check, so nothing was changed. OpsCrew needs Azure DevOps Server, the release in support since December 2025, or a later one.`,
         {
           hint: "Update to the current Azure DevOps Server, then run `opscrew provision` again.",
         },
