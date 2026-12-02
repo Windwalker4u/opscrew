@@ -148,7 +148,9 @@ describe("034 AWS ECS web compute behind an Application Load Balancer (ADR 0040 
     });
     expect(target.components.compute?.config.alb).toBe(true);
     const compute = render(target, { containerPort: 3000 }).get("infra/compute.tf") ?? "";
-    expect(compute).toContain('launch_type                        = "EC2"');
+    // On the instances of its capacity provider (#87), registered by instance and host port.
+    expect(compute).toContain("capacity_provider = aws_ecs_capacity_provider.ec2.name");
+    expect(compute).toContain('target_type          = "instance"');
     expect(compute).toContain('resource "aws_lb" "app"');
     expect(compute).toContain("container_port   = 3000");
   });

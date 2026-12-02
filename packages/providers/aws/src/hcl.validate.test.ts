@@ -1,0 +1,130 @@
+/**
+ * Real OpenTofu schema validation of every AWS compute's HCL against `hashicorp/aws ~> 6.0` (#87).
+ *
+ * Skipped during offline unit test runs unless `OPSCREW_IT=1` is set (downloads the AWS provider
+ * once into `TF_PLUGIN_CACHE_DIR`, or `<OPSCREW_TEST_TMP>/tofu-plugin-cache`). One `tofu init`,
+ * then `tofu validate` on each variant's files in the same folder.
+ */
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { applyAwsOverrides, designAwsTarget, renderAwsHcl } from "./index";
+
+const execFileAsync = promisify(execFile);
+const IT_ENABLED = process.env.OPSCREW_IT === "1";
+const TOFU_BIN = process.env.OPSCREW_TOFU_BIN || "tofu";
+
+const requirements = {
+  region: "us-east" as const,
+  expectedMonthlyUsers: "1k-10k" as const,
+  uptime: "standard" as const,
+  dataCriticality: "important" as const,
+  budgetMonthly: { amount: 200, currency: "USD" as const },
+};
+
+const VARIANTS: ReadonlyArray<{
+  name: string;
+  preset: "lean" | "balanced" | "production-ha";
+  sets: string[];
+  appKind?: "fullstack" | "worker";
+}> = [
+  { name: "lambda-web", preset: "lean", sets: ["compute.service=lambda-web"] },
+  { name: "lightsail-containers", preset: "lean", sets: ["compute.service=lightsail-containers"] },
+  { name: "ec2-compose", preset: "lean", sets: ["compute.service=ec2-compose"] },
+  { name: "ecs-fargate, no NAT", preset: "lean", sets: ["compute.service=ecs-fargate"] },
+  { name: "ecs-fargate production-ha", preset: "production-ha", sets: [] },
+  { name: "ecs-fargate worker", preset: "balanced", sets: [], appKind: "worker" },
+  { name: "ecs-ec2", preset: "balanced", sets: ["compute.service=ecs-ec2"] },
+  {
+    name: "ecs-ec2 x86_64, HTTPS",
+    preset: "balanced",
+    sets: ["compute.service=ecs-ec2", "compute.instanceType=t3.medium", "edge.httpsListener=true"],
+  },
+  { name: "ecs-ec2 production-ha", preset: "production-ha", sets: ["compute.service=ecs-ec2"] },
+  {
+    name: "ecs-ec2 worker",
+    preset: "balanced",
+    sets: ["compute.service=ecs-ec2"],
+    appKind: "worker",
+  },
+  {
+    name: "existing VPC, ecs-fargate",
+    preset: "balanced",
+    sets: ["pins.existingVpcId=vpc-0123456789abcdef0", "pins.noNat=true"],
+  },
+  {
+    name: "existing VPC, ecs-ec2",
+    preset: "balanced",
+    sets: ["compute.service=ecs-ec2", "pins.existingVpcId=vpc-0123456789abcdef0"],
+  },
+];
+
+describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute (#87)", () => {
+  let dir = "";
+
+  beforeAll(async () => {
+    const base = process.env.OPSCREW_TEST_TMP || os.tmpdir();
+    dir = await mkdtemp(path.join(base, "opscrew-aws-validate-"));
+    const pluginCacheDir = process.env.TF_PLUGIN_CACHE_DIR ?? path.join(base, "tofu-plugin-cache");
+    await mkdir(pluginCacheDir, { recursive: true });
+    process.env.TF_PLUGIN_CACHE_DIR = pluginCacheDir;
+    await writeFile(
+      path.join(dir, "versions.tf"),
+      'terraform {\n  required_providers {\n    aws = {\n      source  = "hashicorp/aws"\n      version = "~> 6.0"\n    }\n  }\n}\n',
+    );
+    await execFileAsync(TOFU_BIN, ["init", "-backend=false", "-input=false", "-no-color"], {
+      cwd: dir,
+      timeout: 480_000,
+    });
+  }, 600_000);
+
+  afterAll(async () => {
+    if (dir !== "") await rm(dir, { recursive: true, force: true });
+  });
+
+  for (const variant of VARIANTS) {
+    it(variant.name, async () => {
+      for (const name of await readdir(dir)) {
+        if (name.endsWith(".tf") || name === "cloud-init.yaml") await rm(path.join(dir, name));
+      }
+      const { target } = designAwsTarget({
+        facts: {
+          appKind: variant.appKind ?? "fullstack",
+          languages: ["python"],
+          services: [
+            { kind: "postgres", evidence: ["pg"] },
+            { kind: "s3", evidence: ["S3_BUCKET"] },
+          ],
+          cronJobs: [],
+        },
+        requirements,
+        preset: variant.preset,
+      });
+      const files = renderAwsHcl({
+        appName: "shop",
+        environment: "prod",
+        infraDir: ".",
+        target: applyAwsOverrides(target, variant.sets).target,
+        domain: "shop.example.com",
+        github: { owner: "acme", repo: "shop", environmentName: "prod" },
+        containerPort: 3000,
+        secretNames: ["API_KEY"],
+      });
+      for (const file of files) await writeFile(path.join(dir, file.path), file.content, "utf8");
+      // ec2-compose reads OpsCrew's first-boot file, which provision writes beside the HCL.
+      await writeFile(path.join(dir, "cloud-init.yaml"), "#cloud-config\n", "utf8");
+      const result = await execFileAsync(TOFU_BIN, ["validate", "-json", "-no-color"], {
+        cwd: dir,
+      }).catch((error: { stdout?: string }) => ({ stdout: error.stdout ?? "" }));
+      const report = JSON.parse(result.stdout) as {
+        valid: boolean;
+        diagnostics: Array<{ severity: string; summary: string; detail?: string }>;
+      };
+      expect(report.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+      expect(report.valid).toBe(true);
+    }, 120_000);
+  }
+});

@@ -109,7 +109,9 @@ describe("034 ECS tasks get the app's secrets from the store, by reference (#87)
       const { compute, workflow } = rendered(t);
       const fromWorkflow = [...new Set(jsonKeys(workflowContainer(workflow)))].sort();
       expect(fromWorkflow).toContain(".secrets[].valueFrom");
-      expect([...new Set(hclContainerKeys(compute))].sort()).toEqual(fromWorkflow);
+      // But the placeholder's command, which only the HCL's container has (#87).
+      const fromHcl = [...new Set(hclContainerKeys(compute))].filter((key) => key !== ".command");
+      expect(fromHcl.sort()).toEqual(fromWorkflow);
     });
   }
 
