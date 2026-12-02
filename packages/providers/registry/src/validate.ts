@@ -25,6 +25,22 @@ const tokenRule = z.object({
   pattern: regex.refine((pattern) => pattern.global, "must be a global regular expression"),
   group: z.number().int().optional(),
   description: z.string(),
+  sample: z.string(),
+});
+
+/** `ProviderSamples` (ADR 0041 D10): the plain data the shared test fakes read. */
+const samples = z.strictObject({
+  location: z.string(),
+  serverType: z.string(),
+  monthly: z.number(),
+  pricesIncludeVat: z.boolean(),
+  server: z.strictObject({
+    id: z.string(),
+    status: z.string(),
+    nameOnly: z.boolean().optional(),
+  }),
+  newServer: z.strictObject({ id: z.string(), ipv4: z.string(), ipv6: z.string() }),
+  snapshotId: z.string(),
 });
 
 const credentials = z
@@ -288,6 +304,7 @@ const definitionSchema: z.ZodType<Definition> = z
     offering,
     terraform,
     texts,
+    samples,
   })
   .superRefine((definition, ctx) => {
     const { connectorFirewall, firewallResourceType } = definition.terraform;

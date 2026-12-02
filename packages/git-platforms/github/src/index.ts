@@ -72,6 +72,7 @@ export const definition: GitPlatformDefinition = {
         ),
         description:
           "A GitHub access token is written in this file. Anyone who can read it can act as its owner on GitHub.",
+        sample: "ghp_{{alnum:36}}",
       },
     ],
   },

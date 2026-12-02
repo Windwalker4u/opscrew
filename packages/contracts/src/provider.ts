@@ -73,7 +73,7 @@ export interface ProviderTokenRule {
    * A template the pattern matches once filled (`{{hex:N}}`, `{{alnum:N}}`, `{{upper:N}}`,
    * `{{digits:N}}`, `{{base64url:N}}` around literal text), for example `HCLOUD_TOKEN={{alnum:64}}`.
    */
-  sample?: string;
+  sample: string;
 }
 
 /** How the provider's credentials are set. */
@@ -542,5 +542,5 @@ export interface CloudProviderDefinition {
   terraform: ProviderTerraform;
   texts: ProviderTexts;
   /** Facts the shared test fakes read. */
-  samples?: ProviderSamples;
+  samples: ProviderSamples;
 }

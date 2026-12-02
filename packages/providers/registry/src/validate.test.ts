@@ -141,6 +141,27 @@ describe("validateCloudProvider", () => {
     expect(message).toContain("regions.locations.us-west: maps no location");
   });
 
+  it("wants the samples, with exactly their fields", () => {
+    const { samples, ...rest } = hetzner;
+    expect(failure(rest)).toContain("samples:");
+    const { snapshotId: _snapshotId, ...withoutSnapshot } = samples;
+    expect(failure({ ...hetzner, samples: withoutSnapshot })).toContain("samples.snapshotId:");
+    expect(failure({ ...hetzner, samples: { ...samples, extra: 1 } })).toContain("samples:");
+    const newServer = { ...samples.newServer, name: "x" };
+    expect(failure({ ...hetzner, samples: { ...samples, newServer } })).toContain(
+      "samples.newServer:",
+    );
+  });
+
+  it("wants a sample for every token rule", () => {
+    const [rule] = credentials.tokenRules;
+    const { sample: _sample, ...withoutSample } = rule ?? {};
+    const tokenRules = [withoutSample];
+    expect(failure({ ...hetzner, credentials: { ...credentials, tokenRules } })).toContain(
+      "credentials.tokenRules.0.sample:",
+    );
+  });
+
   it("wants token patterns global", () => {
     const [rule] = credentials.tokenRules;
     const tokenRules = [{ ...rule, pattern: new RegExp(rule?.pattern.source ?? "") }];

@@ -1,27 +1,14 @@
 import type { IsoDateTime, Money } from "./common";
+import type { CloudProviderId } from "./generated/cloud-providers";
 
-export type ProviderId =
-  | "hetzner"
-  | "cloudflare"
-  | "github"
-  | "digitalocean"
-  /** Contabo (026): a cloud server provider whose servers are cancelled at the end of their term. */
-  | "contabo"
-  /** OVHcloud's Public Cloud (035): a cloud server provider billed by the hour, in a project. */
-  | "ovhcloud"
-  /** Kamatera (035): a cloud server provider with no cloud firewall; OpsCrew sets one on the server. */
-  | "kamatera"
-  /** Akamai Cloud / Linode (037): a cloud server provider billed hourly with native Cloud Firewalls. */
-  | "linode"
-  /** Vultr (037): a cloud server provider billed hourly with stateful Cloud Firewall groups. */
-  | "vultr"
-  /** A server the user already owns, reached over SSH (no provider API). */
-  | "own"
-  /**
-   * A Portainer the user already runs: OpsCrew deploys the app as Portainer stacks and never
-   * creates, sizes or prices a server, so it is not a {@link VpsProviderId}.
-   */
-  | "portainer";
+/**
+ * Every provider a connector talks to: the built-in cloud server providers (generated from their
+ * declarations, ADR 0041 D5), Cloudflare, GitHub, a server the user already owns, reached over SSH
+ * (`own`, no provider API), and a Portainer the user already runs (`portainer`: OpsCrew deploys
+ * the app as Portainer stacks and never creates, sizes or prices a server, so it is not a
+ * {@link VpsProviderId}).
+ */
+export type ProviderId = CloudProviderId | "cloudflare" | "github" | "own" | "portainer";
 
 /** What credentials a connector needs and how to create them with the least privilege. */
 export interface CredentialRequirement {
@@ -116,14 +103,11 @@ export interface ComputeCatalog {
 }
 
 /**
- * Targets OpsCrew deploys a single server to (`vps-compose` mode): Hetzner Cloud, DigitalOcean, or
- * a server the user already owns (`own`, which OpsCrew never creates or deletes). An existing
- * Portainer (`portainer`) is not one: there is no server to create, size or price.
+ * Targets OpsCrew deploys a single server to (`vps-compose` mode): a built-in cloud server
+ * provider, or a server the user already owns (`own`, which OpsCrew never creates or deletes). An
+ * existing Portainer (`portainer`) is not one: there is no server to create, size or price.
  */
-export type VpsProviderId = Extract<
-  ProviderId,
-  "hetzner" | "digitalocean" | "contabo" | "ovhcloud" | "kamatera" | "linode" | "vultr" | "own"
->;
+export type VpsProviderId = CloudProviderId | "own";
 
 /** A server OpsCrew created for an app, as the provider reports it. */
 export interface AppServer {
