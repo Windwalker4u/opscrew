@@ -323,7 +323,7 @@ breaks the rule goes back to its task.
 
 ## Phase 6: Wave 5, documentation
 
-- [ ] T3723 Shared prose without provider lists, generated blocks, and the guard
+- [x] T3723 Shared prose without provider lists, generated blocks, and the guard
   - Owns: `docs/guide/**`, `plugin/README.md`, `plugin/skills/**`, `plugin/.claude-plugin/plugin.json`, `plugin/.codex-plugin/plugin.json`, `README.md`, `packages/cli/src/shared-prose.test.ts`
   - Reads: ADR 0041 D9, D12; `docs/guide/vultr.md` (the shape of a provider page)
   - Depends: T3722
