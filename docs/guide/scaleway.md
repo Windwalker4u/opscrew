@@ -1,7 +1,7 @@
 # Deploy to Scaleway
 
-OpsCrew can create and manage your app's server on [Scaleway](https://www.scaleway.com/) (see
-[the OpsCrew guide](index.md) for all supported targets). You get the same hardened Ubuntu 24.04
+OpsCrew can create and manage your app's server on [Scaleway](https://www.scaleway.com/), as it does
+at [the other cloud providers](index.md#where-your-app-runs). You get the same hardened Ubuntu 24.04
 LTS server, stateful Scaleway Security Group, automatic TLS, zero-downtime GitHub Actions deploys,
 and `verify`, `secure` and `drift` checks.
 

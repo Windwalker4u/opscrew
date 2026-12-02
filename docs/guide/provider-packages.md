@@ -57,7 +57,9 @@ provider's API hosts.
 
 Shared pages describe what a provider can do and link to the guide's list instead of naming
 providers. A test (`packages/cli/src/shared-prose.test.ts`) fails when a line of shared prose
-outside a generated block names three or more built-in providers.
+outside a generated block names three or more built-in providers. A provider's own page may name
+itself freely, but not three or more of the others on a line: link to
+[the guide's list](index.md#where-your-app-runs) instead.
 
 ## Generating the lists
 

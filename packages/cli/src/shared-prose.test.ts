@@ -38,15 +38,19 @@ function markdownUnder(dir: string): string[] {
     .sort();
 }
 
-/** The shared prose: the skills, both READMEs and the guide's pages but each provider's own. */
-function sharedFiles(): string[] {
-  const own = new Set(CLOUD_PROVIDERS.map(({ id }) => `docs/guide/${id}.md`));
+/** The prose the guard reads: the skills, both READMEs and every page of the guide. */
+function proseFiles(): string[] {
   return [
     ...markdownUnder("plugin/skills"),
     "plugin/README.md",
     "README.md",
-    ...markdownUnder("docs/guide").filter((file) => !own.has(file)),
+    ...markdownUnder("docs/guide"),
   ];
+}
+
+/** The provider whose own guide page `file` is, which may name itself freely. */
+function pageOwner(file: string): string | undefined {
+  return CLOUD_PROVIDERS.find(({ id }) => file === `docs/guide/${id}.md`)?.id;
 }
 
 /** A provider's id or display name as a whole word, in any case. */
@@ -63,13 +67,17 @@ function providersNamed(line: string): string[] {
   return NAMES.filter(({ pattern }) => pattern.test(line)).map(({ id }) => id);
 }
 
-/** Each line of `text` (the file `file`) outside a generated block that names three or more. */
+/**
+ * Each line of `text` (the file `file`) outside a generated block that names three or more
+ * providers, not counting the provider whose own page it is.
+ */
 function listings(text: string, file: string): string[] {
+  const owner = pageOwner(file);
   return text
     .replace(BLOCK, "")
     .split("\n")
     .filter((line) => !(file === ROTATION && line.startsWith("|")))
-    .map((line) => ({ line, named: providersNamed(line) }))
+    .map((line) => ({ line, named: providersNamed(line).filter((id) => id !== owner) }))
     .filter(({ named }) => named.length >= 3)
     .map(({ line, named }) => `${file}: names ${named.join(", ")}: ${line.trim().slice(0, 120)}`);
 }
@@ -96,11 +104,19 @@ describe("the guard's matching", () => {
       ),
     ).toEqual([]);
   });
+
+  it("lets a provider's own page name itself, but not three others", () => {
+    const [own, ...others] = CLOUD_PROVIDERS.map(({ id }) => id);
+    if (!own || others.length < 3) throw new Error("the registry lists fewer than four providers");
+    const page = `docs/guide/${own}.md`;
+    expect(listings(`${own}, ${others[0]} and ${others[1]}\n`, page)).toEqual([]);
+    expect(listings(`As at ${others.slice(0, 3).join(", ")}.\n`, page)).toHaveLength(1);
+  });
 });
 
 describe("shared prose", () => {
   it("names no more than two built-in cloud providers on a line outside a generated block", () => {
-    const found = sharedFiles().flatMap((file) => listings(read(file), file));
+    const found = proseFiles().flatMap((file) => listings(read(file), file));
     expect(found).toEqual([]);
   });
 

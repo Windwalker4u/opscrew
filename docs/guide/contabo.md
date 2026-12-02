@@ -1,9 +1,9 @@
 # Deploy to Contabo
 
 OpsCrew can create your app's server at [Contabo](https://contabo.com/), on your own account, as it
-does at [Hetzner Cloud](hetzner.md) and [DigitalOcean](digitalocean.md).
-You get the same result: a hardened server, the app deployed from [GitHub](https://github.com/)
-with TLS, health checks and rollback, and the `verify`, `secure` and `drift` checks.
+does at [the other cloud providers](index.md#where-your-app-runs). You get the same result: a
+hardened server, the app deployed from [GitHub](https://github.com/) with TLS, health checks and
+rollback, and the `verify`, `secure` and `drift` checks.
 
 **What OpsCrew reaches:** api.contabo.com, and auth.contabo.com for its sign-in: servers,
 firewalls, SSH keys and snapshots. Its prices come from a dated list, since it has no price API.
