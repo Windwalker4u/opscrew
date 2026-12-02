@@ -88,7 +88,12 @@ export async function repositoryPrivate(
   try {
     const detected = await detectProjectGitPlatform(deps);
     if (!detected) return undefined;
-    const connector = await gitPlatformConnectorFor(deps, detected.platform, detected.remote.host);
+    const connector = await gitPlatformConnectorFor(
+      deps,
+      detected.platform,
+      detected.remote.host,
+      detected.remote,
+    );
     return connector.client === undefined
       ? undefined
       : (await connector.client.getRepo(detected.remote)).private;
