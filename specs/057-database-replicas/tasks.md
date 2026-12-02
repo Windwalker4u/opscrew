@@ -82,7 +82,7 @@ and "design N." for its Design sections), [research.md](research.md). Issue #83.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates && pnpm lint`
   - **Effort:** xhigh
 
-- [ ] T5703 [US1] [US2] [US3] The server commands and readings
+- [x] T5703 [US1] [US2] [US3] The server commands and readings
   - **Owns:** `packages/agents/src/replica/commands.ts`, `packages/agents/src/replica/readings.ts`
     (both new), and their tests.
   - **Reads:** design 3., plan 18.; research 1.3, 2, 4 and 5; `advise/database.ts` (how a fixed
