@@ -73,14 +73,14 @@ describe("034 AWS ec2-compose host: reachable, bootstrapped, deployable (issue #
       'Service = "ec2.amazonaws.com"',
     );
     expect(block(compute, 'resource "aws_iam_role_policy_attachment" "instance_ssm"')).toContain(
-      'policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"',
+      'policy_arn = "arn:${local.partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"',
     );
     const pull = block(compute, 'resource "aws_iam_role_policy" "instance_ecr_pull"');
     expect(pull).toContain('"ecr:BatchGetImage"');
     expect(pull).toContain('"ecr:GetDownloadUrlForLayer"');
     // Known at plan time, so the policy gate can read it before the first apply.
     expect(pull).toContain(
-      'Resource = "arn:aws:ecr:${var.aws_region}:${data.aws_caller_identity.current.account_id}:repository/opscrew-${var.app_name}-${var.environment}"',
+      'Resource = "arn:${local.partition}:ecr:${var.aws_region}:${local.account_id}:repository/${local.resource_name}"',
     );
     expect(pull).not.toContain("aws_ecr_repository.app.arn");
     expect(block(compute, 'resource "aws_iam_instance_profile" "app"')).toContain(
@@ -92,13 +92,11 @@ describe("034 AWS ec2-compose host: reachable, bootstrapped, deployable (issue #
     const iam = render().get("infra/iam-oidc.tf") ?? "";
     const policy = block(iam, 'resource "aws_iam_role_policy" "github_deploy_least_privilege"');
     expect(policy).toContain(
-      'Resource = "arn:aws:ec2:${var.aws_region}:${data.aws_caller_identity.current.account_id}:instance/*"',
+      'Resource = "arn:${local.partition}:ec2:${var.aws_region}:${local.account_id}:instance/*"',
     );
+    expect(policy).toContain('"ssm:resourceTag/Name" = local.resource_name');
     expect(policy).toContain(
-      '"ssm:resourceTag/Name" = "opscrew-${var.app_name}-${var.environment}"',
-    );
-    expect(policy).toContain(
-      'Resource = "arn:aws:ssm:${var.aws_region}::document/AWS-RunShellScript"',
+      'Resource = "arn:${local.partition}:ssm:${var.aws_region}::document/AWS-RunShellScript"',
     );
     expect(policy).toContain('Action   = ["ssm:ListCommandInvocations"]');
     expect(policy).not.toContain("ec2:DescribeInstances");

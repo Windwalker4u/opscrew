@@ -341,7 +341,7 @@ function renderDeployPolicyStatements(ctx: RenderAwsHclContext): string {
           "lightsail:CreateContainerServiceDeployment",
           "lightsail:GetContainerServices"
         ]
-        Resource = "arn:aws:lightsail:\${var.aws_region}:*:ContainerService/*"
+        Resource = "arn:\${local.partition}:lightsail:\${var.aws_region}:\${local.account_id}:ContainerService/*"
       }`;
   }
   if (compute === "lambda-web") {
@@ -354,7 +354,7 @@ function renderDeployPolicyStatements(ctx: RenderAwsHclContext): string {
           "lambda:GetFunction",
           "lambda:GetFunctionConfiguration"
         ]
-        Resource = aws_lambda_function.app.arn
+        Resource = "arn:\${local.partition}:lambda:\${var.aws_region}:\${local.account_id}:function:\${local.resource_name}"
       }`;
   }
   if (compute === "ec2-compose") {
@@ -365,10 +365,10 @@ function renderDeployPolicyStatements(ctx: RenderAwsHclContext): string {
         Sid      = "RunCommandOnAppHost"
         Effect   = "Allow"
         Action   = ["ssm:SendCommand"]
-        Resource = "arn:aws:ec2:\${var.aws_region}:\${data.aws_caller_identity.current.account_id}:instance/*"
+        Resource = "arn:\${local.partition}:ec2:\${var.aws_region}:\${local.account_id}:instance/*"
         Condition = {
           StringEquals = {
-            "ssm:resourceTag/Name" = "opscrew-\${var.app_name}-\${var.environment}"
+            "ssm:resourceTag/Name" = local.resource_name
           }
         }
       },
@@ -376,7 +376,7 @@ function renderDeployPolicyStatements(ctx: RenderAwsHclContext): string {
         Sid      = "RunShellScriptDocument"
         Effect   = "Allow"
         Action   = ["ssm:SendCommand"]
-        Resource = "arn:aws:ssm:\${var.aws_region}::document/AWS-RunShellScript"
+        Resource = "arn:\${local.partition}:ssm:\${var.aws_region}::document/AWS-RunShellScript"
       },
       {
         Sid      = "ReadRunCommandResult"
@@ -396,15 +396,15 @@ function renderDeployPolicyStatements(ctx: RenderAwsHclContext): string {
           "ecs:UpdateService"
         ]
         Resource = [
-          "arn:aws:ecs:\${var.aws_region}:*:service/opscrew-\${var.app_name}-\${var.environment}/*",
-          "arn:aws:ecs:\${var.aws_region}:*:task-definition/opscrew-\${var.app_name}-\${var.environment}:*"
+          "arn:\${local.partition}:ecs:\${var.aws_region}:\${local.account_id}:service/\${local.resource_name}/*",
+          "arn:\${local.partition}:ecs:\${var.aws_region}:\${local.account_id}:task-definition/\${local.resource_name}:*"
         ]
       },
       {
-        Sid    = "PassEcsExecutionRole"
-        Effect = "Allow"
-        Action = ["iam:PassRole"]
-        Resource = aws_iam_role.ecs_task_execution.arn
+        Sid      = "PassEcsExecutionRole"
+        Effect   = "Allow"
+        Action   = ["iam:PassRole"]
+        Resource = "arn:\${local.partition}:iam::\${local.account_id}:role/\${local.resource_name}-ecs-exec"
       }`;
 }
 
@@ -419,7 +419,7 @@ function renderIamOidcTf(ctx: RenderAwsHclContext): string {
 }
 
 locals {
-  github_oidc_arn = aws_iam_openid_connect_provider.github.arn
+  github_oidc_arn = "arn:\${local.partition}:iam::\${local.account_id}:oidc-provider/token.actions.githubusercontent.com"
 }`
       : `data "aws_iam_openid_connect_provider" "github" {
   url = "https://token.actions.githubusercontent.com"
@@ -430,6 +430,19 @@ locals {
 }`;
 
   return `# Keyless GitHub Actions OIDC deploy role (strict StringEquals on aud and exact sub; zero wildcards).
+data "aws_caller_identity" "current" {}
+
+data "aws_partition" "current" {}
+
+# IAM documents name the app's resources by their ARNs built from these, never from the resources
+# themselves: OpenTofu then knows every document at plan time, before the first apply creates them,
+# so OpsCrew's policy gate can read it.
+locals {
+  account_id    = data.aws_caller_identity.current.account_id
+  partition     = data.aws_partition.current.partition
+  resource_name = "opscrew-\${var.app_name}-\${var.environment}"
+}
+
 ${oidcResource}
 
 resource "aws_iam_role" "github_deploy" {
@@ -453,7 +466,7 @@ resource "aws_iam_role" "github_deploy" {
         }
       }
     ]
-  })
+  })${ctx.createOidcProvider === true ? "\n\n  depends_on = [aws_iam_openid_connect_provider.github]" : ""}
 }
 
 resource "aws_iam_role_policy" "github_deploy_least_privilege" {
@@ -479,7 +492,7 @@ resource "aws_iam_role_policy" "github_deploy_least_privilege" {
           "ecr:PutImage",
           "ecr:UploadLayerPart"
         ]
-        Resource = aws_ecr_repository.app.arn
+        Resource = "arn:\${local.partition}:ecr:\${var.aws_region}:\${local.account_id}:repository/\${local.resource_name}"
       }${renderDeployPolicyStatements(ctx)}
     ]
   })
@@ -705,8 +718,6 @@ resource "aws_lightsail_container_service" "app" {
 # Caddy answers HTTP and HTTPS (HTTP/3 too); there is no SSH from the internet: deploys run
 # through Systems Manager Run Command.
 ${renderAppSecurityGroupBlock(EC2_WEB_INGRESS)}
-data "aws_caller_identity" "current" {}
-
 # Ubuntu 24.04, which OpsCrew's first-boot file (cloud-init.yaml) is written for.
 data "aws_ssm_parameter" "ubuntu_arm64" {
   name = "/aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id"
@@ -730,7 +741,7 @@ resource "aws_iam_role" "instance" {
 
 resource "aws_iam_role_policy_attachment" "instance_ssm" {
   role       = aws_iam_role.instance.name
-  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+  policy_arn = "arn:\${local.partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
 resource "aws_iam_role_policy" "instance_ecr_pull" {
@@ -754,7 +765,7 @@ resource "aws_iam_role_policy" "instance_ecr_pull" {
           "ecr:BatchGetImage",
           "ecr:GetDownloadUrlForLayer"
         ]
-        Resource = "arn:aws:ecr:\${var.aws_region}:\${data.aws_caller_identity.current.account_id}:repository/opscrew-\${var.app_name}-\${var.environment}"
+        Resource = "arn:\${local.partition}:ecr:\${var.aws_region}:\${local.account_id}:repository/\${local.resource_name}"
       }
     ]
   })
@@ -829,10 +840,10 @@ resource "aws_iam_role_policy" "lambda_logs" {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid    = "LambdaLogGroupWrite"
-        Effect = "Allow"
-        Action = ["logs:CreateLogStream", "logs:PutLogEvents"]
-        Resource = "\${aws_cloudwatch_log_group.lambda.arn}:*"
+        Sid      = "LambdaLogGroupWrite"
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = "arn:\${local.partition}:logs:\${var.aws_region}:\${local.account_id}:log-group:/aws/lambda/\${local.resource_name}:*"
       }
     ]
   })
@@ -937,7 +948,7 @@ resource "aws_iam_role" "ecs_task_execution" {
 
 resource "aws_iam_role_policy_attachment" "ecs_task_execution" {
   role       = aws_iam_role.ecs_task_execution.name
-  policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+  policy_arn = "arn:\${local.partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
 }
 
 resource "aws_ecs_task_definition" "app" {
