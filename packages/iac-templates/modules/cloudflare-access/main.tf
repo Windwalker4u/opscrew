@@ -11,6 +11,7 @@ locals {
   service   = var.service_hostname != null
   portainer = var.portainer_hostname != null
   beszel    = var.beszel_hostname != null
+  app       = length(var.app_hostnames) > 0
 }
 
 resource "cloudflare_zero_trust_access_service_token" "ssh" {
@@ -91,5 +92,29 @@ resource "cloudflare_zero_trust_access_application" "beszel" {
   session_duration          = "24h"
   policies = [
     { id = cloudflare_zero_trust_access_policy.beszel[0].id, precedence = 1 },
+  ]
+}
+
+resource "cloudflare_zero_trust_access_policy" "app" {
+  count      = local.app ? 1 : 0
+  account_id = var.account_id
+  name       = "OpsCrew app (${var.app_name})"
+  decision   = "allow"
+  include    = [for email in var.app_allowed_emails : { email = { email = email } }]
+}
+
+resource "cloudflare_zero_trust_access_application" "app" {
+  count                     = local.app && var.applications ? 1 : 0
+  account_id                = var.account_id
+  name                      = "OpsCrew app (${var.app_name})"
+  type                      = "self_hosted"
+  domain                    = var.app_hostnames[0]
+  destinations              = [for hostname in var.app_hostnames : { type = "public", uri = hostname }]
+  allowed_idps              = [var.one_time_pin_identity_provider_id]
+  auto_redirect_to_identity = true
+  app_launcher_visible      = false
+  session_duration          = "24h"
+  policies = [
+    { id = cloudflare_zero_trust_access_policy.app[0].id, precedence = 1 },
   ]
 }

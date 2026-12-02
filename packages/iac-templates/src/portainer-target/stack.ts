@@ -21,7 +21,7 @@ import {
 } from "../catalog";
 import type { ServiceSpec } from "../catalog/types";
 import { isBuildValue } from "../docker";
-import { CADDY_MEMORY_MB } from "../edge";
+import { basicAuthSiteFor, CADDY_MEMORY_MB } from "../edge";
 import { offsiteVariables } from "../offsite";
 import { IMAGES } from "../pins";
 import { previousValueVariables } from "../previous-values";
@@ -699,6 +699,7 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
     acmeEmail: ctx.acmeEmail,
     origin: origin === undefined ? undefined : { hostnames: origin.hostnames, dir: tlsDir },
     versionDir: CADDY_VERSION_DIR,
+    basicAuth: basicAuthSiteFor(plan),
   }).join("\n");
   const ports = caddyPorts(web);
   const tlsVariable = PORTAINER_STACK_VARIABLES.originTls;

@@ -1,6 +1,12 @@
 import { posix } from "node:path";
 import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
-import { ENVIRONMENT_NAME_MESSAGE, ENVIRONMENT_NAME_PATTERN, orText } from "@opscrew/core";
+import {
+  BASIC_AUTH_USERNAME_PATTERN,
+  BCRYPT_HASH_PATTERN,
+  ENVIRONMENT_NAME_MESSAGE,
+  ENVIRONMENT_NAME_PATTERN,
+  orText,
+} from "@opscrew/core";
 import { z } from "zod";
 import { AppKeySchema, infraDirFor, workflowPathFor } from "./apps";
 import { AwsTargetSchema } from "./aws";
@@ -78,6 +84,47 @@ export const ScalingSchema = z.strictObject({
     .optional(),
 });
 export type Scaling = z.output<typeof ScalingSchema>;
+
+/** Safe HTTP Basic Auth realm text: printable ASCII without quotes, backslashes or newlines. */
+export const BASIC_AUTH_REALM_PATTERN = /^[A-Za-z0-9 ._()-]{1,64}$/;
+
+/**
+ * Opt-in HTTP Basic Auth (`security.basicAuth`, feature 055): rendered across Caddy, nginx and
+ * OpenLiteSpeed with the app's health check route left open so deploy and uptime probes pass.
+ * Only bcrypt hashes (`$2a$`, `$2b$`, `$2y$`, cost >= 10) are accepted — never plaintext passwords.
+ */
+export const BasicAuthSchema = z.strictObject({
+  /** Login username (1–64 letters, digits, `.`, `_` or `-`). */
+  username: z.string().regex(BASIC_AUTH_USERNAME_PATTERN, {
+    message: 'must be 1–64 letters, digits, ".", "_" or "-"',
+  }),
+  /** Bcrypt password hash generated locally (`$2a$`, `$2b$` or `$2y$`, cost >= 10). */
+  passwordHash: z.string().regex(BCRYPT_HASH_PATTERN, {
+    message:
+      "must be a bcrypt password hash ($2a$, $2b$ or $2y$ with cost 10 or higher), never a plaintext password; generate one locally with `opscrew env set <env> --basic-auth <username>`",
+  }),
+  /** Realm prompt shown by browsers (default `"Restricted"`). */
+  realm: z
+    .string()
+    .regex(BASIC_AUTH_REALM_PATTERN, {
+      message: 'must be 1–64 letters, digits, spaces, ".", "_", "(", ")" or "-"',
+    })
+    .default("Restricted"),
+});
+export type BasicAuthSettings = z.output<typeof BasicAuthSchema>;
+
+/**
+ * Opt-in Cloudflare Access (`security.cloudflareAccess`, feature 055): protects a Cloudflare-hosted
+ * site (Workers) or a Cloudflare-proxied environment behind Cloudflare Zero Trust one-time PIN
+ * login for the listed email addresses.
+ */
+export const CloudflareAccessSchema = z.strictObject({
+  /** Email addresses Cloudflare Access lets through after a one-time PIN login. */
+  allowedEmails: z
+    .array(z.email())
+    .min(1, { message: "must list at least one email address for Cloudflare Access" }),
+});
+export type CloudflareAccessSettings = z.output<typeof CloudflareAccessSchema>;
 
 /**
  * The reverse proxy in front of every OpsCrew app on a server: Caddy (the default), nginx with
@@ -2625,6 +2672,10 @@ const DeployPlanFieldsSchema = z.strictObject({
         .optional(),
       wafCustomRules: z.boolean().default(true),
       imageScan: z.boolean().default(true),
+      /** Opt-in HTTP Basic Auth rendered on OpsCrew's reverse proxy (055). */
+      basicAuth: BasicAuthSchema.optional(),
+      /** Opt-in Cloudflare Access (one-time PIN) in front of the environment (055). */
+      cloudflareAccess: CloudflareAccessSchema.optional(),
     })
     .prefault({}),
   /** The private network of the app's servers and the user's devices; absent until one is added. */
@@ -2846,7 +2897,60 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   checkCicd(plan, ctx);
   checkDatabaseRollback(plan, ctx);
   checkSnapshots(plan, ctx);
+  checkEnvironmentProtection(plan, ctx);
 });
+
+/**
+ * Environment protection rules (`security.basicAuth` and `security.cloudflareAccess`, feature 055):
+ * - HTTP Basic Auth runs on OpsCrew's reverse proxy (Caddy, nginx or OpenLiteSpeed), so it is
+ *   refused on targets without one (Cloudflare hosting, GitHub Pages, shared hosting, managed clouds).
+ * - Cloudflare Access sits at Cloudflare's edge, so it requires a Cloudflare-hosted site (Workers)
+ *   or a domain served through Cloudflare's proxy or tunnel.
+ */
+function checkEnvironmentProtection(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
+  const { target, dns, security } = plan;
+  const hasOpscrewEdge =
+    isCloudTarget(target) ||
+    target.provider === "own" ||
+    target.provider === "localhost" ||
+    target.provider === "portainer";
+  if (security.basicAuth !== undefined && !hasOpscrewEdge) {
+    const instead =
+      target.provider === "cloudflare-workers"
+        ? "use security.cloudflareAccess instead to protect a Cloudflare-hosted site"
+        : "remove security.basicAuth or deploy on a server target";
+    ctx.addIssue({
+      code: "custom",
+      path: ["security", "basicAuth"],
+      message: `is supported only on targets behind OpsCrew's reverse proxy (Caddy, nginx or OpenLiteSpeed), not "${target.provider}"; ${instead}`,
+    });
+  }
+  if (security.cloudflareAccess !== undefined) {
+    if (target.provider === "github-pages") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["security", "cloudflareAccess"],
+        message:
+          'is refused with GitHub Pages: GitHub Pages is DNS-only, so Cloudflare\'s proxy never sees its traffic; use Cloudflare hosting ("cloudflare-workers") for Cloudflare Access, or remove security.cloudflareAccess',
+      });
+      return;
+    }
+    const ownTunnel = target.provider === "own" && target.access === "tunnel";
+    const portainerTunnel = target.provider === "portainer" && target.web.mode === "tunnel";
+    const proxiedOnCloudflare =
+      dns.provider === "cloudflare" &&
+      dns.edge === undefined &&
+      (dns.proxied || ownTunnel || portainerTunnel || plan.environment?.previews !== undefined);
+    if (target.provider !== "cloudflare-workers" && !proxiedOnCloudflare) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["security", "cloudflareAccess"],
+        message:
+          'requires a Cloudflare-hosted site ("cloudflare-workers") or a domain served through Cloudflare\'s proxy or tunnel (dns.provider "cloudflare" with dns.proxied true); enable Cloudflare proxying or use security.basicAuth instead',
+      });
+    }
+  }
+}
 
 const DEFAULT_CICD_REGISTRY = {
   "github-actions": "ghcr",
@@ -3406,6 +3510,10 @@ export const DeployPlanSchema = DeployPlanObjectSchema.transform((plan) => {
         plan.security.httpAllowedFrom ?? (plan.dns.proxied ? ("edge" as const) : ("any" as const)),
       wafCustomRules: plan.security.wafCustomRules,
       imageScan: plan.security.imageScan,
+      ...(plan.security.basicAuth === undefined ? {} : { basicAuth: plan.security.basicAuth }),
+      ...(plan.security.cloudflareAccess === undefined
+        ? {}
+        : { cloudflareAccess: plan.security.cloudflareAccess }),
     },
   };
 });

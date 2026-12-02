@@ -235,6 +235,39 @@ applies safe private-range configuration automatically for these frameworks:
   loopback and RFC 1918/ULA private ranges by default; Next.js reads forwarded headers directly, so
   neither requires an automatic edit.
 
+## Environment password protection (HTTP Basic Auth)
+
+You can opt in to HTTP Basic Auth per environment on all three reverse proxies (**Caddy**,
+**nginx**, and **OpenLiteSpeed**), including preview environments and Portainer stacks:
+
+```bash
+npx opscrew env set staging --basic-auth reviewer
+npx opscrew provision --env staging
+```
+
+In scripts, pipe the password over stdin (`--basic-auth-stdin`) instead of passing it as a flag.
+OpsCrew generates a `$2b$` bcrypt hash locally on your computer and writes only `security.basicAuth`
+(username, bcrypt hash, and optional `realm`) to the environment's `plan.yaml` — plaintext
+passwords never enter git, logs, or audit entries.
+
+How each proxy enforces it:
+
+- **Caddy:** renders a `basic_auth` directive with a named `not path` matcher that leaves
+  `app.healthPath` (and `/.well-known/opscrew-version` on Portainer) open.
+- **nginx:** writes `<app>.htpasswd` beside the site file in `/srv/edge/sites/`, enables
+  `auth_basic` and `auth_basic_user_file` at the `server` block level (so your `additions.nginx`
+  locations inherit it too), and turns `auth_basic off` only for exact `location = <healthPath>`
+  and certbot's `/.well-known/acme-challenge/`.
+- **OpenLiteSpeed:** writes `<app>.htpasswd` beside the virtual host files, binds a `realm` and
+  `userDB` to `context /`, and adds an unauthenticated exact-match regex context for
+  `app.healthPath`.
+
+> **Webhooks and OAuth callbacks:** HTTP Basic Auth intercepts every unauthenticated request except
+> the health check route, which breaks payment/GitHub webhooks, OAuth callbacks, and unauthenticated
+> API or mobile clients. Keep it for preview, staging, or private environments, and remove it with
+> `npx opscrew env set <env> --no-basic-auth` followed by `npx opscrew provision --env <env>` when
+> automated callers need access.
+
 ## Known limits
 
 - **Portainer:** the stack's Caddy does not use your additions yet; provision warns when you have

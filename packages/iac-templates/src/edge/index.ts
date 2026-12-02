@@ -57,6 +57,12 @@ import {
 } from "./openlitespeed";
 
 export {
+  type BasicAuthSite,
+  basicAuthSiteFor,
+  htpasswdContainerPath,
+  htpasswdFileName,
+} from "./basic-auth";
+export {
   type LocalhostSite,
   localhostHostname,
   localhostTlsUpload,

@@ -2125,6 +2125,7 @@ function renderVpsFiles(
     originTls: ctx.originTls !== undefined && !tunnelMode(plan),
     ...(usesSharedOriginHeader(plan) && !tunnelMode(plan) ? { originToken: true } : {}),
     additions: ctx.additions === true,
+    ...(plan.security.basicAuth !== undefined ? { basicAuth: true } : {}),
     certbot: hosts.length > 0 ? { hosts, email: ctx.acmeEmail } : undefined,
     localhost: ctx.localhost,
   };

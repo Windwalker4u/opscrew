@@ -61,15 +61,84 @@ export interface TunnelPieces {
  * at Caddy's loopback port, SSH at sshd's port, Portainer at its loopback-only HTTPS port and
  * Beszel's hub at its loopback-only HTTP port.
  */
+/** HCL expression for the app hostnames protected by `security.cloudflareAccess` (055). */
+function appAccessHostnamesExpr(plan: DeployPlan): string {
+  if (plan.environment?.previews !== undefined) {
+    return '["*.${var.preview_domain}"]';
+  }
+  return plan.dns.www ? '[var.domain, "www.${var.domain}"]' : "[var.domain]";
+}
+
+/**
+ * Standalone `module "access"` for a Cloudflare-proxied server or preview environment that opts
+ * into `security.cloudflareAccess` without a Cloudflare Tunnel.
+ */
+function standaloneAppAccessPieces(plan: DeployPlan, ctx: RenderContext): TunnelPieces {
+  const account = accountId(ctx);
+  const pin = ctx.cloudflare?.oneTimePinIdentityProviderId;
+  if (pin === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "Cloudflare Access for this environment needs the account's one-time PIN login method, and OpsCrew does not know its id yet.",
+      {
+        hint: "Run `opscrew provision` again: it sets up the Cloudflare Zero Trust organization and one-time PIN login before rendering the infrastructure.",
+      },
+    );
+  }
+  return {
+    main: moduleBlock({
+      comment: [
+        "# Cloudflare Access in front of this environment's hostnames (security.cloudflareAccess).",
+      ],
+      name: "access",
+      source: "cloudflare-access",
+      args: accessArguments([
+        ["app_hostnames", appAccessHostnamesExpr(plan)],
+        ["app_allowed_emails", "var.app_allowed_emails"],
+        ["one_time_pin_identity_provider_id", "var.one_time_pin_identity_provider_id"],
+      ]),
+    }),
+    variables: [
+      {
+        name: "cloudflare_account_id",
+        type: "string",
+        description: "Cloudflare account id (Access belongs to it).",
+      },
+      {
+        name: "app_allowed_emails",
+        type: "list(string)",
+        description: "Email addresses Cloudflare Access lets through to this environment.",
+      },
+      {
+        name: "one_time_pin_identity_provider_id",
+        type: "string",
+        description: "Id of the account's one-time PIN login method for Cloudflare Access.",
+      },
+      ACCESS_HOLD_VARIABLES[0] as VariableSpec,
+    ],
+    outputs: [],
+    tfvars: {
+      cloudflare_account_id: account,
+      app_allowed_emails: plan.security.cloudflareAccess?.allowedEmails ?? [],
+      one_time_pin_identity_provider_id: pin,
+      access_applications: true,
+    },
+    modules: ["cloudflare-access"],
+  };
+}
+
 export function tunnelPieces(plan: DeployPlan, ctx: RenderContext): TunnelPieces | undefined {
-  if (!usesTunnel(plan)) return undefined;
+  const appAccess = plan.security.cloudflareAccess;
+  if (!usesTunnel(plan)) {
+    return appAccess === undefined ? undefined : standaloneAppAccessPieces(plan, ctx);
+  }
   const tunnel = tunnelMode(plan);
   const ssh = sshHostname(plan); // throws first when tunnel mode has no Cloudflare domain
   const account = accountId(ctx);
   const portainer = portainerHostname(plan);
   const beszel = beszelHostname(plan);
-  // The listed emails' login (a one-time PIN), Portainer's and Beszel's.
-  const pinLogin = portainer !== undefined || beszel !== undefined;
+  // The listed emails' login (a one-time PIN), Portainer's, Beszel's, or the app's own Access.
+  const pinLogin = portainer !== undefined || beszel !== undefined || appAccess !== undefined;
   const domain = plan.dns.domain;
 
   const app = `"http://localhost:${TUNNEL_ORIGIN_PORT}"`;
@@ -108,6 +177,12 @@ export function tunnelPieces(plan: DeployPlan, ctx: RenderContext): TunnelPieces
     accessHostnames.push(
       ["beszel_hostname", "var.beszel_hostname"],
       ["beszel_allowed_emails", "var.beszel_allowed_emails"],
+    );
+  }
+  if (appAccess !== undefined) {
+    accessHostnames.push(
+      ["app_hostnames", appAccessHostnamesExpr(plan)],
+      ["app_allowed_emails", "var.app_allowed_emails"],
     );
   }
   if (pinLogin) {
@@ -212,10 +287,19 @@ export function tunnelPieces(plan: DeployPlan, ctx: RenderContext): TunnelPieces
     tfvars.beszel_hostname = beszel;
     tfvars.beszel_allowed_emails = plan.observability?.beszel?.allowedEmails ?? [];
   }
+  if (appAccess !== undefined) {
+    variables.push({
+      name: "app_allowed_emails",
+      type: "list(string)",
+      description: "Email addresses Cloudflare Access lets through to this environment.",
+    });
+    tfvars.app_allowed_emails = appAccess.allowedEmails;
+  }
   if (pinLogin) {
     const logins = [
       ...(portainer === undefined ? [] : ["Portainer's"]),
       ...(beszel === undefined ? [] : ["Beszel's"]),
+      ...(appAccess === undefined ? [] : ["the environment's"]),
     ];
     variables.push({
       name: "one_time_pin_identity_provider_id",

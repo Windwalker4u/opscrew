@@ -13,6 +13,7 @@ import { escapeRegExp } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
 import type { EdgeProviderId } from "@opscrew/plan-schema";
 import { BASELINE_HEADERS, HSTS, shellQuote, splitByOrigin } from "../runtime/services";
+import { type BasicAuthSite, htpasswdContainerPath } from "./basic-auth";
 import { appProxyAlias, appProxyUpstream } from "./index";
 import { httpsPortSuffix, LOCALHOST_TLS } from "./localhost";
 import { ACME_WEBROOT, certbotLive, MOZILLA_CIPHERS, RELOAD_DIR } from "./nginx";
@@ -323,6 +324,11 @@ export interface OpenLiteSpeedSite {
    * over WireGuard (033). Absent for single-copy apps.
    */
   loadBalance?: { upstreams: readonly string[] } | undefined;
+  /**
+   * Opt-in HTTP Basic Auth (055): realm backed by `/usr/local/lsws/conf/sites/<app>.htpasswd`
+   * on `context /`, leaving exact `context exp:^<healthPath>$` unauthenticated.
+   */
+  basicAuth?: BasicAuthSite | undefined;
 }
 
 /** How the app's virtual host serves its hostnames. */
@@ -515,18 +521,50 @@ export function openlitespeedSite(
           set("respBuffer", 0),
         ]),
       ];
+  const basicAuth = site.basicAuth;
+  const realmBlock =
+    basicAuth === undefined
+      ? []
+      : block("realm opscrew_basic_auth", [
+          "  userDB {",
+          `    location              ${htpasswdContainerPath("openlitespeed", app)}`,
+          "    maxCacheSize          200",
+          "    cacheTimeout          60",
+          "  }",
+        ]);
+  const healthContext =
+    basicAuth === undefined
+      ? []
+      : [
+          "# Health check route left open so deploy and uptime probes pass without Basic Auth.",
+          ...block(`context exp:^${escapeRegExp(basicAuth.healthPath)}$`, [
+            set("type", multiCopy ? "loadbalancer" : "proxy"),
+            set("handler", alias),
+            set("addDefaultCharset", "off"),
+            ...heredoc("extraHeaders", headers),
+          ]),
+        ];
   const vhconf = [
     set("docRoot", `${SERVED}/`).trim(),
     set("enableGzip", 0).trim(),
     "",
     ...ERROR_PAGES,
     ...processorBlocks,
+    ...realmBlock,
     ...block("context /", [
       set("type", multiCopy ? "loadbalancer" : "proxy"),
       set("handler", alias),
       set("addDefaultCharset", "off"),
+      ...(basicAuth === undefined
+        ? []
+        : [
+            set("realm", "opscrew_basic_auth"),
+            set("authName", `"${basicAuth.realm}"`),
+            set("required", "valid-user"),
+          ]),
       ...heredoc("extraHeaders", headers),
     ]),
+    ...healthContext,
     ...(how.acme
       ? [
           "# certbot's HTTP-01 challenges, from its webroot. A pattern, since OpenLiteSpeed refuses a",

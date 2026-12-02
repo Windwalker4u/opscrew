@@ -23,6 +23,7 @@ import {
   EDGE_VERSION_KEY,
   type EdgeProxy,
   edgeProxy,
+  htpasswdFileName,
   type LocalhostSite,
   OPENLITESPEED_COMMAND,
   ORIGIN_TOKEN_FILE,
@@ -957,6 +958,11 @@ export interface EdgeFiles {
    */
   additions: boolean;
   /**
+   * nginx and OpenLiteSpeed: the upload left `<app>.htpasswd` in `edge/sites/` for HTTP Basic Auth
+   * (055), swapped into `/srv/edge/sites/` under the edge lock (and removed when off).
+   */
+  basicAuth?: boolean;
+  /**
    * nginx and OpenLiteSpeed: the hostnames certbot gets the app's certificate for, and the
    * account's contact email; the upload left the app's site before its first certificate as
    * `edge/sites/<app>.http.conf` (`.http.vhconf`).
@@ -1015,6 +1021,10 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
    */
   const shared = proxy === "openlitespeed" ? OPENLITESPEED_SITE_FILES.join(" ") : undefined;
   const additions = `${EDGE}/sites/${app}.additions`;
+  const htpasswdName = htpasswdFileName(app);
+  const htpasswd = `${EDGE}/sites/${htpasswdName}`;
+  const previousHtpasswd = ".htpasswd.previous";
+  const hasHtpasswd = proxy !== "caddy" && o.basicAuth === true;
   const tls = `${EDGE}/tls/${app}`;
   const local = plan.target.provider === "localhost";
   const tlsFiles = local ? LOCAL_TLS_FILES : TLS_FILES;
@@ -1057,6 +1067,7 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
             "done",
           ]),
       restore(PREVIOUS_ADDITIONS, additions),
+      ...(hasHtpasswd ? [restore(previousHtpasswd, htpasswd)] : []),
       `for f in ${tlsFiles}; do`,
       `  if [ -f ${tls}/$f.previous ]; then mv -f ${tls}/$f.previous ${tls}/$f; else rm -f ${tls}/$f; fi`,
       "done",
@@ -1207,7 +1218,7 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
           `  ${certbotRun(`--user 0:0 --cap-add CHOWN --entrypoint chown certbot "$(id -u):$(id -g)" ${LETSENCRYPT} ${ACME_WEBROOT} ${RELOAD_DIR}`)}`,
         ]
       : []),
-    `  rm -f ${PREVIOUS_SITE} ${PREVIOUS_ADDITIONS}`,
+    `  rm -f ${PREVIOUS_SITE} ${PREVIOUS_ADDITIONS}${hasHtpasswd ? ` ${previousHtpasswd}` : ""}`,
     `  if [ -f ${site} ]; then cp ${site} ${PREVIOUS_SITE}; fi`,
     ...(shared === undefined
       ? []
@@ -1219,6 +1230,14 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
           `  cp ${OPENLITESPEED_SITE_FILES.map((f) => `edge/sites/${app}.${f}`).join(" ")} ${EDGE}/sites/`,
         ]),
     `  if [ -f ${additions} ]; then cp ${additions} ${PREVIOUS_ADDITIONS}; fi`,
+    ...(hasHtpasswd
+      ? [
+          `  if [ -f ${htpasswd} ]; then cp ${htpasswd} ${previousHtpasswd}; fi`,
+          `  cp edge/sites/${htpasswdName} ${htpasswd}`,
+        ]
+      : proxy !== "caddy"
+        ? [`  rm -f ${htpasswd}`]
+        : []),
     ...installSite,
     o.additions ? `  cp additions.${proxy} ${additions}` : `  rm -f ${additions}`,
     `  if ! edge up -d --wait --remove-orphans || ! ${RELOAD[proxy]}; then`,

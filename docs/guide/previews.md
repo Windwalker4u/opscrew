@@ -289,13 +289,44 @@ name of the zone that has no record of its own.
 **What hidden addresses protect against:** someone guessing a preview's address from its pull
 request's number, and someone finding it in certificate logs or by scanning the server.
 
-**What they don't protect against:** anyone who has the link. Previews have no login in front, so
-an address shared in a chat, sent to a third-party script in a `Referer` header, or synced by a
-browser opens the preview. On a **public repository**, the pull request's comment and its **View
-deployment** button show the address to everyone who can read the pull request. Treat a preview as
-"anyone with the link": keep test data and [test keys](#the-preview-values-test-keys-only) in it,
-never real users' data. Previews also tell search engines not to index them
-(`X-Robots-Tag: noindex`).
+**What they don't protect against:** anyone who has the link. By default previews have no login in
+front, so an address shared in a chat, sent to a third-party script in a `Referer` header, or
+synced by a browser opens the preview. On a **public repository**, the pull request's comment and
+its **View deployment** button show the address to everyone who can read the pull request. Treat a
+preview as "anyone with the link" unless you turn on [password or Cloudflare Access
+protection](#password-or-cloudflare-access-protection): keep test data and
+[test keys](#the-preview-values-test-keys-only) in it, never real users' data. Previews also tell
+search engines not to index them (`X-Robots-Tag: noindex`).
+
+## Password or Cloudflare Access protection
+
+If you want a login in front of previews (or any non-production or private environment), you can
+opt in to either **HTTP Basic Auth** or **Cloudflare Access** per environment:
+
+```bash
+# HTTP Basic Auth (prompts for the password and stores only a local bcrypt hash in plan.yaml):
+npx opscrew env set preview --basic-auth reviewer
+
+# Or Cloudflare Access (one-time PIN sent by email):
+npx opscrew env set preview --access-email alice@example.com --access-email bob@example.com
+
+# Apply the change to the preview recipe or Cloudflare Access:
+npx opscrew provision --env preview
+```
+
+- **No plaintext password in git or logs:** OpsCrew hashes the password locally on your computer
+  with bcrypt (`$2b$`, cost 10) and writes only the hash to `security.basicAuth` in the
+  environment's `plan.yaml`. For scripts, pass the password on stdin (`--basic-auth-stdin`), never
+  as a command-line flag.
+- **Health probes keep working:** HTTP Basic Auth leaves the app's health check route
+  (`app.healthPath`) unauthenticated so deploy and uptime probes pass.
+- **Cloudflare-hosted sites (Workers):** HTTP Basic Auth runs on server proxies, not on Cloudflare
+  Workers; use `--access-email` (`security.cloudflareAccess`) to put a Cloudflare Access one-time
+  PIN policy in front of a Cloudflare-hosted site through the hash-approved Cloudflare plan.
+- **Webhooks and OAuth callbacks:** both HTTP Basic Auth and Cloudflare Access block
+  unauthenticated automated callers — payment webhooks, GitHub webhooks, OAuth callbacks, and API
+  or mobile clients. Turn protection off (`--no-basic-auth` or `--no-access`) on environments that
+  must receive external callbacks.
 
 ## Fewer servers or one domain
 

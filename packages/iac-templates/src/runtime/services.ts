@@ -1,5 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are Compose syntax, not JavaScript templates.
 import type { LoadBalancerPolicy } from "@opscrew/plan-schema";
+import type { BasicAuthSite } from "../edge/basic-auth";
 import { httpsPortSuffix, LOCALHOST_TLS } from "../edge/localhost";
 import type { SharedOriginHeader } from "../edge/origin-token";
 import { IMAGES } from "../pins";
@@ -154,6 +155,11 @@ export interface CaddySite {
         healthPath: string;
       }
     | undefined;
+  /**
+   * Opt-in HTTP Basic Auth (055): bcrypt hash checked on every path except `healthPath`
+   * (and `PORTAINER_VERSION_PATH` when `versionDir` is set).
+   */
+  basicAuth?: BasicAuthSite | undefined;
 }
 
 /**
@@ -402,8 +408,20 @@ function siteBlock(site: CaddySite, hosts: readonly string[], first: readonly st
       ? []
       : ["\t\tlb_try_duration 30s", "\t\tlb_try_interval 250ms"]),
   ];
+  const basicAuthLines =
+    site.basicAuth === undefined
+      ? []
+      : [
+          "\t@opscrew_basic_auth {",
+          `\t\tnot path ${site.basicAuth.healthPath}${site.versionDir === undefined ? "" : ` ${PORTAINER_VERSION_PATH}`}`,
+          "\t}",
+          `\tbasic_auth @opscrew_basic_auth bcrypt "${site.basicAuth.realm}" {`,
+          `\t\t${site.basicAuth.username} ${site.basicAuth.passwordHash}`,
+          "\t}",
+        ];
   lines.push(
     ...(sharedHeader === undefined ? [] : [`\timport ${sharedHeader.file}`]),
+    ...basicAuthLines,
     ...(site.versionDir === undefined
       ? []
       : [
