@@ -6,6 +6,7 @@ import {
   postgresImageVariant,
   postgresLogins,
   postgresPooler,
+  postgresReplica,
   type SelfHostedServiceKind,
   servicesOn,
 } from "@opscrew/plan-schema";
@@ -22,8 +23,10 @@ import {
   POSTGRES_OWNER_SECRET,
   POSTGRES_RUNTIME_SECRET,
   postgresDirect,
+  postgresReplicaApp,
   SERVICE_SPECS,
 } from "./entries";
+import { REPLICATOR_SECRET } from "./replica";
 import type {
   DatabaseSettings,
   GeneratedSecret,
@@ -36,6 +39,7 @@ import type {
 export * from "./pooler";
 export * from "./postgres-extensions";
 export * from "./postgres-logins";
+export * from "./replica";
 export {
   DRAGONFLY_MIN_VCPUS,
   grantHashSecret,
@@ -155,8 +159,31 @@ export function renderContext(
 export function appVariables(ctx: ServiceContext): Record<string, string> {
   const spec = serviceSpec(ctx.service.kind);
   const address = spec.address(ctx);
-  const variables = spec.conventionalVariables(ctx, address);
+  const variables = { ...spec.conventionalVariables(ctx, address), ...replicaVariables(ctx) };
   return ctx.variable === undefined ? variables : { ...variables, [ctx.variable]: address };
+}
+
+/**
+ * The names an app reads a PostgreSQL's standby by (057): the URL, and the split settings' read
+ * host and port. Only `app.env` has them, never the release's or the workers' own env files.
+ */
+const REPLICA_VARIABLES = new Set(["DATABASE_REPLICA_URL", "DB_READ_HOST", "DB_READ_PORT"]);
+
+/**
+ * What the app reads from the standby of the PostgreSQL of `ctx` (057, {@link postgresReplicaApp}):
+ * `DATABASE_REPLICA_URL`, and when the app reads `DB_HOST` and this is its {@link splitDatabase},
+ * `DB_READ_HOST` and `DB_READ_PORT` too. None without a placed standby.
+ */
+function replicaVariables(ctx: ServiceContext): Record<string, string> {
+  const replica = postgresReplicaApp(ctx);
+  if (replica === undefined) return {};
+  const split =
+    ctx.plan.app.env.some((variable) => variable.name === "DB_HOST") &&
+    splitDatabase(ctx.plan)?.name === ctx.service.name;
+  return {
+    DATABASE_REPLICA_URL: replica.address,
+    ...(split ? { DB_READ_HOST: replica.settings.host, DB_READ_PORT: replica.settings.port } : {}),
+  };
 }
 
 /**
@@ -179,17 +206,20 @@ export function initStepsFor(plan: DeployPlan, server = APP_SERVER): ServiceInit
 }
 
 /**
- * The secrets OpsCrew generates for `service`: its entry's, and with `logins: separate` a
- * PostgreSQL's `owner-password` and `runtime-password` too (047).
+ * The secrets OpsCrew generates for `service`: its entry's, with `logins: separate` a
+ * PostgreSQL's `owner-password` and `runtime-password` too (047), and with a standby its
+ * `replicator-password` (057), which {@link serviceRotation} leaves out.
  */
 export function serviceSecrets(service: PlanService): GeneratedSecret[] {
   const { secrets } = serviceSpec(service.kind);
-  return postgresLogins(service) ? [...secrets, ...POSTGRES_LOGINS.secrets] : secrets;
+  const all = postgresLogins(service) ? [...secrets, ...POSTGRES_LOGINS.secrets] : secrets;
+  return postgresReplica(service) === undefined ? all : [...all, REPLICATOR_SECRET];
 }
 
 /**
  * How `service`'s generated secrets rotate: its entry's rotation, and with `logins: separate` a
- * PostgreSQL's two logins' too, after its `password` (047); each of {@link serviceSecrets} once.
+ * PostgreSQL's two logins' too, after its `password` (047); each of {@link serviceSecrets} once,
+ * but a standby's `replicator-password`, which is not rotated (057, plan 23.).
  */
 export function serviceRotation(service: PlanService): ServiceRotation {
   const { rotation } = serviceSpec(service.kind);
@@ -340,6 +370,7 @@ function directVariables(
     const mine = Object.keys(appVariables(context(service, () => ""))).filter(
       (name) =>
         !given.has(name) &&
+        !REPLICA_VARIABLES.has(name) &&
         !isClientExposedEnvName(name) &&
         (!own.has(name) || service.variable === name),
     );

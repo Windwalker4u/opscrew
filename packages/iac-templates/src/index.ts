@@ -30,6 +30,7 @@ export {
 export { POOLER_MEMORY_MB } from "./catalog/pooler";
 export * from "./catalog/postgres-extensions";
 export * from "./catalog/postgres-logins";
+export * from "./catalog/replica";
 export type {
   DatabaseSettings,
   GeneratedSecret,
