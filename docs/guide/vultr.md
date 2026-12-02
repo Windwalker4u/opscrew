@@ -3,6 +3,9 @@
 OpsCrew can provision and operate hardened Ubuntu 24.04 LTS instances on [Vultr](https://www.vultr.com/)
 using the official `vultr/vultr` Terraform provider (`~> 2.33.2`) and Vultr API v2.
 
+**What OpsCrew reaches:** api.vultr.com: instances, Cloud Firewall groups, SSH keys, snapshots
+and live prices.
+
 ## Credentials (`VULTR_API_KEY`)
 
 1. Open the Vultr Customer Portal → **Account → API** (`https://my.vultr.com/settings/#settingsapi`)

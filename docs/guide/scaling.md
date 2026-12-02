@@ -78,7 +78,7 @@ scaling:
   copy, `worker.memoryMb * worker.count` for each enabled worker copy, any co-located services or
   monitoring, and the system's 384 MB reserve).
 - **Mix cloud providers and your own servers freely.** Set `target: { provider: digitalocean,
-  location: fra1 }` (or `hetzner`, `contabo`, `ovhcloud`) for another cloud provider, or
+  location: fra1 }` (or another provider's id and location) for another cloud provider, or
   `target: { provider: own, mode: vps-compose, arch: amd64 }` for a server you already own. Design
   asks for an own server's address and SSH login once and keeps them only on your computer.
 - **Single-instance workers and cron jobs stay on `app`.** Workers marked `single: true` (such as

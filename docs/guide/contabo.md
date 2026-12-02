@@ -5,6 +5,9 @@ does at [Hetzner Cloud](hetzner.md) and [DigitalOcean](digitalocean.md).
 You get the same result: a hardened server, the app deployed from [GitHub](https://github.com/)
 with TLS, health checks and rollback, and the `verify`, `secure` and `drift` checks.
 
+**What OpsCrew reaches:** api.contabo.com, and auth.contabo.com for its sign-in: servers,
+firewalls, SSH keys and snapshots. Its prices come from a dated list, since it has no price API.
+
 ## When to choose Contabo
 
 - **Cheap servers:** a Cloud VPS with 4 vCPU and 8 GB of memory costs less than a small server at

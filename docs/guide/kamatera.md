@@ -6,6 +6,9 @@ account, as it does at [Hetzner Cloud](hetzner.md), [DigitalOcean](digitalocean.
 app deployed from [GitHub](https://github.com/) with TLS, health checks and rollback, and the
 `verify`, `secure` and `drift` checks.
 
+**What OpsCrew reaches:** cloudcli.cloudwm.com, and console.kamatera.com for its public price
+list: servers and snapshots, and live prices.
+
 ## What Kamatera is here
 
 - **Servers in Europe, North America and Asia:** Frankfurt, Amsterdam, Stockholm, New York, Santa

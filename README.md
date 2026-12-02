@@ -18,7 +18,7 @@
 
 **Take any GitHub, GitLab, Gitea, or Forgejo repository to a hardened, zero-downtime production deployment on your own cloud or VPS—with plain OpenTofu/Terraform, Docker, Caddy/nginx, and CI/CD workflows committed directly to your repo.**
 
-> **Status: alpha.** Tested live on Hetzner Cloud, Contabo, a server you already own, an existing Portainer, Cloudflare, GitHub Pages, a cPanel account, and an SFTP-only host. DigitalOcean, OVHcloud, Kamatera, Plesk, and DirectAdmin are tested against fakes only so far. Expect breaking changes before 1.0.
+> **Status: alpha.** Tested live on Hetzner Cloud and Contabo, a server you already own, an existing Portainer, Cloudflare, GitHub Pages, a cPanel account, and an SFTP-only host. The other cloud server providers, Plesk, and DirectAdmin are tested against fakes only so far. Expect breaking changes before 1.0.
 
 Full documentation: **[docs.opscrew.dev](https://docs.opscrew.dev)** · Wiki: **[GitHub Wiki](https://github.com/opscrew-hub/opscrew/wiki)** · Guides & benchmarks: **[opscrew.dev/blog](https://opscrew.dev/blog/)**
 
@@ -55,7 +55,7 @@ https://github.com/user-attachments/assets/fdc8e119-b5ca-4db2-8d8d-fbdfdefa5ec2
 ## Supported Clouds, Git Platforms & Edge Proxies
 
 ### Cloud VPS & Managed Cloud Providers
-- **Cloud VPS (built-in):** [Hetzner Cloud](https://docs.opscrew.dev/hetzner/), [DigitalOcean](https://docs.opscrew.dev/digitalocean/), [Contabo](https://docs.opscrew.dev/contabo/), [OVHcloud](https://docs.opscrew.dev/ovhcloud/), [Kamatera](https://docs.opscrew.dev/kamatera/), [Akamai Cloud (Linode)](docs/guide/linode.md), and [Vultr](docs/guide/vultr.md).
+- **Cloud VPS (built-in):** <!-- opscrew:generated readme-clouds -->[Hetzner Cloud](https://docs.opscrew.dev/hetzner/), [DigitalOcean](https://docs.opscrew.dev/digitalocean/), [Contabo](https://docs.opscrew.dev/contabo/), [OVHcloud](https://docs.opscrew.dev/ovhcloud/), [Kamatera](https://docs.opscrew.dev/kamatera/), [Akamai Cloud (Linode)](https://docs.opscrew.dev/linode/), [Vultr](https://docs.opscrew.dev/vultr/), and [Scaleway](https://docs.opscrew.dev/scaleway/)<!-- /opscrew:generated -->.
 - **AWS, Google Cloud & Azure (official provider plugins):** Install with `npx opscrew plugin add aws`, `gcp`, or `azure` for managed services and OpenTofu HCL—including [AWS](https://docs.opscrew.dev/aws/) (Lambda Web Functions, Lightsail Containers, ECS Fargate, EC2 + Docker Compose, RDS, ElastiCache Valkey, S3 + CloudFront, CloudWatch), [Google Cloud (GCP)](https://docs.opscrew.dev/gcp/), and [Microsoft Azure](https://docs.opscrew.dev/azure/).
 - **Self-hosted & local targets:** [A VPS you already own](https://docs.opscrew.dev/own-server/), [home hosting](https://docs.opscrew.dev/home-hosting/), [an existing Portainer](https://docs.opscrew.dev/portainer-target/) (or let OpsCrew install [Portainer](https://docs.opscrew.dev/portainer/)), and [your own computer's Docker stack](https://docs.opscrew.dev/localhost/).
 - **Serverless, static & shared hosting:** [Cloudflare](https://docs.opscrew.dev/cloudflare-hosting/), [GitHub Pages](https://docs.opscrew.dev/github-pages/), and [cPanel, Plesk, DirectAdmin, or SFTP-only](https://docs.opscrew.dev/hosting-accounts/) hosting accounts.
@@ -211,7 +211,7 @@ See the full breakdown in the Wiki: **[OpsCrew vs Coolify, Dokploy, Kamal, Verce
 ### OpsCrew GitHub Wiki
 - **[Wiki Home](https://github.com/opscrew-hub/opscrew/wiki)** — Architecture overview & quick index
 - **[Getting Started & Full CLI Reference](https://github.com/opscrew-hub/opscrew/wiki/Getting-Started-and-CLI-Reference)** — 7-step workflow, all 23 CLI commands & repo layout
-- **[Cloud Providers & Hosting Targets](https://github.com/opscrew-hub/opscrew/wiki/Cloud-Providers-and-Hosting-Targets)** — 10 clouds (Hetzner, DO, AWS, GCP, Azure, Linode, Vultr, etc.), Own VPS, Home Hosting & Portainer
+- **[Cloud Providers & Hosting Targets](https://github.com/opscrew-hub/opscrew/wiki/Cloud-Providers-and-Hosting-Targets)** — Cloud VPS providers, AWS, GCP & Azure, Own VPS, Home Hosting & Portainer
 - **[Git Platforms, CI/CD & Edge Proxies](https://github.com/opscrew-hub/opscrew/wiki/Git-Platforms-CI-CD-and-Edge-Proxies)** — GitHub, GitLab, Gitea, Forgejo, runners & Cloudflare/Bunny/Gcore/Fastly
 - **[Zero-Downtime Deployments & Rollbacks](https://github.com/opscrew-hub/opscrew/wiki/Zero-Downtime-Deployments-and-Rollbacks)** — `kamal-proxy` + Caddy/nginx switch, migrations & digest rollbacks
 - **[Security Hardening & Private Networking](https://github.com/opscrew-hub/opscrew/wiki/Security-Hardening-and-Private-Networking)** — Free `opscrew scan`, SSH/`fail2ban`, WireGuard, SOPS & credential rotation

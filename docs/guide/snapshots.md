@@ -302,8 +302,8 @@ the copy's files and any copy left.
 
 ## Whole-server snapshots
 
-On a server OpsCrew created at [Hetzner Cloud](hetzner.md),
-[DigitalOcean](digitalocean.md), [Contabo](contabo.md), [OVHcloud](ovhcloud.md), [Kamatera](kamatera.md), [Akamai Cloud (Linode)](linode.md) or [Vultr](vultr.md), the provider can also
+On a server OpsCrew created at one of
+[the cloud providers OpsCrew creates servers on](index.md#where-your-app-runs), the provider can also
 snapshot the whole disk:
 
 ```bash

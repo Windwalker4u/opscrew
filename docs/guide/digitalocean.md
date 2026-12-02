@@ -6,6 +6,9 @@ on your own account, as it does at [Hetzner Cloud](hetzner.md), [Contabo](contab
 hardened server, the app deployed from [GitHub](https://github.com/) with TLS, health checks and
 rollback, and the `verify`, `secure` and `drift` checks.
 
+**What OpsCrew reaches:** api.digitalocean.com for Droplets, firewalls, volumes and live prices,
+and `<region>.digitaloceanspaces.com` for Spaces.
+
 ## When to choose DigitalOcean
 
 - **Your account is already there,** or your team's.

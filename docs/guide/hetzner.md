@@ -6,6 +6,9 @@ own account, as it does at [DigitalOcean](digitalocean.md), [Contabo](contabo.md
 hardened server, the app deployed from [GitHub](https://github.com/) with TLS, health checks and
 rollback, and the `verify`, `secure` and `drift` checks.
 
+**What OpsCrew reaches:** api.hetzner.cloud for servers, firewalls, volumes and live prices,
+and `<location>.your-objectstorage.com` for Hetzner Object Storage.
+
 ## When to choose Hetzner Cloud
 
 - **No contract:** a server has no minimum term, and `npx opscrew destroy` deletes it at once (see

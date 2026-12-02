@@ -5,6 +5,9 @@ OpsCrew can create and manage your app's server on [Scaleway](https://www.scalew
 LTS server, stateful Scaleway Security Group, automatic TLS, zero-downtime GitHub Actions deploys,
 and `verify`, `secure` and `drift` checks.
 
+**What OpsCrew reaches:** api.scaleway.com: instances, security groups, snapshots and live
+prices.
+
 ## Before you start
 
 1. Create an account at [Scaleway](https://console.scaleway.com/register).

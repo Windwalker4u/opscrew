@@ -130,6 +130,7 @@ before it writes anything.
 - **`OPSCREW_MCP_CLIENT`:** tells OpsCrew's server that it runs under Codex, for its error
   messages. It isn't a token.
 
+<!-- opscrew:generated codex-env-vars -->
 ```toml
 [mcp_servers.opscrew]
 command = "npx"
@@ -189,5 +190,6 @@ env_vars = [
   "OPSCREW_HOME",
 ]
 ```
+<!-- /opscrew:generated -->
 
 **Claude Code:** the two commands on [the plugin's page](claude-code-plugin.md#install).

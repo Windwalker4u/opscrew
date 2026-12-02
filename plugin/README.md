@@ -95,17 +95,8 @@ It talks to these services, with the tokens you set in your own environment, and
 steps you run:
 
 - **GitHub** (api.github.com): your repository, pull requests, Actions secrets and workflows.
-- **Hetzner Cloud and DigitalOcean:** servers, firewalls, volumes, object storage, and live prices
-  for the cost estimates.
-- **Contabo** (api.contabo.com, and auth.contabo.com for its sign-in): servers, firewalls, SSH keys
-  and snapshots. Its prices come from a dated list, since it has no price API.
-- **OVHcloud** (api.eu.ovhcloud.com, and auth.eu.ovhcloud.com for its sign-in): servers, security
-  groups, SSH keys and snapshots in your Public Cloud project, and live prices.
-- **Kamatera** (cloudcli.cloudwm.com, and console.kamatera.com for its public price list): servers
-  and snapshots, and live prices.
-- **Akamai Cloud (Linode)** (api.linode.com): instances, Cloud Firewalls, SSH keys, custom images
-  (snapshots) and live prices.
-- **Vultr** (api.vultr.com): instances, Cloud Firewall groups, SSH keys, snapshots and live prices.
+- **The cloud provider you chose** (its page in [the guide](https://docs.opscrew.dev/) lists its API
+  hosts): servers, firewalls, SSH keys, snapshots, and prices for the cost estimates.
 - **Cloudflare:** DNS records, TLS settings, rules and Workers; DNS-over-HTTPS lookups
   (cloudflare-dns.com) when it checks a site.
 - **Porkbun, Namecheap and GoDaddy**, only in the `domain` steps: availability, prices, purchases

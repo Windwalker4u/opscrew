@@ -6,6 +6,9 @@ alongside [Hetzner Cloud](hetzner.md), [DigitalOcean](digitalocean.md), [Contabo
 server, native Linode Cloud Firewall, automatic TLS, zero-downtime GitHub Actions deploys, and
 `verify`, `secure` and `drift` checks.
 
+**What OpsCrew reaches:** api.linode.com: instances, Cloud Firewalls, SSH keys, custom images
+(snapshots) and live prices.
+
 ## Before you start
 
 1. Create an account at [Akamai Cloud (Linode)](https://login.linode.com/signup).

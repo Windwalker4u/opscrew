@@ -27,7 +27,7 @@ the storage, or put this in an answers file (`npx opscrew interview --answers <f
 ```yaml
 keepExternalServices:
   s3: false
-objectStorage: hetzner # optional: garage, hetzner, digitalocean, contabo or r2, as offered
+objectStorage: hetzner # optional: garage, r2 or the cloud provider's id for its own storage, as offered
 ```
 
 Without `objectStorage`, design picks the default described below. You can also set the storage
@@ -41,7 +41,7 @@ in `opscrew/plan.yaml`, as below.
 | **DigitalOcean Spaces** | the app runs on DigitalOcean | a monthly base per account, with storage and downloads included |
 | **Hetzner Object Storage** | the app runs on Hetzner Cloud in Falkenstein (fsn1), Nuremberg (nbg1) or Helsinki (hel1) | a monthly base per account, with storage and downloads included |
 | **Contabo Object Storage** | the app runs on [Contabo](contabo.md) and is expected to store at most 250 GB: in EU for the EU region, US-central for both US regions, SIN for Singapore | a monthly price per storage, with free downloads |
-| **[Garage](https://garagehq.deuxfleurs.fr/)** | always; on Hetzner Cloud, DigitalOcean and Contabo only when you choose it | free: it keeps the files on the server's own disk and uses 64 MB of its memory |
+| **[Garage](https://garagehq.deuxfleurs.fr/)** | always; on a cloud provider with its own storage above, only when you choose it | free: it keeps the files on the server's own disk and uses 64 MB of its memory |
 
 Garage is a small S3-compatible storage server (AGPL 3.0) that OpsCrew runs as one of the app's
 components, without replication: the files are as safe as the server's disk and your backups of

@@ -5,6 +5,7 @@ an app yet.
 
 ## Where your app runs
 
+<!-- opscrew:generated guide-links -->
 - [Deploy to Hetzner Cloud](hetzner.md)
 - [Deploy to DigitalOcean](digitalocean.md)
 - [Deploy to Contabo](contabo.md)
@@ -13,6 +14,7 @@ an app yet.
 - [Deploy to Akamai Cloud (Linode)](linode.md)
 - [Deploy to Vultr](vultr.md)
 - [Deploy to Scaleway](scaleway.md)
+<!-- /opscrew:generated -->
 - [Deploy to Amazon Web Services (AWS)](aws.md)
 - [Deploy to Microsoft Azure](azure.md)
 - [Deploy to Google Cloud (GCP)](gcp.md)
@@ -101,6 +103,10 @@ catalogue. Its schema is
 - [OpsCrew in Codex: the plugin](codex-plugin.md)
 - [OpsCrew in Gemini CLI: the extension](gemini-cli.md)
 - [OpsCrew in other AI apps: Claude Desktop, Codex, Cursor and VS Code](mcp-clients.md)
+
+## Contributing
+
+- [Adding a cloud server provider](provider-packages.md)
 
 ## Security
 

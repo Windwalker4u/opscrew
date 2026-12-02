@@ -6,6 +6,9 @@ your own account, as it does at [Hetzner Cloud](hetzner.md), [DigitalOcean](digi
 [GitHub](https://github.com/) with TLS, health checks and rollback, and the `verify`, `secure` and
 `drift` checks.
 
+**What OpsCrew reaches:** api.eu.ovhcloud.com, and auth.eu.ovhcloud.com for its sign-in:
+servers, security groups, SSH keys and snapshots in your Public Cloud project, and live prices.
+
 ## What OVHcloud is here
 
 - **Servers in your Public Cloud project.** OVHcloud keeps servers in a Public Cloud project, which

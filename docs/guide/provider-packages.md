@@ -1,0 +1,88 @@
+# Adding a cloud server provider
+
+A cloud server provider OpsCrew creates servers on is one package, `packages/providers/<id>/`, and
+one guide page, `docs/guide/<id>.md`. You edit nothing else by hand: every list that names all the
+providers (the contracts' ids, the registry, the plan schemas, the plugin manifests, the README and
+the guide's lists) is generated from the packages. The contract is in
+[ADR 0029](../adr/0029-cloud-provider-contract.md) and [ADR 0041](../adr/0041-provider-packages-as-source.md);
+a complete example that never leaves the test suite is the fixture provider in
+[`scripts/__fixtures__/provider-fixture/`](../../scripts/__fixtures__/provider-fixture/).
+
+## The package
+
+- **`package.json`:** named `@opscrew/provider-<id>`, with `"private": true`. Only a folder under
+  `packages/providers/` in the workspace can be a built-in provider; nothing is found at run time.
+- **`declaration.json`,** at the package's root: the plain facts the layers below the registry need.
+  OpsCrew reads it as data, never runs it, and refuses unknown keys.
+  - `contractVersion`: `1`.
+  - `id`: lower-case letters and digits, 2 to 31 of them, starting with a letter. It can't be one
+    of the other targets' or providers' ids (`own`, `portainer`, `localhost`, `hosting`,
+    `cloudflare-workers`, `github-pages`, `aws`, `azure`, `gcp`, `cloudflare`, `github`).
+  - `order`: a whole number above 0 that no other provider uses. Every generated list follows it.
+  - `defaultImage`: the server image the provider's module starts from.
+  - `credentials.envPrefixes`: the upper-case prefixes of the provider's variables. OpsCrew's agent
+    never sees a variable that starts with one.
+  - `credentials.redaction`: the provider's token formats, each
+    `{ "id", "pattern": { "source", "flags" }, "group"?, "sample" }`, with `g` in its flags. The
+    redactor hides every match in logs, reports and audit entries.
+  - `agentPolicy`: the provider's own CLIs (`commands`) and config folders (`configDirs`), which
+    the agent may never run or read.
+- **`src/definition.ts`:** the provider's definition: its display name, credential variables and
+  how they are checked, what it offers (sizes, locations, snapshots, resize, removal, firewall),
+  its module, and the texts users see. It imports `declaration.json` and takes the shared fields
+  from it.
+- **`samples`,** in the definition: plain data the shared test fakes read, so no shared test keeps
+  a list of providers:
+  - a `location` and a `serverType` from the provider's static price list, with their `monthly`
+    price and `pricesIncludeVat`;
+  - `server`: the app's server as the provider's API reports it (`id`, `status`, and `nameOnly`
+    when the API knows a server only by its name);
+  - `newServer`: an `id`, and an `ipv4` and an `ipv6` from the documentation ranges
+    (`198.51.100.0/24`, `2001:db8::/32`);
+  - `snapshotId`.
+- **`sample` templates:** every token rule and every redaction entry has a `sample`, a template
+  such as `dop_v1_{{hex:64}}`. The parts are `{{hex:N}}`, `{{alnum:N}}`, `{{upper:N}}`,
+  `{{digits:N}}` and `{{base64url:N}}` around literal text. Tests fill it with
+  `fakeToken(template)` from `@opscrew/core/testing`, so no secret-shaped literal is ever
+  committed, and the token's pattern must match the filled text.
+- **`module/`:** the provider's OpenTofu and Terraform module for the server, which both engines'
+  checks run over.
+
+## The guide page
+
+`docs/guide/<id>.md` is a new file, never an edit to a shared one. Follow the shape of an existing
+provider's page: the credentials and where to create them, the locations, sizes and billing, the
+firewall, snapshots, resizing, removing the app, and a **What OpsCrew reaches** line with the
+provider's API hosts.
+
+Shared pages describe what a provider can do and link to the guide's list instead of naming
+providers. A test (`packages/cli/src/shared-prose.test.ts`) fails when a line of shared prose
+outside a generated block names three or more built-in providers.
+
+## Generating the lists
+
+```bash
+pnpm install           # links the new package into the workspace
+pnpm gen:providers     # writes every generated list from the packages
+pnpm install           # again when the registry's dependencies changed; the generator says so
+pnpm check
+```
+
+`pnpm gen:providers` reads no network, clock or environment, so the same packages always give the
+same files. Each generated file has a test that fails with "run `pnpm gen:providers`" when it is
+out of date.
+
+## What the pull request may change
+
+Besides the package and its guide page, only generated output:
+
+- `packages/contracts/src/generated/**` and `packages/providers/registry/src/generated/**`;
+- `packages/providers/registry/package.json` (its provider dependencies);
+- `packages/plan-schema/schemas/*.schema.json`;
+- `plugin/.claude-plugin/plugin.json` and `plugin/.codex-plugin/plugin.json`;
+- `README.md` and `docs/guide/{index,mcp-clients,credential-rotation,retarget}.md`, inside their
+  generated blocks only;
+- `pnpm-lock.yaml`.
+
+If the provider needs a change anywhere else, open an issue for the core's lead first: a shared
+file that still needs a provider's edit is a gap in the contract.
