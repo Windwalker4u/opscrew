@@ -137,7 +137,7 @@ function blocked(app: string, command: string, records: readonly Blocking[]): Op
   if (addresses.length > 0) {
     found.push(`records OpsCrew did not create: ${listText(addresses.map(label))}`);
     hints.push(
-      "Delete the records OpsCrew did not create in the Cloudflare dashboard (DNS → Records) if they belong to a host you no longer use.",
+      "Delete the address records (A, AAAA, CNAME) OpsCrew did not create in the Cloudflare dashboard (DNS → Records) if they belong to a host you no longer use.",
     );
   }
   if (others.length > 0) {
@@ -223,6 +223,27 @@ export function describeManagedDns(plan: ManagedDnsPlan, zoneName: string): stri
     hashLabel: "Cloudflare records plan hash",
     hash: plan.planHash,
   });
+}
+
+/** The type of the record at `domain` among `records` (the app's), for the user's instructions. */
+function appRecordType(records: readonly ManagedDnsRecord[], domain: string): string {
+  const name = normalizeHostName(domain);
+  return records.find((r) => normalizeHostName(r.name) === name)?.type ?? "record";
+}
+
+/**
+ * True when the zone holds `record`: a record of its type at its name with its content, whoever
+ * wrote it.
+ */
+export async function zoneHolds(
+  zone: Pick<ManagedDnsZone, "client" | "zoneId">,
+  record: ManagedDnsRecord,
+): Promise<boolean> {
+  const name = normalizeHostName(record.name);
+  const wanted = comparable(record.type, record.content);
+  return (await zone.client.listDnsRecords(zone.zoneId, { name, type: record.type })).some(
+    (there) => comparable(there.type, there.content) === wanted,
+  );
 }
 
 /** What {@link applyManagedDns} did: the plan (absent with no records) and whether it wrote. */
@@ -385,6 +406,11 @@ export async function syncManagedDns(
     address: string | undefined;
     noAddress: string;
     planOnly: boolean;
+    /**
+     * The domain's record if it is the root of its zone, which OpsCrew can't tell without the
+     * zone: listed beside the others when the user creates them (a Container App's A record).
+     */
+    rootRecord?: ManagedDnsRecord;
   },
 ): Promise<ManagedDnsOutcome & { records: ManagedDnsRecord[] }> {
   const domain = input.plan.dns.domain;
@@ -414,6 +440,12 @@ export async function syncManagedDns(
         [
           `${domain}'s DNS is not on Cloudflare, so create these records at your DNS provider yourself, each DNS only (not proxied):`,
           ...lines,
+          ...(input.rootRecord === undefined
+            ? []
+            : [
+                `If ${domain} is the root of its zone (example.com, not app.example.com), create this record instead of the ${appRecordType(records, domain)} at ${domain}:`,
+                `  ${input.rootRecord.type} ${normalizeHostName(input.rootRecord.name)} → ${input.rootRecord.content}`,
+              ]),
         ].join("\n"),
       ),
     );

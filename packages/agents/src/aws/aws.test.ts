@@ -548,6 +548,38 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
     ]);
   });
 
+  it("asks for and applies a plan without changes when there are secrets to write, and writes them", async () => {
+    const { deps } = await createTestDeps();
+    const designed = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    const engine = unchanged(fakeEngine());
+    const connector = fakeConnector();
+    const request = vi.spyOn(deps.approvals, "request");
+
+    const result = await runAwsProvision(deps, {
+      plan: designed.plan,
+      engine,
+      githubRepo: "acme/shop",
+      connector,
+      allowWorkspaceFallback: true,
+      cloudflare: fakeManagedZone().managed,
+      secrets: [
+        {
+          store: "secrets-manager",
+          name: "/opscrew/shop-api/prod/APP_SECRET",
+          value: "changed-aws",
+        },
+      ],
+    });
+
+    expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["iac-apply"]);
+    expect(engine.applyCalls).toBe(1);
+    expect(result.writtenSecretNames).toEqual(["/opscrew/shop-api/prod/APP_SECRET"]);
+    expect(connector.writeSecrets).toHaveBeenCalled();
+  });
+
   it("--plan-only shows the records plan of the state and returns its hash, changing nothing", async () => {
     const { deps } = await createTestDeps();
     const designed = await runAwsDesign(deps, {

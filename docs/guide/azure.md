@@ -65,8 +65,8 @@ domain needs, both DNS only (not proxied):
 - the `asuid.<domain>` TXT record, which Azure checks to confirm you own the domain (the plan names
   it but leaves its value out);
 - the domain's `CNAME` to the app's Azure host name (the `app_fqdn` output). On VM + Compose,
-  `app_fqdn` is the server's IP, so the record is an `A` record. At the zone apex, a Container App gets an `A` record to its environment's
-  IP (the `static_ip` output), as Azure requires there.
+  `app_fqdn` is the server's IP, so the record is an `A` record. At the zone apex, a Container App
+  gets an `A` record to its environment's IP (the `static_ip` output), as Azure requires there.
 
 OpsCrew writes them only after you approve that plan's hash. If anything in the zone changes between
 the plan and your approval, it writes nothing. It changes only records it created itself. If another
@@ -76,10 +76,18 @@ the zone apex), use a subdomain.
 
 On Container Apps and App Service, Azure binds the domain only once both records are in DNS. So in the
 same run, OpsCrew plans a second infrastructure change that binds the domain to the app and adds the
-free managed certificate Azure issues and renews (`custom-domain.tf`). You approve it by its own hash. At the zone apex, Azure validates that certificate over HTTP; on a subdomain, by its CNAME. When the domain goes, OpsCrew removes `custom-domain.tf`, so the next plan shows the binding's removal for your approval.
-Later runs see the records in the zone and keep the binding in the first plan. If your DNS isn't on
-Cloudflare, OpsCrew lists the records for you to create yourself. Once they're in place, turn on the
-binding with `npx opscrew design --set compute.customDomain=true`.
+free managed certificate Azure issues and renews (`custom-domain.tf`). You approve it by its own hash.
+At the zone apex, Azure validates that certificate over HTTP; on a subdomain, by its CNAME. Later runs
+find both records in the zone with the values Azure gave, whoever wrote them, and keep the binding in
+the first plan. When the domain goes, OpsCrew removes `custom-domain.tf` and says so, and the same
+run's plan shows the binding's removal for your approval.
+
+If your DNS isn't on Cloudflare, OpsCrew lists the records for you to create yourself. It can't tell a
+root domain (`example.com`) from a subdomain there, so for a Container App it also lists the `A`
+record to the environment's IP to create instead of the `CNAME` when the domain is the root. App
+Service at a root domain needs an `A` record to the app's inbound IP address, which you create
+outside Cloudflare yourself. Once the records are in place, turn on the binding with
+`npx opscrew design --set compute.customDomain=true`.
 
 In a script, run `npx opscrew provision --plan-only` first. After the first apply, it also prints the
 Cloudflare records plan's hash, which you pass as one more `--approve`. `--yes` never approves it. On managed clouds, an infrastructure hash printed by an earlier `--plan-only` run doesn't match the plan the approving run makes yet, so approve the infrastructure plan in a terminal.

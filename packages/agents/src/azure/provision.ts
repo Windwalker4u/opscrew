@@ -13,7 +13,6 @@
  */
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { OPSCREW_MANAGED_COMMENT } from "@opscrew/connector-cloudflare";
 import type {
   IacApplyResult,
   IacEngine,
@@ -28,14 +27,16 @@ import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
+  appRecord,
   type ManagedDnsRecord,
   type ManagedDnsZone,
   planChangesNothing,
   requireManagedZone,
   syncManagedDns,
   validationPairs,
+  zoneHolds,
 } from "../shared/managed-dns";
-import { AZURE_RENDERED_FILES, removeUnrendered } from "../shared/managed-files";
+import { AZURE_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import {
   type AzurePluginOptions,
   loadAzurePlugin,
@@ -104,22 +105,36 @@ function withBinding(target: AzureTarget, apex: boolean): AzureTarget {
   return draft;
 }
 
+/** The `asuid` TXT records the outputs list, for the records plan. */
+function asuidRecords(outputs: Record<string, unknown>): ManagedDnsRecord[] {
+  return validationPairs(outputs.asuid_validation_records).map((pair) => ({
+    type: "TXT",
+    name: pair.name,
+    content: pair.value,
+    purpose:
+      "Azure checks this record to confirm you own the domain before it binds it to the app.",
+    hideContent: true,
+  }));
+}
+
 /**
- * True when the zone holds what Azure checks before it binds `domain`, as OpsCrew's records plan
- * wrote it from the outputs: the `asuid` TXT record and the domain's record (`appType`: a CNAME,
- * or an A at a Container App's zone apex), both carrying OpsCrew's comment. Records written by
- * hand are confirmed by the records plan first.
+ * True when the zone already holds what Azure checks before it binds `domain`, by content and
+ * whoever wrote it: the `asuid` TXT record with the value the earlier `outputs` give, and the
+ * domain's record pointing at the app's `address` (a CNAME to `app_fqdn`, or an A to `static_ip`
+ * at a Container App's zone apex). Without earlier outputs (a first run), false.
  */
 async function verifiedInZone(
   zone: ManagedDnsZone,
   domain: string,
-  appType: "A" | "CNAME",
+  outputs: Record<string, unknown>,
+  address: unknown,
 ): Promise<boolean> {
-  const own = async (name: string, type: string) =>
-    (await zone.client.listDnsRecords(zone.zoneId, { name, type })).some(
-      (record) => record.comment === OPSCREW_MANAGED_COMMENT,
-    );
-  return (await own(`asuid.${domain}`, "TXT")) && (await own(domain, appType));
+  const asuid = asuidRecords(outputs);
+  if (asuid.length === 0 || typeof address !== "string" || address === "") return false;
+  for (const record of [...asuid, appRecord(domain, address, "")]) {
+    if (!(await zoneHolds(zone, record))) return false;
+  }
+  return true;
 }
 
 /** One infrastructure plan, approved by its hash and applied (unless it changes nothing). */
@@ -172,13 +187,21 @@ export async function runAzureProvision(
   // Azure wants a Container App's zone apex as an A record to the environment's IP (`static_ip`).
   const apexIp = apex && target.compute === "container-apps";
   const appType = apexIp ? "A" : "CNAME";
+  /** {@link verifiedInZone} with the outputs an earlier apply left in the state (none at first). */
+  async function verifiedEarlier(zone: ManagedDnsZone, name: string): Promise<boolean> {
+    const earlier = await options.engine.output(infraDir, { env: deps.env }).catch(() => ({}));
+    return verifiedInZone(zone, name, earlier, addressOf(earlier));
+  }
+  /** Where the domain points: the environment's IP at a Container App's apex, else `app_fqdn`. */
+  const addressOf = (outputs: Record<string, unknown>) =>
+    apexIp ? outputs.static_ip : outputs.app_fqdn;
+  const infraDir = safeRepoPath(deps.paths.root, plan.infra.dir);
   let bound =
     bindable &&
     (target.components.compute?.config.customDomain === true ||
-      (zone !== undefined && (await verifiedInZone(zone, domain, appType))));
+      (zone !== undefined && (await verifiedEarlier(zone, domain))));
 
   const renderedFiles = new Set<string>();
-  const infraDir = safeRepoPath(deps.paths.root, plan.infra.dir);
   await mkdir(infraDir, { recursive: true });
   const writeRendered = async (baseDir: string, file: ManagedCloudRenderedFile): Promise<void> => {
     const dest = safeRepoPath(baseDir, file.path);
@@ -209,11 +232,12 @@ export async function runAzureProvision(
     });
     for (const file of hclFiles) await writeRendered(infraDir, file);
     // A file rendered before and not now (a binding whose domain went) leaves the plan with it.
-    await removeUnrendered(
+    const removed = await removeUnrendered(
       infraDir,
       AZURE_RENDERED_FILES,
       hclFiles.map((file) => file.path),
     );
+    if (removed.length > 0) deps.reporter.info(removedText(plan.infra.dir, removed));
     await writeRendered(deps.paths.root, { ...workflowFile, path: plan.cicd.workflowPath });
 
     deps.reporter.step("Running OpenTofu init and plan for Azure");
@@ -335,22 +359,23 @@ export async function runAzureProvision(
   }
 
   const planOnly = options.planOnly === true;
-  const address = apexIp ? last.outputs.static_ip : last.outputs.app_fqdn;
+  const address = addressOf(last.outputs);
+  const staticIp = last.outputs.static_ip;
   const dns = await syncManagedDns(deps, {
     plan,
     provider: "Azure",
     zone,
-    validation: validationPairs(last.outputs.asuid_validation_records).map((pair) => ({
-      type: "TXT",
-      name: pair.name,
-      content: pair.value,
-      purpose:
-        "Azure checks this record to confirm you own the domain before it binds it to the app.",
-      hideContent: true,
-    })),
+    validation: asuidRecords(last.outputs),
     address: typeof address === "string" ? address : undefined,
     noAddress: `The Azure ${target.compute} setup has no address (the \`${apexIp ? "static_ip" : "app_fqdn"}\` output) for ${domain} to point at, so OpsCrew wrote no record for the domain itself: the domain does not reach the app yet.`,
     planOnly,
+    // Without the zone OpsCrew can't tell a root domain, where a Container App needs an A record.
+    ...(zone === undefined &&
+    domain !== undefined &&
+    target.compute === "container-apps" &&
+    typeof staticIp === "string"
+      ? { rootRecord: appRecord(domain, staticIp, "") }
+      : {}),
   });
 
   // The records are in DNS now (written or already there): the binding can follow.

@@ -33,7 +33,7 @@ import {
   syncManagedDns,
   validationPairs,
 } from "../shared/managed-dns";
-import { AWS_RENDERED_FILES, removeUnrendered } from "../shared/managed-files";
+import { AWS_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
 import { awsHostFiles } from "./host";
 import {
   type AwsPluginOptions,
@@ -201,11 +201,12 @@ export async function runAwsProvision(
   }
   // A file rendered before and not now (an ec2-compose host's first-boot file after a move to ECS)
   // leaves the plan with it.
-  await removeUnrendered(
+  const removed = await removeUnrendered(
     infraDir,
     AWS_RENDERED_FILES,
     infraFiles.map((file) => file.path),
   );
+  if (removed.length > 0) deps.reporter.info(removedText(plan.infra.dir, removed));
   await writeRendered(deps.paths.root, {
     ...workflowFile,
     path: plan.cicd.workflowPath,

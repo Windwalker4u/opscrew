@@ -5,6 +5,7 @@
  */
 import { rm } from "node:fs/promises";
 import path from "node:path";
+import { listText } from "@opscrew/core";
 
 /**
  * The files OpsCrew renders into an AWS root, by name: the HCL, and an ec2-compose host's
@@ -82,4 +83,10 @@ export async function removeUnrendered(
     if (existed) removed.push(name);
   }
   return removed;
+}
+
+/** What a run says about the files {@link removeUnrendered} removed from `dir`. */
+export function removedText(dir: string, removed: readonly string[]): string {
+  const one = removed.length === 1;
+  return `Removed ${listText(removed)} from ${dir}: this plan no longer renders ${one ? "it" : "them"}, so the plan removes what ${one ? "it" : "they"} described.`;
 }

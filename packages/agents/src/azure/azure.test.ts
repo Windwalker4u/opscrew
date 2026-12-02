@@ -654,22 +654,22 @@ describe("Azure apply result ok=false fails closed (issue #87)", () => {
     expect(result.writtenSecretNames).toEqual(["APP-SECRET"]);
   });
 
-  it("does not bind in the first plan on records OpsCrew did not write, and binds once the records plan confirmed them", async () => {
+  it("keeps the binding in every later run's first plan on hand-made records with the right content", async () => {
     const { deps, root } = await createTestDeps();
     const designed = await runAzureDesign(deps, {
       optionId: "azure-lean",
       allowWorkspaceFallback: true,
     });
+    const infraDir = path.join(root, designed.plan.infra.dir);
     const fqdn = "opscrew-shop-api-prod.blueriver-1a2b3c.westeurope.azurecontainerapps.io";
-    const engine = fakeEngine({
-      outputs: {
-        asuid_validation_records: [
-          { name: "asuid.shop.example.com", value: "VERIFICATION-TOKEN-123" },
-        ],
-        app_fqdn: fqdn,
-      },
-    });
+    const outputs = {
+      asuid_validation_records: [
+        { name: "asuid.shop.example.com", value: "VERIFICATION-TOKEN-123" },
+      ],
+      app_fqdn: fqdn,
+    };
     const cloudflare = fakeManagedZone();
+    // Written by hand, without OpsCrew's comment, with the right content.
     cloudflare.fake.addRecord(cloudflare.zone, {
       type: "TXT",
       name: "asuid.shop.example.com",
@@ -680,29 +680,71 @@ describe("Azure apply result ok=false fails closed (issue #87)", () => {
       name: "shop.example.com",
       content: fqdn,
     });
-    const rendered: boolean[] = [];
-    const plan = engine.plan.bind(engine);
-    engine.plan = vi.fn(async (...args: Parameters<IacEngine["plan"]>) => {
-      rendered.push(
-        await readFile(path.join(root, designed.plan.infra.dir, "custom-domain.tf"), "utf8").then(
-          () => true,
-          () => false,
-        ),
-      );
-      return plan(...args);
-    });
+    /** An engine whose state holds the outputs only once something was applied, as on a first run. */
+    const engineFor = (fresh: boolean) => {
+      const engine = fakeEngine({ outputs });
+      if (fresh) engine.output = vi.fn(async () => (engine.applied ? outputs : {}));
+      const bindingAtPlan: boolean[] = [];
+      const plan = engine.plan.bind(engine);
+      engine.plan = vi.fn(async (...args: Parameters<IacEngine["plan"]>) => {
+        bindingAtPlan.push((await readdir(infraDir)).includes("custom-domain.tf"));
+        return plan(...args);
+      });
+      return { engine, bindingAtPlan };
+    };
+    const provision = (engine: IacEngine) =>
+      runAzureProvision(deps, {
+        plan: designed.plan,
+        engine,
+        githubRepo: "acme/shop",
+        connector: fakeConnector(),
+        allowWorkspaceFallback: true,
+        cloudflare: cloudflare.managed,
+      });
 
+    // First run: no outputs yet, so the binding follows the records in a second plan.
+    const first = engineFor(true);
+    await provision(first.engine);
+    expect(first.bindingAtPlan).toEqual([false, true]);
+
+    // Later run: the earlier outputs match the zone's records, so the first plan keeps the binding.
+    const later = engineFor(false);
+    const result = await provision(later.engine);
+    expect(later.bindingAtPlan).toEqual([true]);
+    expect(later.engine.applyCalls).toBe(1);
+    expect(result.domainBound).toBe(true);
+    expect(cloudflare.writes()).toEqual([]);
+  });
+
+  it("lists an A record to the environment's IP for a root domain when its DNS is not on Cloudflare", async () => {
+    const { deps } = await createTestDeps();
+    const designed = await runAzureDesign(deps, {
+      optionId: "azure-lean",
+      allowWorkspaceFallback: true,
+    });
+    const engine = fakeEngine({
+      outputs: {
+        asuid_validation_records: [
+          { name: "asuid.shop.example.com", value: "VERIFICATION-TOKEN-123" },
+        ],
+        app_fqdn: "opscrew-shop-api-prod.blueriver-1a2b3c.westeurope.azurecontainerapps.io",
+        static_ip: "20.50.0.7",
+      },
+    });
     await runAzureProvision(deps, {
-      plan: designed.plan,
+      plan: { ...designed.plan, dns: { ...designed.plan.dns, provider: "none" } },
       engine,
       githubRepo: "acme/shop",
       connector: fakeConnector(),
       allowWorkspaceFallback: true,
-      cloudflare: cloudflare.managed,
     });
-
-    expect(rendered).toEqual([false, true]);
-    expect(cloudflare.writes()).toEqual([]);
+    const warned = vi
+      .mocked(deps.reporter.warn)
+      .mock.calls.map(([m]) => m)
+      .join("\n");
+    expect(warned).toContain("CNAME shop.example.com → opscrew-shop-api-prod");
+    expect(warned).toContain("A shop.example.com → 20.50.0.7");
+    expect(warned).toContain("root");
   });
 
   it("validates the managed certificate over HTTP when the domain is the zone apex", async () => {
@@ -794,6 +836,9 @@ describe("Azure apply result ok=false fails closed (issue #87)", () => {
     expect(planned[0]).not.toContain("custom-domain.tf");
     expect(planned[0]).toContain("extra.tf");
     expect(planned[0]).toContain("compute.tf");
+    expect(deps.reporter.info).toHaveBeenCalledWith(
+      expect.stringContaining("Removed custom-domain.tf from"),
+    );
   });
 
   it("stops before planning when the domain is on Cloudflare and there is no zone", async () => {
