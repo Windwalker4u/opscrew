@@ -23,6 +23,7 @@ import { noOtherApps } from "../testing/other-apps";
 import {
   platformEnvironmentName,
   publishPlatformChangeRequest,
+  registryLoginSecrets,
   setPlatformDeploySecrets,
   setupGitPlatform,
 } from "./git-platform";
@@ -100,7 +101,7 @@ describe("git-platform agents integration (GitLab)", () => {
       }),
     ).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
     expect(denied.requests[0]?.details).toContain(
-      "Turns off pipeline variables for acme/shop (no role may use them)",
+      "Turns off pipeline variables in the project holding acme/shop",
     );
     expect(denied.requests[0]?.details).toContain(
       "Removes the copies an earlier OpsCrew stored in the environment production:\n  OPSCREW_STAGING_HOST",
@@ -577,6 +578,370 @@ describe("git-platform agents integration (GitLab)", () => {
       expect(calls.some((c) => c.method === "POST" && c.path === "/repos/alice/shop/pulls")).toBe(
         true,
       );
+    },
+  );
+});
+
+function azurePlan(cicd: Record<string, unknown> = {}) {
+  return DeployPlanSchema.parse({
+    ...testPlan(),
+    dns: { provider: "none", proxied: false },
+    cicd: {
+      provider: "azure-pipelines",
+      registry: "acr",
+      registryHost: "acmeshop.azurecr.io",
+      branch: "main",
+      workflowPath: undefined,
+      ...cicd,
+    },
+  });
+}
+
+/** A fake Azure DevOps client recording the calls provision makes, in order. */
+function recordingAzureClient(calls: string[], overrides: Record<string, unknown> = {}) {
+  return {
+    getRepo: async () => ({
+      fullPath: "acme/Shop/web",
+      defaultBranch: "main",
+      private: true,
+      webUrl: "https://dev.azure.com/acme/Shop/_git/web",
+    }),
+    environmentCapability: async () => ({ available: true, protectedAvailable: true }),
+    secretExists: async () => false,
+    restrictPipelineVariables: async () => {
+      calls.push("restrictPipelineVariables");
+    },
+    ensureEnvironment: async (_r: unknown, name: string) => {
+      calls.push(`ensureEnvironment ${name}`);
+    },
+    ensurePipeline: async (_r: unknown, input: Record<string, string>) => {
+      calls.push(`ensurePipeline ${input.workflowFile} ${input.environment} ${input.branch}`);
+    },
+    setSecret: async (_r: unknown, name: string, _v: string, o?: { environment?: string }) => {
+      calls.push(`setSecret ${name}@${o?.environment}`);
+    },
+    deleteSecret: async (_r: unknown, name: string) => {
+      calls.push(`deleteSecret ${name}`);
+    },
+    findOpenChangeRequest: async () => undefined,
+    createChangeRequest: async () => ({
+      number: 7,
+      url: "https://dev.azure.com/acme/Shop/_git/web/pullrequest/7",
+      title: "Add OpsCrew deployment setup for shop",
+      head: DEPLOY_SETUP_BRANCH,
+      base: "main",
+    }),
+    ...overrides,
+  } as unknown as GitPlatformClient;
+}
+
+const AZURE_SERVICES = {
+  host: "dev.azure.com",
+  owner: "acme/Shop",
+  repo: "web",
+  fullPath: "acme/Shop/web",
+};
+
+describe("git-platform agents integration (Azure DevOps, 059)", () => {
+  it("lists the registry, the pipeline's resources and the project-wide setting, then calls in FR-5919's order", async () => {
+    const plan = azurePlan();
+    const calls: string[] = [];
+    const setup = {
+      platform: gitPlatform("azure-devops"),
+      remote: AZURE_SERVICES,
+      client: recordingAzureClient(calls),
+    } as Parameters<typeof setPlatformDeploySecrets>[1];
+    const registryUser = "acmeshop";
+    const registryToken = fakeSecret("github-token", "azure-registry");
+    const secrets = {
+      OPSCREW_HOST: "198.51.100.10",
+      OPSCREW_REGISTRY_USER: registryUser,
+      OPSCREW_REGISTRY_TOKEN: registryToken,
+    };
+
+    const denied = new ScriptedApprovalHandler(() => false);
+    const deniedDeps = await createTestPhaseDeps({ approvalHandler: denied });
+    await expect(
+      setPlatformDeploySecrets(deniedDeps, setup, plan, {
+        environment: platformEnvironmentName(plan),
+        branch: plan.cicd.branch,
+        secrets,
+      }),
+    ).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
+    expect(calls).toEqual([]);
+    const details = denied.requests[0]?.details ?? "";
+    expect(details).toContain(
+      "The pipeline pushes the image to your registry acr (acmeshop.azurecr.io), logging in with OPSCREW_REGISTRY_USER and OPSCREW_REGISTRY_TOKEN.",
+    );
+    expect(details).toContain(
+      "Registers the pipeline .azure-pipelines/opscrew-deploy.yml and lets only it, and only from the branch main, use the variable group opscrew-production, the deploy key's secure file opscrew-production-ssh-key and the environment production; no other pipeline may use them.",
+    );
+    expect(details).toContain(
+      "Turns off pipeline variables in the project holding acme/Shop/web: no one can set a variable when starting a pipeline. This applies to every pipeline in that project, your own included.",
+    );
+    expect(details).not.toContain(registryToken);
+
+    const deps = await createTestPhaseDeps({
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    await setPlatformDeploySecrets(deps, setup, plan, {
+      environment: platformEnvironmentName(plan),
+      branch: plan.cicd.branch,
+      secrets,
+    });
+    expect(calls).toEqual([
+      "restrictPipelineVariables",
+      "ensureEnvironment production",
+      "ensurePipeline .azure-pipelines/opscrew-deploy.yml production main",
+      "setSecret OPSCREW_HOST@production",
+      "setSecret OPSCREW_REGISTRY_TOKEN@production",
+      "setSecret OPSCREW_REGISTRY_USER@production",
+    ]);
+  });
+
+  it("gives ensurePipeline a further app's environment's file, environment and branch", async () => {
+    const base = azurePlan({ branch: "release" });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, key: "docs", name: "docs-staging" },
+      environment: { name: "staging", secrets: "prefixed" },
+      cicd: { ...base.cicd, workflowPath: undefined },
+    });
+    const calls: string[] = [];
+    const setup = {
+      platform: gitPlatform("azure-devops"),
+      remote: AZURE_SERVICES,
+      client: recordingAzureClient(calls),
+    } as Parameters<typeof setPlatformDeploySecrets>[1];
+    const handler = new ScriptedApprovalHandler(() => true);
+    const deps = await createTestPhaseDeps({ approvalHandler: handler });
+    await setPlatformDeploySecrets(deps, setup, plan, {
+      environment: platformEnvironmentName(plan),
+      secrets: { OPSCREW_HOST: "198.51.100.10" },
+    });
+    expect(calls).toContain(
+      "ensurePipeline .azure-pipelines/opscrew-deploy-docs-staging.yml docs-staging release",
+    );
+    expect(handler.requests[0]?.details).toContain(
+      "the variable group opscrew-docs-staging, the deploy key's secure file opscrew-docs-staging-ssh-key and the environment docs-staging",
+    );
+  });
+
+  it("stores nothing when restrictPipelineVariables or ensurePipeline refuses (fail closed)", async () => {
+    const plan = azurePlan();
+    for (const method of ["restrictPipelineVariables", "ensurePipeline"]) {
+      const calls: string[] = [];
+      const refusal = new OpsCrewError("CREDENTIALS_INVALID", `Azure DevOps refused ${method}.`);
+      const setup = {
+        platform: gitPlatform("azure-devops"),
+        remote: AZURE_SERVICES,
+        client: recordingAzureClient(calls, {
+          [method]: async () => {
+            throw refusal;
+          },
+        }),
+      } as Parameters<typeof setPlatformDeploySecrets>[1];
+      const deps = await createTestPhaseDeps({
+        approvalHandler: new ScriptedApprovalHandler(() => true),
+      });
+      await expect(
+        setPlatformDeploySecrets(deps, setup, plan, {
+          environment: platformEnvironmentName(plan),
+          secrets: { OPSCREW_HOST: "198.51.100.10" },
+        }),
+      ).rejects.toBe(refusal);
+      expect(calls.filter((c) => c.startsWith("setSecret"))).toEqual([]);
+    }
+  });
+
+  it("reads the registry login before any change: both required on Azure Pipelines, the token optional on Forgejo, none elsewhere", async () => {
+    const plan = azurePlan();
+    const registryToken = fakeSecret("github-token", "azure-registry-login");
+    for (const env of [
+      { OPSCREW_REGISTRY_TOKEN: registryToken },
+      { OPSCREW_REGISTRY_USER: "acmeshop" },
+      { OPSCREW_REGISTRY_USER: " ", OPSCREW_REGISTRY_TOKEN: registryToken },
+    ]) {
+      const deps = await createTestPhaseDeps({ env });
+      expect(() => registryLoginSecrets(deps, plan)).toThrow(
+        expect.objectContaining({
+          code: "CREDENTIALS_MISSING",
+          message: expect.stringContaining("acmeshop.azurecr.io"),
+          hint: expect.stringContaining("OPSCREW_REGISTRY_USER"),
+        }),
+      );
+    }
+    const deps = await createTestPhaseDeps({
+      env: { OPSCREW_REGISTRY_USER: "acmeshop", OPSCREW_REGISTRY_TOKEN: registryToken },
+    });
+    expect(registryLoginSecrets(deps, plan)).toEqual({
+      OPSCREW_REGISTRY_USER: "acmeshop",
+      OPSCREW_REGISTRY_TOKEN: registryToken,
+    });
+    expect(deps.redactor.redact(`token ${registryToken}`)).not.toContain(registryToken);
+
+    const forgejo = DeployPlanSchema.parse({
+      ...plan,
+      cicd: { provider: "forgejo-actions", registry: "forgejo-registry", branch: "main" },
+    });
+    expect(registryLoginSecrets(await createTestPhaseDeps({ env: {} }), forgejo)).toEqual({});
+    expect(
+      registryLoginSecrets(
+        await createTestPhaseDeps({ env: { OPSCREW_REGISTRY_TOKEN: registryToken } }),
+        forgejo,
+      ),
+    ).toEqual({ OPSCREW_REGISTRY_TOKEN: registryToken });
+    expect(registryLoginSecrets(deps, gitlabPlan())).toEqual({});
+  });
+
+  it("refuses an Azure DevOps Server plan without cicd.pool before reading the repository", async () => {
+    const calls: string[] = [];
+    const client = recordingAzureClient(calls, {
+      getRepo: async () => {
+        calls.push("getRepo");
+        return {
+          fullPath: "tfs/DefaultCollection/Shop/web",
+          defaultBranch: "main",
+          private: true,
+        };
+      },
+    });
+    const deps = await createTestPhaseDeps({
+      runner: gitRunner("https://tfs.corp.example/tfs/DefaultCollection/Shop/_git/web"),
+    });
+    await expect(setupGitPlatform(deps, azurePlan(), { client })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("Azure DevOps Server (tfs.corp.example)"),
+      hint: expect.stringContaining("cicd.pool"),
+    });
+    expect(calls).toEqual([]);
+
+    const setup = await setupGitPlatform(deps, azurePlan({ pool: "linux-docker" }), { client });
+    expect(setup.remote.owner).toBe("tfs/DefaultCollection/Shop");
+    expect(setup.containerImage).toBe("acmeshop.azurecr.io/web");
+    // Services has hosted agents: no pool needed.
+    const services = await createTestPhaseDeps({
+      runner: gitRunner("https://dev.azure.com/acme/Shop/_git/web"),
+    });
+    expect((await setupGitPlatform(services, azurePlan(), { client })).remote).toEqual(
+      AZURE_SERVICES,
+    );
+  });
+
+  it.skipIf(!findExecutable("git"))(
+    "runs runProvision end-to-end for an Azure Pipelines plan: the registry login stored, the calls in order",
+    async () => {
+      const azureToken = fakeSecret("azure-devops-token", "provision-azure");
+      const registryToken = fakeSecret("github-token", "provision-azure-registry");
+      const hcloud = fakeSecret("hcloud-token", "provision-azure");
+      const stripe = fakeSecret("stripe-live-key", "provision-azure");
+      const plan = azurePlan();
+      const project = await createProject(plan);
+      await writeFile(join(project.root, "production.env"), `STRIPE_SECRET_KEY=${stripe}\n`);
+      execFileSync("git", [
+        "-C",
+        project.root,
+        "remote",
+        "set-url",
+        "origin",
+        "https://dev.azure.com/acme/Shop/_git/web",
+      ]);
+      execFileSync("git", [
+        "-C",
+        project.root,
+        "remote",
+        "set-url",
+        "--push",
+        "origin",
+        project.bare,
+      ]);
+      const env = {
+        ...process.env,
+        OPSCREW_HOME: join(project.root, ".home-opscrew"),
+        HCLOUD_TOKEN: hcloud,
+        AZURE_DEVOPS_TOKEN: azureToken,
+        OPSCREW_APP_ENV_FILE: "production.env",
+      };
+      const run = async (
+        extra: Record<string, string>,
+        calls: string[],
+        handler: ScriptedApprovalHandler,
+        engine: FakeEngine,
+      ) =>
+        runProvision(
+          await createTestPhaseDeps({
+            root: project.root,
+            env: { ...env, ...extra },
+            runner: projectRunner(),
+            approvalHandler: handler,
+          }),
+          {
+            services: {
+              otherApps: { inspect: noOtherApps },
+              engine: async () => engine,
+              provider: { configured: true, verify: async () => ({ ok: true, message: "ok" }) },
+              tcpConnect: async () => true,
+              remote: readyRemote,
+              sleep: async () => undefined,
+              sharedCloudflare: fakeSharedCloudflare(new FakeZone()),
+              gitPlatform: recordingAzureClient(calls),
+            },
+          },
+        );
+
+      // Without the registry's token: refused before any approval or change.
+      const refusedCalls: string[] = [];
+      const refusedHandler = new ScriptedApprovalHandler(() => true);
+      const refusedEngine = new FakeEngine();
+      await expect(
+        run({ OPSCREW_REGISTRY_USER: "acmeshop" }, refusedCalls, refusedHandler, refusedEngine),
+      ).rejects.toMatchObject({
+        code: "CREDENTIALS_MISSING",
+        message: expect.stringContaining("OPSCREW_REGISTRY_TOKEN"),
+      });
+      expect(refusedHandler.requests).toEqual([]);
+      expect(refusedEngine.applied).toEqual([]);
+      expect(refusedCalls).toEqual([]);
+
+      const calls: string[] = [];
+      const handler = new ScriptedApprovalHandler(() => true);
+      const result = await run(
+        { OPSCREW_REGISTRY_USER: "acmeshop", OPSCREW_REGISTRY_TOKEN: registryToken },
+        calls,
+        handler,
+        new FakeEngine(),
+      );
+      expect(handler.requests.map((r) => r.kind)).toEqual([
+        "repo-write",
+        "iac-apply",
+        "github-secrets",
+        "git-push",
+        "pull-request",
+      ]);
+      expect(result).toMatchObject({
+        applied: true,
+        branch: DEPLOY_SETUP_BRANCH,
+        pushed: true,
+        prUrl: "https://dev.azure.com/acme/Shop/_git/web/pullrequest/7",
+      });
+      const first = calls.findIndex((c) => c.startsWith("setSecret"));
+      expect(calls.slice(0, first)).toEqual([
+        "restrictPipelineVariables",
+        "ensureEnvironment production",
+        "ensurePipeline .azure-pipelines/opscrew-deploy.yml production main",
+      ]);
+      expect(calls).toContain("setSecret OPSCREW_REGISTRY_USER@production");
+      expect(calls).toContain("setSecret OPSCREW_REGISTRY_TOKEN@production");
+      expect(calls).toContain("setSecret OPSCREW_SSH_PRIVATE_KEY@production");
+      const secretsApproval = handler.requests.find((r) => r.kind === "github-secrets");
+      expect(secretsApproval?.details).toContain("acr (acmeshop.azurecr.io)");
+      expect(secretsApproval?.details).not.toContain(registryToken);
+      const pipeline = await readFile(
+        join(project.root, ".azure-pipelines/opscrew-deploy.yml"),
+        "utf8",
+      );
+      expect(pipeline).toContain("opscrew-production");
+      expect(pipeline).not.toContain(registryToken);
     },
   );
 });
