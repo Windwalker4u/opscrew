@@ -817,12 +817,9 @@ addDeny(REASON.infra, [
   "ansible-playbook",
   "vault",
   "packer",
+  // The cloud server providers' own CLIs, from their declarations (ADR 0041 D5).
+  ...CLOUD_PROVIDER_DECLARATIONS.flatMap((declaration) => declaration.agentPolicy.commands),
 ]);
-// The cloud server providers' own CLIs, from their declarations (ADR 0041 D5).
-addDeny(
-  REASON.infra,
-  CLOUD_PROVIDER_DECLARATIONS.flatMap((declaration) => declaration.agentPolicy.commands),
-);
 addDeny(REASON.network, [
   "ssh",
   "scp",
