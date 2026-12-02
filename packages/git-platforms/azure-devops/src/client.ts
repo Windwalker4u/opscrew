@@ -519,8 +519,27 @@ export class AzureDevOpsClient implements GitPlatformClient {
     return (await this.#get(url, op, List(EnvironmentSchema))).value.find((e) => e.name === name);
   }
 
-  async #ensureEnvironment(remote: GitPlatformRemote, name: string) {
+  /**
+   * OpsCrew's environment `name`, or `undefined` when there is none. One without OpsCrew's marker
+   * is the user's: OpsCrew limits its environment to its own pipeline, which would lock the user's
+   * other pipelines out, so it stops before any change (D17).
+   */
+  async #ownEnvironment(remote: GitPlatformRemote, name: string) {
     const existing = await this.#environment(remote, name);
+    if (existing && !existing.description?.includes(marker(name))) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `Azure DevOps already has an environment named "${name}" in ${remote.owner} that OpsCrew didn't create. OpsCrew limits its environment to its own pipeline, which would stop your other pipelines from using it, so nothing was changed.`,
+        {
+          hint: "Rename yours, or delete it so OpsCrew can create its own (Pipelines > Environments), then run `opscrew provision` again.",
+        },
+      );
+    }
+    return existing;
+  }
+
+  async #ensureEnvironment(remote: GitPlatformRemote, name: string) {
+    const existing = await this.#ownEnvironment(remote, name);
     if (existing) return existing;
     // Created by API before the first run: Azure DevOps fails a run that would create it from a
     // file pushed from outside its web page (research R5).
@@ -895,6 +914,12 @@ export class AzureDevOpsClient implements GitPlatformClient {
     remote: GitPlatformRemote,
     input: { workflowFile: string; environment: string; branch: string },
   ): Promise<void> {
+    const env = input.environment;
+    // Every refusal (a group, environment or secure file that isn't OpsCrew's) comes before any
+    // change.
+    const existingGroup = await this.#group(remote, env);
+    const existingEnvironment = await this.#ownEnvironment(remote, env);
+    const file = await this.#secureFile(remote, env);
     const name = pipelineName(input.workflowFile);
     let pipeline = await this.#findDefinition(remote, name);
     if (pipeline === undefined) {
@@ -913,11 +938,8 @@ export class AzureDevOpsClient implements GitPlatformClient {
       });
       pipeline = this.#parse(DefinitionSchema, json, op.what).id;
     }
-    const env = input.environment;
-    const group =
-      (await this.#group(remote, env)) ?? (await this.#saveGroup(remote, env, undefined, {}));
-    const environment = await this.#ensureEnvironment(remote, env);
-    const file = await this.#secureFile(remote, env);
+    const group = existingGroup ?? (await this.#saveGroup(remote, env, undefined, {}));
+    const environment = existingEnvironment ?? (await this.#ensureEnvironment(remote, env));
     const resources: Resource[] = [
       { type: "variablegroup", id: String(group.id), name: group.name },
       { type: "environment", id: String(environment.id), name: environment.name },

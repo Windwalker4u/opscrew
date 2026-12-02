@@ -532,6 +532,31 @@ describe("ensurePipeline", () => {
     expect(api.state.checks.filter((c) => c.resource.type === "securefile")).toHaveLength(1);
   });
 
+  it("never reuses or changes an environment OpsCrew didn't create, and changes nothing", async () => {
+    const { api, client } = setup();
+    api.state.environments.push({ id: 3, name: "production", description: "The team's own." });
+    for (const call of [
+      client.ensureEnvironment(remote, "production"),
+      client.ensurePipeline(remote, {
+        workflowFile: ".azure-pipelines/opscrew-deploy.yml",
+        environment: "production",
+        branch: "main",
+      }),
+    ]) {
+      const error = await caught(call);
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toContain('Azure DevOps already has an environment named "production"');
+      expect(error.message).toContain("would stop your other pipelines from using it");
+      expect(error.hint).toContain("Rename yours, or delete it so OpsCrew can create its own");
+      expect(error.hint).toContain("opscrew provision");
+    }
+    expect(api.calls.filter((c) => c.method !== "GET")).toEqual([]);
+    expect(api.state.pipelines).toEqual([]);
+    expect(api.state.groups).toEqual([]);
+    expect(api.state.permissions.size).toBe(0);
+    expect(api.state.checks).toEqual([]);
+  });
+
   it("refuses when a permission doesn't hold or a check can't be set", async () => {
     const open = setup();
     open.api.reply("PATCH /Shop/_apis/pipelines/pipelinepermissions/variablegroup", {
