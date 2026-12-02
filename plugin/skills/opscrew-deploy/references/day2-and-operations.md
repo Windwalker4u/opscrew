@@ -265,7 +265,7 @@ advanced certificate; ACM stays on (and billed) until turned off in the dashboar
 - **Moving the app somewhere else.** Moving a live app to another cloud provider, to a server the
   user owns or into their Portainer (and from any of these to another) is terminal-only on purpose;
   there is no tool for it, and you must not try to perform its steps yourself. Tell the user to run
-  `npx opscrew retarget --to <hetzner|digitalocean|contabo|ovhcloud|kamatera|linode|vultr|own|portainer>`
+  `npx opscrew retarget --to <target>` (the server's instructions list the targets)
   in their own terminal (`npx opscrew retarget --help` explains the flags). For their own server or
   Portainer it asks the same questions as the interview (how to reach the server; Portainer's
   address, certificate and environment, and its host's public address). It prepares the new side

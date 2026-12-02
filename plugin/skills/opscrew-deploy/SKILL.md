@@ -11,9 +11,9 @@ infrastructure. Follow these steps in order and keep the user informed in plain 
 
 ## Rules (always)
 
-- Never run `tofu`, `terraform`, `hcloud`, `doctl`, `cntb`, `ovhcloud`, `openstack`, `cloudcli`,
-  `linode-cli`, `vultr-cli`, `aws`, `gcloud`, `az`, `ssh` or `curl` yourself for this flow.
-  Infrastructure changes happen only through OpsCrew, after the user approves a plan.
+- Never run `tofu`, `terraform`, the provider's own CLI (such as `hcloud`), `aws`, `gcloud`, `az`,
+  `ssh` or `curl` yourself for this flow. Infrastructure changes happen only through OpsCrew, after
+  the user approves a plan.
 - Never ask the user to paste tokens, passwords, passphrases, private keys or `.env` values into
   this chat, and never print them. Secrets are entered in the user's own terminal by
   `opscrew provision`.
@@ -28,8 +28,8 @@ reference file before giving target-specific or day-2 guidance:
 
 - `references/targets-and-providers.md` — Read during **Steps 3–4** for target-specific interview
   and design rules (`own`, `portainer`, `hosting`, `cloudflare-workers`, `github-pages`, home
-  hosting), provider caveats (Contabo, OVHcloud, Kamatera), components, builders, reverse proxies
-  (`caddy`, `nginx`, `openlitespeed`), and object storage.
+  hosting), cloud-provider caveats, components, builders, reverse proxies (`caddy`, `nginx`,
+  `openlitespeed`), and object storage.
 - `references/provisioning-plans.md` — Read during **Step 7** for multi-plan hashes
   (`cloudflarePlanHash`, `storagePlanHash`, `hostPlanHash`, `stackPlanHash`,
   `postgresRebuildPlanHash`), hosting plans A/B, recovery copy (`keyOut`), origin protection, and
@@ -53,9 +53,9 @@ reference file before giving target-specific or day-2 guidance:
    asking the user.
 3. **Interview.** Call `opscrew_interview_questions`. Ask the user every returned question (use the
    question's options when it has them), then call `opscrew_save_requirements` with the answers.
-   - Where to run the app: a cloud server provider (Hetzner Cloud, DigitalOcean, Contabo, OVHcloud,
-     Kamatera, Akamai Cloud / Linode, Vultr, etc.), a server the user already has (`own`, including
-     a home server), an existing Portainer (`portainer`), a shared hosting account (`hosting`), or
+   - Where to run the app: any cloud provider OpsCrew creates servers on (`npx opscrew providers`
+     lists them and the variables each needs), a server the user already has (`own`, including a
+     home server), an existing Portainer (`portainer`), a shared hosting account (`hosting`), or
      (where it fits a site with no server) `cloudflare-workers` or `github-pages`. The default is
      the provider whose credentials are already set in the environment, otherwise Hetzner Cloud; let
      the user choose.
@@ -74,7 +74,7 @@ reference file before giving target-specific or day-2 guidance:
      `openlitespeed`). If the budget currency differs from provider prices, say OpsCrew uses an
      approximate rate (search for today's rate only if the user asks for exact conversion).
    - Before the user approves a plan on `own`, `portainer`, `hosting`, `cloudflare-workers`,
-     `github-pages`, Contabo, OVHcloud, Kamatera, or OpenLiteSpeed, read
+     `github-pages`, OpenLiteSpeed, or a cloud provider with billing/snapshot/location caveats, read
      `references/targets-and-providers.md` and pass on every provider/target caveat.
 5. **Prepare the code.** Read `opscrew/plan.yaml` (`codeChanges`). Apply the pending changes by
    following the `opscrew-adapt` skill. Show the user the diff and let them commit it (or commit it
