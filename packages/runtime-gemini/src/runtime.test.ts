@@ -523,6 +523,26 @@ describe("GeminiAgentRuntime execution loop", () => {
     expect(await unlimited.runPhase(request)).toMatchObject({ ok: true, stopReason: "completed" });
   });
 
+  it("fails closed under maxBudgetUsd on usageMetadata without token counts", async () => {
+    const root = await tempDir("opscrew-gemini-runtime-");
+    const emptyUsage = {
+      ...callTurn([{ name: "Glob", args: { pattern: "*" } }]),
+      usageMetadata: {},
+    };
+    const { runtime, audit } = makeRuntime({ generateContent: scripted([emptyUsage]).fn });
+    const res = await runtime.runPhase({
+      phase: "adapt",
+      systemPrompt: "sys",
+      prompt: "p",
+      projectRoot: root,
+      profile: "edit-repo",
+      maxBudgetUsd: 1,
+    });
+    expect(res).toMatchObject({ ok: false, stopReason: "error", turns: 1 });
+    expect(res.error).toContain("usageMetadata");
+    expect(audit.entries.some((e) => e.kind === "tool-call")).toBe(false);
+  });
+
   it("fails cleanly on a response that does not match the expected shape", async () => {
     const root = await tempDir("opscrew-gemini-runtime-");
     const { runtime } = makeRuntime({

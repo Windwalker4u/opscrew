@@ -328,7 +328,11 @@ class GeminiPhaseRun<T> {
       const response = validated.data;
       if (response.responseId !== undefined) this.#sessionId ??= response.responseId;
       this.#turns += 1;
-      if (request.maxBudgetUsd !== undefined && response.usageMetadata === undefined) {
+      const usage = response.usageMetadata;
+      const noTokenCounts =
+        usage === undefined ||
+        (usage.promptTokenCount == null && usage.candidatesTokenCount == null);
+      if (request.maxBudgetUsd !== undefined && noTokenCounts) {
         // Fail closed: without usage the turn's cost is unknown, so the limit can't be kept.
         result = this.#failed(
           "Gemini did not report token usage (usageMetadata) for a response, so OpsCrew cannot keep to the spending limit. Try again, or run without a spending limit.",
