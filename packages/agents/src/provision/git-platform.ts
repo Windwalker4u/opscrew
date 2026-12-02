@@ -128,6 +128,11 @@ export async function setPlatformDeploySecrets(
       ...names.map((name) => `  ${name}`),
       input.about ??
         `The app environment contains: ${variableNames.length > 0 ? variableNames.join(", ") : "no variables"}.`,
+      ...(setup.client.restrictPipelineVariables === undefined
+        ? []
+        : [
+            `Turns off pipeline variables for ${setup.remote.fullPath} (no role may use them): OpsCrew's pipelines take inputs, and a pipeline variable would override the deploy's own values.`,
+          ]),
       ...(leftovers.length === 0
         ? []
         : [
@@ -142,6 +147,10 @@ export async function setPlatformDeploySecrets(
       `The deploy secrets were not stored, so ${setup.platform.displayName} cannot deploy yet. The server is running.`,
       { hint: "Run `opscrew provision` again when you are ready; it continues from here." },
     );
+  }
+  // First: no secret is stored on a project that still lets pipeline variables override them.
+  if (setup.client.restrictPipelineVariables !== undefined) {
+    await setup.client.restrictPipelineVariables(setup.remote);
   }
   if (envScope !== undefined) {
     await setup.client.ensureEnvironment(setup.remote, envScope);
@@ -172,7 +181,7 @@ export async function setPlatformDeploySecrets(
     ...(input.phase !== undefined ? { phase: input.phase } : {}),
     target: setup.remote.fullPath,
     decision: "approved",
-    detail: `${created.length} created, ${updated.length} updated${envScope ? ` in ${envScope}` : ""}${leftovers.length > 0 ? `, ${leftovers.length} removed from ${SHARED_ENVIRONMENT}` : ""}`,
+    detail: `${created.length} created, ${updated.length} updated${envScope ? ` in ${envScope}` : ""}${leftovers.length > 0 ? `, ${leftovers.length} removed from ${SHARED_ENVIRONMENT}` : ""}${setup.client.restrictPipelineVariables === undefined ? "" : ", pipeline variables turned off"}`,
   });
   await writeFileAtomic(
     deps.paths.files.deploySecrets,

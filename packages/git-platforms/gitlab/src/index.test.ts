@@ -75,6 +75,44 @@ describe("GitLabClient REST API v4", () => {
   if (!parsedRemote) throw new Error("expected GitLab remote");
   const remote = parsedRemote;
 
+  it("lets no one override the project's variables with pipeline variables, or says plainly what it needs", async () => {
+    const path = "PUT /projects/acme%2Fsub%2Fshop";
+    const done = fakeFetch(
+      {
+        [path]: { body: { id: 42, ci_pipeline_variables_minimum_override_role: "no_one_allowed" } },
+      },
+      { base: "https://gitlab.com/api/v4" },
+    );
+    await new GitLabClient({ token, fetch: done.fetch }).restrictPipelineVariables(remote);
+    expect(done.calls.map((c) => [c.method, c.path, c.body])).toEqual([
+      [
+        "PUT",
+        "/projects/acme%2Fsub%2Fshop",
+        { ci_pipeline_variables_minimum_override_role: "no_one_allowed" },
+      ],
+    ]);
+
+    const refused = fakeFetch(
+      { [path]: { status: 403, body: { message: "403 Forbidden" } } },
+      { base: "https://gitlab.com/api/v4" },
+    );
+    await expect(
+      new GitLabClient({ token, fetch: refused.fetch }).restrictPipelineVariables(remote),
+    ).rejects.toMatchObject({
+      code: "CREDENTIALS_INVALID",
+      message: expect.stringContaining(
+        "Settings > CI/CD > Variables > Minimum role to use pipeline variables",
+      ),
+      hint: expect.stringContaining("Maintainer"),
+    });
+
+    // A GitLab before 17.1 ignores the setting: the project keeps its pipeline variables.
+    const old = fakeFetch({ [path]: { body: { id: 42 } } }, { base: "https://gitlab.com/api/v4" });
+    await expect(
+      new GitLabClient({ token, fetch: old.fetch }).restrictPipelineVariables(remote),
+    ).rejects.toMatchObject({ code: "PROVIDER_ERROR", message: expect.stringContaining("17.11") });
+  });
+
   it("handles Free-tier protected environments gracefully and sets masked vs file variables", async () => {
     const { fetch, calls } = fakeFetch(
       {

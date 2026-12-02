@@ -421,6 +421,51 @@ export class GitLabClient implements GitPlatformClient {
     );
   }
 
+  /**
+   * Sets the project's minimum role to use pipeline variables to no one
+   * (`ci_pipeline_variables_minimum_override_role: no_one_allowed`, PUT /projects/:id:
+   * https://docs.gitlab.com/api/projects/ and
+   * https://docs.gitlab.com/ci/variables/#restrict-pipeline-variables): a pipeline variable
+   * overrides every other variable, GitLab's predefined ones too, and OpsCrew's pipelines take
+   * inputs. Changing it needs the Maintainer role (Owner when it is `owner` or `no_one_allowed`).
+   */
+  async restrictPipelineVariables(remote: GitPlatformRemote): Promise<void> {
+    const setting = "Settings > CI/CD > Variables > Minimum role to use pipeline variables";
+    const { status, json } = await this.#request(
+      "PUT",
+      `/projects/${this.#project(remote)}`,
+      "turn off pipeline variables",
+      {
+        host: remote.host,
+        body: { ci_pipeline_variables_minimum_override_role: "no_one_allowed" },
+        ok: [401, 403],
+      },
+    );
+    if (status === 401 || status === 403) {
+      throw new OpsCrewError(
+        "CREDENTIALS_INVALID",
+        `GitLab refused to set ${setting} to "No one allowed" on ${remote.fullPath}, so no deploy secrets were stored: with pipeline variables, anyone who can start a pipeline could change what OpsCrew's deploy runs.`,
+        {
+          hint: `Use a GITLAB_TOKEN of a Maintainer of ${remote.fullPath} (an Owner when the setting is Owner or No one allowed), or set it to "No one allowed" yourself, then run \`opscrew provision\` again.`,
+        },
+      );
+    }
+    const role = this.#parse(
+      z.looseObject({ ci_pipeline_variables_minimum_override_role: z.string().optional() }),
+      json,
+      "turn off pipeline variables",
+    ).ci_pipeline_variables_minimum_override_role;
+    if (role !== "no_one_allowed") {
+      throw new OpsCrewError(
+        "PROVIDER_ERROR",
+        `GitLab kept pipeline variables allowed on ${remote.fullPath}, so no deploy secrets were stored. OpsCrew's pipelines need GitLab 17.11 or later.`,
+        {
+          hint: `Update GitLab, or set ${setting} to "No one allowed", then run \`opscrew provision\` again.`,
+        },
+      );
+    }
+  }
+
   async triggerPipeline(
     remote: GitPlatformRemote,
     input: { ref: string; workflowFile?: string; inputs?: Record<string, string> },

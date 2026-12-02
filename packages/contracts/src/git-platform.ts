@@ -164,6 +164,9 @@ export interface GitPlatformClient {
     options?: Pick<GitPlatformSecretOptions, "environment">,
   ): Promise<void>;
 
+  /** Lets no one override the project's CI/CD variables with pipeline variables (GitLab: `ci_pipeline_variables_minimum_override_role: no_one_allowed`); absent where a platform has none. */
+  restrictPipelineVariables?(remote: GitPlatformRemote): Promise<void>;
+
   triggerPipeline(
     remote: GitPlatformRemote,
     input: { ref: string; workflowFile?: string; inputs?: Record<string, string> },

@@ -112,6 +112,36 @@ const CLOUD_FILE = ".gitlab/opscrew-cloud.yml";
 /** First in every job's rules: none of OpsCrew's jobs runs in a dashboard pipeline. */
 const CLOUD_JOB_SKIP = { if: "$OPSCREW_CLOUD_JOB", when: "never" };
 
+/**
+ * The shell functions a job defines before any value reaches the server's shell, where it is
+ * parsed again: a pipeline variable can replace even GitLab's predefined variables on a project
+ * that allows them. `safe_word NAME VALUE` refuses an empty value, one starting with `-`, and any
+ * character outside an image reference's or a host's (letters, digits, `./:@_-`, spelt out so no
+ * locale widens a range); `image_digest NAME VALUE BASE` refuses anything but
+ * `BASE@sha256:<64 lower-case hex>`. Either stops the job before anything changes.
+ */
+const GUARD_FUNCTIONS = [
+  'refuse_value() { echo "The value of $1 is not one OpsCrew passes on to the server, so nothing changed. Start the pipeline without pipeline variables." >&2; exit 1; }',
+  'safe_word() { case "$2" in "" | -* | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789./:@_-]*) refuse_value "$1" ;; esac; }',
+  'image_digest() { case "$2" in "$3"@sha256:*) ;; *) refuse_value "$1" ;; esac; _hex="${2#"$3"@sha256:}"; case "$_hex" in "" | *[!0123456789abcdef]*) refuse_value "$1" ;; esac; if [ "${#_hex}" -ne 64 ]; then refuse_value "$1"; fi; }',
+].join("\n");
+
+/**
+ * {@link GUARD_FUNCTIONS}, then the registry's names ({@link registrySetup}) and, over SSH, the
+ * server's address, each checked with `safe_word`.
+ */
+function guardLines(plan: DeployPlan, ssh: boolean): string[] {
+  return [
+    GUARD_FUNCTIONS,
+    [
+      'safe_word CI_REGISTRY "$REGISTRY_HOST"',
+      'safe_word CI_REGISTRY_USER "$CI_REGISTRY_USER"',
+      'safe_word CI_REGISTRY_IMAGE "$APP_IMAGE_BASE"',
+      ...(ssh ? [`safe_word ${deploySecretName(plan, DEPLOY_SECRETS.host)} "$DEPLOY_HOST"`] : []),
+    ].join("\n"),
+  ];
+}
+
 function readVar(varName: string): string {
   return `if [ -f "\${${varName}:-}" ]; then cat "\${${varName}}"; else printf '%s\\n' "\${${varName}:-}"; fi`;
 }
@@ -370,7 +400,8 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
     },
   };
 
-  const onLocal = (cmd: string) => `(${cmd})`;
+  // Spaced: `$((` would start an arithmetic expansion where a command substitution holds it.
+  const onLocal = (cmd: string) => `( ${cmd} )`;
   const onSsh = (cmd: string) => `ssh $SSH_OPTS "deploy@$DEPLOY_HOST" '${cmd}'`;
   const onTarget = onServer ? onLocal : onSsh;
 
@@ -383,7 +414,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
     `cd ${targetDir} && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi`,
   );
   /** `$RUNNING_IMAGE`: the image the server runs now (empty before the first deploy). */
-  const runningImageLine = `RUNNING_IMAGE="$(${onTarget(`cat ${targetDir}/.env 2> /dev/null || true`)} | sed -n 's/^APP_IMAGE=//p')"`;
+  const runningImageLine = `RUNNING_IMAGE="$( ${onTarget(`cat ${targetDir}/.env 2> /dev/null || true`)} | sed -n 's/^APP_IMAGE=//p')"`;
   const serverLoginLine = onServer
     ? `umask 077 && mkdir -p ${targetDockerConfig} && chmod 700 ${targetDockerConfig} && printf '%s\\n' "$CI_JOB_TOKEN" | DOCKER_CONFIG=${targetDockerConfig} docker login "$REGISTRY_HOST" -u "$CI_REGISTRY_USER" --password-stdin`
     : `printf '%s\\n' "$CI_JOB_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p ${targetDockerConfig} && chmod 700 ${targetDockerConfig} && DOCKER_CONFIG=${targetDockerConfig} docker login '$REGISTRY_HOST' -u '$CI_REGISTRY_USER' --password-stdin"`;
@@ -405,9 +436,10 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
       ];
 
   /**
-   * The deploy of an image to the server: `checks` after the registry's names, then the server's
-   * registry login and `pulled`, all before anything of the app changes; then the upload, the env
-   * files and the switch with `args`, after which `SWITCHED=yes` goes into the job's dotenv
+   * The deploy of an image to the server: the {@link guardLines}, `checks`, then the server's
+   * registry login and `pulled` (a rollback's check that the registry keeps its image; a deploy's
+   * image is pulled by the switch script), all before anything of the app changes; then the
+   * upload, the env files and the switch with `args`, after which `SWITCHED=yes` goes into the job's dotenv
    * `report` when the switch finished there ({@link START_OUTCOME}), never when a move's marker
    * held the app.
    */
@@ -415,6 +447,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
     ...(onServer ? ["set -eu"] : sshPreamble(plan, sshPort)),
     ...releaseDbEnvCheckLines(plan),
     ...registrySetup(plan),
+    ...guardLines(plan, !onServer),
     ...checks,
     serverLogoutFunc,
     serverLoginLine,
@@ -425,7 +458,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
     ...originTlsLines,
     savePreviousLine,
     switchLine(args),
-    `OUTCOME="$(${onTarget(`cat ${targetDir}/${START_OUTCOME} 2> /dev/null || true`)})"`,
+    `OUTCOME="$( ${onTarget(`cat ${targetDir}/${START_OUTCOME} 2> /dev/null || true`)})"`,
     `if [ "$OUTCOME" = finished ]; then printf 'SWITCHED=yes\\n' >> ${report}; fi`,
   ];
 
@@ -441,7 +474,11 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
     rules: deployRules,
     ...(selfHosted ? {} : { before_script: ["apk add --no-cache openssh-client"] }),
     script: toServer(
-      [runningImageLine, `printf 'PREVIOUS_IMAGE=%s\\n' "$RUNNING_IMAGE" > deploy.env`],
+      [
+        'image_digest APP_IMAGE "${APP_IMAGE:-}" "$APP_IMAGE_BASE"',
+        runningImageLine,
+        `printf 'PREVIOUS_IMAGE=%s\\n' "$RUNNING_IMAGE" > deploy.env`,
+      ],
       [],
       '"$APP_IMAGE"',
       "deploy.env",
@@ -602,10 +639,14 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
       script: [
         ...previewSsh,
         ...registrySetup(plan),
+        ...guardLines(plan, true),
+        'safe_word CI_MERGE_REQUEST_IID "$CI_MERGE_REQUEST_IID"',
+        'safe_word CI_COMMIT_SHA "$CI_COMMIT_SHA"',
         registryLogin,
         ...dockerBuildLines(plan, "${APP_IMAGE_BASE}:mr-$CI_MERGE_REQUEST_IID"),
         'docker push "${APP_IMAGE_BASE}:mr-$CI_MERGE_REQUEST_IID"',
         'PREVIEW_IMAGE="$(docker inspect --format=\'{{index .RepoDigests 0}}\' "${APP_IMAGE_BASE}:mr-$CI_MERGE_REQUEST_IID")"',
+        'image_digest PREVIEW_IMAGE "$PREVIEW_IMAGE" "$APP_IMAGE_BASE"',
         'printf \'%s\\n\' "$CI_JOB_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "up $CI_MERGE_REQUEST_IID $PREVIEW_IMAGE $CI_COMMIT_SHA"',
       ],
     };
@@ -620,7 +661,13 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
         action: "stop",
       },
       before_script: ["apk add --no-cache openssh-client"],
-      script: [...previewSsh, 'ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "down $CI_MERGE_REQUEST_IID"'],
+      script: [
+        ...previewSsh,
+        GUARD_FUNCTIONS,
+        `safe_word ${deploySecretName(plan, DEPLOY_SECRETS.host)} "$DEPLOY_HOST"`,
+        'safe_word CI_MERGE_REQUEST_IID "$CI_MERGE_REQUEST_IID"',
+        'ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "down $CI_MERGE_REQUEST_IID"',
+      ],
     };
   }
 

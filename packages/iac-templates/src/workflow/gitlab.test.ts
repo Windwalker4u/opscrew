@@ -13,6 +13,7 @@ import { renderGitLabPipeline } from "./gitlab";
 import { renderWorkflow } from "./index";
 
 const SH_BIN = findExecutable("sh");
+const BASH_BIN = findExecutable("bash");
 
 /**
  * The YAML documents of a rendered pipeline file, each checked to parse without errors: the
@@ -796,6 +797,163 @@ describe("GitLab CI: one pipeline per project (#126)", () => {
         expect(readFileSync(join(dir, "rollback.env"), "utf8")).not.toContain("SWITCHED");
       } finally {
         rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  /**
+   * Runs `script` with `shell` in a fresh folder whose `srv/` stands for the server's `/srv/`, with
+   * stubs that log each call: `ssh`, `scp`, `cp`, `docker` (whose pull fails without `PULL_OK=1`)
+   * and the `sh` the switch runs in, which consumes the script and writes `finished` to the app's
+   * start outcome. Returns the run, the calls, and the dotenv `report` it wrote.
+   */
+  function runJob(
+    shell: string,
+    script: string,
+    o: { app: string; report: string; env: Record<string, string>; running?: string },
+  ) {
+    const dir = mkdtempSync(join(tmpdir(), "opscrew-gitlab-job-"));
+    const slash = (path: string) => path.replace(/\\/g, "/");
+    const root = slash(dir);
+    try {
+      const bin = join(dir, "bin");
+      const log = `${root}/calls.log`;
+      const appDir = `${root}/srv/apps/${o.app}`;
+      spawnSync(shell, ["-c", `mkdir -p "${slash(bin)}" "${appDir}"`]);
+      if (o.running !== undefined) writeFileSync(`${appDir}/.env`, `APP_IMAGE=${o.running}\n`);
+      const stub = (name: string, body: string[]) => {
+        writeFileSync(
+          join(bin, name),
+          ["#!/bin/sh", `printf '${name} %s\\n' "$*" >> "${log}"`, ...body].join("\n"),
+          "utf8",
+        );
+        chmodSync(join(bin, name), 0o755);
+      };
+      stub("ssh", [
+        'case "$*" in',
+        `  *"cat /srv/apps/${o.app}/.start.outcome"*) echo finished ;;`,
+        `  *"cat /srv/apps/${o.app}/.env"*) printf 'APP_IMAGE=%s\\n' "$RUNNING_REF" ;;`,
+        '  *"docker pull"*) [ "${PULL_OK:-}" = 1 ] || exit 1 ;;',
+        "  *) cat > /dev/null ;;",
+        "esac",
+      ]);
+      stub("scp", []);
+      stub("cp", []);
+      stub("docker", [
+        'case "$1" in pull) [ "${PULL_OK:-}" = 1 ] || exit 1 ;; esac',
+        "cat > /dev/null",
+      ]);
+      stub("sh", ["cat > /dev/null", `echo finished > "${appDir}/.start.outcome"`]);
+      writeFileSync(join(dir, "job.sh"), script.replaceAll("/srv/", `${root}/srv/`), "utf8");
+      const pathSep = process.platform === "win32" ? ";" : ":";
+      const result = spawnSync(shell, ["job.sh"], {
+        cwd: dir,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${bin}${pathSep}${process.env.PATH ?? ""}`,
+          HOME: root,
+          CI_REGISTRY: "registry.gitlab.com",
+          CI_REGISTRY_IMAGE: "registry.gitlab.com/acme/shop",
+          CI_REGISTRY_USER: "gitlab-ci-token",
+          CI_JOB_TOKEN: "job-tok",
+          OPSCREW_HOST: "203.0.113.10",
+          OPSCREW_STAGING_HOST: "203.0.113.10",
+          OPSCREW_SSH_PRIVATE_KEY: "key",
+          OPSCREW_STAGING_SSH_PRIVATE_KEY: "key",
+          OPSCREW_SSH_KNOWN_HOSTS: "known",
+          OPSCREW_STAGING_SSH_KNOWN_HOSTS: "known",
+          RUNNING_REF: o.running ?? "",
+          ...o.env,
+        },
+      });
+      const read = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : "");
+      return {
+        ...result,
+        calls: read(log),
+        report: read(join(dir, o.report)),
+        pwned: existsSync(join(dir, "pwned")) || existsSync(`${appDir}/pwned`),
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  const image = "registry.gitlab.com/acme/shop";
+  const shells = [
+    ["sh", SH_BIN],
+    ["bash", BASH_BIN],
+  ].filter((entry): entry is [string, string] => entry[1] !== undefined);
+
+  it.skipIf(shells.length === 0)(
+    "runs the server runner's deploy and rollback to the end under sh and bash",
+    () => {
+      const plan = inGitLabEnvironment(prod(), "staging", { runner: "server" });
+      const jobs = jobsOf(renderWorkflow(plan, testContext()).content);
+      for (const [name, shell] of shells) {
+        const deploy = runJob(shell, scriptOf(jobs, "deploy-staging"), {
+          app: "shop-staging",
+          report: "deploy.env",
+          running: `${image}@${RUNNING}`,
+          env: { APP_IMAGE: `${image}@${DIGEST}` },
+        });
+        expect(deploy.status, `${name}: ${deploy.stderr}`).toBe(0);
+        expect(deploy.calls, name).toContain(`sh -s -- ${image}@${DIGEST}`);
+        expect(deploy.report, name).toBe(`PREVIOUS_IMAGE=${image}@${RUNNING}\nSWITCHED=yes\n`);
+
+        const rollback = runJob(shell, scriptOf(jobs, "rollback-staging"), {
+          app: "shop-staging",
+          report: "rollback.env",
+          running: `${image}@${RUNNING}`,
+          env: { OPSCREW_ROLLBACK_TO: DIGEST, PULL_OK: "1" },
+        });
+        expect(rollback.status, `${name}: ${rollback.stderr}`).toBe(0);
+        expect(rollback.calls, name).toContain(`sh -s -- ${image}@${DIGEST} rollback`);
+        expect(rollback.report, name).toBe(
+          `APP_IMAGE=${image}@${DIGEST}\nPREVIOUS_IMAGE=${image}@${RUNNING}\nSWITCHED=yes\n`,
+        );
+      }
+    },
+  );
+
+  it.skipIf(shells.length === 0)(
+    "refuses values a pipeline variable could forge before they reach the server's shell",
+    () => {
+      const payload = "'; touch pwned; '";
+      const variants: Array<[string, DeployPlan, string, string]> = [
+        ["SSH", prod(), "deploy", "shop"],
+        [
+          "the server's runner",
+          inGitLabEnvironment(prod(), "staging", { runner: "server" }),
+          "deploy-staging",
+          "shop-staging",
+        ],
+      ];
+      for (const [name, shell] of shells) {
+        for (const [where, plan, id, app] of variants) {
+          const script = scriptOf(jobsOf(renderWorkflow(plan, testContext()).content), id);
+          const forged: Array<Record<string, string>> = [
+            { APP_IMAGE: `${image}@${DIGEST}${payload}` },
+            { APP_IMAGE: `${image}@${DIGEST}\n${payload}` },
+            { APP_IMAGE: `${image}:latest` },
+            { APP_IMAGE: `registry.example.com/other@${DIGEST}` },
+            { APP_IMAGE: `${image}@${DIGEST}`, CI_REGISTRY_USER: `gitlab-ci-token${payload}` },
+            { APP_IMAGE: `${image}@${DIGEST}`, CI_REGISTRY: `registry.gitlab.com${payload}` },
+            { APP_IMAGE: `${image}@${DIGEST}`, CI_REGISTRY_IMAGE: `${image}${payload}` },
+            ...(where === "SSH"
+              ? [{ APP_IMAGE: `${image}@${DIGEST}`, OPSCREW_HOST: "-oProxyCommand=touch pwned" }]
+              : []),
+          ];
+          for (const env of forged) {
+            const run = runJob(shell, script, { app, report: "deploy.env", env });
+            const what = `${name}, ${where}: ${JSON.stringify(env)}`;
+            expect(run.status, what).not.toBe(0);
+            expect(run.stderr, what).toContain("so nothing changed");
+            expect(run.calls, what).not.toContain("sh -s --");
+            expect(run.calls, what).not.toContain("docker login");
+            expect(run.pwned, what).toBe(false);
+          }
+        }
       }
     },
   );

@@ -75,7 +75,16 @@ Each environment deploys on a push to its own branch (or a pipeline you start on
 and only into its own GitLab environment, so its deploy history and protection rules are its own.
 Its CI/CD variables are scoped to that environment too. An earlier OpsCrew kept every
 environment's variables in `production`: the next `opscrew provision` of each environment stores
-them in its own and removes those copies, once you approve the list it shows.
+them in its own and removes those copies, once you approve the list it shows. Merge the merge
+request with the new pipeline files before you push anything else: until then the old pipeline
+still runs, and its deploy no longer finds the removed copies, so it stops at the SSH login and
+changes nothing.
+
+`opscrew provision` also sets the project's **Settings > CI/CD > Variables > Minimum role to use
+pipeline variables** to **No one allowed** (listed in the same approval). A pipeline variable
+would override every other variable, GitLab's own too, and OpsCrew's pipelines take inputs
+instead. Changing that setting needs the Maintainer role (Owner when it is already Owner or No one
+allowed); when GitLab refuses, provision stops before it stores any secret and says so.
 `.gitlab/opscrew-cloud.yml` holds the jobs of OpsCrew's dashboard: in a pipeline it starts with
 the `cloud_job` input, every OpsCrew deploy job skips.
 

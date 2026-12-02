@@ -3,7 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
 import type { GitPlatformClient } from "@opscrew/contracts";
-import { findExecutable, type OpsCrewError } from "@opscrew/core";
+import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { fakeFetch, fakeSecret } from "@opscrew/core/testing";
 import { gitPlatform } from "@opscrew/git-platforms";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
@@ -80,6 +80,9 @@ describe("git-platform agents integration (GitLab)", () => {
       deleteSecret: async (_r: unknown, name: string, o?: { environment?: string }) => {
         deleted.push(`${name}@${o?.environment}`);
       },
+      restrictPipelineVariables: async () => {
+        stored.push("pipeline variables off");
+      },
     } as unknown as GitPlatformClient;
     const setup = {
       platform: gitPlatform("gitlab"),
@@ -97,6 +100,9 @@ describe("git-platform agents integration (GitLab)", () => {
       }),
     ).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
     expect(denied.requests[0]?.details).toContain(
+      "Turns off pipeline variables for acme/shop (no role may use them)",
+    );
+    expect(denied.requests[0]?.details).toContain(
       "Removes the copies an earlier OpsCrew stored in the environment production:\n  OPSCREW_STAGING_HOST",
     );
     expect(deleted).toEqual([]);
@@ -109,7 +115,12 @@ describe("git-platform agents integration (GitLab)", () => {
       environment: platformEnvironmentName(plan),
       secrets,
     });
-    expect(stored).toEqual(["OPSCREW_STAGING_APP_ENV@staging", "OPSCREW_STAGING_HOST@staging"]);
+    // Pipeline variables go first: no secret is stored on a project that still lets them override.
+    expect(stored).toEqual([
+      "pipeline variables off",
+      "OPSCREW_STAGING_APP_ENV@staging",
+      "OPSCREW_STAGING_HOST@staging",
+    ]);
     expect(deleted).toEqual(["OPSCREW_STAGING_HOST@production"]);
     expect(deps.reporter.text()).toContain(
       "Removed 1 earlier copy of them from the environment production.",
@@ -122,6 +133,26 @@ describe("git-platform agents integration (GitLab)", () => {
       secrets,
     });
     expect(deleted).toEqual([]);
+
+    // When the platform refuses, its plain error stops the step before any secret is stored.
+    stored.length = 0;
+    const refusal = new OpsCrewError("CREDENTIALS_INVALID", "GitLab refused to set it.");
+    const refusing = {
+      ...setup,
+      client: {
+        ...client,
+        restrictPipelineVariables: async () => {
+          throw refusal;
+        },
+      },
+    } as Parameters<typeof setPlatformDeploySecrets>[1];
+    await expect(
+      setPlatformDeploySecrets(deps, refusing, plan, {
+        environment: platformEnvironmentName(plan),
+        secrets,
+      }),
+    ).rejects.toBe(refusal);
+    expect(stored).toEqual([]);
   });
 
   it("scopes each environment's and app's variables to its own GitLab environment, prefixed secrets too (#126 C5)", () => {
@@ -145,6 +176,9 @@ describe("git-platform agents integration (GitLab)", () => {
     const token = fakeSecret("gitlab-token", "agents-gitlab");
     const { fetch, calls } = fakeFetch(
       {
+        "PUT /projects/acme%2Fshop": {
+          body: { id: 42, ci_pipeline_variables_minimum_override_role: "no_one_allowed" },
+        },
         "GET /projects/acme%2Fshop": {
           body: {
             id: 42,
@@ -281,6 +315,9 @@ describe("git-platform agents integration (GitLab)", () => {
       const storedVars = new Map<string, string>();
       const { fetch, calls } = fakeFetch(
         {
+          "PUT /projects/acme%2Fshop": {
+            body: { id: 42, ci_pipeline_variables_minimum_override_role: "no_one_allowed" },
+          },
           "GET /projects/acme%2Fshop": {
             body: {
               id: 42,
