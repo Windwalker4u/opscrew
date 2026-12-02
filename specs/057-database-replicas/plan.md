@@ -408,3 +408,10 @@ None.
 
 - **A standby on the app's server** (after a promotion, `replica.server: app`): design doesn't
   yet add the standby's memory to the app server's own sizing (found in T5705).
+- **The typed confirmation** (lead, from T5709) for `opscrew db promote` and
+  `opscrew db replica rebuild` is the plan's server name (`standby`), not the provider's server
+  name.
+- **Choosing the database** (lead, from T5709): both commands take an optional database name
+  (`opscrew db promote [<db>]`). It is required only when the plan has more than one database
+  with a replica; otherwise it is inferred. T5708 and T5710 build it this way, and the guide's
+  examples match.

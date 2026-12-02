@@ -403,6 +403,407 @@ inside the app, open for as long as the app runs. Through the pooler, each of th
 of its connections all that time, so they gain nothing from it, and design doesn't write it for
 them.
 
+## Read replicas and a standby
+
+A PostgreSQL can have a standby: a second copy on another server of the app's
+[private network](private-network.md) that follows every change of the database, a few moments
+behind. Your app can send reads to it, and when the database's server fails you can switch the app
+to it with one approved command. OpsCrew uses PostgreSQL's own streaming replication, with nothing
+else installed on the servers.
+
+- **One standby per database**, PostgreSQL only. MySQL, MariaDB and MongoDB get none.
+- **It needs a second server**: one OpsCrew creates or [one you already have](own-server.md),
+  at the same provider or another one. In a [Portainer](portainer-target.md), on
+  [your computer](localhost.md), on a hosting account or on a managed cloud, `replica` is refused.
+- **It follows asynchronously.** A write is done once the primary has it, so a standby that is down
+  never holds up your app. The price is that the standby can be a little behind (see
+  [Read your writes](#read-your-writes)).
+- **Nothing switches by itself.** OpsCrew never promotes the standby on its own; you do, with
+  `npx opscrew db promote` (see [Switching to the standby](#switching-to-the-standby)).
+
+### Adding a replica
+
+Add the standby's server to `opscrew/plan.yaml` as for [a server of its own](split-placement.md),
+and name it under `replica` on the database:
+
+```yaml
+servers:
+  - name: standby
+    target: { provider: hetzner, mode: vps-compose }
+services:
+  - kind: postgres
+    name: db
+    replica:
+      server: standby
+```
+
+The primary stays where it is: on the app's server, or on its own server (`server`). The standby
+can't be on the primary's own server, since it would fail with it.
+
+1. Run `npx opscrew design`. It sizes the standby's server for the database's memory (and the
+   pooler's, when the database has one), puts it on the private network and shows its price.
+2. Run `npx opscrew provision` and approve its plan. It fills in `replica.maxSlotWalKeepGb` (see
+   [The disk limit](#the-disk-limit)) and says so. For a database that already runs, the plan says
+   it restarts once, for a few seconds, at the next deploy, to turn replication on, and how much
+   the first copy moves.
+3. Merge the pull request with the deployment files and wait for the deploy to succeed.
+4. Run `npx opscrew provision` again. It asks you to approve the copy, showing the commands it
+   runs: a one-off container of the database's own image runs `pg_basebackup` on the standby's
+   server, which copies the database over the private network. The primary keeps running. Provision
+   then waits up to 10 minutes for the standby to stream and records it under
+   `deployment.replicas` in `opscrew/plan.yaml`.
+5. From the next `npx opscrew provision`, which publishes the files, your app's read variables
+   name the standby (see [What your app reads from](#what-your-app-reads-from)).
+
+The standby logs in to the primary as `replicator`, a login that can only copy the database. Its
+password is generated and kept like the database's other passwords, never in your repository or on
+a command line. `npx opscrew rotate db` keeps it as it is and says so, because changing it also
+needs a change on the standby that OpsCrew doesn't make yet.
+
+The replication runs inside the private network, which encrypts it, so PostgreSQL's port is never
+open to the internet. Both servers run the same pinned image with the same settings, and
+`pg_hba.conf`, the file of who may log in from where, is one OpsCrew writes for both: the image's
+own rules, plus the `replicator` login from the two servers' private addresses.
+
+A deploy starts the database on the standby's server only when its folder holds a copy of the
+primary. An empty folder never becomes a second, empty primary: the deploy keeps it stopped and
+says that provision copies it.
+
+### The disk limit
+
+While the standby is down or behind, the primary keeps the changes it hasn't received yet, so it
+can catch up when it comes back. `replica.maxSlotWalKeepGb` caps them, so a standby that stays
+down can never fill the primary's disk and stop your app.
+
+- **Provision fills it in**: the smaller of 10 GB and 20 % of the primary's disk, or 10 GB when
+  OpsCrew can't tell the disk's size. Set it yourself (1 to 1000) to change it.
+- **Past the limit**, the primary drops the oldest changes and keeps running. The standby can then
+  no longer catch up and must be copied again with `npx opscrew db replica rebuild` (see
+  [Copying the standby again](#copying-the-standby-again)).
+
+How long a standby can be down and still catch up depends on how much your app writes: a busy app
+fills 10 GB sooner than a quiet one.
+
+### What status and advise show
+
+`npx opscrew status` shows one line under the database for its standby, read from the primary:
+
+```text
+replica on standby (hetzner): streaming, 120 kB behind, replay 0.3 s, slot reserved
+replica on standby (hetzner): not connected, slot extended, 2.1 GB kept
+replica on standby (hetzner): not copied yet; `npx opscrew provision` copies it
+```
+
+After a promotion, the line names the old primary's server instead, for example
+`data is the old primary, stopped; run npx opscrew db replica rebuild`.
+
+- **`streaming`**, with the bytes the standby is behind and how long ago its last change was
+  applied.
+- **The slot's state**, PostgreSQL's own word for how safe the kept changes are: `reserved` and
+  `extended` are fine; `unreserved` means the primary keeps more than the limit for the standby and
+  may soon drop changes it still needs; `lost` means it has dropped them.
+- **`npx opscrew advise`** warns at `unreserved`, with how much the primary can still write before
+  the standby is lost, and asks you to check that the standby's server is on. A standby that
+  connects again catches up by itself. At `lost` it explains that the standby must be copied again
+  and gives the command.
+
+### A replica is not a backup
+
+Every change reaches the standby at once, mistakes included: a dropped table or a bad migration is
+on the standby a moment later. Keep your [backups](#backups) as they are.
+
+- **Snapshots stay on the primary:** the ones before each release, the scheduled ones, their copy
+  off the server and the restore drills never run on the standby.
+- **A snapshot restore** (`npx opscrew restore <id>`) runs on the primary and reaches the standby
+  through replication. Its plan says so, and the standby needs nothing more.
+- **A whole-server restore** (`npx opscrew restore --server`) of either server replaces a data
+  folder, so its plan copies the standby again afterwards.
+
+### What your app reads from
+
+Your app gets the standby's address next to the primary's:
+
+| Variable | Given | Address |
+|---|---|---|
+| `DATABASE_REPLICA_URL` | always, with a replica | `postgresql://app_runtime:<password>@<the standby's private address>:5432/app` |
+| `DB_READ_HOST`, `DB_READ_PORT` | when your app reads `DB_HOST` ([the split settings](#the-split-settings)) | the standby's private address, `5432` |
+
+The standby's address is its private address, or `db` (its Compose name) when the standby runs on
+the app's own server.
+
+- **The same login** as `DATABASE_URL`, `app_runtime`, connected directly, never through
+  [the pooler](#a-connection-pooler-for-php-apps).
+- **They name the primary** until the standby is recorded as streaming, and again once a
+  promotion stopped it, so your app always reaches a working database through them.
+- **The release command** gets none of them: migrations always run on the primary.
+
+OpsCrew doesn't change your app's code. Your app reads from the standby only once its own
+configuration sends reads there, as below for each framework. Until then, the standby is there for
+a switch only.
+
+#### Rails
+
+Rails' [multiple databases guide](https://guides.rubyonrails.org/active_record_multiple_databases.html)
+adds a replica entry to `config/database.yml` and connects the models to both:
+
+```yaml
+production:
+  primary:
+    url: <%= ENV["DATABASE_URL"] %>
+  primary_replica:
+    url: <%= ENV["DATABASE_REPLICA_URL"] %>
+    replica: true
+```
+
+```ruby
+class ApplicationRecord < ActiveRecord::Base
+  primary_abstract_class
+  connects_to database: { writing: :primary, reading: :primary_replica }
+end
+```
+
+To switch automatically, add this to `config/environments/production.rb`:
+
+```ruby
+config.active_record.database_selector = { delay: 2.seconds }
+config.active_record.database_resolver = ActiveRecord::Middleware::DatabaseSelector::Resolver
+config.active_record.database_resolver_context = ActiveRecord::Middleware::DatabaseSelector::Resolver::Session
+```
+
+`POST`, `PUT`, `PATCH` and `DELETE` requests then use the primary, and so do the same session's
+`GET` and `HEAD` requests for 2 seconds after a write; other requests read from the replica.
+Rails runs migrations on the primary only.
+
+#### Laravel
+
+Laravel's [read and write connections](https://laravel.com/docs/12.x/database) go in the `pgsql`
+connection of `config/database.php`:
+
+```php
+'pgsql' => [
+    'driver' => 'pgsql',
+    'read' => [
+        'host' => [env('DB_READ_HOST', env('DB_HOST', '127.0.0.1'))],
+        'port' => env('DB_READ_PORT', env('DB_PORT', '5432')),
+    ],
+    'write' => [
+        'host' => [env('DB_HOST', '127.0.0.1')],
+    ],
+    'sticky' => true,
+    // … the rest of the connection as it is
+],
+```
+
+The `read` port matters with the pooler: `DB_PORT` is then the pooler's `6432`, while the standby
+listens on `5432`. With `sticky`, a request that wrote reads from the primary for the rest of that
+request; the next request reads from the standby again.
+
+#### Django
+
+Django's [multiple databases](https://docs.djangoproject.com/en/stable/topics/db/multi-db/) page
+adds a second entry and a router. With [dj-database-url](https://github.com/jazzband/dj-database-url),
+if your app already reads `DATABASE_URL` with it:
+
+```python
+DATABASES = {
+    "default": dj_database_url.parse(os.environ["DATABASE_URL"]),
+    "replica": dj_database_url.parse(os.environ["DATABASE_REPLICA_URL"]),
+}
+DATABASE_ROUTERS = ["myapp.routers.PrimaryReplicaRouter"]
+```
+
+```python
+class PrimaryReplicaRouter:
+    def db_for_read(self, model, **hints):
+        return "replica"
+
+    def db_for_write(self, model, **hints):
+        return "default"
+
+    def allow_relation(self, obj1, obj2, **hints):
+        return True
+
+    def allow_migrate(self, db, app_label, model_name=None, **hints):
+        return db == "default"
+```
+
+`allow_migrate` must refuse the replica, or `migrate` tries to change it and fails. Django's own
+page warns that this router does nothing about the replica's lag.
+
+#### Prisma
+
+Prisma's [read replicas extension](https://www.prisma.io/docs/orm/prisma-client/setup-and-configuration/read-replicas)
+(`npm install @prisma/extension-read-replicas`) takes a second client for the replica. With the
+`pg` driver adapter:
+
+```ts
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaClient } from "@prisma/client";
+import { readReplicas } from "@prisma/extension-read-replicas";
+
+const primary = new PrismaClient({
+  adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }),
+});
+const replica = new PrismaClient({
+  adapter: new PrismaPg({ connectionString: process.env.DATABASE_REPLICA_URL }),
+});
+export const prisma = primary.$extends(readReplicas({ replicas: [replica] }));
+```
+
+Reads such as `findMany` then go to the replica, and writes and `$transaction` to the primary.
+`prisma.$primary()` sends a read to the primary. Prisma's page shows the setup for your Prisma
+version.
+
+#### SQLAlchemy
+
+SQLAlchemy's [session guide](https://docs.sqlalchemy.org/en/20/orm/persistence_techniques.html)
+recommends choosing a reader or a writer session up front, for each piece of work, over routing
+statement by statement. Build the reader's engine the way your app already builds the writer's
+from `DATABASE_URL`:
+
+```python
+writer = sessionmaker(create_engine(os.environ["DATABASE_URL"]))
+reader = sessionmaker(create_engine(os.environ["DATABASE_REPLICA_URL"]))
+
+with reader() as session:
+    ...  # reads only
+with writer.begin() as session:
+    ...  # writes, and the reads that follow them
+```
+
+#### Node.js with node-postgres
+
+A [node-postgres](https://node-postgres.com/apis/pool) pool connects to one address, so make a
+second pool for the replica and use it for the queries you choose:
+
+```js
+import pg from "pg";
+
+export const primary = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+export const replica = new pg.Pool({ connectionString: process.env.DATABASE_REPLICA_URL });
+```
+
+### Read your writes
+
+The standby is behind the primary by its lag, usually a fraction of a second, sometimes more. A read
+from it right after a write can miss that write: a form that saves a row and then shows it, a login
+followed by a look-up of the session, a job queued after a commit that reads the new row.
+
+- **Rails** covers the same session for its `delay` after a write, and **Laravel**'s `sticky` the
+  same request. Neither covers another user or the next request. **Django** and **Prisma** have
+  nothing built in.
+- **Send to the primary:** reads that follow a write, everything inside a transaction, and your
+  queue workers.
+- **The standby refuses** every write and anything that needs one: `SELECT … FOR UPDATE` or
+  `FOR SHARE`, `nextval()`, `LISTEN` and `NOTIFY`, temporary tables, `ANALYZE`, `VACUUM` and
+  `CREATE INDEX`. Such a query fails on the standby with an error, so it belongs on the primary.
+
+### Traffic between providers
+
+A standby at another provider than its primary works the same way, over the private network. Its
+traffic leaves the primary's provider, which may count it toward the server's included traffic or
+bill it. OpsCrew reads no traffic prices; it gives you the volumes to compare with that provider's
+terms:
+
+- **design** adds a line saying the traffic leaves the primary's provider;
+- **provision**'s plan shows the first copy's size and about how much the database changes in a
+  day, which is what the standby receives after that.
+
+### Switching to the standby
+
+When the primary's server fails, or you want to take it down, `npx opscrew db promote` makes the
+standby the primary and points your app at it. It is a plan you approve by its hash:
+
+```bash
+npx opscrew db promote --plan-only                       # the plan and its hash, nothing changes
+npx opscrew db promote --approve <hash> --confirm standby
+```
+
+Without `--approve`, it shows the plan and asks you to type the standby's server name. The plan
+reads the standby first, and the primary when it is reachable, and shows how far behind the
+standby is: writes the standby hasn't received yet don't reach the new primary. Then, each step
+written to the audit log:
+
+1. **The app's deploys pause**, so a deploy from the old files can't point the app back at the old
+   primary.
+2. **The old primary is stopped** (fenced): its database and pooler stop, and Docker won't start
+   them again after a reboot. Two primaries never take writes at once.
+3. **The standby is promoted**, and OpsCrew checks that it takes a write.
+4. **The app is pointed at it**: its env files are rewritten on every server that runs it, and the
+   app's processes restart, with the pooler beside the new primary.
+5. **The health route is checked.**
+6. **`opscrew/plan.yaml` is rewritten:** the database's `server` is the former standby's server,
+   `replica.server` the old primary's, and `deployment.replicas` says the old primary is stopped.
+
+Run `npx opscrew provision` afterwards: it publishes the rewritten files, and the deploys resume.
+
+When the old primary's server can't be reached, OpsCrew can't stop its database. The plan then asks
+for a second typed name, the old server's, to confirm it is off: turn it off first, in the
+provider's console. In a script that is `--confirm-off <the old server>`. A database that comes
+back on that server later is stopped by the next deploy, since its folder holds no standby copy.
+
+If a step fails, the run stops, says what it did and prints the command that resumes it.
+`opscrew/plan.yaml` changes only at the end. From [Claude Code](mcp-clients.md), the tool
+`opscrew_db_promote` returns the plan and its hash, and promotes only after you type the name or
+names in its dialog.
+
+A promotion moves the database only. When the app's own server failed with the primary on it, the
+app needs a server again too: see [Moving your app somewhere else](retarget.md).
+
+### Copying the standby again
+
+`npx opscrew db replica rebuild` deletes the standby's data and copies the primary again. You need
+it:
+
+- **after a promotion**, to make the old primary the new standby;
+- **when the slot is `lost`**: the standby fell behind further than [the limit](#the-disk-limit).
+
+A whole-server restore runs it within its own plan. It is a plan you approve by its hash, with
+the standby's server name typed:
+
+```bash
+npx opscrew db replica rebuild --plan-only
+npx opscrew db replica rebuild --approve <hash> --confirm <the standby's server>
+```
+
+It stops the database there again if it is an old primary, empties its data folder, copies the
+primary, waits for it to stream and records it.
+
+The data is deleted in place, since a small server may lack room for a second copy. For an old
+primary, that includes the writes the standby never got before the promotion. To keep them, copy
+the folder first. From the app's folder on that server, as `deploy`, with its database stopped:
+
+```bash
+cd /srv/apps/shop
+umask 077
+docker compose run --rm --no-deps -T --entrypoint tar db \
+  -C /var/lib/postgresql/data -czf - . > ~/db-before-rebuild.tar.gz
+```
+
+Check that the server has room for it first (`df -h ~`), and copy the file off the server if you
+need it after the rebuild. To read it later, unpack it into an empty folder and start the same
+image on that folder with `--network none`.
+
+### Upgrades
+
+- **A new major version** (17 to 18) is refused while the database has a standby: a standby must
+  run the same major version as its primary. Remove `replica` and run `npx opscrew provision`,
+  upgrade, then add a new replica.
+- **A newer release of the same major version**, such as one Dependabot proposes, needs nothing:
+  the deploy updates the standby's server before the primary's, so the standby is never older.
+
+A move of the database to another server (`services[].server`) or of the app to another target is
+refused the same way while it has a standby: remove it first, and add a new one afterwards.
+
+### Removing a replica
+
+Remove `replica` from the database in `opscrew/plan.yaml` and run `npx opscrew provision`. Its plan
+says the database restarts once at the next deploy, to turn replication off. After that deploy,
+`npx opscrew provision` asks you to approve dropping the standby's slot on the primary, so the
+primary stops keeping changes for it, then forgets the standby. The database's data isn't touched.
+To delete the standby's server as well, take it out of `servers`: see
+[Removing a server](split-placement.md#removing-a-server).
+
 ## Settings for small servers
 
 - **MySQL** gets a buffer pool of its memory limit minus about 400 MB for everything else (at least
