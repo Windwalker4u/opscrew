@@ -53,7 +53,7 @@ import { GiteaSchema, giteaOf } from "./gitea";
 import { checkHome } from "./home";
 import { MigrationsSchema } from "./migrations";
 import { isOutsideMember, monitoringOf } from "./monitoring";
-import { checkPlacement, MoveSchema, NetworkSchema } from "./placement";
+import { checkPlacement, MoveSchema, NetworkSchema, ReplicaRecordSchema } from "./placement";
 
 /** Services that conflict with a self-hosted Postgres container. */
 const POSTGRES_PROVIDERS = new Set(["postgres", "supabase"]);
@@ -2646,6 +2646,8 @@ const DeployPlanFieldsSchema = z.strictObject({
        * server's name. Design compares it with `services[].server` to find a move.
        */
       placement: z.record(ComponentNameSchema, z.string()).optional(),
+      /** Each PostgreSQL standby that streams: service name → its server and major (057). */
+      replicas: z.record(ComponentNameSchema, ReplicaRecordSchema).optional(),
       /** Hash of the verified restore rehearsal for each migrated PostgreSQL data directory (045). */
       postgresDataGenerations: z
         .record(ComponentNameSchema, PostgresDataGenerationSchema)

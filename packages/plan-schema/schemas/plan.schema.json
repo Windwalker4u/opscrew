@@ -1893,6 +1893,21 @@
                 "type": "string",
                 "pattern": "^[a-z][a-z0-9-]{0,14}$"
               },
+              "replica": {
+                "type": "object",
+                "properties": {
+                  "server": {
+                    "type": "string"
+                  },
+                  "maxSlotWalKeepGb": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000
+                  }
+                },
+                "required": ["server"],
+                "additionalProperties": false
+              },
               "options": {
                 "type": "object",
                 "properties": {
@@ -1947,6 +1962,21 @@
               "server": {
                 "type": "string",
                 "pattern": "^[a-z][a-z0-9-]{0,14}$"
+              },
+              "replica": {
+                "type": "object",
+                "properties": {
+                  "server": {
+                    "type": "string"
+                  },
+                  "maxSlotWalKeepGb": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000
+                  }
+                },
+                "required": ["server"],
+                "additionalProperties": false
               },
               "options": {
                 "type": "object",
@@ -2011,6 +2041,21 @@
               "server": {
                 "type": "string",
                 "pattern": "^[a-z][a-z0-9-]{0,14}$"
+              },
+              "replica": {
+                "type": "object",
+                "properties": {
+                  "server": {
+                    "type": "string"
+                  },
+                  "maxSlotWalKeepGb": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000
+                  }
+                },
+                "required": ["server"],
+                "additionalProperties": false
               },
               "options": {
                 "default": {},
@@ -2100,6 +2145,21 @@
                 "type": "string",
                 "pattern": "^[a-z][a-z0-9-]{0,14}$"
               },
+              "replica": {
+                "type": "object",
+                "properties": {
+                  "server": {
+                    "type": "string"
+                  },
+                  "maxSlotWalKeepGb": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000
+                  }
+                },
+                "required": ["server"],
+                "additionalProperties": false
+              },
               "options": {
                 "default": {},
                 "type": "object",
@@ -2154,6 +2214,21 @@
               "server": {
                 "type": "string",
                 "pattern": "^[a-z][a-z0-9-]{0,14}$"
+              },
+              "replica": {
+                "type": "object",
+                "properties": {
+                  "server": {
+                    "type": "string"
+                  },
+                  "maxSlotWalKeepGb": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000
+                  }
+                },
+                "required": ["server"],
+                "additionalProperties": false
               },
               "options": {
                 "default": {},
@@ -2219,6 +2294,21 @@
               "server": {
                 "type": "string",
                 "pattern": "^[a-z][a-z0-9-]{0,14}$"
+              },
+              "replica": {
+                "type": "object",
+                "properties": {
+                  "server": {
+                    "type": "string"
+                  },
+                  "maxSlotWalKeepGb": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000
+                  }
+                },
+                "required": ["server"],
+                "additionalProperties": false
               },
               "options": {
                 "default": {},
@@ -2286,6 +2376,21 @@
               "server": {
                 "type": "string",
                 "pattern": "^[a-z][a-z0-9-]{0,14}$"
+              },
+              "replica": {
+                "type": "object",
+                "properties": {
+                  "server": {
+                    "type": "string"
+                  },
+                  "maxSlotWalKeepGb": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000
+                  }
+                },
+                "required": ["server"],
+                "additionalProperties": false
               },
               "options": {
                 "default": {},
@@ -3573,6 +3678,33 @@
           },
           "additionalProperties": {
             "type": "string"
+          }
+        },
+        "replicas": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "server": {
+                "type": "string"
+              },
+              "major": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "fencedAt": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+              }
+            },
+            "required": ["server", "major"],
+            "additionalProperties": false
           }
         },
         "postgresDataGenerations": {
