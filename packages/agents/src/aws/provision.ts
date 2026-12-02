@@ -24,6 +24,7 @@ import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
+import { awsHostFiles } from "./host";
 import {
   type AwsPluginOptions,
   loadAwsPlugin,
@@ -185,7 +186,7 @@ export async function runAwsProvision(
     return rel;
   };
 
-  for (const file of hclFiles) {
+  for (const file of [...hclFiles, ...awsHostFiles(target)]) {
     await writeRendered(infraDir, file);
   }
   await writeRendered(deps.paths.root, {
