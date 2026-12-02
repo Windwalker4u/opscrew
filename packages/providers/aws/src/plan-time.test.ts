@@ -183,7 +183,8 @@ function strings(statement: string, key: string): string[] {
  * Service Authorization Reference (the programmatic copies at
  * https://servicereference.us-east-1.amazonaws.com/v1/<service>/<service>.json), read 2026-12-02
  * for every service the renderer's policies use: ecs, lambda, logs, iam, sts, lightsail, ssm, ec2
- * and ecr; secretsmanager's GetSecretValue and DescribeSecret take its secret resource type. Every action the renderer emits was checked there: all others take a resource type.
+ * and ecr; secretsmanager's GetSecretValue and DescribeSecret take its secret resource type.
+ * Every action the renderer emits was checked there: all others take a resource type.
  */
 const NO_RESOURCE_TYPE_ACTIONS = new Set([
   "ecs:DescribeTaskDefinition",

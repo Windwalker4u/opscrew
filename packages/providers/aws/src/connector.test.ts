@@ -220,4 +220,28 @@ describe("034 AWS SigV4 connector (T3407)", () => {
     expect(drill.cleanedUp).toBe(false);
     expect(drill.detail).toContain("NOT confirmed deleted");
   });
+
+  it("reads a Secrets Manager secret's current value, and registers it with the redactor (#87)", async () => {
+    const targets: string[] = [];
+    const value = JSON.stringify({ APP_SECRET: "current-app-secret-value" });
+    const fetch: FetchLike = async (_url, init) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      targets.push(`${headers["x-amz-target"]} ${String(init?.body)}`);
+      return new Response(JSON.stringify({ SecretString: value }), { status: 200 });
+    };
+    const redactor = makeFakeRedactor();
+    const connector = createAwsConnector({
+      fetch,
+      env: { AWS_ACCESS_KEY_ID: "test-access-key", AWS_SECRET_ACCESS_KEY: "test-secret-key" },
+      redactor,
+      now: () => new Date("2026-11-27T12:00:00.000Z"),
+    });
+    const read = connector.readSecret;
+    expect(read).toBeDefined();
+    expect(await read?.({ region: "us-east-1", name: "opscrew/shop/prod/app-env" })).toBe(value);
+    expect(targets).toEqual([
+      'secretsmanager.GetSecretValue {"SecretId":"opscrew/shop/prod/app-env"}',
+    ]);
+    expect(redactor.literals).toContain(value);
+  });
 });

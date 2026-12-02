@@ -114,7 +114,8 @@ function lightsailDeployStep(
   const containers =
     secrets.names.length === 0
       ? `jq -n --arg img "$IMAGE_URI" --arg port "$APP_PORT" '{app: {image: $img, ports: {($port): "HTTP"}}}' > containers.json`
-      : `trap 'rm -f containers.json secrets.jsonl' EXIT
+      : `umask 077
+          trap 'rm -f containers.json secrets.jsonl' EXIT
           ${readSecretsScript(secrets)}
           jq --arg img "$IMAGE_URI" --arg port "$APP_PORT" '{app: {image: $img, ports: {($port): "HTTP"}, environment: .}}' <<< "$ENV_JSON" > containers.json`;
   return `      - name: Deploy the image to Lightsail

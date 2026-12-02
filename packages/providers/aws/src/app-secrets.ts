@@ -62,12 +62,20 @@ function hclStatement(sid: string, actions: readonly string[], resources: readon
     items.length === 1
       ? `["${items[0]}"]`
       : `[\n${items.map((item) => `${indent}  "${item}"`).join(",\n")}\n${indent}]`;
-  return `      {
-        Sid      = "${sid}"
-        Effect   = "Allow"
-        Action   = ${list(actions, "        ")}
-        Resource = ${list(resources, "        ")}
-      }`;
+  const attrs: Array<[string, string]> = [
+    ["Sid", `"${sid}"`],
+    ["Effect", '"Allow"'],
+    ["Action", list(actions, "        ")],
+    ["Resource", list(resources, "        ")],
+  ];
+  // As `tofu fmt`: the `=` of the one-line attributes before a multi-line one line up.
+  const multi = attrs.findIndex(([, value]) => value.includes("\n"));
+  const aligned = multi < 0 ? attrs : attrs.slice(0, multi);
+  const width = Math.max(...aligned.map(([key]) => key.length));
+  const lines = attrs.map(
+    ([key, value], i) => `        ${i < aligned.length ? key.padEnd(width) : key} = ${value}`,
+  );
+  return `      {\n${lines.join("\n")}\n      }`;
 }
 
 /**

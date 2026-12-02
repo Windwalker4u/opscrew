@@ -378,6 +378,23 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       return { written };
     },
 
+    async readSecret(input: { readonly region: string; readonly name: string }): Promise<string> {
+      const data = await callJsonApi({
+        service: "secretsmanager",
+        region: input.region,
+        target: "secretsmanager.GetSecretValue",
+        payload: { SecretId: input.name },
+      });
+      if (typeof data.SecretString !== "string") {
+        throw new AwsProviderError(
+          "PROVIDER_ERROR",
+          `The Secrets Manager secret ${input.name} holds no text value. Set its value with opscrew provision and try again.`,
+        );
+      }
+      deps.redactor.addLiteral(data.SecretString, input.name);
+      return data.SecretString;
+    },
+
     async listSnapshots(input): Promise<readonly ManagedCloudSnapshotEntry[]> {
       const xml = await callQueryApi({
         service: "rds",

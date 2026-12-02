@@ -77,37 +77,50 @@ export function awsSecretNames(plan: DeployPlan): string[] {
   return plan.app.env.filter((variable) => variable.secret).map((variable) => variable.name);
 }
 
+/** Whether the target keeps the app's secrets together in one Secrets Manager secret. */
+export function awsSecretsBundled(target: AwsTarget): boolean {
+  return target.components.secrets?.service === "secrets-manager-bundle";
+}
+
+/** The Secrets Manager secret holding all of the app's secrets as JSON (the bundle). */
+export function awsSecretBundleName(plan: DeployPlan, environment: string): string {
+  return `opscrew/${plan.app.name}/${environment}/app-env`;
+}
+
 /**
  * The store writes of the app's secret values, where the AWS plugin's compute reads them: an SSM
  * `SecureString` parameter `/opscrew/<app>/<env>/<NAME>` each, or with the Secrets Manager bundle
  * one JSON secret `opscrew/<app>/<env>/app-env` holding them all. Refuses a value for a variable
- * the plan doesn't mark secret (the app would never get it) and, for the bundle, which is written
- * whole, a set missing one of the app's secrets.
+ * the plan doesn't mark secret (the app would never get it). The bundle is written whole: from
+ * `current` (its JSON now, on rotation) with only these keys changed, or else from these values,
+ * which must then hold every one of the app's secrets.
  */
-function awsSecretWrites(
+export function awsSecretWrites(
   plan: DeployPlan,
   target: AwsTarget,
   environment: string,
   values: readonly AwsAppSecretValue[],
+  current?: Readonly<Record<string, string>>,
 ): ManagedCloudSecretWrite[] {
   if (values.length === 0) return [];
   const names = awsSecretNames(plan);
   const undeclared = values.filter((v) => !names.includes(v.name)).map((v) => v.name);
   if (undeclared.length > 0) {
+    const one = undeclared.length === 1;
     throw new OpsCrewError(
       "INVALID_INPUT",
-      `${undeclared.join(", ")} ${undeclared.length === 1 ? "is" : "are"} not among the app's secrets, so the app would never get ${undeclared.length === 1 ? "it" : "them"}. Mark ${undeclared.length === 1 ? "it" : "them"} secret in app.env in opscrew/plan.yaml, or leave ${undeclared.length === 1 ? "it" : "them"} out, and run provision again.`,
+      `${undeclared.join(", ")} ${one ? "is" : "are"} not among the app's secrets, so the app would never get ${one ? "it" : "them"}. Mark ${one ? "it" : "them"} secret in app.env in opscrew/plan.yaml, or leave ${one ? "it" : "them"} out, and try again.`,
     );
   }
-  const base = `opscrew/${plan.app.name}/${environment}`;
-  if (target.components.secrets?.service !== "secrets-manager-bundle") {
+  if (!awsSecretsBundled(target)) {
     return values.map((v) => ({
       store: "ssm-parameter",
-      name: `/${base}/${v.name}`,
+      name: `/opscrew/${plan.app.name}/${environment}/${v.name}`,
       value: v.value,
     }));
   }
-  const missing = names.filter((name) => !values.some((v) => v.name === name));
+  const missing =
+    current === undefined ? names.filter((name) => !values.some((v) => v.name === name)) : [];
   if (missing.length > 0) {
     throw new OpsCrewError(
       "INVALID_INPUT",
@@ -117,8 +130,11 @@ function awsSecretWrites(
   return [
     {
       store: "secrets-manager",
-      name: `${base}/app-env`,
-      value: JSON.stringify(Object.fromEntries(values.map((v) => [v.name, v.value]))),
+      name: awsSecretBundleName(plan, environment),
+      value: JSON.stringify({
+        ...current,
+        ...Object.fromEntries(values.map((v) => [v.name, v.value])),
+      }),
     },
   ];
 }
@@ -203,7 +219,16 @@ export async function runAwsProvision(
   const plan = options.plan ?? (await readArtifact("plan", deps.paths.files.plan));
   const target = requireAwsTarget(plan);
   requireManagedZone(plan, options.cloudflare, "AWS");
-  const secretWrites = awsSecretWrites(plan, target, deps.paths.environment, options.secrets ?? []);
+  const secretValues = options.secrets ?? [];
+  // Each value is hidden from anything OpsCrew prints from here on.
+  for (const secret of secretValues) deps.redactor.addLiteral(secret.value, secret.name);
+  const secretWrites = awsSecretWrites(plan, target, deps.paths.environment, secretValues);
+  const unset = awsSecretNames(plan).filter((name) => !secretValues.some((v) => v.name === name));
+  if (unset.length > 0 && options.planOnly !== true) {
+    deps.reporter.info(
+      `No value given for ${unset.join(", ")} (from the environment variable of the same name), so OpsCrew writes none: AWS keeps any value stored before, and the app needs one before it starts.`,
+    );
+  }
   const plugin = await loadAwsPlugin(deps, options);
   const connector = resolveAwsConnector(plugin, deps, options);
 

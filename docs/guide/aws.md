@@ -192,10 +192,19 @@ image.
 one yourself: OpsCrew fills none of them, not even a database URL such as `DATABASE_URL` for the
 RDS database it creates.
 
+**On AWS only the `secret: true` variables reach your app for now.** A plain setting (such as
+`LOG_LEVEL`) gets no value on any AWS compute: to have one delivered, mark it `secret: true`.
+
+Running `opscrew design` again keeps your `app.env` as you left it: the variables you removed or
+added, and each one's `secret` setting. A variable detection marks as a secret stays one. Only
+variables a later `opscrew analyze` finds that `app.env` lacks are added, including one you
+removed if your code still reads it.
+
 `npx opscrew provision` reads each secret's value from the environment variable of the same name
 (`DATABASE_URL=… npx opscrew provision`). A secret with no value there is skipped, and AWS keeps
-any value written before. OpsCrew writes the values after you approve the infrastructure plan,
-straight to AWS, never into the HCL, the OpenTofu state or the workflow:
+any value written before; provision names the ones it skipped. OpsCrew writes the values after
+you approve the infrastructure plan, straight to AWS, never into the HCL, the OpenTofu state or
+the workflow:
 
 - **SSM Parameter Store** (`ssm-parameter-store-standard`, the default): one `SecureString`
   parameter each, `/opscrew/<app>/<environment>/<NAME>`.

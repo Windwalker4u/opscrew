@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { applyAwsOverrides, designAwsTarget, renderAwsDeployWorkflow, renderAwsHcl } from "./index";
 
@@ -215,7 +216,10 @@ describe("034 Lightsail deployments carry the secrets the job reads at run time 
     const deploy = step(workflow);
     expect(deploy).toContain('SECRET_NAMES: "DATABASE_URL API_KEY"');
     expect(deploy).toContain('SSM_PATH: "/opscrew/shop/prod"');
-    expect(deploy).toContain("trap 'rm -f containers.json secrets.jsonl' EXIT");
+    // Only the job's user can read the files holding values, which go when the step ends.
+    expect(deploy).toContain(
+      "umask 077\n          trap 'rm -f containers.json secrets.jsonl' EXIT",
+    );
     expect(deploy).toContain(
       `RESULT=$(aws ssm get-parameters --with-decryption --names "\${PARAMS[@]}" --output json)`,
     );
@@ -227,7 +231,7 @@ describe("034 Lightsail deployments carry the secrets the job reads at run time 
     expect(deploy.indexOf("::add-mask::")).toBeLessThan(deploy.indexOf("> containers.json"));
     expect(deploy).not.toMatch(/set -x|echo "\$ENV_JSON|cat containers\.json/);
 
-    const read = iam.slice(iam.indexOf('Sid      = "ReadAppSecretsForDeployment"'));
+    const read = iam.slice(iam.search(/Sid\s+= "ReadAppSecretsForDeployment"/));
     expect(read).toContain('"ssm:GetParameters"');
     expect(read).toContain(`parameter/opscrew/\${var.app_name}/\${var.environment}/DATABASE_URL`);
   });
@@ -260,4 +264,26 @@ describe("034 AWS secret names (#87)", () => {
       /"BAD-NAME" is not an environment variable name/,
     );
   });
+});
+
+// OpenTofu from OPSCREW_TOFU_BIN or PATH (`.tools/bin` in this repository); skipped without it.
+const TOFU_BIN = process.env.OPSCREW_TOFU_BIN || "tofu";
+const HAS_TOFU = spawnSync(TOFU_BIN, ["version"]).status === 0;
+
+describe.skipIf(!HAS_TOFU)("034 AWS HCL with secrets is as `tofu fmt` writes it (#87)", () => {
+  for (const [name, t] of [
+    ["ecs-fargate, SSM", target("balanced")],
+    ["ecs-fargate, Secrets Manager", target("production-ha")],
+    ["lambda-web, SSM", target("lean", ["compute.service=lambda-web"])],
+    ["lightsail-containers, SSM", target("lean", ["compute.service=lightsail-containers"])],
+  ] as const) {
+    it(name, () => {
+      const { compute, iam } = rendered(t);
+      for (const hcl of [compute, iam]) {
+        const formatted = spawnSync(TOFU_BIN, ["fmt", "-"], { input: hcl, encoding: "utf8" });
+        expect(formatted.status).toBe(0);
+        expect(formatted.stdout).toBe(hcl);
+      }
+    });
+  }
 });

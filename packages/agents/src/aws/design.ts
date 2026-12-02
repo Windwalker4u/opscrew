@@ -119,8 +119,13 @@ export async function runAwsDesign(
   deps: PhaseDeps,
   options: RunAwsDesignOptions = {},
 ): Promise<AwsDesignResult> {
-  const facts =
-    options.facts ?? (await readArtifact("architecture", deps.paths.files.architecture)).facts;
+  const architecture =
+    options.facts === undefined
+      ? await readArtifact("architecture", deps.paths.files.architecture)
+      : undefined;
+  const facts = options.facts ?? (architecture as NonNullable<typeof architecture>).facts;
+  // A re-design keeps the user's app.env (see `keptAppEnv`).
+  const previous = await readArtifact("plan", deps.paths.files.plan).catch(() => undefined);
   const requirements = options.requirements ?? (await readEnvironmentRequirements(deps.paths));
   const plugin = await loadAwsPlugin(deps, options);
   const nowIso = deps.clock.now().toISOString();
@@ -260,7 +265,7 @@ export async function runAwsDesign(
       name: appName,
       port: facts.port ?? 3000,
       healthPath: facts.healthEndpoint ?? "/health",
-      env: awsAppEnv(facts),
+      env: keptAppEnv(awsAppEnv(facts), previous, architecture?.generatedAt),
     },
     target: finalTarget,
     processes: { workers: [], cron: [] },
@@ -336,4 +341,26 @@ function awsAppEnv(facts: ProjectFacts): DeployPlan["app"]["env"] {
       source: "user" as const,
       ...(variable.hasDefault === true && !variable.secretLikely ? { optional: true } : {}),
     }));
+}
+
+/**
+ * The app's environment variables on a re-design: an earlier AWS plan's `app.env` stays as the
+ * user left it (removals, hand-added variables, each one's settings), except that a name the
+ * detection marks secret stays secret (fail closed, as the server design). Only variables an
+ * `opscrew analyze` found after that plan was written are added. Without an earlier AWS plan, the
+ * detected variables.
+ */
+function keptAppEnv(
+  detected: DeployPlan["app"]["env"],
+  previous: DeployPlan | undefined,
+  analyzedAt: string | undefined,
+): DeployPlan["app"]["env"] {
+  if (previous?.target.provider !== "aws") return detected;
+  const secretNow = new Set(detected.filter((v) => v.secret).map((v) => v.name));
+  const kept = previous.app.env.map((v) => ({ ...v, secret: v.secret || secretNow.has(v.name) }));
+  const analyzedLater =
+    analyzedAt === undefined || Date.parse(analyzedAt) > Date.parse(previous.updatedAt);
+  if (!analyzedLater) return kept;
+  const known = new Set(kept.map((v) => v.name));
+  return [...kept, ...detected.filter((v) => !known.has(v.name))];
 }

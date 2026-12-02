@@ -8,9 +8,9 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import type {
   IacEngine,
+  ManagedCloudConnector,
   ManagedCloudLogLine,
   ManagedCloudRestoreDrillResult,
-  ManagedCloudSecretWrite,
   ManagedCloudSnapshotEntry,
   ManagedCloudStatusSummary,
   PlanSummary,
@@ -24,6 +24,7 @@ import {
   type ProjectFacts,
   readArtifact,
 } from "@opscrew/plan-schema";
+import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
@@ -38,6 +39,13 @@ import {
   requireAwsTarget,
   resolveAwsConnector,
 } from "./loader";
+import {
+  type AwsAppSecretValue,
+  awsSecretBundleName,
+  awsSecretNames,
+  awsSecretsBundled,
+  awsSecretWrites,
+} from "./provision";
 
 export interface AwsPlanInput extends AwsPluginOptions {
   readonly plan?: DeployPlan;
@@ -230,6 +238,7 @@ export async function runAwsDrift(
     branch: plan.cicd.branch,
     containerPort: plan.app.port,
     healthPath: plan.app.healthPath,
+    secretNames: awsSecretNames(plan),
     ...(options.endpointUrl === undefined ? {} : { endpointUrl: options.endpointUrl }),
   });
 
@@ -440,35 +449,42 @@ export async function runAwsRestoreDrill(
 }
 
 /**
- * Rotates app secrets out-of-band in AWS Secrets Manager / SSM Parameter Store.
- * Bound to a SHA-256 hash over secret names/stores/region (never secret values) via `ApprovalGate`.
+ * Rotates app secrets out-of-band in AWS Secrets Manager / SSM Parameter Store, by variable name
+ * (each a secret of the plan's `app.env`). With the Secrets Manager bundle it reads the bundle's
+ * JSON and changes only these keys. Bound to a SHA-256 hash over the names, store and region
+ * (never a value) via `ApprovalGate`.
  */
 export async function runAwsRotateSecrets(
   deps: PhaseDeps,
-  options: AwsPlanInput & { readonly secrets: readonly ManagedCloudSecretWrite[] },
+  options: AwsPlanInput & { readonly secrets: readonly AwsAppSecretValue[] },
 ): Promise<{ readonly planHash: string; readonly written: readonly string[] }> {
   if (options.secrets.length === 0) {
     throw new OpsCrewError("INVALID_INPUT", "At least one secret must be specified to rotate.");
   }
   const { plan, target } = await resolvePlanAndTarget(deps, options);
+  for (const secret of options.secrets) deps.redactor.addLiteral(secret.value, secret.name);
+  const environment = deps.paths.environment;
+  // Checks the names before anything is asked (the bundle's keys merge into what it holds).
+  awsSecretWrites(plan, target, environment, options.secrets, {});
+  const bundled = awsSecretsBundled(target);
   const plugin = await loadAwsPlugin(deps, options);
   const connector = resolveAwsConnector(plugin, deps, options);
+  const names = options.secrets.map((s) => s.name).sort();
 
-  // Hash only metadata (names, stores, region, app) — NEVER secret values!
+  // Hash only metadata (names, store, region, app) — NEVER secret values!
   const canonical = JSON.stringify({
     app: plan.app.name,
-    environment: deps.paths.environment,
+    environment,
     region: target.region,
-    secrets: [...options.secrets]
-      .map((s) => ({ store: s.store, name: s.name }))
-      .sort((a, b) => a.name.localeCompare(b.name)),
+    store: bundled ? "secrets-manager" : "ssm-parameter",
+    secrets: names,
   });
   const planHash = createHash("sha256").update(canonical).digest("hex");
 
   const decision = await deps.approvals.request({
     kind: "remote-exec",
-    title: `Rotate ${options.secrets.length} AWS secret(s) for ${plan.app.name} (${target.region})`,
-    details: `Out-of-band update in AWS Secrets Manager / SSM: ${options.secrets.map((s) => s.name).join(", ")}`,
+    title: `Rotate ${names.length} AWS secret(s) for ${plan.app.name} (${target.region})`,
+    details: `Out-of-band update in AWS ${bundled ? `Secrets Manager (${awsSecretBundleName(plan, environment)})` : "SSM Parameter Store"}: ${names.join(", ")}`,
     planHash,
   });
   if (!decision.approved) {
@@ -479,9 +495,10 @@ export async function runAwsRotateSecrets(
   }
   await deps.approvals.assertApprovedRemoteExec(planHash);
 
+  const current = bundled ? await currentBundle(deps, connector, plan, target.region) : undefined;
   const res = await connector.writeSecrets({
     region: target.region,
-    secrets: options.secrets,
+    secrets: awsSecretWrites(plan, target, environment, options.secrets, current),
   });
   await deps.audit.append({
     at: deps.clock.now().toISOString(),
@@ -490,9 +507,41 @@ export async function runAwsRotateSecrets(
     action: "aws-rotate-secrets",
     target: planHash,
     decision: "allow",
-    detail: `Rotated ${res.written.length} secret(s) out-of-band: ${res.written.join(", ")}`,
+    detail: `Rotated ${names.length} secret(s) out-of-band (${names.join(", ")}) in ${res.written.join(", ")}`,
   });
   return { planHash, written: res.written };
+}
+
+/** The Secrets Manager bundle's JSON now, each value hidden from anything OpsCrew prints. */
+async function currentBundle(
+  deps: PhaseDeps,
+  connector: ManagedCloudConnector,
+  plan: DeployPlan,
+  region: string,
+): Promise<Record<string, string>> {
+  const name = awsSecretBundleName(plan, deps.paths.environment);
+  if (connector.readSecret === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The AWS plugin can't read ${name}, so OpsCrew can't change some of its keys without losing the others. Nothing was rotated. Update the plugin with \`opscrew plugin add aws\` and try again.`,
+    );
+  }
+  const text = await connector.readSecret({ region, name });
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    parsed = undefined;
+  }
+  const bundle = z.record(z.string(), z.string()).safeParse(parsed);
+  if (!bundle.success) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${name} doesn't hold the app's secrets as a JSON object of text values, so OpsCrew changed nothing. Write all of them with opscrew provision and try again.`,
+    );
+  }
+  for (const [key, value] of Object.entries(bundle.data)) deps.redactor.addLiteral(value, key);
+  return bundle.data;
 }
 
 export interface AwsAdviceItem {
