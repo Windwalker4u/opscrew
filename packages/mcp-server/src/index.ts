@@ -6,4 +6,6 @@
  * add-on's dashboard are terminal-only. Tools never call a model, all output is redacted, and the
  * address of a server the user owns never leaves a result.
  */
+export type { OpscrewMcpDeps } from "./deps";
+export { createOpscrewMcpServer } from "./server";
 export { type RunningStdioServer, type StdioServerOptions, startStdioServer } from "./stdio";
