@@ -288,7 +288,7 @@ breaks the rule goes back to its task.
   - Verify: `PATH="$PWD/.tools/bin:$PATH" pnpm turbo run typecheck test --filter=@opscrew/iac-templates && pnpm lint`
   - Effort: high
 
-- [ ] T3722 [P] CLI and MCP server: generated manifests and the entry-point parity test
+- [x] T3722 [P] CLI and MCP server: generated manifests and the entry-point parity test
   - Owns: `packages/cli/**` except `packages/cli/package.json`'s dependencies, `src/commands/providers.test.ts` and `src/shared-prose.test.ts`; `packages/mcp-server/**`
   - Reads: ADR 0041 D3, D9, D11; `packages/cli/src/mcp-clients/entry.ts`; `plugin/validate.mjs`
   - Depends: T3715, T3718
@@ -468,3 +468,5 @@ breaks the rule goes back to its task.
    every implementation is in this workspace.
 
 8. **Samples vs the shared fakes (T3713):** samples follow each provider's own static price list. Three fakes carried stale prices (Hetzner cx23/nbg1, DigitalOcean s-1vcpu-2gb/fra1, Contabo V153 VAT); when T3720/T3721 switch the fakes to read samples, the snapshot lines showing those prices change, and that is accepted (test data, not behaviour). Monthly prices compare to the cent.
+
+9. **For T3723, from T3722 (the lead, 2026-12-02):** split `credential-rotation.md` into a generated cloud-provider table (`rotation-table`, one row per provider from `credentials.mode`) and a hand-kept table of the other tokens; rewrite `retarget.md`'s "Before you move" token list as prose pointing to each provider's page (no sixth block); the README's `readme-clouds` block links every provider to `https://docs.opscrew.dev/<id>/`.
