@@ -156,6 +156,7 @@ describe.skipIf(!IT_ENABLED)(
       }).target;
       for (const sets of [
         ["compute.customDomain=true"],
+        ["compute.customDomain=true", "compute.customDomainValidation=HTTP"],
         ["compute=app-service", "compute.customDomain=true"],
       ]) {
         const files = renderAzureHcl({

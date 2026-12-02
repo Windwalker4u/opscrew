@@ -67,8 +67,10 @@ domain needs, all DNS only (not proxied):
   IP on Compute Engine.
 
 OpsCrew writes them only after you approve that plan's hash. If anything in the zone changes between
-the plan and your approval, it writes nothing. It changes only records it created itself. If a record
-it didn't create is already at one of these names, it stops and names that record. Certificate
+the plan and your approval, it writes nothing. It changes only records it created itself. If another
+record is already at one of these names, it stops and names that record. It never asks you to
+delete mail or text records: a CNAME can't sit beside them, so for a name that has them (often
+the zone apex), use a subdomain. Certificate
 Manager then issues the certificate on its own, usually within an hour.
 
 Cloud Run without the global load balancer (the lean preset) serves only its `run.app` address. In
@@ -77,7 +79,7 @@ that case OpsCrew writes no record for your domain and tells you so. Choose the 
 lists the records for you to create yourself.
 
 In a script, run `npx opscrew provision --plan-only` first. After the first apply, it also prints the
-Cloudflare records plan's hash, which you pass as one more `--approve`. `--yes` never approves it.
+Cloudflare records plan's hash, which you pass as one more `--approve`. `--yes` never approves it. On managed clouds, an infrastructure hash printed by an earlier `--plan-only` run doesn't match the plan the approving run makes yet, so approve the infrastructure plan in a terminal.
 
 `npx opscrew status` shows the app's address. `npx opscrew verify` checks the domain, or that address
 when there's no domain.

@@ -99,14 +99,16 @@ domain needs, all DNS only (not proxied):
   load balancer's DNS name on ECS.
 
 OpsCrew writes them only after you approve that plan's hash. If anything in the zone changes between
-the plan and your approval, it writes nothing. It changes only records it created itself. If a record
-it didn't create is already at one of these names, it stops and names that record. When the compute
+the plan and your approval, it writes nothing. It changes only records it created itself. If another
+record is already at one of these names, it stops and names that record. It never asks you to
+delete mail or text records: a CNAME can't sit beside them, so for a name that has them (often
+the zone apex), use a subdomain. When the compute
 you chose has no `app_endpoint` output, OpsCrew writes only the validation records and tells you that
 the domain doesn't reach the app yet. If your DNS isn't on Cloudflare, OpsCrew lists the records for
 you to create yourself.
 
 In a script, run `npx opscrew provision --plan-only` first. After the first apply, it also prints the
-Cloudflare records plan's hash, which you pass as one more `--approve`. `--yes` never approves it.
+Cloudflare records plan's hash, which you pass as one more `--approve`. `--yes` never approves it. On managed clouds, an infrastructure hash printed by an earlier `--plan-only` run doesn't match the plan the approving run makes yet, so approve the infrastructure plan in a terminal.
 
 On ECS (Fargate or EC2), your web app runs behind an internet-facing Application Load Balancer in
 two Availability Zones. The load balancer takes ports 80 and 443 from the internet; your app's

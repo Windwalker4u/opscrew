@@ -247,7 +247,9 @@ export async function runGcpProvision(
     };
   }
 
-  if (planChangesNothing(planSummary)) {
+  // Secret values are written only after an approved apply, so with secrets the plan is asked
+  // and applied even when it changes nothing.
+  if (planChangesNothing(planSummary) && (options.secrets?.length ?? 0) === 0) {
     deps.reporter.success(`The Google Cloud infrastructure of ${plan.app.name} is up to date.`);
     const dns = await syncGcpDns(deps, {
       ...dnsInput,

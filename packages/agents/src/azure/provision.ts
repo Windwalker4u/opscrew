@@ -13,6 +13,7 @@
  */
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { OPSCREW_MANAGED_COMMENT } from "@opscrew/connector-cloudflare";
 import type {
   IacApplyResult,
   IacEngine,
@@ -21,7 +22,7 @@ import type {
   PlanSummary,
   PolicyResult,
 } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import { normalizeHostName, OpsCrewError } from "@opscrew/core";
 import { type AzureTarget, type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
@@ -87,25 +88,32 @@ function safeRepoPath(root: string, rel: string): string {
   return resolved;
 }
 
-/** The target with the domain's binding on its hosting resource (`compute.config.customDomain`). */
-function withBinding(target: AzureTarget): AzureTarget {
+/**
+ * The target with the domain's binding on its hosting resource (`compute.config.customDomain`).
+ * At the zone apex the managed certificate is validated over HTTP (`customDomainValidation`), as
+ * Azure requires there; a subdomain's by its CNAME.
+ */
+function withBinding(target: AzureTarget, apex: boolean): AzureTarget {
   const draft = structuredClone(target);
-  if (draft.components.compute !== undefined) draft.components.compute.config.customDomain = true;
+  const compute = draft.components.compute;
+  if (compute !== undefined) {
+    compute.config.customDomain = true;
+    if (apex) compute.config.customDomainValidation = "HTTP";
+  }
   return draft;
 }
 
 /**
- * True when the zone holds what Azure checks before it binds `domain`: the `asuid` TXT record
- * and a CNAME at the domain.
+ * True when the zone holds what Azure checks before it binds `domain`, as OpsCrew's records plan
+ * wrote it from the outputs: the `asuid` TXT record and the CNAME at the domain, both carrying
+ * OpsCrew's comment. Records written by hand are confirmed by the records plan first.
  */
 async function verifiedInZone(zone: ManagedDnsZone, domain: string): Promise<boolean> {
-  const txt = await zone.client.listDnsRecords(zone.zoneId, {
-    name: `asuid.${domain}`,
-    type: "TXT",
-  });
-  if (txt.length === 0) return false;
-  const cname = await zone.client.listDnsRecords(zone.zoneId, { name: domain, type: "CNAME" });
-  return cname.length > 0;
+  const own = async (name: string, type: string) =>
+    (await zone.client.listDnsRecords(zone.zoneId, { name, type })).some(
+      (record) => record.comment === OPSCREW_MANAGED_COMMENT,
+    );
+  return (await own(`asuid.${domain}`, "TXT")) && (await own(domain, "CNAME"));
 }
 
 /** One infrastructure plan, approved by its hash and applied (unless it changes nothing). */
@@ -151,6 +159,10 @@ export async function runAzureProvision(
     domain !== undefined &&
     target.components.compute !== undefined &&
     (target.compute === "container-apps" || target.compute === "app-service");
+  const apex =
+    zone !== undefined &&
+    domain !== undefined &&
+    normalizeHostName(domain) === normalizeHostName(zone.zoneName);
   let bound =
     bindable &&
     (target.components.compute?.config.customDomain === true ||
@@ -168,7 +180,7 @@ export async function runAzureProvision(
   const planFile = path.join(deps.paths.stateDir, `azure-${deps.paths.environment}.tfplan`);
 
   const round = async (bind: boolean): Promise<Round> => {
-    const rendered = bind ? withBinding(target) : target;
+    const rendered = bind ? withBinding(target, apex) : target;
     const hclFiles = plugin.renderHcl({
       appName: plan.app.name,
       environment: deps.paths.environment,
@@ -216,7 +228,10 @@ export async function runAzureProvision(
       );
     }
 
-    if (options.planOnly === true || planChangesNothing(planSummary)) {
+    // Secret values are written only after an approved apply, so with secrets the plan is asked
+    // and applied even when it changes nothing.
+    const nothing = planChangesNothing(planSummary) && (options.secrets?.length ?? 0) === 0;
+    if (options.planOnly === true || nothing) {
       if (options.planOnly !== true) {
         deps.reporter.success(`The Azure infrastructure of ${plan.app.name} is up to date.`);
       }

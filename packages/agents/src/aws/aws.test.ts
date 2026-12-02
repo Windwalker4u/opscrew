@@ -305,6 +305,19 @@ function fakeEngine(options?: {
   return engine;
 }
 
+/** The engine's plans change nothing (the infrastructure is as the files say). */
+function unchanged<T extends IacEngine>(engine: T): T {
+  const plan = engine.plan.bind(engine);
+  engine.plan = vi.fn(async (...args: Parameters<IacEngine["plan"]>) => ({
+    ...(await plan(...args)),
+    changes: [],
+    counts: { create: 0, update: 0, delete: 0, replace: 0 },
+    hasDestroy: false,
+    planJson: {},
+  }));
+  return engine;
+}
+
 describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
   it("fails closed by default when @opscrew/provider-aws is not installed (Blocker #3)", async () => {
     const { deps } = await createTestDeps();
@@ -419,6 +432,7 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
     expect(result.renderedFiles.some((f) => f.endsWith("opscrew-deploy.yml"))).toBe(true);
     expect(result.writtenSecretNames).toEqual(["/opscrew/shop-api/prod/APP_SECRET"]);
     // Both kinds of records, DNS only, and nothing else.
+    expect(designed.plan.dns.proxied).toBe(false);
     expect(cloudflare.records()).toEqual([
       "CNAME _abc.shop.example.com _xyz.acm-validations.aws",
       "CNAME shop.example.com opscrew-shop-api-prod-123.eu-central-1.elb.amazonaws.com",
@@ -495,6 +509,72 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
       /Cloudflare.*Nothing was changed/s,
     );
     expect(engine.plan).not.toHaveBeenCalled();
+  });
+
+  it("asks nothing and applies nothing for a plan without changes, and still writes the domain's records", async () => {
+    const { deps } = await createTestDeps();
+    const designed = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    const engine = unchanged(
+      fakeEngine({
+        outputs: {
+          acm_validation_records: [
+            { name: "_abc.shop.example.com.", value: "_xyz.acm-validations.aws." },
+          ],
+          app_endpoint: "lb-1.eu-central-1.elb.amazonaws.com",
+        },
+      }),
+    );
+    const cloudflare = fakeManagedZone();
+    const request = vi.spyOn(deps.approvals, "request");
+
+    const result = await runAwsProvision(deps, {
+      plan: designed.plan,
+      engine,
+      githubRepo: "acme/shop",
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+      cloudflare: cloudflare.managed,
+    });
+
+    expect(result.applied).toBe(false);
+    expect(engine.applyCalls).toBe(0);
+    expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["cloudflare-apply"]);
+    expect(cloudflare.records()).toEqual([
+      "CNAME _abc.shop.example.com _xyz.acm-validations.aws",
+      "CNAME shop.example.com lb-1.eu-central-1.elb.amazonaws.com",
+    ]);
+  });
+
+  it("--plan-only shows the records plan of the state and returns its hash, changing nothing", async () => {
+    const { deps } = await createTestDeps();
+    const designed = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    const engine = fakeEngine({
+      outputs: { app_endpoint: "lb-1.eu-central-1.elb.amazonaws.com" },
+    });
+    const cloudflare = fakeManagedZone();
+    const request = vi.spyOn(deps.approvals, "request");
+
+    const result = await runAwsProvision(deps, {
+      plan: designed.plan,
+      engine,
+      githubRepo: "acme/shop",
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+      cloudflare: cloudflare.managed,
+      planOnly: true,
+    });
+
+    expect(result.dnsPlanHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(result.dnsPlanHash).not.toBe(PLAN_HASH);
+    expect(request).not.toHaveBeenCalled();
+    expect(engine.applyCalls).toBe(0);
+    expect(cloudflare.writes()).toEqual([]);
   });
 
   it("stops before planning when the domain is on Cloudflare and there is no zone", async () => {

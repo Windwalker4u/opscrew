@@ -9,6 +9,7 @@ import {
   applyManagedDns,
   appRecord,
   type ManagedDnsRecord,
+  planChangesNothing,
   planManagedDns,
   requireManagedZone,
   syncManagedDns,
@@ -95,6 +96,70 @@ describe("planManagedDns", () => {
     expect(error).toBeInstanceOf(OpsCrewError);
     expect((error as OpsCrewError).message).toContain(`A ${DOMAIN}`);
     expect((error as OpsCrewError).message).toContain("Nothing in Cloudflare was changed");
+  });
+
+  it("never suggests deleting the mail or text records a CNAME can't sit beside (an apex with MX)", async () => {
+    const { fake, zone, client } = setup();
+    fake.addRecord(zone, {
+      type: "MX",
+      name: ZONE,
+      content: "mx.mail.example.net",
+      priority: 10,
+    });
+    fake.addRecord(zone, { type: "TXT", name: ZONE, content: '"v=spf1 -all"' });
+    const error = (await planManagedDns(client, {
+      app: APP,
+      zoneId: zone.id,
+      records: [appRecord(ZONE, "lb-1.eu-west-1.elb.amazonaws.com", "x")],
+      command: COMMAND,
+    }).catch((e: unknown) => e)) as OpsCrewError;
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect(error.message).toContain(`MX ${ZONE}`);
+    expect(error.message).toContain(`TXT ${ZONE}`);
+    expect(error.message).toContain("Keep them");
+    expect(`${error.message} ${error.hint}`).not.toMatch(/[Dd]elete/);
+    expect(error.hint).toContain("opscrew dns --domain");
+  });
+
+  it("names OpsCrew's own record of another type from an earlier target, and an AAAA beside a new A blocks without deleting", async () => {
+    const { fake, zone, client } = setup();
+    fake.addRecord(zone, {
+      type: "AAAA",
+      name: DOMAIN,
+      content: "2001:db8::7",
+      comment: OPSCREW_MANAGED_COMMENT,
+    });
+    const error = (await planManagedDns(client, {
+      app: APP,
+      zoneId: zone.id,
+      records: [appRecord(DOMAIN, "203.0.113.9", "x")],
+      command: COMMAND,
+    }).catch((e: unknown) => e)) as OpsCrewError;
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect(error.message).toContain(
+      `OpsCrew's own AAAA record at ${DOMAIN} from an earlier target`,
+    );
+    expect(error.message).not.toContain("did not create");
+    expect(writes(fake.calls)).toEqual([]);
+  });
+});
+
+describe("planChangesNothing", () => {
+  const empty = { changes: [], moves: [] };
+  it("counts an output the plan changes as something to apply", () => {
+    expect(planChangesNothing({ ...empty, planJson: {} })).toBe(true);
+    expect(
+      planChangesNothing({
+        ...empty,
+        planJson: { output_changes: { app_endpoint: { actions: ["no-op"] } } },
+      }),
+    ).toBe(true);
+    expect(
+      planChangesNothing({
+        ...empty,
+        planJson: { output_changes: { app_endpoint: { actions: ["create"] } } },
+      }),
+    ).toBe(false);
   });
 });
 

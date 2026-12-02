@@ -872,6 +872,8 @@ resource "azurerm_cdn_frontdoor_route" "app" {
  * renews for it, once `compute.config.customDomain` is set. Azure refuses the binding until the
  * domain's `asuid` TXT record and its CNAME to the app are in DNS, so OpsCrew sets it only after it
  * wrote them (or the user does, with the records in place). None on vm-compose.
+ * `compute.config.customDomainValidation: HTTP` validates the certificate over HTTP, as Azure
+ * requires at the zone apex.
  */
 function renderCustomDomainTf(ctx: RenderAzureHclContext): string | undefined {
   const domain = ctx.domain?.trim();
@@ -903,6 +905,9 @@ resource "azurerm_app_service_certificate_binding" "app" {
   }
   if (ctx.target.compute !== "container-apps") return undefined;
   const name = azureAppResourceName(ctx.appName, ctx.environment);
+  // Azure validates a subdomain's certificate by its CNAME, and the zone apex's over HTTP.
+  const validation =
+    ctx.target.components.compute?.config.customDomainValidation === "HTTP" ? "HTTP" : "CNAME";
   return `# ${domain} on the Container App, with a Container Apps managed certificate (free, renewed by Azure).
 # Azure checks the asuid TXT record and the CNAME to the app before it accepts the domain.
 resource "azurerm_container_app_custom_domain" "app" {
@@ -919,7 +924,7 @@ resource "azurerm_container_app_environment_managed_certificate" "app" {
   name                         = ${hclString(`mc-${name}`)}
   container_app_environment_id = azurerm_container_app_environment.app.id
   subject_name                 = ${hclString(domain)}
-  domain_control_validation    = "CNAME"
+  domain_control_validation    = ${hclString(validation)}
 
   depends_on = [azurerm_container_app_custom_domain.app]
 }

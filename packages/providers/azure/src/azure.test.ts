@@ -207,6 +207,14 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
     expect(ca).toMatch(/domain_control_validation\s+=\s+"CNAME"/);
     expect(ca).toContain("depends_on = [azurerm_container_app_custom_domain.app]");
 
+    const apex = render(
+      applyAzureOverrides(target, [
+        "compute.customDomain=true",
+        "compute.customDomainValidation=HTTP",
+      ]).target,
+    );
+    expect(apex.get("custom-domain.tf")).toMatch(/domain_control_validation\s+=\s+"HTTP"/);
+
     const appService = render(
       applyAzureOverrides(target, ["compute=app-service", "compute.customDomain=true"]).target,
     );

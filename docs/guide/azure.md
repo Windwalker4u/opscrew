@@ -68,18 +68,20 @@ domain needs, both DNS only (not proxied):
   `app_fqdn` is the server's IP, so the record is an `A` record.
 
 OpsCrew writes them only after you approve that plan's hash. If anything in the zone changes between
-the plan and your approval, it writes nothing. It changes only records it created itself. If a record
-it didn't create is already at one of these names, it stops and names that record.
+the plan and your approval, it writes nothing. It changes only records it created itself. If another
+record is already at one of these names, it stops and names that record. It never asks you to
+delete mail or text records: a CNAME can't sit beside them, so for a name that has them (often
+the zone apex), use a subdomain.
 
 On Container Apps and App Service, Azure binds the domain only once both records are in DNS. So in the
 same run, OpsCrew plans a second infrastructure change that binds the domain to the app and adds the
-free managed certificate Azure issues and renews (`custom-domain.tf`). You approve it by its own hash.
+free managed certificate Azure issues and renews (`custom-domain.tf`). At the zone apex, Azure validates that certificate over HTTP; on a subdomain, by its CNAME. You approve it by its own hash.
 Later runs see the records in the zone and keep the binding in the first plan. If your DNS isn't on
 Cloudflare, OpsCrew lists the records for you to create yourself. Once they're in place, turn on the
 binding with `npx opscrew design --set compute.customDomain=true`.
 
 In a script, run `npx opscrew provision --plan-only` first. After the first apply, it also prints the
-Cloudflare records plan's hash, which you pass as one more `--approve`. `--yes` never approves it.
+Cloudflare records plan's hash, which you pass as one more `--approve`. `--yes` never approves it. On managed clouds, an infrastructure hash printed by an earlier `--plan-only` run doesn't match the plan the approving run makes yet, so approve the infrastructure plan in a terminal.
 
 `npx opscrew status` shows the app's address (`app_fqdn`). `npx opscrew verify` checks the domain, or
 that address when there's no domain.

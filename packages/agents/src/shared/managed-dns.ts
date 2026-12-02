@@ -92,11 +92,67 @@ function comparable(type: string, content: string): string {
   return content.trim();
 }
 
-/** The record types that cannot stand at a name next to a record of `type`. */
+/** The record types that point a name at a host. */
+const ADDRESS_TYPES = new Set(["A", "AAAA", "CNAME"]);
+
+/**
+ * True when a record of type `other` at the name stands in the way of one of `type`: a CNAME
+ * stands alone; an A or AAAA beside any other address would split visitors between two hosts;
+ * TXT only meets TXT.
+ */
 function clashes(type: ManagedDnsRecord["type"], other: string): boolean {
   if (type === "CNAME" || other === "CNAME") return true;
   if (type === "TXT") return other === "TXT";
-  return other === type;
+  return ADDRESS_TYPES.has(other);
+}
+
+/** A record that stands in the way, as listed. */
+interface Blocking {
+  type: string;
+  name: string;
+  comment?: string | undefined;
+}
+
+/**
+ * The stop when records stand in the way, worded by owner: OpsCrew's own records from an earlier
+ * target, address records OpsCrew did not create, and other records (mail, text) that a CNAME
+ * can't sit beside, which are never suggested for deletion.
+ */
+function blocked(app: string, command: string, records: readonly Blocking[]): OpsCrewError {
+  const label = (r: Blocking) => `${r.type} ${r.name}`;
+  const own = records.filter((r) => r.comment === OPSCREW_MANAGED_COMMENT);
+  const theirs = records.filter((r) => r.comment !== OPSCREW_MANAGED_COMMENT);
+  const addresses = theirs.filter((r) => ADDRESS_TYPES.has(r.type));
+  const others = theirs.filter((r) => !ADDRESS_TYPES.has(r.type));
+  const found: string[] = [];
+  const hints: string[] = [];
+  if (own.length > 0) {
+    found.push(
+      ...own.map((r) => `OpsCrew's own ${r.type} record at ${r.name} from an earlier target`),
+    );
+    hints.push(
+      "OpsCrew's earlier record still sends visitors to the earlier deployment: remove it in the Cloudflare dashboard (DNS → Records) once that deployment no longer serves the app.",
+    );
+  }
+  if (addresses.length > 0) {
+    found.push(`records OpsCrew did not create: ${listText(addresses.map(label))}`);
+    hints.push(
+      "Delete the records OpsCrew did not create in the Cloudflare dashboard (DNS → Records) if they belong to a host you no longer use.",
+    );
+  }
+  if (others.length > 0) {
+    found.push(
+      `${listText(others.map(label))}, which a CNAME can't sit beside. Keep them: they may carry your mail or your domain's verifications`,
+    );
+    hints.push("For a name with other records, use a hostname of its own, such as a subdomain.");
+  }
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `Cloudflare already has DNS records where ${app} needs its own: ${found.join("; ")}. Nothing in Cloudflare was changed.`,
+    {
+      hint: `${hints.join(" ")} Or pick another hostname with \`opscrew dns --domain <hostname>\`, then run \`${command}\` again.`,
+    },
+  );
 }
 
 /**
@@ -108,7 +164,7 @@ export async function planManagedDns(
   client: Pick<ManagedDnsClient, "listDnsRecords">,
   input: { app: string; zoneId: string; records: readonly ManagedDnsRecord[]; command: string },
 ): Promise<ManagedDnsPlan> {
-  const blocking: string[] = [];
+  const blocking: Blocking[] = [];
   const records: PlannedDnsRecord[] = [];
   const wanted = input.records
     .map((record) => ({
@@ -134,21 +190,13 @@ export async function planManagedDns(
           existing: { id: only.id, content: only.content },
         });
       } else {
-        blocking.push(`${only.type} ${only.name}`);
+        blocking.push(only);
       }
     } else {
-      blocking.push(...there.map((other) => `${other.type} ${other.name}`));
+      blocking.push(...there);
     }
   }
-  if (blocking.length > 0) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `Cloudflare already has DNS records that OpsCrew did not create where ${input.app} needs its own: ${listText(blocking)}. Nothing in Cloudflare was changed.`,
-      {
-        hint: `Delete these records in the Cloudflare dashboard (DNS → Records) if they belong to a host you no longer use, or pick another hostname with \`opscrew dns --domain <hostname>\`, then run \`${input.command}\` again.`,
-      },
-    );
-  }
+  if (blocking.length > 0) throw blocked(input.app, input.command, blocking);
   const body = {
     action: "managed-dns-records" as const,
     app: input.app,
@@ -281,10 +329,22 @@ const PROVISION = "opscrew provision";
 
 /**
  * True when a managed cloud's infrastructure plan has nothing to apply (no change, no state
- * rename): a run then asks nothing and applies nothing, and goes on to the domain's records.
+ * rename, no changed output): a run then asks nothing and applies nothing, and goes on to the
+ * domain's records.
  */
-export function planChangesNothing(summary: Pick<PlanSummary, "changes" | "moves">): boolean {
-  return summary.changes.length === 0 && (summary.moves?.length ?? 0) === 0;
+export function planChangesNothing(
+  summary: Pick<PlanSummary, "changes" | "moves" | "planJson">,
+): boolean {
+  if (summary.changes.length > 0 || (summary.moves?.length ?? 0) > 0) return false;
+  // An output the plan changes (`output_changes`) is only recorded by an apply.
+  const outputs = (summary.planJson as { output_changes?: unknown } | null | undefined)
+    ?.output_changes;
+  return Object.values(typeof outputs === "object" && outputs !== null ? outputs : {}).every(
+    (change: unknown) => {
+      const actions = (change as { actions?: unknown } | null)?.actions;
+      return !Array.isArray(actions) || actions.every((action) => action === "no-op");
+    },
+  );
 }
 
 /**
