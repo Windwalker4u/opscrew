@@ -1,11 +1,12 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell and Azure Pipelines syntax, not JavaScript templates.
 import { OpsCrewError } from "@opscrew/core";
-import { type DeployPlan, githubEnvironmentFor, isCloudTarget } from "@opscrew/plan-schema";
+import { type DeployPlan, isCloudTarget, OCI_PATH_COMPONENT } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
 import type { RuntimeContext } from "../runtime";
 import { shellQuote } from "../runtime/services";
 import type { RenderedFile } from "../types";
 import { FORGE_REGISTRY_TOKEN_SECRET } from "./forgejo-gitea";
+import { gitlabEnvironmentName } from "./gitlab";
 import {
   dockerBuildLines,
   GUARD_FUNCTIONS,
@@ -29,16 +30,11 @@ import {
 export const REGISTRY_USER_SECRET = "OPSCREW_REGISTRY_USER";
 
 /**
- * The Azure DevOps environment the plan's environment deploys and rolls back in, as on GitLab:
- * `production`, `<env>`, `<key>-production` or `<key>-<env>` (plan D18).
+ * The OpsCrew-owned variable group of the plan's environment: `opscrew-<environment>`, the
+ * environment named as on GitLab ({@link gitlabEnvironmentName}, plan D18).
  */
-function azureEnvironmentName(plan: DeployPlan): string {
-  return githubEnvironmentFor(plan.app.key, plan.environment?.name);
-}
-
-/** The OpsCrew-owned variable group of the plan's environment: `opscrew-<environment>`. */
 export function azureVariableGroupName(plan: DeployPlan): string {
-  return `opscrew-${azureEnvironmentName(plan)}`;
+  return `opscrew-${gitlabEnvironmentName(plan)}`;
 }
 
 /** The secure file holding the plan's environment's deploy key: `opscrew-<environment>-ssh-key`. */
@@ -46,8 +42,7 @@ export function azureSecureFileName(plan: DeployPlan): string {
   return `${azureVariableGroupName(plan)}-ssh-key`;
 }
 
-/** One OCI repository path component: lower-case letters and digits, joined by `.`, `_` or `-`. */
-const OCI_PATH_COMPONENT = /^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$/;
+const IMAGE_NAME = new RegExp(`^${OCI_PATH_COMPONENT}$`);
 
 /**
  * The app's image: `<registryHost>/<repository>`, `-<key>` for a further app, in lower case
@@ -55,7 +50,7 @@ const OCI_PATH_COMPONENT = /^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$/;
  */
 function imageBase(plan: DeployPlan, repo: string): string {
   const name = `${repo}${plan.app.key === undefined ? "" : `-${plan.app.key}`}`.toLowerCase();
-  if (plan.cicd.registryHost === undefined || !OCI_PATH_COMPONENT.test(name)) {
+  if (plan.cicd.registryHost === undefined || !IMAGE_NAME.test(name)) {
     throw new OpsCrewError(
       "INVALID_INPUT",
       `The repository name "${repo}" can't be part of a container image name (lower-case letters and digits, with . _ or - between them), so OpsCrew can't name the app's image.`,
@@ -140,7 +135,7 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
   }
   const image = imageBase(plan, ctx.github.repo);
   const registryHost = (plan.cicd.registryHost as string).split("/")[0] as string;
-  const envName = azureEnvironmentName(plan);
+  const envName = gitlabEnvironmentName(plan);
   const label = `opscrew-${environmentName(plan)}`;
   const branch = plan.cicd.branch;
   const condition = `and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/${branch.replaceAll("'", "''")}'))`;
