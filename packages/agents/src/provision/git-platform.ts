@@ -24,6 +24,12 @@ import { recordStoredValues } from "../values/record";
 import { DEPLOY_SETUP_BRANCH, deploySetupPullRequestBody, type PublishResult } from "./publish";
 import type { ProvisionPhase } from "./steps";
 
+/**
+ * The deployment environment an earlier OpsCrew stored every GitLab environment's prefixed deploy
+ * secrets in, before each environment and app had its own ({@link platformEnvironmentName}).
+ */
+const SHARED_ENVIRONMENT = "production";
+
 /** Authenticated git platform context for provisioning on any registered platform. */
 export interface GitPlatformSetup {
   platform: GitPlatformDefinition;
@@ -102,6 +108,17 @@ export async function setPlatformDeploySecrets(
     ...(input.branch !== undefined ? { branch: input.branch } : {}),
   });
   const envScope = capability.available ? input.environment : undefined;
+  // Before each environment and app had its own (#126), an earlier OpsCrew stored prefixed
+  // secrets in the shared one: those copies go once the approval below lists them.
+  const leftovers: string[] = [];
+  if (envScope !== undefined && envScope !== SHARED_ENVIRONMENT) {
+    for (const name of names) {
+      const there = await setup.client.secretExists(setup.remote, name, {
+        environment: SHARED_ENVIRONMENT,
+      });
+      if (there) leftovers.push(name);
+    }
+  }
   const variableNames = input.variableNames ?? [];
   const approval = await deps.approvals.request({
     kind: "github-secrets",
@@ -111,6 +128,12 @@ export async function setPlatformDeploySecrets(
       ...names.map((name) => `  ${name}`),
       input.about ??
         `The app environment contains: ${variableNames.length > 0 ? variableNames.join(", ") : "no variables"}.`,
+      ...(leftovers.length === 0
+        ? []
+        : [
+            `Removes the copies an earlier OpsCrew stored in the environment ${SHARED_ENVIRONMENT}:`,
+            ...leftovers.map((name) => `  ${name}`),
+          ]),
     ].join("\n"),
   });
   if (!approval.approved) {
@@ -139,6 +162,9 @@ export async function setPlatformDeploySecrets(
     if (exists) updated.push(name);
     else created.push(name);
   }
+  for (const name of leftovers) {
+    await setup.client.deleteSecret(setup.remote, name, { environment: SHARED_ENVIRONMENT });
+  }
   await deps.audit.append({
     kind: "provider-call",
     actor: "opscrew",
@@ -146,7 +172,7 @@ export async function setPlatformDeploySecrets(
     ...(input.phase !== undefined ? { phase: input.phase } : {}),
     target: setup.remote.fullPath,
     decision: "approved",
-    detail: `${created.length} created, ${updated.length} updated${envScope ? ` in ${envScope}` : ""}`,
+    detail: `${created.length} created, ${updated.length} updated${envScope ? ` in ${envScope}` : ""}${leftovers.length > 0 ? `, ${leftovers.length} removed from ${SHARED_ENVIRONMENT}` : ""}`,
   });
   await writeFileAtomic(
     deps.paths.files.deploySecrets,
@@ -170,6 +196,11 @@ export async function setPlatformDeploySecrets(
   deps.reporter.success(
     `Stored ${names.length} deploy secrets in ${setup.platform.displayName}${envScope ? ` (${envScope})` : ""}.`,
   );
+  if (leftovers.length > 0) {
+    deps.reporter.success(
+      `Removed ${leftovers.length} earlier ${leftovers.length === 1 ? "copy" : "copies"} of them from the environment ${SHARED_ENVIRONMENT}.`,
+    );
+  }
   return { capability, created, updated };
 }
 

@@ -34,7 +34,7 @@ import {
 } from "./shared";
 import { OFFSITE_ENV_FILE, OFFSITE_ENV_SECRET } from "./snapshot-script";
 import { snapshotParts } from "./snapshots";
-import { dockerConfig, type EdgeFiles, switchCommands } from "./switch";
+import { dockerConfig, type EdgeFiles, START_OUTCOME, switchCommands } from "./switch";
 
 interface GitLabEnvFile {
   file: string;
@@ -405,23 +405,28 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
       ];
 
   /**
-   * The deploy of an image to the server: `checks` after the registry's names and before anything
-   * changes, `pulled` once the server is logged in to the registry, then the switch with `args`.
+   * The deploy of an image to the server: `checks` after the registry's names, then the server's
+   * registry login and `pulled`, all before anything of the app changes; then the upload, the env
+   * files and the switch with `args`, after which `SWITCHED=yes` goes into the job's dotenv
+   * `report` when the switch finished there ({@link START_OUTCOME}), never when a move's marker
+   * held the app.
    */
-  const toServer = (checks: string[], pulled: string[], args: string) => [
+  const toServer = (checks: string[], pulled: string[], args: string, report: string) => [
     ...(onServer ? ["set -eu"] : sshPreamble(plan, sshPort)),
     ...releaseDbEnvCheckLines(plan),
     ...registrySetup(plan),
     ...checks,
-    ...upload,
-    ...envWriteLines,
-    ...originTlsLines,
-    savePreviousLine,
     serverLogoutFunc,
     serverLoginLine,
     "trap cleanup_logout EXIT",
     ...pulled,
+    ...upload,
+    ...envWriteLines,
+    ...originTlsLines,
+    savePreviousLine,
     switchLine(args),
+    `OUTCOME="$(${onTarget(`cat ${targetDir}/${START_OUTCOME} 2> /dev/null || true`)})"`,
+    `if [ "$OUTCOME" = finished ]; then printf 'SWITCHED=yes\\n' >> ${report}; fi`,
   ];
 
   const deployJob: Record<string, unknown> = {
@@ -439,6 +444,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
       [runningImageLine, `printf 'PREVIOUS_IMAGE=%s\\n' "$RUNNING_IMAGE" > deploy.env`],
       [],
       '"$APP_IMAGE"',
+      "deploy.env",
     ),
     artifacts: { reports: { dotenv: "deploy.env" } },
   };
@@ -470,13 +476,22 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
     ...(selfHosted ? {} : { before_script: ["apk add --no-cache openssh-client"] }),
     script: toServer(
       [
+        // The whole value, never line by line: a pipeline variable can replace the input, whose
+        // regex GitLab checks, and the image reaches the server's shell.
         [
-          `if ! printf '%s\\n' "\${OPSCREW_ROLLBACK_TO:-}" | grep -Eqx 'sha256:[0-9a-f]{64}'; then`,
-          `  echo ${shellQuote("The rollback_to input is not an image digest (sha256: and 64 hexadecimal digits), so nothing changed. Run the pipeline again with the digest of the version to roll back to.")} >&2`,
-          "  exit 1",
-          "fi",
+          `refuse_digest() { echo ${shellQuote("The rollback_to input is not an image digest (sha256: and 64 hexadecimal digits), so nothing changed. Run the pipeline again with the digest of the version to roll back to.")} >&2; exit 1; }`,
+          'case "${OPSCREW_ROLLBACK_TO:-}" in sha256:*) ;; *) refuse_digest ;; esac',
+          'ROLLBACK_HEX="${OPSCREW_ROLLBACK_TO#sha256:}"',
+          'case "$ROLLBACK_HEX" in "" | *[!0123456789abcdef]*) refuse_digest ;; esac',
+          'if [ "${#ROLLBACK_HEX}" -ne 64 ]; then refuse_digest; fi',
         ].join("\n"),
         'TARGET_IMAGE="${APP_IMAGE_BASE}@${OPSCREW_ROLLBACK_TO}"',
+        [
+          'case "$TARGET_IMAGE" in *[!A-Za-z0-9./:@_-]*)',
+          '  echo "The image name $TARGET_IMAGE has characters no image name has, so nothing changed." >&2',
+          "  exit 1 ;;",
+          "esac",
+        ].join("\n"),
         runningImageLine,
         [
           'if [ "${RUNNING_IMAGE##*@}" = "$OPSCREW_ROLLBACK_TO" ]; then',
@@ -495,6 +510,7 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
         `printf 'APP_IMAGE=%s\\nPREVIOUS_IMAGE=%s\\n' "$TARGET_IMAGE" "$RUNNING_IMAGE" > rollback.env`,
       ],
       '"$TARGET_IMAGE" rollback',
+      "rollback.env",
     ),
     artifacts: { reports: { dotenv: "rollback.env" } },
   };
@@ -510,6 +526,12 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
     rules: [CLOUD_JOB_SKIP, { if: rollbackIf }, ...deployRules.slice(1)],
     script: [
       "set -eu",
+      [
+        'if [ "${SWITCHED:-}" != yes ]; then',
+        `  echo ${shellQuote("The deploy did not switch the server to this image (a move to the server waits for the app's data), so OpsCrew tagged nothing.")}`,
+        "  exit 0",
+        "fi",
+      ].join("\n"),
       ...registrySetup(plan),
       [
         'case "${APP_IMAGE:-}" in',

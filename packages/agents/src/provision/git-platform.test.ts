@@ -2,8 +2,10 @@ import { execFileSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
+import type { GitPlatformClient } from "@opscrew/contracts";
 import { findExecutable, type OpsCrewError } from "@opscrew/core";
 import { fakeFetch, fakeSecret } from "@opscrew/core/testing";
+import { gitPlatform } from "@opscrew/git-platforms";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { repositoryPrivate } from "../shared/github";
@@ -58,6 +60,70 @@ function gitlabPlan() {
 }
 
 describe("git-platform agents integration (GitLab)", () => {
+  it("moves an environment's variables out of the production scope an earlier OpsCrew shared, once approved (#126 C5)", async () => {
+    const base = gitlabPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, name: "shop-staging" },
+      environment: { name: "staging", secrets: "prefixed" },
+    });
+    const deleted: string[] = [];
+    const stored: string[] = [];
+    const client = {
+      environmentCapability: async () => ({ available: true, protectedAvailable: false }),
+      ensureEnvironment: async () => {},
+      secretExists: async (_r: unknown, name: string, o?: { environment?: string }) =>
+        o?.environment === "production" && name === "OPSCREW_STAGING_HOST",
+      setSecret: async (_r: unknown, name: string, _v: string, o?: { environment?: string }) => {
+        stored.push(`${name}@${o?.environment}`);
+      },
+      deleteSecret: async (_r: unknown, name: string, o?: { environment?: string }) => {
+        deleted.push(`${name}@${o?.environment}`);
+      },
+    } as unknown as GitPlatformClient;
+    const setup = {
+      platform: gitPlatform("gitlab"),
+      remote: { host: "gitlab.com", owner: "acme", repo: "shop", fullPath: "acme/shop" },
+      client,
+    } as Parameters<typeof setPlatformDeploySecrets>[1];
+    const secrets = { OPSCREW_HOST: "198.51.100.10", OPSCREW_APP_ENV: "A=1\n" };
+
+    const denied = new ScriptedApprovalHandler(() => false);
+    const deniedDeps = await createTestPhaseDeps({ approvalHandler: denied });
+    await expect(
+      setPlatformDeploySecrets(deniedDeps, setup, plan, {
+        environment: platformEnvironmentName(plan),
+        secrets,
+      }),
+    ).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
+    expect(denied.requests[0]?.details).toContain(
+      "Removes the copies an earlier OpsCrew stored in the environment production:\n  OPSCREW_STAGING_HOST",
+    );
+    expect(deleted).toEqual([]);
+    expect(stored).toEqual([]);
+
+    const deps = await createTestPhaseDeps({
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    await setPlatformDeploySecrets(deps, setup, plan, {
+      environment: platformEnvironmentName(plan),
+      secrets,
+    });
+    expect(stored).toEqual(["OPSCREW_STAGING_APP_ENV@staging", "OPSCREW_STAGING_HOST@staging"]);
+    expect(deleted).toEqual(["OPSCREW_STAGING_HOST@production"]);
+    expect(deps.reporter.text()).toContain(
+      "Removed 1 earlier copy of them from the environment production.",
+    );
+
+    // Prod's own variables live in production: nothing is removed there.
+    deleted.length = 0;
+    await setPlatformDeploySecrets(deps, setup, base, {
+      environment: platformEnvironmentName(base),
+      secrets,
+    });
+    expect(deleted).toEqual([]);
+  });
+
   it("scopes each environment's and app's variables to its own GitLab environment, prefixed secrets too (#126 C5)", () => {
     const plan = gitlabPlan();
     const named = (o: Record<string, unknown>) => DeployPlanSchema.parse({ ...plan, ...o });

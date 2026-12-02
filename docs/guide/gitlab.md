@@ -9,6 +9,9 @@ store deploy secrets as **GitLab CI/CD variables** scoped to the app's environme
 
 - A GitLab project on `gitlab.com` or your own GitLab server, with `origin` pointing to it
   (nested subgroups such as `group/subgroup/project` work as-is).
+- On your own GitLab server: **GitLab 17.11 or later**. OpsCrew's `.gitlab-ci.yml` declares
+  pipeline inputs (`spec:inputs`), which an older GitLab refuses. Check yours under
+  **Help > Help** or at `https://<your-host>/api/v4/version`.
 - A **GitLab Personal Access Token** or **Project Access Token** in `GITLAB_TOKEN` (or `GL_TOKEN`,
   or a `glab auth login` session):
   - `api` scope (for repository files, merge requests, CI/CD variables, environments, pipelines, and
@@ -70,6 +73,9 @@ GitLab runs one pipeline file per project, so OpsCrew writes:
 
 Each environment deploys on a push to its own branch (or a pipeline you start on that branch),
 and only into its own GitLab environment, so its deploy history and protection rules are its own.
+Its CI/CD variables are scoped to that environment too. An earlier OpsCrew kept every
+environment's variables in `production`: the next `opscrew provision` of each environment stores
+them in its own and removes those copies, once you approve the list it shows.
 `.gitlab/opscrew-cloud.yml` holds the jobs of OpsCrew's dashboard: in a pipeline it starts with
 the `cloud_job` input, every OpsCrew deploy job skips.
 
@@ -79,7 +85,7 @@ the `cloud_job` input, every OpsCrew deploy job skips.
 pipeline started from **Build > Pipelines > Run pipeline**, or through the API, passes them as
 inputs, not as pipeline variables, so it also runs on new GitLab.com projects, which
 [allow no pipeline variables](https://docs.gitlab.com/ci/variables/#restrict-pipeline-variables)
-since GitLab 17.7. Inputs in a project's main pipeline file need GitLab 17.11 or later.
+since GitLab 17.7.
 
 | Input | Default | What it does |
 |---|---|---|

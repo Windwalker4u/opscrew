@@ -688,7 +688,7 @@ describe("GitLab CI: one pipeline per project (#126)", () => {
   });
 
   it.skipIf(!SH_BIN)(
-    "a rollback fails before anything changes on a bad digest, the running image, or one the registry lost, and records the deployed image",
+    "a rollback fails before anything changes on a bad or injected digest, the running image, or one the registry lost, and records the deployed image",
     () => {
       const sh = SH_BIN as string;
       const jobs = jobsOf(renderWorkflow(prod(), testContext()).content);
@@ -703,21 +703,24 @@ describe("GitLab CI: one pipeline per project (#126)", () => {
           "#!/bin/sh",
           `printf '%s\\n' "$*" >> "${log}"`,
           'case "$*" in',
+          '  *"cat /srv/apps/shop/.start.outcome"*) printf \'%s\\n\' "$OUTCOME" ;;',
           '  *"cat /srv/apps/shop/.env"*) printf \'APP_IMAGE=%s\\n\' "$RUNNING_REF" ;;',
           '  *"docker pull"*) [ "$PULL_OK" = 1 ] || exit 1 ;;',
           "  *) cat > /dev/null ;;",
           "esac",
         ].join("\n");
         writeFileSync(join(bin, "ssh"), ssh, "utf8");
-        writeFileSync(join(bin, "scp"), "#!/bin/sh\nexit 0\n", "utf8");
+        writeFileSync(join(bin, "scp"), `#!/bin/sh\nprintf 'scp %s\\n' "$*" >> "${log}"\n`, "utf8");
         chmodSync(join(bin, "ssh"), 0o755);
         chmodSync(join(bin, "scp"), 0o755);
         const pathSep = process.platform === "win32" ? ";" : ":";
         const image = "registry.gitlab.com/acme/shop";
-        const run = (o: { to: string; pullOk?: boolean }) => {
+        const run = (o: { to: string; pullOk?: boolean; outcome?: string }) => {
           rmSync(join(dir, "ssh.log"), { force: true });
           rmSync(join(dir, "rollback.env"), { force: true });
-          const result = spawnSync(sh, ["-c", script], {
+          // From a file: a long `sh -c` argument is cut short on Windows.
+          writeFileSync(join(dir, "job.sh"), script, "utf8");
+          const result = spawnSync(sh, ["job.sh"], {
             cwd: dir,
             encoding: "utf8",
             env: {
@@ -734,6 +737,7 @@ describe("GitLab CI: one pipeline per project (#126)", () => {
               OPSCREW_ROLLBACK_TO: o.to,
               RUNNING_REF: `${image}@${RUNNING}`,
               PULL_OK: o.pullOk === false ? "0" : "1",
+              OUTCOME: o.outcome ?? "finished",
             },
           });
           const calls = existsSync(join(dir, "ssh.log"))
@@ -747,6 +751,23 @@ describe("GitLab CI: one pipeline per project (#126)", () => {
         expect(bad.stderr).toContain("not an image digest");
         expect(bad.calls).toBe("");
 
+        // The whole value is checked, never line by line: a pipeline variable overrides the
+        // input's regex on projects that still allow them.
+        for (const to of [
+          `${DIGEST}\n'; touch pwned; '`,
+          `${DIGEST}\r`,
+          `${DIGEST} `,
+          ` ${DIGEST}`,
+          `${DIGEST}b`,
+          `sha256:${"B".repeat(64)}`,
+        ]) {
+          const injected = run({ to });
+          expect(injected.status, JSON.stringify(to)).not.toBe(0);
+          expect(injected.stderr).toContain("not an image digest");
+          expect(injected.calls, JSON.stringify(to)).toBe("");
+          expect(existsSync(join(dir, "pwned"))).toBe(false);
+        }
+
         const same = run({ to: RUNNING });
         expect(same.status).not.toBe(0);
         expect(same.stderr).toContain(`already runs ${RUNNING}`);
@@ -756,13 +777,89 @@ describe("GitLab CI: one pipeline per project (#126)", () => {
         const lost = run({ to: DIGEST, pullOk: false });
         expect(lost.status).not.toBe(0);
         expect(lost.stderr).toContain(`keeps no image ${image}@${DIGEST}`);
+        // Checked before the upload, the env files and the previous version's copy.
         expect(lost.calls).not.toContain("sh -s --");
+        expect(lost.calls).not.toContain("cat >");
+        expect(lost.calls).not.toContain(".env.previous");
+        expect(lost.calls).not.toContain("scp ");
 
         const ok = run({ to: DIGEST });
         expect(ok.status, ok.stderr).toBe(0);
         expect(ok.calls).toContain(`sh -s -- ${image}@${DIGEST} rollback`);
         expect(readFileSync(join(dir, "rollback.env"), "utf8")).toBe(
-          `APP_IMAGE=${image}@${DIGEST}\nPREVIOUS_IMAGE=${image}@${RUNNING}\n`,
+          `APP_IMAGE=${image}@${DIGEST}\nPREVIOUS_IMAGE=${image}@${RUNNING}\nSWITCHED=yes\n`,
+        );
+
+        // A switch that did not finish (a move's marker holds the app) says so to the label job.
+        const held = run({ to: DIGEST, outcome: `waiting ${image}@${DIGEST}` });
+        expect(held.status, held.stderr).toBe(0);
+        expect(readFileSync(join(dir, "rollback.env"), "utf8")).not.toContain("SWITCHED");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(!SH_BIN)(
+    "labels the image only when the deploy's switch finished on the server",
+    () => {
+      const sh = SH_BIN as string;
+      const jobs = jobsOf(renderWorkflow(prod(), testContext()).content);
+      // The deploy records whether its switch finished, as the rollback does.
+      expect(scriptOf(jobs, "deploy")).toContain(
+        "if [ \"$OUTCOME\" = finished ]; then printf 'SWITCHED=yes\\n' >> deploy.env; fi",
+      );
+      const script = scriptOf(jobs, "label");
+      const dir = mkdtempSync(join(tmpdir(), "opscrew-gitlab-label-"));
+      try {
+        const slash = (path: string) => path.replace(/\\/g, "/");
+        const bin = join(dir, "bin");
+        const log = slash(join(dir, "docker.log"));
+        spawnSync(sh, ["-c", `mkdir -p "${slash(bin)}"`]);
+        writeFileSync(
+          join(bin, "docker"),
+          `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\ncat > /dev/null\n`,
+          "utf8",
+        );
+        chmodSync(join(bin, "docker"), 0o755);
+        const pathSep = process.platform === "win32" ? ";" : ":";
+        const image = "registry.gitlab.com/acme/shop";
+        const run = (switched: string | undefined) => {
+          rmSync(join(dir, "docker.log"), { force: true });
+          // From a file: a long `sh -c` argument is cut short on Windows.
+          writeFileSync(join(dir, "job.sh"), script, "utf8");
+          const result = spawnSync(sh, ["job.sh"], {
+            cwd: dir,
+            encoding: "utf8",
+            env: {
+              ...process.env,
+              PATH: `${bin}${pathSep}${process.env.PATH ?? ""}`,
+              CI_REGISTRY: "registry.gitlab.com",
+              CI_REGISTRY_IMAGE: image,
+              CI_REGISTRY_USER: "gitlab-ci-token",
+              CI_JOB_TOKEN: "job-tok",
+              APP_IMAGE: `${image}@${DIGEST}`,
+              PREVIOUS_IMAGE: `${image}@${RUNNING}`,
+              ...(switched === undefined ? {} : { SWITCHED: switched }),
+            },
+          });
+          const calls = existsSync(join(dir, "docker.log"))
+            ? readFileSync(join(dir, "docker.log"), "utf8")
+            : "";
+          return { ...result, calls };
+        };
+        const held = run(undefined);
+        expect(held.status, held.stderr).toBe(0);
+        expect(held.stdout).toContain("did not switch");
+        expect(held.calls).toBe("");
+
+        const done = run("yes");
+        expect(done.status, done.stderr).toBe(0);
+        expect(done.calls).toContain(
+          `buildx imagetools create --tag ${image}:opscrew-prod ${image}@${DIGEST}`,
+        );
+        expect(done.calls).toContain(
+          `buildx imagetools create --tag ${image}:opscrew-prod-previous ${image}@${RUNNING}`,
         );
       } finally {
         rmSync(dir, { recursive: true, force: true });
