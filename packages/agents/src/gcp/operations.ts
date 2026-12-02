@@ -566,7 +566,7 @@ export async function runGcpDestroy(
   // Only now that the resources are gone: the records OpsCrew wrote for them.
   // As `runGcpProvision` wrote them: the DNS authorization CNAME, and the record to the global
   // load balancer's IP (`alb_ip`), else a Compute Engine server's (`app_endpoint`).
-  const { domain, records } = writtenRecords(plan, outputs, {
+  const written = writtenRecords(plan, outputs, {
     validation: "acme_validation_records",
     type: "CNAME",
     address:
@@ -579,8 +579,7 @@ export async function runGcpDestroy(
   const { left } = await removeManagedDns(deps, {
     plan,
     provider: "Google Cloud",
-    domain,
-    records,
+    ...written,
   });
   return { planSummary, destroyed: true, recordsLeft: left === undefined ? [] : [left] };
 }

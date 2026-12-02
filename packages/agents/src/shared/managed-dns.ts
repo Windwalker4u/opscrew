@@ -93,7 +93,7 @@ export function comparable(type: string, content: string): string {
 }
 
 /** The record types that point a name at a host. */
-const ADDRESS_TYPES = new Set(["A", "AAAA", "CNAME"]);
+export const ADDRESS_TYPES = new Set(["A", "AAAA", "CNAME"]);
 
 /**
  * True when a record of type `other` at the name stands in the way of one of `type`: a CNAME

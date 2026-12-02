@@ -139,7 +139,27 @@ describe("writtenRecords", () => {
         {},
         { validation: "acm_validation_records", type: "CNAME", address: undefined },
       ),
-    ).toEqual({ domain: DOMAIN, records: [] });
+    ).toEqual({ domain: DOMAIN, fromPlan: true, records: [] });
+  });
+
+  it("prefers the validation name of the plan's domain, else the shortest, never an empty one", () => {
+    const outputs = {
+      acm_validation_records: [
+        { name: "_a.www.shop.example.com.", value: "_x.acm-validations.aws." },
+        { name: "_b.shop.example.com.", value: "_y.acm-validations.aws." },
+        { name: "_c.", value: "_z.acm-validations.aws." },
+      ],
+    };
+    const input = { validation: "acm_validation_records", type: "CNAME" as const, address: IP };
+    expect(writtenRecords(plan("cloudflare", "www.shop.example.com"), outputs, input).domain).toBe(
+      "www.shop.example.com",
+    );
+    expect(writtenRecords(plan("cloudflare", "other.example.org"), outputs, input).domain).toBe(
+      DOMAIN,
+    );
+    const only = { acm_validation_records: [{ name: "_c.", value: "_z." }] };
+    expect(writtenRecords(plan(), only, input).domain).toBe(DOMAIN);
+    expect(writtenRecords(plan(), {}, input).fromPlan).toBe(true);
   });
 
   it("takes the domain from the validation records' names, whatever the plan says now", () => {
@@ -565,5 +585,79 @@ describe("removeManagedDns", () => {
     expect(error.hint).toContain(
       `A ${DOMAIN} → 20.1.2.3, instead of the record at ${DOMAIN} above if ${DOMAIN} is the root of its zone`,
     );
+  });
+
+  it("deletes nothing when another deployment's address record appears at the domain while the approval is open", async () => {
+    const cf = withRecords();
+    const handler = new ScriptedApprovalHandler(() => {
+      cf.fake.addRecord(cf.zone, {
+        type: "AAAA",
+        name: DOMAIN,
+        content: "2001:db8::42",
+        comment: OPSCREW_MANAGED_COMMENT,
+      });
+      return true;
+    });
+    const deps = await createTestPhaseDeps({
+      approvalHandler: handler,
+      env: { CLOUDFLARE_API_TOKEN: cf.token },
+    });
+    deps.fetch = cf.fake.fetch;
+
+    const error = (await remove(deps).catch((e: unknown) => e)) as OpsCrewError;
+
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect(error.code).toBe("PLAN_HASH_MISMATCH");
+    expect(deletes(cf)).toEqual([]);
+    expect(remaining(cf)).toContain(`CNAME ${VALIDATION} ${TARGET}`);
+    expect(error.hint).toContain(
+      `Keep the validation records if another deployment still serves ${DOMAIN}`,
+    );
+  });
+
+  it("lists in the kept line only the validation records still in the zone", async () => {
+    const cf = withRecords();
+    cf.fake.addRecord(cf.zone, {
+      type: "A",
+      name: DOMAIN,
+      content: "34.120.0.99",
+      comment: OPSCREW_MANAGED_COMMENT,
+    });
+    const { deps } = await depsFor(cf);
+    const gone = {
+      type: "CNAME" as const,
+      name: `_gone.${DOMAIN}`,
+      content: "_old.acm-validations.aws",
+      purpose: "x",
+    };
+
+    const { left } = await remove(deps, [...RECORDS, gone]);
+
+    expect(left).toContain(`CNAME ${VALIDATION}`);
+    expect(left).not.toContain(`_gone.${DOMAIN}`);
+  });
+
+  it("with the plan's domain (no validation records), says which domain it looked at and what to delete under another", async () => {
+    const cf = fakeManagedZone(ZONE);
+    const { deps } = await depsFor(cf);
+    const written = writtenRecords(
+      plan(),
+      {},
+      {
+        validation: "acme_validation_records",
+        type: "CNAME",
+        address: IP,
+      },
+    );
+
+    expect(
+      await removeManagedDns(deps, { plan: plan(), provider: "Google Cloud", ...written }),
+    ).toEqual({});
+
+    const info =
+      deps.reporter.lines.find((line) => line.message.includes("None of the DNS records"))
+        ?.message ?? "";
+    expect(info).toContain(`at ${DOMAIN}`);
+    expect(info).toContain(`pointing at ${IP}`);
   });
 });

@@ -37,7 +37,13 @@ import {
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { PlanRefusedError } from "./approvals";
-import { appRecord, comparable, type ManagedDnsRecord, validationPairs } from "./managed-dns";
+import {
+  ADDRESS_TYPES,
+  appRecord,
+  comparable,
+  type ManagedDnsRecord,
+  validationPairs,
+} from "./managed-dns";
 
 /**
  * The infrastructure's outputs, read before a destroy removes them: they name the domain's
@@ -69,15 +75,18 @@ export async function outputsBeforeDestroy(
 export interface WrittenRecords {
   /** From the validation records' names when there are any, else the plan's domain. */
   domain?: string;
+  /** The domain is the plan's: the outputs name none (a target without validation records). */
+  fromPlan?: true;
   records: ManagedDnsRecord[];
 }
 
 /**
  * The domain's records as provision wrote them from `outputs`: the `validation` output's records
  * (of `type`; `hideContent` for a verification ID the cloud marks sensitive), and the domain's
- * record at `address` ({@link appRecord}). The domain is the validation records' name without its
- * first label (`_x.`, `_acme-challenge.`, `asuid.`), so a domain the plan changed or dropped
- * since still names the records the deployment wrote; without them, the plan's. No address: no
+ * record at `address` ({@link appRecord}). The domain is a validation record's name without its
+ * first label (`_x.`, `_acme-challenge.`, `asuid.`): the plan's domain when one of them names it,
+ * else the shortest, so a domain the plan changed or dropped since still names the records the
+ * deployment wrote; without them (or only empty ones), the plan's (`fromPlan`). No address: no
  * domain record.
  */
 export function writtenRecords(
@@ -91,12 +100,14 @@ export function writtenRecords(
   },
 ): WrittenRecords {
   const pairs = validationPairs(outputs[input.validation]);
-  const [first] = pairs;
-  const domain =
-    first === undefined
-      ? plan.dns.domain
-      : normalizeHostName(first.name).split(".").slice(1).join(".");
-  if (domain === undefined || domain === "") return { records: [] };
+  const planned = plan.dns.domain === undefined ? undefined : normalizeHostName(plan.dns.domain);
+  const named = pairs
+    .map((pair) => normalizeHostName(pair.name).split(".").slice(1).join("."))
+    .filter((name) => name !== "");
+  const provisioned =
+    named.find((name) => name === planned) ?? [...named].sort((x, y) => x.length - y.length)[0];
+  const domain = provisioned ?? plan.dns.domain;
+  if (domain === undefined) return { records: [] };
   const records: ManagedDnsRecord[] = pairs.map((pair) => ({
     type: input.type,
     name: pair.name,
@@ -107,7 +118,7 @@ export function writtenRecords(
   if (typeof input.address === "string" && input.address !== "") {
     records.push(appRecord(domain, input.address, "Pointed the domain at the app."));
   }
-  return { domain, records };
+  return { domain, ...(provisioned === undefined ? { fromPlan: true as const } : {}), records };
 }
 
 /** The plan that deletes OpsCrew's records of this deployment. */
@@ -167,9 +178,6 @@ export async function planManagedDnsDeletion(
     found: matched.map((m) => m.record),
   };
 }
-
-/** The record types that point a name at a host. */
-const ADDRESS_TYPES = new Set(["A", "AAAA", "CNAME"]);
 
 /**
  * OpsCrew's address records at `domain` that are not among `records` (another deployment's, with
@@ -303,7 +311,7 @@ interface Pending {
 
 /** The hint of a deletion that didn't happen or stopped part-way: the records left, and why. */
 function deleteByHandHint(domain: string, provider: string, pending: Pending): string {
-  return `The ${provider} resources are already deleted, so \`opscrew destroy\` won't ask again: delete ${listText(pending.items)} ${DASHBOARD}. ${leftRisk(pending.records, domain, provider)}`;
+  return `The ${provider} resources are already deleted, so \`opscrew destroy\` won't ask again: delete ${listText(pending.items)} ${DASHBOARD}. ${leftRisk(pending.records, domain, provider)}${validationNote(domain, pending.records)}`;
 }
 
 /**
@@ -338,12 +346,14 @@ export async function removeManagedDns(
   input: {
     plan: Pick<DeployPlan, "app" | "dns">;
     provider: string;
-    domain: string | undefined;
+    domain?: string | undefined;
+    /** The domain is the plan's, not one the outputs named ({@link writtenRecords}). */
+    fromPlan?: true;
     records: readonly ManagedDnsRecord[];
     rootRecord?: ManagedDnsRecord;
   },
 ): Promise<ManagedDnsRemoval> {
-  const { plan, provider, domain, records, rootRecord } = input;
+  const { plan, provider, domain, fromPlan, records, rootRecord } = input;
   if (domain === undefined || (records.length === 0 && rootRecord === undefined)) return {};
   const app = plan.app.name;
   const planned = plan.dns.domain;
@@ -419,19 +429,34 @@ export async function removeManagedDns(
       return { deletion, kept, others };
     };
     const { deletion, kept, others } = await planNow();
+    // Only the kept records the zone still holds are told.
+    const keptThere =
+      kept.length === 0
+        ? []
+        : ((await planManagedDnsDeletion(client, { app, zoneId: zone.id, records: kept }))?.found ??
+          []);
     let keptLine: string | undefined;
-    if (kept.length > 0) {
+    if (keptThere.length > 0) {
       keptLine = deps.redactor.redact(
-        `Kept the validation records ${listText(kept.map(recordText))} at Cloudflare: another deployment's record at ${domain} (${listText(others)}) may use the same ones. Delete them ${DASHBOARD} once nothing at ${domain} needs them.`,
+        `Kept the validation records ${listText(keptThere.map(recordText))} at Cloudflare: another deployment's record at ${domain} (${listText(others)}) may use the same ones. Delete them ${DASHBOARD} once nothing at ${domain} needs them.`,
       );
       deps.reporter.warn(keptLine);
     }
     const keptOnly = keptLine === undefined ? {} : { left: keptLine };
     if (deletion === undefined) {
-      if (kept.length === 0) {
+      if (keptThere.length === 0) {
+        const targets = wanted
+          .filter(atDomain)
+          .map((record) =>
+            record.type === "CNAME" ? normalizeHostName(record.content) : record.content,
+          );
+        const elsewhere =
+          fromPlan === true && targets.length > 0
+            ? ` OpsCrew looked at ${domain}, the plan's domain, because the outputs name no other: if the deployment was provisioned for another domain, delete its records pointing at ${listText(targets)} there by hand, ${DASHBOARD}.`
+            : "";
         deps.reporter.info(
           deps.redactor.redact(
-            `None of the DNS records this deployment of ${app} wrote (${listText(wanted.map(recordText))}) is in Cloudflare any more.`,
+            `None of the DNS records this deployment of ${app} wrote at ${domain} (${listText(wanted.map(recordText))}) is in Cloudflare any more.${elsewhere}`,
           ),
         );
       }
