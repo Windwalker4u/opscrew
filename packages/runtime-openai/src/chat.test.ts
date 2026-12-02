@@ -449,7 +449,7 @@ describe("OpenAICompatibleAgentRuntime cost", () => {
             calls: [{ id: "c", name: "Glob", args: { pattern: "*" } }],
             usage: { total_tokens: 900 },
           }),
-          reply({ content: "Done.", usage: { total_tokens: 1000, cost: 5 } }),
+          reply({ content: "Done.", usage: { total_tokens: 1000 } }),
         ]),
       });
       const res = await runtime.runPhase(phase(root, { maxBudgetUsd: 0.01 }));
@@ -459,6 +459,38 @@ describe("OpenAICompatibleAgentRuntime cost", () => {
         { phase: "analyze", model: "local-coder", costUsd: 0, priced: "local" },
       ]);
     }
+  });
+
+  it("counts a cost a local server reports, since a local proxy may forward to a paid API", async () => {
+    const root = await makeTempProject();
+    const ledger: Array<{ costUsd: number; priced?: "local" }> = [];
+    const { runtime: proxy } = makeRuntime({
+      costLedger: { append: async (entry) => void ledger.push(entry) },
+      chatCreate: scripted([
+        reply({
+          calls: [{ id: "c", name: "Glob", args: { pattern: "*" } }],
+          usage: { total_tokens: 10, cost: 0.25 },
+        }),
+        reply({ content: "Fine.", usage: { total_tokens: 10, cost: 0.5 } }),
+      ]),
+    });
+    const ok = await proxy.runPhase(phase(root, { maxBudgetUsd: 1 }));
+    expect(ok.stopReason).toBe("completed");
+    expect(ok.costUsd).toBeCloseTo(0.75);
+    expect(ledger[0]?.costUsd).toBeCloseTo(0.75);
+    expect(ledger[0]).not.toHaveProperty("priced");
+
+    const { runtime: costly } = makeRuntime({
+      chatCreate: scripted([
+        reply({
+          calls: [{ id: "c", name: "Glob", args: { pattern: "*" } }],
+          usage: { cost: 1.5 },
+        }),
+      ]),
+    });
+    expect((await costly.runPhase(phase(root, { maxBudgetUsd: 1 }))).stopReason).toBe(
+      "budget_exceeded",
+    );
   });
 
   it("refuses an unpriced remote server under a budget unless it reports a cost", async () => {

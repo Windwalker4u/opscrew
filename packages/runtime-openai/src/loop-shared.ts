@@ -1,4 +1,3 @@
-import path from "node:path";
 import type {
   ApprovalRequest,
   AuditLog,
@@ -11,11 +10,10 @@ import type {
   RuntimeEvent,
   ToolPolicy,
 } from "@opscrew/contracts";
-import { executeBuiltinTool, isRecord, modelOutputMismatch, PROFILE_TOOLS } from "@opscrew/core";
+import { gateAndRunBuiltinTool, modelOutputMismatch, PROFILE_TOOLS } from "@opscrew/core";
 import { z } from "zod";
 
 export const DEFAULT_MAX_TURNS = 40;
-const SHOWN_CONTENT = 4000;
 
 /** The options both agent loops (Responses and Chat Completions) use the same way. */
 export interface LoopOptions {
@@ -29,8 +27,9 @@ export interface LoopOptions {
 }
 
 /**
- * One phase of an agent loop: the tool calls through `ToolPolicy` and `ApprovalHandler`, the
- * audit entries, the redaction and the results. Each wire format extends it with its own loop.
+ * One phase of an agent loop: the tool calls through core's gate (`gateAndRunBuiltinTool`), the
+ * phase's audit summary, the redaction and the results. Each wire format extends it with its own
+ * loop.
  */
 export abstract class PhaseRun<T> {
   protected sessionId: string | undefined;
@@ -61,161 +60,33 @@ export abstract class PhaseRun<T> {
     );
   }
 
-  /** Decides, runs and audits one tool call; returns the redacted text the model gets back. */
+  /** Hands one tool call to core's gate; returns the redacted text the model gets back. */
   protected async handleToolCall(
     toolName: string,
     rawArguments: string,
     enabledTools: ReadonlySet<string>,
     runner: CommandRunner,
   ): Promise<string> {
-    let input: unknown;
-    try {
-      input = rawArguments.trim() === "" ? {} : JSON.parse(rawArguments);
-    } catch {
-      return this.deny(
-        toolName,
-        undefined,
-        "deny",
-        `Invalid JSON arguments for tool \`${toolName}\`.`,
-      );
-    }
-    if (!isRecord(input)) {
-      return this.deny(
-        toolName,
-        undefined,
-        "deny",
-        `Tool \`${toolName}\` requires a JSON object of arguments.`,
-      );
-    }
-
-    const target = describeInput(toolName, input);
-    if (!enabledTools.has(toolName)) {
-      return this.deny(
-        toolName,
-        target,
-        "deny",
-        `${toolName} is not enabled for this phase (${this.request.profile} profile).`,
-      );
-    }
-
-    const decision = this.loop.policy.evaluate({
-      tool: toolName,
-      input,
-      phase: this.request.phase,
-      profile: this.request.profile,
-      projectRoot: this.request.projectRoot,
-    });
-
-    let auditDecision: "allow" | "approved" = "allow";
-    if (decision.decision === "deny") {
-      return this.deny(toolName, target, "deny", decision.reason);
-    }
-    if (decision.decision === "ask") {
-      const approvals = this.loop.approvals;
-      if (approvals === undefined) {
-        return this.deny(
-          toolName,
-          target,
-          "deny",
-          `${decision.reason} No one is available to approve it in this run, so it was denied.`,
-        );
-      }
-      let details = this.redact(
-        [target ? `${toolName}: ${target}` : toolName, decision.reason].join("\n"),
-      );
-      const content = actionsFileContent(toolName, input, this.request.projectRoot);
-      if (content !== undefined) {
-        const shown = this.redact(content);
-        const left = shown.length - SHOWN_CONTENT;
-        details += `\n\nThe new content:\n${shown.slice(0, SHOWN_CONTENT)}`;
-        if (left > 0) details += `\n… ${left} more characters not shown`;
-      }
-      let approved = false;
-      try {
-        const answer = await approvals.request({
-          kind: "tool-call",
-          title: `Allow the ${this.request.phase} agent to use ${toolName}?`,
-          details,
-        });
-        approved = answer.approved === true;
-      } catch {
-        approved = false;
-      }
-      if (!approved) {
-        return this.deny(
-          toolName,
-          target,
-          "refused",
-          `${decision.reason} The request was not approved.`,
-        );
-      }
-      auditDecision = "approved";
-    }
-
-    this.emit({
-      kind: "tool-call",
-      tool: toolName,
-      message: target ? `${toolName}: ${target}` : toolName,
-    });
-    const exec = await executeBuiltinTool(toolName as BuiltinTool, input, {
-      projectRoot: this.request.projectRoot,
+    const { loop, request } = this;
+    const result = await gateAndRunBuiltinTool(toolName, rawArguments, {
+      policy: loop.policy,
+      audit: loop.audit,
+      redact: (text) => this.redact(text),
+      ...(loop.approvals === undefined ? {} : { approvals: loop.approvals }),
+      emit: (event) => this.emit(event),
+      phase: request.phase,
+      profile: request.profile,
+      enabledTools,
+      ...(this.sessionId === undefined ? {} : { sessionId: this.sessionId }),
+      projectRoot: request.projectRoot,
       env: this.env,
       runner,
-      ...(this.request.signal === undefined ? {} : { signal: this.request.signal }),
-      ...(this.loop.platform === undefined ? {} : { platform: this.loop.platform }),
-      ...(this.loop.fileExists === undefined ? {} : { fileExists: this.loop.fileExists }),
-      ...(this.loop.findBin === undefined ? {} : { findBin: this.loop.findBin }),
+      ...(request.signal === undefined ? {} : { signal: request.signal }),
+      ...(loop.platform === undefined ? {} : { platform: loop.platform }),
+      ...(loop.fileExists === undefined ? {} : { fileExists: loop.fileExists }),
+      ...(loop.findBin === undefined ? {} : { findBin: loop.findBin }),
     });
-    try {
-      await this.loop.audit.append({
-        kind: "tool-call",
-        actor: "agent",
-        ...this.toolFields(toolName, target),
-        decision: auditDecision,
-        ...(exec.ok ? {} : { detail: this.redact(`failed: ${shorten(exec.output)}`) }),
-      });
-    } catch {
-      // A failed audit write must not break the agent loop after the tool already ran.
-    }
-    this.emit({
-      kind: "tool-result",
-      tool: toolName,
-      message: exec.ok ? `${toolName} finished` : `${toolName} failed`,
-    });
-    // Constitution IV: redact every tool output before it is sent back to the model.
-    return this.redact(exec.output);
-  }
-
-  /** Audits and reports a denied call; returns the text the model gets back. */
-  private async deny(
-    tool: string,
-    target: string | undefined,
-    decision: "deny" | "refused",
-    rawReason: string,
-  ): Promise<string> {
-    const reason = this.redact(rawReason);
-    try {
-      await this.loop.audit.append({
-        kind: "tool-denied",
-        actor: "opscrew",
-        ...this.toolFields(tool, target),
-        decision,
-        detail: reason,
-      });
-    } catch {
-      // The denial still stands if the audit write fails.
-    }
-    this.emit({ kind: "tool-denied", tool, message: `${tool} denied: ${reason}` });
-    return `Tool call denied: ${reason}`;
-  }
-
-  private toolFields(tool: string, target: string | undefined) {
-    return {
-      action: tool,
-      phase: this.request.phase,
-      ...(this.sessionId === undefined ? {} : { sessionId: this.sessionId }),
-      ...(target === undefined ? {} : { target: shorten(this.redact(target)) }),
-    };
+    return result.output;
   }
 
   /** The final answer, validated against the requested output schema when there is one. */
@@ -342,33 +213,6 @@ export function outputJsonSchema<T>(output: PhaseOutputSpec<T>) {
 export function isAbortError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   return error.name === "AbortError" || error.name === "APIUserAbortError";
-}
-
-function describeInput(tool: string, input: Record<string, unknown>): string | undefined {
-  const pick = (key: string) =>
-    typeof input[key] === "string" ? (input[key] as string) : undefined;
-  return tool === "Bash" ? pick("command") : (pick("file_path") ?? pick("pattern") ?? pick("path"));
-}
-
-/** The new content of a GitHub Actions file the call writes, shown in its approval request. */
-function actionsFileContent(
-  tool: string,
-  input: Record<string, unknown>,
-  root: string,
-): string | undefined {
-  if (typeof input.file_path !== "string") return undefined;
-  const segments = path
-    .relative(root, path.resolve(root, input.file_path))
-    .toLowerCase()
-    .split(/[\\/]+/);
-  const base = segments.at(-1);
-  if (segments[0] !== ".github" && base !== "action.yml" && base !== "action.yaml") {
-    return undefined;
-  }
-  const text = (value: unknown) => (typeof value === "string" ? value : "");
-  if (tool === "Write") return text(input.content);
-  if (tool === "Edit") return text(input.new_string);
-  return undefined;
 }
 
 function shorten(text: string, max = 300): string {

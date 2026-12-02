@@ -65,7 +65,7 @@ export interface OpenAICompatibleAgentRuntimeOptions {
       phase: PhaseName;
       model?: string;
       costUsd: number;
-      /** Set for a server on this machine or a private network: no charge. */
+      /** Set for a server on this machine or a private network that reported no cost. */
       priced?: "local";
     }): Promise<void>;
   };
@@ -129,8 +129,9 @@ type ChatResponse = z.infer<typeof ChatResponseSchema>;
  * `AgentRuntime` for open models behind an OpenAI-compatible Chat Completions server (Ollama,
  * vLLM, LM Studio, llama.cpp, or a gateway) at `OPSCREW_COMPATIBLE_BASE_URL`. Every tool call is
  * executed locally by OpsCrew after `ToolPolicy` and `ApprovalHandler`, with prompts and tool
- * results redacted before they leave the machine. A server on this machine or a private network
- * costs USD 0; any other server is unpriced unless its responses report `usage.cost`.
+ * results redacted before they leave the machine. A cost the server reports (`usage.cost`) always
+ * counts; without one, a server on this machine or a private network costs USD 0 and any other
+ * server is unpriced.
  */
 export class OpenAICompatibleAgentRuntime implements AgentRuntime {
   readonly id = "openai-compatible";
@@ -213,7 +214,7 @@ class CompatiblePhaseRun<T> extends PhaseRun<T> {
         phase: this.request.phase,
         model: this.model,
         costUsd: this.costUsd,
-        ...(local ? { priced: "local" as const } : {}),
+        ...(local && this.costUsd === 0 ? { priced: "local" as const } : {}),
       });
     }
     return this.finish(result);
@@ -268,10 +269,10 @@ class CompatiblePhaseRun<T> extends PhaseRun<T> {
 
       const cost = response.usage?.cost;
       const reportedCost = typeof cost === "number" && Number.isFinite(cost) && cost >= 0;
-      if (!local) {
-        if (reportedCost) this.costUsd += cost;
-        else if (request.maxBudgetUsd !== undefined) return this.failed(unpricedMessage(url));
-      }
+      // A reported cost counts even on a local URL: a local proxy may forward to a paid API.
+      if (reportedCost) this.costUsd += cost;
+      else if (!local && request.maxBudgetUsd !== undefined)
+        return this.failed(unpricedMessage(url));
 
       // biome-ignore lint/style/noNonNullAssertion: the schema requires one choice.
       const choice = response.choices[0]!;
