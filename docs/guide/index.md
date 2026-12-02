@@ -50,6 +50,10 @@ prints them as a catalogue for tools, such as a guided start:
   uses.
 - **For a cloud server provider:** its currency, how it bills, its locations, and its sizes with
   their prices from OpsCrew's dated built-in price list.
+- **Its capabilities:** whether a size change resizes the server in place, deletion protection,
+  provider backups, how snapshots are priced and whether they outlive the server, how a server
+  is removed (deleted, or cancelled at the end of its term), where its firewall is (the provider's
+  or on the server), and whether live prices are available. The catalogue's version is 2.
 - **Suggestions:** the size design picks on each cloud provider for a small web app with
   PostgreSQL, and where it sends a static site.
 

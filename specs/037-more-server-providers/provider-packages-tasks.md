@@ -194,7 +194,7 @@ breaks the rule goes back to its task.
   - Verify: `pnpm turbo run typecheck test --filter=@opscrew/plan-schema && pnpm lint`
   - Effort: high
 
-- [ ] T3718 [P] The catalogue's capabilities
+- [x] T3718 [P] The catalogue's capabilities
   - Owns: `packages/plan-schema/src/catalogue.ts`, `packages/plan-schema/src/catalogue.test.ts`, `packages/plan-schema/schemas/provider-catalogue.schema.json`, `packages/agents/src/providers/catalogue.ts`, `packages/agents/src/providers/catalogue.test.ts`, `packages/cli/src/commands/providers.test.ts`
   - Reads: ADR 0041 D11; `packages/contracts/src/provider.ts` (`ProviderOffering`, `ProviderSecOps`)
   - Depends: T3715
@@ -211,7 +211,7 @@ breaks the rule goes back to its task.
     - **Derived expectations:** the catalogue tests build their per-provider expectations
       (pricing URLs, suggestions, capabilities) from `CLOUD_PROVIDERS` and each provider's
       `samples`. No list of ids is written out in them.
-  - Verify: `pnpm turbo run typecheck test --filter=@opscrew/plan-schema --filter=@opscrew/agents --filter=opscrew -- catalogue providers && pnpm lint`
+  - Verify: `pnpm turbo run typecheck test --filter=@opscrew/plan-schema --filter=@opscrew/agents --filter=opscrew` for typecheck, then the same `test` run with `-- catalogue providers`, then `pnpm lint` (turbo passes extra arguments to `tsc` too)`
   - Effort: high
 
 ## Phase 5: Wave 4, the registry and its consumers (parallel)

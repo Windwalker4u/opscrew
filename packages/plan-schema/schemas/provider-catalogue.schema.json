@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "OpsCrew provider catalogue (opscrew providers --json)",
-  "description": "Catalogue version 1, as `opscrew providers --json` prints it. Generated from @opscrew/plan-schema; do not edit.",
+  "description": "Catalogue version 2, as `opscrew providers --json` prints it. Generated from @opscrew/plan-schema; do not edit.",
   "type": "object",
   "properties": {
     "catalogueVersion": {

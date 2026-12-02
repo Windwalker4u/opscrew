@@ -42,7 +42,7 @@ export function catalogueJsonSchema(): object {
     $schema,
     title: "OpsCrew provider catalogue (opscrew providers --json)",
     description:
-      "Catalogue version 1, as `opscrew providers --json` prints it. Generated from @opscrew/plan-schema; do not edit.",
+      "Catalogue version 2, as `opscrew providers --json` prints it. Generated from @opscrew/plan-schema; do not edit.",
     ...rest,
   };
 }
