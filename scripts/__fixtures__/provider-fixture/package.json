@@ -1,0 +1,19 @@
+{
+  "name": "@opscrew/provider-fixturecloud",
+  "version": "0.1.0",
+  "private": true,
+  "description": "FixtureCloud: a made-up cloud server provider that proves a provider package alone adds a provider (ADR 0041, D12). Test fixture only; it has no API.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@opscrew/contracts": "workspace:*",
+    "@opscrew/core": "workspace:*"
+  }
+}
