@@ -923,6 +923,29 @@ describe("runInitChecks", () => {
       expect(model.status).toBe("warn");
       expect(model.fix).toContain("ANTHROPIC_API_KEY");
       expect(model.fix).toContain("OPENAI_API_KEY");
+      for (const name of [
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "GOOGLE_GENAI_USE_VERTEXAI",
+        "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_CLOUD_LOCATION",
+        "OPSCREW_COMPATIBLE_BASE_URL",
+        "OPSCREW_RUNTIME",
+      ]) {
+        expect(model.fix).toContain(name);
+      }
+    });
+
+    it.each([
+      ["GEMINI_API_KEY", fakeSecret("google-api-key")],
+      ["GOOGLE_API_KEY", fakeSecret("google-api-key")],
+      ["GOOGLE_GENAI_USE_VERTEXAI", "true"],
+      ["OPSCREW_COMPATIBLE_BASE_URL", "http://localhost:11434/v1"],
+    ])("accepts %s", async (name, value) => {
+      const model = await check("model", {
+        env: { HCLOUD_TOKEN: HCLOUD, GITHUB_TOKEN: GITHUB, [name]: value },
+      });
+      expect(model.status).toBe("pass");
     });
 
     it("accepts OPENAI_API_KEY", async () => {

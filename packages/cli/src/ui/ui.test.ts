@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { CliContext } from "../context";
 import { CANCEL, ScriptedPrompts } from "./__fixtures__/harness";
 import { chooseOption, RECOMMENDED_MARKER, renderOptionsTable } from "./options";
-import { formatUsd, printCosts } from "./output";
+import { formatUsd, printCosts, type RunCost } from "./output";
 import { askQuestions } from "./questions";
 
 const questions: Question[] = [
@@ -251,14 +251,14 @@ describe("formatUsd", () => {
 });
 
 describe("printCosts", () => {
-  async function printed(entries: CostEntry[], runUsd: number): Promise<string> {
+  async function printed(entries: CostEntry[], cost: RunCost): Promise<string> {
     let out = "";
     const stdout = (text: string) => {
       out += text;
     };
     const ctx = { stdout } as unknown as CliContext;
     const deps = { costs: { entries: async () => entries } } as unknown as PhaseDeps;
-    await printCosts(ctx, deps, runUsd);
+    await printCosts(ctx, deps, cost);
     return out;
   }
   const at = "2026-12-01T00:00:00.000Z";
@@ -270,7 +270,7 @@ describe("printCosts", () => {
           { at, phase: "analyze", model: "claude-haiku-5-5", costUsd: 0.02 },
           { at, phase: "adapt", model: "local-coder", costUsd: 0, priced: "local" },
         ],
-        0,
+        { costUsd: 0, priced: "local" },
       ),
     ).toBe(
       "Model cost: local model, no charge (compute is yours); $0.0200 in total for this project.\n",
@@ -278,8 +278,25 @@ describe("printCosts", () => {
   });
 
   it("prints dollars for a priced run", async () => {
-    expect(await printed([{ at, phase: "analyze", costUsd: 0.5 }], 0.5)).toBe(
+    expect(await printed([{ at, phase: "analyze", costUsd: 0.5 }], { costUsd: 0.5 })).toBe(
       "Model cost: $0.5000 for this run; $0.5000 in total for this project.\n",
+    );
+  });
+
+  it("takes the run's pricing, not the last ledger entry's", async () => {
+    const entries: CostEntry[] = [
+      { at, phase: "analyze", model: "local-coder", costUsd: 0, priced: "local" },
+    ];
+    expect(await printed(entries, { costUsd: 0 })).toBe(
+      "Model cost: $0.0000 for this run; $0.0000 in total for this project.\n",
+    );
+  });
+
+  it("says an unpriced remote run's price is unknown, not $0", async () => {
+    expect(
+      await printed([{ at, phase: "adapt", costUsd: 0 }], { costUsd: 0, priced: "unknown" }),
+    ).toBe(
+      "Model cost: price unknown for this run (the model reported no cost); $0.0000 in total for this project.\n",
     );
   });
 });

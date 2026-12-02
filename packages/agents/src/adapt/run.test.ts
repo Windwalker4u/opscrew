@@ -431,6 +431,92 @@ describe.skipIf(GIT === undefined)("runAdapt (real git repository)", () => {
     expect(repo.deps.reporter.text()).toContain("--no-ai");
   });
 
+  it("takes the spending limit given, and shows the runtime's warnings", async () => {
+    const agent = editingAgent(async () => ({
+      events: [
+        { kind: "status", message: "Agent session started (claude-opus-5-5)." },
+        { kind: "status", message: "Warning: code and tool results travel unencrypted." },
+      ],
+      output: { changes: [{ id: "secret-removal-1", status: "applied", notes: "Done." }] },
+    }));
+    const repo = await setup({ agent });
+
+    await runAdapt(repo.deps, { push: false, maxBudgetUsd: 5 });
+
+    expect(repo.runtime?.requests[0]?.maxBudgetUsd).toBe(5);
+    const warnings = repo.deps.reporter.lines.filter((l) => l.level === "warn");
+    expect(warnings.map((l) => l.message)).toContain("code and tool results travel unencrypted.");
+    expect(repo.deps.reporter.text()).not.toContain("Agent session started");
+  });
+
+  it("asks the runtime for its model only once it is configured", async () => {
+    const agent = Object.assign(
+      new FakeAgentRuntime({
+        availability: { ok: false, reason: "No model was named.", hint: "Name one." },
+      }),
+      {
+        defaultModelFor: (): string => {
+          throw new Error("asked for a model it does not have");
+        },
+      },
+    );
+    const repo = await setup({ agent });
+
+    const result = await runAdapt(repo.deps, { push: false });
+
+    expect(result.aiRan).toBe(false);
+    expect(result.createdFiles).toContain("Dockerfile");
+    expect(repo.deps.reporter.text()).toContain("No model was named. Name one.");
+  });
+
+  it("on an OpenAI-compatible server: warns once, sets no default limit, records a local run", async () => {
+    const agent = Object.assign(
+      editingAgent(async () => ({
+        model: "local-coder",
+        turns: 4,
+        priced: "local",
+        output: { changes: [{ id: "secret-removal-1", status: "applied", notes: "Done." }] },
+      })),
+      { id: "openai-compatible" },
+    );
+    const repo = await setup({ agent });
+
+    const result = await runAdapt(repo.deps, { push: false, model: "local-coder" });
+
+    expect(repo.runtime?.requests[0]).not.toHaveProperty("maxBudgetUsd");
+    const openModel = repo.deps.reporter.lines.filter(
+      (l) => l.level === "warn" && l.message.includes("open model"),
+    );
+    expect(openModel).toHaveLength(1);
+    expect(openModel[0]?.message).toContain("wrong edits");
+    expect(result.priced).toBe("local");
+    expect(await repo.deps.costs.entries()).toEqual([
+      expect.objectContaining({
+        phase: "adapt",
+        model: "local-coder",
+        costUsd: 0,
+        priced: "local",
+      }),
+    ]);
+  });
+
+  it("on an OpenAI-compatible server that reports no cost: the price is unknown", async () => {
+    const agent = Object.assign(
+      editingAgent(async () => ({
+        turns: 2,
+        output: { changes: [{ id: "secret-removal-1", status: "applied", notes: "Done." }] },
+      })),
+      { id: "openai-compatible" },
+    );
+    const repo = await setup({ agent });
+
+    const result = await runAdapt(repo.deps, { push: false, model: "hosted", maxBudgetUsd: 2 });
+
+    expect(repo.runtime?.requests[0]?.maxBudgetUsd).toBe(2);
+    expect(result.priced).toBe("unknown");
+    expect((await repo.deps.costs.entries())[0]).not.toHaveProperty("priced");
+  });
+
   it("keeps changes pending when the agent's output is invalid", async () => {
     const agent = editingAgent(async () => ({
       output: { changes: [{ id: "health-endpoint", status: "done" }] },

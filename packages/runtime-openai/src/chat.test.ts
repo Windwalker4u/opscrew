@@ -187,6 +187,17 @@ describe("OpenAICompatibleAgentRuntime configuration", () => {
     const { runtime: named } = makeRuntime({ defaultModel: "qwen-local" });
     expect(named.defaultModelFor("adapt")).toBe("qwen-local");
   });
+
+  it("is not configured without a model, so callers stop before asking for one", async () => {
+    const { runtime } = makeRuntime({ defaultModel: null });
+    expect(await runtime.isConfigured()).toEqual({
+      ok: false,
+      reason: expect.stringContaining("no default open model"),
+      hint: expect.stringMatching(/--model.*OPSCREW_MODEL/),
+    });
+    const { runtime: blank } = makeRuntime({ defaultModel: "  " });
+    expect((await blank.isConfigured()).ok).toBe(false);
+  });
 });
 
 describe("OpenAICompatibleAgentRuntime loop", () => {
@@ -455,6 +466,7 @@ describe("OpenAICompatibleAgentRuntime cost", () => {
       const res = await runtime.runPhase(phase(root, { maxBudgetUsd: 0.01 }));
       expect(res.stopReason).toBe("completed");
       expect(res.costUsd).toBe(0);
+      expect(res.priced).toBe("local");
       expect(ledger).toEqual([
         { phase: "analyze", model: "local-coder", costUsd: 0, priced: "local" },
       ]);
@@ -477,6 +489,7 @@ describe("OpenAICompatibleAgentRuntime cost", () => {
     const ok = await proxy.runPhase(phase(root, { maxBudgetUsd: 1 }));
     expect(ok.stopReason).toBe("completed");
     expect(ok.costUsd).toBeCloseTo(0.75);
+    expect(ok).not.toHaveProperty("priced");
     expect(ledger[0]?.costUsd).toBeCloseTo(0.75);
     expect(ledger[0]).not.toHaveProperty("priced");
 
@@ -516,6 +529,7 @@ describe("OpenAICompatibleAgentRuntime cost", () => {
     const noBudget = await free.runPhase(phase(root));
     expect(noBudget.stopReason).toBe("completed");
     expect(noBudget.costUsd).toBe(0);
+    expect(noBudget).not.toHaveProperty("priced");
 
     const ledger: Array<{ costUsd: number; priced?: "local" }> = [];
     const { runtime: priced } = makeRuntime({

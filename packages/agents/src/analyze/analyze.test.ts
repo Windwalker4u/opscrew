@@ -3,7 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isUserFacingError, orText } from "@opscrew/core";
-import { FakeAgentRuntime, fakeSecret, materializeFixture } from "@opscrew/core/testing";
+import {
+  FakeAgentRuntime,
+  type FakePhaseResponse,
+  fakeSecret,
+  materializeFixture,
+} from "@opscrew/core/testing";
 import {
   type Architecture,
   type ProjectFacts,
@@ -422,6 +427,95 @@ describe("runAnalyze", () => {
     expect(runtime.requests).toHaveLength(0);
     expect(result.aiSkippedReason).toMatch(/No API key was found\. Set ANTHROPIC_API_KEY\./);
     expect(result.architecture.aiEnriched).toBe(false);
+  });
+
+  it("takes the spending limit given, and asks the runtime for its model only once it is configured", async () => {
+    const runtime = new FakeAgentRuntime({
+      phases: { analyze: { output: { summary: "A static site.", risks: [] }, costUsd: 0.01 } },
+    });
+    const deps = await createTestPhaseDeps({ root: await project("static-vite"), runtime });
+    await runAnalyze(deps, { maxBudgetUsd: 2 });
+    expect(runtime.requests[0]?.maxBudgetUsd).toBe(2);
+
+    const unnamed = Object.assign(
+      new FakeAgentRuntime({
+        availability: { ok: false, reason: "No model was named.", hint: "Name one." },
+      }),
+      {
+        defaultModelFor: (): string => {
+          throw new Error("asked for a model it does not have");
+        },
+      },
+    );
+    const skipped = await runAnalyze(
+      await createTestPhaseDeps({ root: deps.paths.root, runtime: unnamed }),
+    );
+    expect(skipped.architecture.aiEnriched).toBe(false);
+    expect(skipped.aiSkippedReason).toBe("No model was named. Name one.");
+  });
+
+  it("shows the runtime's warnings to the user, not its other status lines", async () => {
+    const runtime = new FakeAgentRuntime({
+      phases: {
+        analyze: {
+          output: { summary: "A static site.", risks: [] },
+          events: [
+            { kind: "status", message: "Agent session started (local-coder)." },
+            { kind: "status", message: "Warning: code and tool results travel unencrypted." },
+          ],
+        },
+      },
+    });
+    const deps = await createTestPhaseDeps({ root: await project("static-vite"), runtime });
+    await runAnalyze(deps);
+    const warnings = deps.reporter.lines.filter((l) => l.level === "warn").map((l) => l.message);
+    expect(warnings).toEqual(["code and tool results travel unencrypted."]);
+    expect(deps.reporter.text()).not.toContain("Agent session started");
+  });
+
+  describe("on an OpenAI-compatible server", () => {
+    const compatible = (response: FakePhaseResponse) =>
+      Object.assign(new FakeAgentRuntime({ phases: { analyze: response } }), {
+        id: "openai-compatible",
+      });
+
+    it("sets no spending limit unless one is given, and records a local model as local", async () => {
+      const runtime = compatible({
+        output: { summary: "A static site.", risks: [] },
+        model: "local-coder",
+        turns: 3,
+        priced: "local",
+      });
+      const deps = await createTestPhaseDeps({ root: await project("static-vite"), runtime });
+      const result = await runAnalyze(deps, { model: "local-coder" });
+      expect(runtime.requests[0]).not.toHaveProperty("maxBudgetUsd");
+      expect(result.priced).toBe("local");
+      expect(await deps.costs.entries()).toEqual([
+        {
+          at: "2026-10-11T12:00:00.000Z",
+          phase: "analyze",
+          model: "local-coder",
+          costUsd: 0,
+          priced: "local",
+        },
+      ]);
+      expect(deps.reporter.text()).toContain(
+        "The Analyst used 3 turns on a local model (no charge).",
+      );
+
+      await runAnalyze(deps, { model: "local-coder", maxBudgetUsd: 1 });
+      expect(runtime.requests[1]?.maxBudgetUsd).toBe(1);
+    });
+
+    it("says a remote run without a reported cost has an unknown price", async () => {
+      const runtime = compatible({ output: { summary: "A static site.", risks: [] }, turns: 2 });
+      const deps = await createTestPhaseDeps({ root: await project("static-vite"), runtime });
+      const result = await runAnalyze(deps, { model: "hosted-model" });
+      expect(result.priced).toBe("unknown");
+      expect(result.costUsd).toBe(0);
+      expect((await deps.costs.entries())[0]).not.toHaveProperty("priced");
+      expect(deps.reporter.text()).toContain("its price is unknown");
+    });
   });
 
   describe("in a repository with several apps", () => {

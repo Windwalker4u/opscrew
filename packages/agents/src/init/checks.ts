@@ -181,7 +181,7 @@ const NETWORK_TIMEOUT_MS = 10_000;
 const OFFLINE_NOTE = "offline: only checked that it is set, not that it works";
 
 const MODEL_HINT =
-  "Set ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN), OPENAI_API_KEY (with optional OPENAI_BASE_URL for compatible gateways), or route Claude through a cloud provider by setting CLAUDE_CODE_USE_BEDROCK=1, CLAUDE_CODE_USE_VERTEX=1 or CLAUDE_CODE_USE_FOUNDRY=1 with that provider's credentials.";
+  "Set ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN), OPENAI_API_KEY (with optional OPENAI_BASE_URL for compatible gateways), GEMINI_API_KEY (or GOOGLE_API_KEY; or GOOGLE_GENAI_USE_VERTEXAI=true with GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_LOCATION for Vertex AI), or OPSCREW_COMPATIBLE_BASE_URL with --model or OPSCREW_MODEL for an open model on an OpenAI-compatible server (Ollama, vLLM, LM Studio, llama.cpp), or route Claude through a cloud provider by setting CLAUDE_CODE_USE_BEDROCK=1, CLAUDE_CODE_USE_VERTEX=1 or CLAUDE_CODE_USE_FOUNDRY=1 with that provider's credentials. With several set, OPSCREW_RUNTIME (claude, openai, gemini or openai-compatible) picks one.";
 
 const remoteFixHint = (): string =>
   GIT_PLATFORMS.map((platform) => platform.texts.remoteFixHint).join(" ");
@@ -1759,6 +1759,12 @@ async function checkModel(deps: PhaseDeps): Promise<CheckResult> {
     hasEnv(env, "ANTHROPIC_API_KEY") ||
     hasEnv(env, "ANTHROPIC_AUTH_TOKEN") ||
     hasEnv(env, "OPENAI_API_KEY") ||
+    hasEnv(env, "GEMINI_API_KEY") ||
+    hasEnv(env, "GOOGLE_API_KEY") ||
+    hasEnv(env, "OPSCREW_COMPATIBLE_BASE_URL") ||
+    ["GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_GENAI_USE_ENTERPRISE"].some(
+      (name) => env[name]?.trim().toLowerCase() === "true",
+    ) ||
     ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"].some(
       (name) => env[name] === "1",
     );
