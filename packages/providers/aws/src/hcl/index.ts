@@ -16,6 +16,7 @@ import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
 import type { AwsTarget } from "@opscrew/plan-schema";
 import { awsComputeArchitecture } from "../architecture";
 import { AwsProviderError } from "../connector";
+import { ecsTaskSettings, ecsWeb } from "../ecs-task";
 
 /** Pinned AWS Terraform provider constraint (verified v6.74.0 in `specs/034-aws/research.md` R5). */
 export const AWS_PROVIDER_VERSION = "~> 6.0" as const;
@@ -333,13 +334,21 @@ function renderDeployPolicyStatements(ctx: RenderAwsHclContext): string {
   const { compute } = ctx.target;
   if (compute === "lightsail-containers") {
     // Only the deployment itself: Lightsail's Get* calls have no resource type, so they work only
-    // on "*" and would read every container service's environment in the account.
+    // on "*" and would read every container service's environment in the account. A service's ARN
+    // ends in an id known only after it exists, so its App and Environment tags (the provider's
+    // default_tags) pick it, keeping the policy known at plan time.
     return `,
       {
         Sid      = "LightsailDeploy"
         Effect   = "Allow"
         Action   = ["lightsail:CreateContainerServiceDeployment"]
         Resource = "arn:\${local.partition}:lightsail:\${var.aws_region}:\${local.account_id}:ContainerService/*"
+        Condition = {
+          StringEquals = {
+            "aws:ResourceTag/App"         = var.app_name
+            "aws:ResourceTag/Environment" = var.environment
+          }
+        }
       }`;
   }
   if (compute === "lambda-web") {
@@ -384,7 +393,6 @@ function renderDeployPolicyStatements(ctx: RenderAwsHclContext): string {
         Effect = "Allow"
         Action = [
           "ecs:DescribeServices",
-          "ecs:DescribeTaskDefinition",
           "ecs:RegisterTaskDefinition",
           "ecs:UpdateService"
         ]
@@ -538,30 +546,6 @@ const EC2_WEB_INGRESS = [
 `,
   )
   .join("");
-
-/**
- * Whether the target's ECS compute serves web traffic behind an Application Load Balancer
- * (ADR 0040 D7): every ECS web app does; a worker app (`compute.alb = false`) serves no port.
- */
-function ecsWeb(ctx: RenderAwsHclContext): boolean {
-  const { compute } = ctx.target;
-  return (
-    (compute === "ecs-fargate" || compute === "ecs-ec2") &&
-    ctx.target.components.compute?.config.alb !== false
-  );
-}
-
-/** The app's container port, checked (default 8080). */
-function containerPortOf(ctx: RenderAwsHclContext): number {
-  const port = ctx.containerPort ?? 8080;
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new AwsProviderError(
-      "INVALID_INPUT",
-      `The app's container port ${port} is not a port number (1-65535). Fix app.port in opscrew/plan.yaml and try again.`,
-    );
-  }
-  return port;
-}
 
 /**
  * Whether the load balancer serves HTTPS: only with the domain's ACM certificate, and only once
@@ -896,15 +880,14 @@ resource "aws_lambda_function_url" "app" {
   }
 
   if (compute === "ecs-fargate" || compute === "ecs-ec2") {
-    const cpu = typeof cfg.cpu === "number" ? cfg.cpu : 256;
-    const memory = typeof cfg.memoryMb === "number" ? cfg.memoryMb : 512;
+    const task = ecsTaskSettings(ctx.target, ctx.containerPort);
     const desiredCount = typeof cfg.desiredCount === "number" ? cfg.desiredCount : 1;
-    const launchType = compute === "ecs-ec2" ? "EC2" : "FARGATE";
+    const { launchType } = task;
     // ADR 0040 D9: lean/noNat tasks use public subnets + assign_public_ip=true + strict SG so ECR/Secrets Manager work without a $36/mo NAT Gateway.
     const subnetsExpr = useNat ? "local.private_subnet_ids" : "local.public_subnet_ids";
     const assignPublicIp = useNat ? "false" : "true";
-    const web = ecsWeb(ctx);
-    const port = web ? containerPortOf(ctx) : 0;
+    const web = task.port !== undefined;
+    const port = task.port ?? 0;
     const portMappings = web
       ? `
       portMappings = [
@@ -978,12 +961,12 @@ resource "aws_ecs_task_definition" "app" {
   family                   = "opscrew-\${var.app_name}-\${var.environment}"
   network_mode             = "awsvpc"
   requires_compatibilities = ["${launchType}"]
-  cpu                      = "${cpu}"
-  memory                   = "${memory}"
+  cpu                      = "${task.cpu}"
+  memory                   = "${task.memoryMb}"
   execution_role_arn       = aws_iam_role.ecs_task_execution.arn
 
   runtime_platform {
-    cpu_architecture        = "${awsComputeArchitecture(ctx.target) === "arm64" ? "ARM64" : "X86_64"}"
+    cpu_architecture        = "${task.cpuArchitecture}"
     operating_system_family = "LINUX"
   }
 
@@ -1201,7 +1184,7 @@ output "acm_validation_records" {
 }
 `
     : "";
-  const endpointOutput = ecsWeb(ctx)
+  const endpointOutput = ecsWeb(ctx.target)
     ? `
 output "app_endpoint" {
   description = "The load balancer's DNS name: the app's address, and the CNAME target for its domain."

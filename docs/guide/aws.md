@@ -161,24 +161,29 @@ Each compute runs one CPU architecture, and OpsCrew runs it and builds your imag
 | Compute | Architecture | Set by |
 | --- | --- | --- |
 | ECS Fargate | arm64 (Graviton) | `compute.architecture` (`arm64` or `x86_64`) |
+| Lambda event functions | arm64 (Graviton) | `compute.architecture` (`arm64` or `x86_64`) |
 | Lambda Web Functions | arm64 (Graviton) | fixed: AWS lists their prices for Arm only |
 | EC2 + Compose, ECS on EC2 | arm64 on Graviton (t4g), else x86_64 | `compute.instanceType` |
 | Lightsail Containers | x86_64 | fixed by Lightsail |
 
 On EC2 and Lightsail the hardware decides, and Lambda Web Functions run on arm64 only: a
 `compute.architecture` that differs is refused, and the message says what to change instead. The
-price follows the architecture: Fargate at its x86_64 or Arm rates, and EC2 at the instance type's
-own price (OpsCrew knows the t4g, t3 and t3a types; for any other type the design says it has no
-price and leaves the instance out of the estimate). Lightsail is priced by its power (nano, micro
-or small) times its scale.
+price follows the architecture: Fargate and Lambda event functions at their x86_64 or Arm rates,
+and EC2 at the instance type's own price (OpsCrew knows the t4g, t3 and t3a types; for any other
+type the design says it has no price and leaves the instance out of the estimate). Lightsail is
+priced by its power (nano, micro or small) times its scale.
 
 The deploy workflow builds the image on GitHub's standard runner with Docker Buildx, for the
 compute's architecture: an arm64 image through QEMU emulation, which makes the build slower than a
-native one but costs nothing extra. To run Fargate on x86_64 instead:
+native one but costs nothing extra. To run Fargate or a Lambda event function on x86_64 instead:
 
 ```bash
 npx opscrew design --set compute.architecture=x86_64
 ```
+
+Changing a running Lambda event function's architecture needs a deploy right after the apply:
+until the workflow pushes an image built for the new architecture, the function still has the old
+image.
 
 ## 7. Day-2 operations and teardown
 

@@ -782,6 +782,53 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
     expect(left).toContain("compute.tf");
   });
 
+  it("renders the plan's port and health route into the HCL and the workflow, and drift sees no change (#87)", async () => {
+    for (const [optionId, setFlags] of [
+      ["aws-balanced", []],
+      ["aws-lean", ["compute.service=lightsail-containers"]],
+    ] as const) {
+      const { deps, root } = await createTestDeps();
+      const designed = await runAwsDesign(deps, {
+        optionId,
+        setFlags: [...setFlags],
+        allowWorkspaceFallback: true,
+      });
+      const plan = {
+        ...designed.plan,
+        app: { ...designed.plan.app, port: 3000, healthPath: "/up" },
+      };
+      const result = await runAwsProvision(deps, {
+        plan,
+        engine: fakeEngine(),
+        githubRepo: "acme/shop",
+        connector: fakeConnector(),
+        allowWorkspaceFallback: true,
+        cloudflare: fakeManagedZone().managed,
+      });
+      const compute = await readFile(path.join(root, plan.infra.dir, "compute.tf"), "utf8");
+      const workflowPath = result.renderedFiles.find((f) => f.startsWith(".github/workflows/"));
+      const workflow = await readFile(path.join(root, workflowPath ?? ""), "utf8");
+      if (optionId === "aws-balanced") {
+        expect(compute).toContain('path    = "/up"');
+        expect(compute).toContain("container_port   = 3000");
+        expect(workflow).toContain('"containerPort\\":3000');
+      } else {
+        expect(compute).toContain('resource "aws_lightsail_container_service" "app"');
+        expect(workflow).toContain('APP_PORT: "3000"');
+        expect(workflow).toContain('HEALTH_PATH: "/up"');
+      }
+
+      const drift = await runAwsDrift(deps, {
+        plan,
+        engine: fakeEngine(),
+        githubRepo: "acme/shop",
+        connector: fakeConnector(),
+        allowWorkspaceFallback: true,
+      });
+      expect(drift.driftedFiles, optionId).toEqual([]);
+    }
+  });
+
   it("runs status, logs, verify, drift, snapshot list/take/drill, rotate, advise, and retarget", async () => {
     const { deps } = await createTestDeps();
     const designed = await runAwsDesign(deps, {

@@ -107,3 +107,55 @@ describe("034 Lightsail deploys serve the app (#87)", () => {
     expect(step).not.toMatch(/sleep|for _ in/);
   });
 });
+
+describe("034 Lightsail access is scoped to the app (#87)", () => {
+  it("deploys only to the container service tagged with the app and environment", () => {
+    const iam = hcl().get("infra/iam-oidc.tf") ?? "";
+    const statement = iam.slice(iam.search(/Sid\s+= "LightsailDeploy"/));
+    expect(statement).toMatch(
+      /Condition = \{\n\s+StringEquals = \{\n\s+"aws:ResourceTag\/App"\s+= var\.app_name\n\s+"aws:ResourceTag\/Environment" = var\.environment\n\s+\}\n\s+\}/,
+    );
+  });
+
+  it("the ECR repository policy has one statement: the service's puller role may pull", () => {
+    const compute = hcl().get("infra/compute.tf") ?? "";
+    const start = compute.indexOf('resource "aws_ecr_repository_policy" "lightsail_pull" {');
+    expect(start).toBeGreaterThan(-1);
+    const block = compute.slice(start, compute.indexOf("\n}\n", start) + 2);
+    expect(block.match(/Sid\s+=/g)).toHaveLength(1);
+    expect(block.match(/Principal = \{/g)).toHaveLength(1);
+    expect(block).toMatch(
+      /Principal = \{\n\s+AWS = aws_lightsail_container_service\.app\.private_registry_access\[0\]\.ecr_image_puller_role\[0\]\.principal_arn\n\s+\}/,
+    );
+    expect([...block.matchAll(/"(ecr:[A-Za-z]+)"/g)].map((m) => m[1])).toEqual([
+      "ecr:BatchGetImage",
+      "ecr:GetDownloadUrlForLayer",
+    ]);
+    expect(block).not.toContain("Resource");
+  });
+
+  it("no other compute renders the repository policy", () => {
+    for (const compute of ["ecs-fargate", "ecs-ec2", "ec2-compose", "lambda-web"]) {
+      const designed = designAwsTarget({
+        facts: { appKind: "fullstack", languages: ["typescript"], services: [], cronJobs: [] },
+        requirements,
+        preset: "lean",
+      });
+      const files = renderAwsHcl({
+        appName: "shop",
+        environment: "prod",
+        infraDir: "infra",
+        target: applyAwsOverrides(designed.target, [`compute.service=${compute}`]).target,
+        github: { owner: "acme", repo: "shop", environmentName: "prod" },
+      });
+      expect(files.map((f) => f.content).join("\n"), compute).not.toContain(
+        "aws_ecr_repository_policy",
+      );
+    }
+  });
+
+  it("refuses a health route with a GitHub expression, which env: would evaluate", () => {
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression, not JavaScript.
+    expect(() => deployStep({ healthPath: "/${{ secrets.X }}" })).toThrow(/health route/);
+  });
+});
