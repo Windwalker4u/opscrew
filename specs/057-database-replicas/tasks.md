@@ -20,7 +20,7 @@ and "design N." for its Design sections), [research.md](research.md). Issue #83.
 
 ## Wave 1
 
-- [ ] T5701 (lead) The plan's fields
+- [x] T5701 (lead) The plan's fields
   - **Owns:** `packages/plan-schema/src/components.ts`, `packages/plan-schema/src/placement.ts`,
     `packages/plan-schema/src/plan.ts`, `packages/plan-schema/src/index.ts`,
     `packages/plan-schema/schemas/plan.schema.json` (generated), and their tests.
