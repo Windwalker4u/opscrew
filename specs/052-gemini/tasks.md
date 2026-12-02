@@ -66,13 +66,18 @@
     `packages/cli/src/deps.test.ts`, `packages/cli/src/commands/{analyze,adapt}.ts`,
     `packages/core/src/env.ts`, `packages/core/src/env.test.ts`, `packages/agents/src/init/checks.ts`,
     `packages/agents/src/init/init.test.ts`, `packages/agents/src/adapt/run.ts`,
-    `packages/agents/src/adapt/run.test.ts`
+    `packages/agents/src/adapt/run.test.ts`, `packages/agents/src/analyze/run.ts`,
+    `packages/agents/src/analyze/analyze.test.ts`, `packages/contracts/src/runtime.ts`,
+    `packages/runtime-openai/src/chat.ts`, `packages/runtime-openai/src/chat.test.ts`
   - **Depends:** T5203, T5204
   - **Effort:** high
   - **Accept:** the order of spec US1.3; `OPSCREW_RUNTIME` accepts `claude`, `openai`, `gemini`,
     `openai-compatible`; Gemini, Vertex and compatible variables absent from `sanitizeAgentEnv`'s
     output; `init`'s hint names them; `adapt` warns once on `openai-compatible`;
-    `pnpm --filter opscrew build` succeeds.
+    `pnpm --filter opscrew build` succeeds. Local spend reaches the CLI's cost line (the lead,
+    2026-12-02): an optional `priced?: "local"` on `PhaseResult` (additive contract field), set by
+    the compatible runtime and passed through by `analyze` and `adapt` into their cost-ledger
+    entries, so a local run prints "local model, no charge".
   - **Verify:** `pnpm turbo run typecheck test build --filter=opscrew --filter=@opscrew/core --filter=@opscrew/agents`
 
 - [x] T5206 [US3] The Gemini CLI extension archive, its checks and the release step
