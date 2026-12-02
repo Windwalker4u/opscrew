@@ -27,7 +27,11 @@ import {
 import type { PhaseDeps } from "../context";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
-import { managedDnsNames, removeManagedDns } from "../shared/managed-dns-removal";
+import {
+  outputsBeforeDestroy,
+  removeManagedDns,
+  writtenRecords,
+} from "../shared/managed-dns-removal";
 import {
   type GcpPluginOptions,
   loadGcpPlugin,
@@ -521,11 +525,8 @@ export async function runGcpDestroy(
     deps.reporter.info("No GCP resources to destroy.");
     return { planSummary, destroyed: false, recordsLeft: [] };
   }
-  // The names of the domain's records, read before the destroy removes the outputs that hold them.
-  const recordNames = await managedDnsNames(deps, options.engine, plan, {
-    output: "acme_validation_records",
-    type: "CNAME",
-  });
+  // The outputs that name the domain's records, read before the destroy removes them.
+  const outputs = await outputsBeforeDestroy(deps, options.engine, plan);
 
   const decision = await deps.approvals.request({
     kind: "iac-apply",
@@ -563,11 +564,19 @@ export async function runGcpDestroy(
 
   deps.reporter.success(`Destroyed GCP deployment ${plan.app.name} in ${target.region}.`);
   // Only now that the resources are gone: the records OpsCrew wrote for them.
-  const { left } = await removeManagedDns(deps, {
-    plan,
-    provider: "Google Cloud",
-    names: recordNames,
+  // As `runGcpProvision` wrote them: the DNS authorization CNAME, and the record to the global
+  // load balancer's IP (`alb_ip`), else a Compute Engine server's (`app_endpoint`).
+  const records = writtenRecords(plan, outputs, {
+    validation: "acme_validation_records",
+    type: "CNAME",
+    address:
+      typeof outputs.alb_ip === "string"
+        ? outputs.alb_ip
+        : target.compute === "compute-engine"
+          ? outputs.app_endpoint
+          : undefined,
   });
+  const { left } = await removeManagedDns(deps, { plan, provider: "Google Cloud", records });
   return { planSummary, destroyed: true, recordsLeft: left === undefined ? [] : [left] };
 }
 

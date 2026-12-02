@@ -184,11 +184,13 @@ workflow pushes an image built for the new architecture, the function still has 
   confirmation of the app name bound to the destroy plan's SHA-256 hash. Once the AWS resources are
   gone, it shows a Cloudflare plan that deletes the records OpsCrew wrote for your domain (the ACM
   validation records and the domain's record), approved with the same typed name (`--confirm <app>`
-  in a script). It deletes only records with OpsCrew's comment (Managed by OpsCrew) and leaves every
-  other record in the zone. Without a Cloudflare token, when the token can't see the zone, or when
-  your DNS isn't on Cloudflare, the destroy still finishes and lists the records for you to delete
-  yourself. Delete them: left behind, they point your domain at addresses AWS may give to another
-  customer, who could then serve their own site at your domain. If you refuse the records plan, the
-  records stay, and a later destroy has nothing left to delete, so it won't ask again: delete them
-  in the Cloudflare dashboard (DNS → Records).
+  in a script). It deletes only the records this deployment wrote, those with OpsCrew's comment
+  (Managed by OpsCrew) and the exact name, type and content the deployment's outputs gave them.
+  Every other record in the zone stays, including another deployment's record at the same name.
+  Without a Cloudflare token, when the token can't see the zone, or when your DNS isn't on
+  Cloudflare, the destroy still finishes and lists the records for you to delete yourself. Delete
+  them: left behind, they point your domain at AWS host names that no longer exist (the load
+  balancer, function URL or container service), so it is left dangling. If you refuse the records
+  plan or a Cloudflare call fails, OpsCrew names the records left, and a later destroy has nothing
+  left to delete, so it won't ask again: delete them in the Cloudflare dashboard (DNS → Records).
 

@@ -889,7 +889,7 @@ describe("Google Cloud destroy removes the domain's records (issue #86)", () => 
 
     expect(result.destroyed).toBe(true);
     expect(result.recordsLeft).toEqual([
-      expect.stringContaining("A, AAAA or CNAME shop.example.com"),
+      expect.stringContaining("A shop.example.com → 34.120.0.10"),
     ]);
 
     const warning = vi
@@ -897,7 +897,7 @@ describe("Google Cloud destroy removes the domain's records (issue #86)", () => 
       .mock.calls.map(([line]) => line)
       .join("\n");
     expect(warning).toContain("CLOUDFLARE_API_TOKEN is not set");
-    expect(warning).toContain("A, AAAA or CNAME shop.example.com");
+    expect(warning).toContain("A shop.example.com → 34.120.0.10");
     expect(warning).toContain("another customer");
   });
 });

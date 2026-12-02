@@ -27,7 +27,11 @@ import {
 import type { PhaseDeps } from "../context";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
-import { managedDnsNames, removeManagedDns } from "../shared/managed-dns-removal";
+import {
+  outputsBeforeDestroy,
+  removeManagedDns,
+  writtenRecords,
+} from "../shared/managed-dns-removal";
 import {
   type AwsPluginOptions,
   loadAwsPlugin,
@@ -593,11 +597,8 @@ export async function runAwsDestroy(
     deps.reporter.info("No AWS resources to destroy.");
     return { planSummary, destroyed: false, recordsLeft: [] };
   }
-  // The names of the domain's records, read before the destroy removes the outputs that hold them.
-  const recordNames = await managedDnsNames(deps, options.engine, plan, {
-    output: "acm_validation_records",
-    type: "CNAME",
-  });
+  // The outputs that name the domain's records, read before the destroy removes them.
+  const outputs = await outputsBeforeDestroy(deps, options.engine, plan);
 
   const decision = await deps.approvals.request({
     kind: "iac-apply",
@@ -635,7 +636,13 @@ export async function runAwsDestroy(
 
   deps.reporter.success(`Destroyed AWS deployment ${plan.app.name} in ${target.region}.`);
   // Only now that the resources are gone: the records OpsCrew wrote for them.
-  const { left } = await removeManagedDns(deps, { plan, provider: "AWS", names: recordNames });
+  // As `runAwsProvision` wrote them: ACM's validation CNAMEs and the record to `app_endpoint`.
+  const records = writtenRecords(plan, outputs, {
+    validation: "acm_validation_records",
+    type: "CNAME",
+    address: outputs.app_endpoint,
+  });
+  const { left } = await removeManagedDns(deps, { plan, provider: "AWS", records });
   return { planSummary, destroyed: true, recordsLeft: left === undefined ? [] : [left] };
 }
 

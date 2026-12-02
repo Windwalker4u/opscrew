@@ -28,7 +28,12 @@ import {
 import type { PhaseDeps } from "../context";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
-import { managedDnsNames, removeManagedDns } from "../shared/managed-dns-removal";
+import { appRecord } from "../shared/managed-dns";
+import {
+  outputsBeforeDestroy,
+  removeManagedDns,
+  writtenRecords,
+} from "../shared/managed-dns-removal";
 import {
   type AzurePluginOptions,
   loadAzurePlugin,
@@ -561,11 +566,8 @@ export async function runAzureDestroy(
     deps.reporter.info("No Azure resources to destroy.");
     return { planSummary, destroyed: false, recordsLeft: [] };
   }
-  // The names of the domain's records, read before the destroy removes the outputs that hold them.
-  const recordNames = await managedDnsNames(deps, options.engine, plan, {
-    output: "asuid_validation_records",
-    type: "TXT",
-  });
+  // The outputs that name the domain's records, read before the destroy removes them.
+  const outputs = await outputsBeforeDestroy(deps, options.engine, plan);
 
   const decision = await deps.approvals.request({
     kind: "iac-apply",
@@ -603,7 +605,27 @@ export async function runAzureDestroy(
 
   deps.reporter.success(`Destroyed Azure deployment ${plan.app.name} in ${target.region}.`);
   // Only now that the resources are gone: the records OpsCrew wrote for them.
-  const { left } = await removeManagedDns(deps, { plan, provider: "Azure", names: recordNames });
+  // As `runAzureProvision` wrote them: the `asuid` TXT records and the CNAME to `app_fqdn`, or,
+  // at the zone's root, a Container App's A record to `static_ip`.
+  const records = writtenRecords(plan, outputs, {
+    validation: "asuid_validation_records",
+    type: "TXT",
+    hideContent: true,
+    address: outputs.app_fqdn,
+  });
+  const domain = plan.dns.domain;
+  const staticIp = outputs.static_ip;
+  const { left } = await removeManagedDns(deps, {
+    plan,
+    provider: "Azure",
+    records,
+    ...(domain !== undefined &&
+    target.compute === "container-apps" &&
+    typeof staticIp === "string" &&
+    staticIp !== ""
+      ? { rootRecord: appRecord(domain, staticIp, "Pointed the domain at the app.") }
+      : {}),
+  });
   return { planSummary, destroyed: true, recordsLeft: left === undefined ? [] : [left] };
 }
 

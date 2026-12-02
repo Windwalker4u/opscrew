@@ -6,21 +6,24 @@ import { describe, expect, it } from "vitest";
 import { createTestPhaseDeps, ScriptedApprovalHandler } from "../testing";
 import { fakeManagedZone } from "./__fixtures__/cloudflare-zone";
 import { PlanRefusedError } from "./approvals";
+import { appRecord, type ManagedDnsRecord } from "./managed-dns";
 import {
-  type ManagedDnsName,
-  managedDnsNames,
+  outputsBeforeDestroy,
   planManagedDnsDeletion,
   removeManagedDns,
+  writtenRecords,
 } from "./managed-dns-removal";
 
 const ZONE = "example.com";
 const DOMAIN = `shop.${ZONE}`;
 const APP = "shop";
 const VALIDATION = `_abc.${DOMAIN}`;
+const IP = "34.120.0.10";
+const TARGET = "_xyz.acm-validations.aws";
 
-const NAMES: ManagedDnsName[] = [
-  { name: DOMAIN, types: ["A", "AAAA", "CNAME"] },
-  { name: VALIDATION, types: ["CNAME"] },
+const RECORDS: ManagedDnsRecord[] = [
+  { type: "CNAME", name: `${VALIDATION}.`, content: `${TARGET}.`, purpose: "x" },
+  appRecord(DOMAIN, IP, "x"),
 ];
 
 const plan = (provider = "cloudflare", domain: string | null = DOMAIN) =>
@@ -30,24 +33,26 @@ const plan = (provider = "cloudflare", domain: string | null = DOMAIN) =>
     infra: { dir: "infra" },
   }) as unknown as DeployPlan;
 
+type Zone = ReturnType<typeof fakeManagedZone>;
+
 /** A zone with OpsCrew's two records for the app, and records OpsCrew must never delete. */
-function withRecords() {
-  const cf = fakeManagedZone(ZONE);
+function withRecords(zoneName = ZONE) {
+  const cf = fakeManagedZone(zoneName);
   const { fake, zone } = cf;
   const app = fake.addRecord(zone, {
     type: "A",
     name: DOMAIN,
-    content: "34.120.0.10",
+    content: IP,
     comment: OPSCREW_MANAGED_COMMENT,
   });
   const validation = fake.addRecord(zone, {
     type: "CNAME",
     name: VALIDATION,
-    content: "_xyz.acm-validations.aws",
+    content: TARGET,
     comment: OPSCREW_MANAGED_COMMENT,
   });
-  // The user's own TXT at the domain, OpsCrew's CAA there (another type) and OpsCrew's record of
-  // another name: they stay.
+  // The user's own TXT at the domain, OpsCrew's CAA there (another type), OpsCrew's record of
+  // another name and another deployment's A at the domain (another address): they stay.
   fake.addRecord(zone, { type: "TXT", name: DOMAIN, content: '"the user\'s own"' });
   fake.addRecord(zone, {
     type: "CAA",
@@ -58,13 +63,19 @@ function withRecords() {
   fake.addRecord(zone, {
     type: "A",
     name: `blog.${ZONE}`,
-    content: "34.120.0.11",
+    content: IP,
+    comment: OPSCREW_MANAGED_COMMENT,
+  });
+  fake.addRecord(zone, {
+    type: "A",
+    name: DOMAIN,
+    content: "34.120.0.99",
     comment: OPSCREW_MANAGED_COMMENT,
   });
   return { ...cf, app, validation };
 }
 
-async function depsFor(cf: ReturnType<typeof fakeManagedZone>, answers?: boolean[]) {
+async function depsFor(cf: Zone, answers?: boolean[]) {
   const handler = new ScriptedApprovalHandler(answers);
   const deps = await createTestPhaseDeps({
     approvalHandler: handler,
@@ -74,87 +85,95 @@ async function depsFor(cf: ReturnType<typeof fakeManagedZone>, answers?: boolean
   return { deps, handler };
 }
 
-const remaining = (cf: ReturnType<typeof fakeManagedZone>) =>
-  cf.zone.records.map((record) => `${record.type} ${record.name}`).sort();
+const remaining = (cf: Zone) =>
+  cf.zone.records.map((record) => `${record.type} ${record.name} ${record.content}`).sort();
 
-const deletes = (cf: ReturnType<typeof fakeManagedZone>) =>
-  cf.fake.calls.filter((call) => call.method === "DELETE");
+const deletes = (cf: Zone) => cf.fake.calls.filter((call) => call.method === "DELETE");
 
-describe("managedDnsNames", () => {
-  it("names the domain with its address types and each validation record's name, from the outputs", async () => {
-    const deps = await createTestPhaseDeps();
-    const engine = {
-      output: async () => ({
-        acm_validation_records: [
-          { name: `_abc.${DOMAIN.toUpperCase()}.`, value: "_xyz.acm-validations.aws." },
-          { name: `_abc.${DOMAIN}`, value: "_xyz.acm-validations.aws." },
-        ],
-      }),
-    } as Pick<IacEngine, "output">;
-    expect(
-      await managedDnsNames(deps, engine, plan(), {
-        output: "acm_validation_records",
-        type: "CNAME",
-      }),
-    ).toEqual(NAMES);
-  });
+const remove = (
+  deps: Parameters<typeof removeManagedDns>[0],
+  records = RECORDS,
+  provider = "AWS",
+) => removeManagedDns(deps, { plan: plan(), provider, records });
 
-  it("names nothing and reads nothing without a domain", async () => {
+describe("outputsBeforeDestroy", () => {
+  it("reads nothing without a domain", async () => {
     const deps = await createTestPhaseDeps();
     const engine = {
       output: async () => {
         throw new Error("not read");
       },
     } as Pick<IacEngine, "output">;
+    expect(await outputsBeforeDestroy(deps, engine, plan("cloudflare", null))).toEqual({});
+  });
+
+  it("stops before anything is deleted when the outputs can't be read, saying what to do", async () => {
+    const deps = await createTestPhaseDeps();
+    const engine = {
+      output: async () => {
+        throw new Error("state locked");
+      },
+    } as Pick<IacEngine, "output">;
+    const error = (await outputsBeforeDestroy(deps, engine, plan()).catch(
+      (e: unknown) => e,
+    )) as OpsCrewError;
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect(error.code).toBe("ENGINE_FAILED");
+    expect(error.message).toContain("state locked");
+    expect(error.message).toContain("Nothing was changed");
+    expect(error.hint).toContain("opscrew destroy");
+  });
+});
+
+describe("writtenRecords", () => {
+  it("builds the validation records by name and value, and the domain's record from the address", () => {
+    const outputs = { acm_validation_records: [{ name: `${VALIDATION}.`, value: `${TARGET}.` }] };
     expect(
-      await managedDnsNames(deps, engine, plan("cloudflare", null), {
-        output: "acm_validation_records",
+      writtenRecords(plan(), outputs, {
+        validation: "acm_validation_records",
         type: "CNAME",
-      }),
+        address: IP,
+      }).map((r) => [r.type, r.name, r.content]),
+    ).toEqual([
+      ["CNAME", `${VALIDATION}.`, `${TARGET}.`],
+      ["A", DOMAIN, IP],
+    ]);
+  });
+
+  it("has no domain record without an address", () => {
+    expect(
+      writtenRecords(
+        plan(),
+        {},
+        { validation: "acm_validation_records", type: "CNAME", address: undefined },
+      ),
     ).toEqual([]);
   });
 });
 
 describe("planManagedDnsDeletion", () => {
-  it("lists only OpsCrew's records of the managed types at the managed names, by id, hashed", async () => {
+  it("lists only OpsCrew's records with the same type, name and content, by id, hashed", async () => {
     const cf = withRecords();
     const deletion = await planManagedDnsDeletion(cf.managed.client as never, {
       app: APP,
       zoneId: cf.zone.id,
-      names: NAMES,
+      records: RECORDS,
     });
     const records = [
       { id: cf.app.id, type: "A", name: DOMAIN },
       { id: cf.validation.id, type: "CNAME", name: VALIDATION },
     ].sort((x, y) => x.id.localeCompare(y.id));
     const body = { action: "delete-managed-dns-records", app: APP, zoneId: cf.zone.id, records };
-    expect(deletion).toEqual({ ...body, planHash: sha256Hex(canonicalJson(body)) });
-    expect(JSON.stringify(deletion)).not.toContain("34.120.0.10");
-  });
-
-  it("answers nothing when only records without OpsCrew's comment are at the names", async () => {
-    const cf = fakeManagedZone(ZONE);
-    cf.fake.addRecord(cf.zone, { type: "A", name: DOMAIN, content: "198.51.100.4" });
-    expect(
-      await planManagedDnsDeletion(cf.managed.client as never, {
-        app: APP,
-        zoneId: cf.zone.id,
-        names: NAMES,
-      }),
-    ).toBeUndefined();
+    expect(deletion).toMatchObject({ ...body, planHash: sha256Hex(canonicalJson(body)) });
   });
 });
 
 describe("removeManagedDns", () => {
-  it("deletes exactly OpsCrew's records after a cloudflare-apply approval with allowDestroy and the app's name", async () => {
+  it("deletes exactly this deployment's records after a cloudflare-apply approval with allowDestroy and the app's name", async () => {
     const cf = withRecords();
     const { deps, handler } = await depsFor(cf);
 
-    const { deletion } = await removeManagedDns(deps, {
-      plan: plan(),
-      provider: "Google Cloud",
-      names: NAMES,
-    });
+    const { deletion } = await remove(deps, RECORDS, "Google Cloud");
 
     expect(handler.requests).toHaveLength(1);
     expect(handler.requests[0]).toMatchObject({
@@ -163,10 +182,16 @@ describe("removeManagedDns", () => {
       allowDestroy: true,
       confirmPhrase: APP,
     });
-    expect(handler.requests[0]?.details).toContain(`A ${DOMAIN}`);
-    expect(handler.requests[0]?.details).toContain(`CNAME ${VALIDATION}`);
+    expect(handler.requests[0]?.details).toContain(`A ${DOMAIN} → ${IP}`);
+    expect(handler.requests[0]?.details).toContain(`CNAME ${VALIDATION} → ${TARGET}`);
     expect(handler.requests[0]?.details).toContain("another customer");
-    expect(remaining(cf)).toEqual([`A blog.${ZONE}`, `CAA ${DOMAIN}`, `TXT ${DOMAIN}`]);
+    // Another deployment's A at the domain (another address) stays.
+    expect(remaining(cf)).toEqual([
+      `A blog.${ZONE} ${IP}`,
+      `A ${DOMAIN} 34.120.0.99`,
+      `CAA ${DOMAIN} `,
+      `TXT ${DOMAIN} "the user's own"`,
+    ]);
     expect(
       deletes(cf)
         .map((call) => call.path)
@@ -174,8 +199,9 @@ describe("removeManagedDns", () => {
     ).toEqual(
       [cf.app.id, cf.validation.id].map((id) => `/zones/${cf.zone.id}/dns_records/${id}`).sort(),
     );
-    const entry = deps.audit.entries.find((e) => e.action === "cloudflare dns records deleted");
-    expect(entry).toMatchObject({
+    const entries = deps.audit.entries.filter((e) => e.action === "cloudflare dns record deleted");
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toMatchObject({
       kind: "provider-call",
       target: deletion?.planHash,
       decision: "approved",
@@ -183,18 +209,61 @@ describe("removeManagedDns", () => {
     expect(JSON.stringify([deps.reporter.lines, deps.audit.entries])).not.toContain(cf.token);
   });
 
-  it("keeps a record without OpsCrew's comment at the same name, and asks nothing when it is the only one", async () => {
+  it("keeps OpsCrew's record at the domain when the outputs give no address, and asks nothing", async () => {
     const cf = fakeManagedZone(ZONE);
-    cf.fake.addRecord(cf.zone, { type: "A", name: DOMAIN, content: "198.51.100.4" });
+    cf.fake.addRecord(cf.zone, {
+      type: "A",
+      name: DOMAIN,
+      content: IP,
+      comment: OPSCREW_MANAGED_COMMENT,
+    });
     const { deps, handler } = await depsFor(cf);
-
-    expect(await removeManagedDns(deps, { plan: plan(), provider: "AWS", names: NAMES })).toEqual(
+    const records = writtenRecords(
+      plan(),
       {},
+      {
+        validation: "acme_validation_records",
+        type: "CNAME",
+        address: undefined,
+      },
     );
+
+    expect(await remove(deps, records)).toEqual({});
 
     expect(handler.requests).toEqual([]);
     expect(deletes(cf)).toEqual([]);
-    expect(remaining(cf)).toEqual([`A ${DOMAIN}`]);
+  });
+
+  it("keeps a record without OpsCrew's comment with the same content", async () => {
+    const cf = fakeManagedZone(ZONE);
+    cf.fake.addRecord(cf.zone, { type: "A", name: DOMAIN, content: IP });
+    const { deps, handler } = await depsFor(cf);
+
+    expect(await remove(deps, [appRecord(DOMAIN, IP, "x")])).toEqual({});
+
+    expect(handler.requests).toEqual([]);
+    expect(remaining(cf)).toEqual([`A ${DOMAIN} ${IP}`]);
+  });
+
+  it("at the zone's root, deletes the root record in place of the domain's record", async () => {
+    const cf = fakeManagedZone(ZONE);
+    const root = cf.fake.addRecord(cf.zone, {
+      type: "A",
+      name: ZONE,
+      content: "20.1.2.3",
+      comment: OPSCREW_MANAGED_COMMENT,
+    });
+    const { deps } = await depsFor(cf);
+
+    const { deletion } = await removeManagedDns(deps, {
+      plan: plan("cloudflare", ZONE),
+      provider: "Azure",
+      records: [appRecord(ZONE, "app.azurecontainerapps.io", "x")],
+      rootRecord: appRecord(ZONE, "20.1.2.3", "x"),
+    });
+
+    expect(deletion?.records.map((r) => r.id)).toEqual([root.id]);
+    expect(remaining(cf)).toEqual([]);
   });
 
   it("deletes nothing when the approval is refused, and lists the records to delete by hand", async () => {
@@ -202,17 +271,13 @@ describe("removeManagedDns", () => {
     const { deps } = await depsFor(cf, [false]);
     const before = remaining(cf);
 
-    const error = await removeManagedDns(deps, {
-      plan: plan(),
-      provider: "AWS",
-      names: NAMES,
-    }).catch((e: unknown) => e);
+    const error = (await remove(deps).catch((e: unknown) => e)) as OpsCrewError;
 
     expect(error).toBeInstanceOf(PlanRefusedError);
-    expect((error as OpsCrewError).message).toContain("Nothing in Cloudflare was changed");
-    expect((error as OpsCrewError).hint).toContain(`A ${DOMAIN}`);
-    expect((error as OpsCrewError).hint).toContain(`CNAME ${VALIDATION}`);
-    expect((error as OpsCrewError).hint).toContain("Cloudflare dashboard");
+    expect(error.message).toContain("Nothing in Cloudflare was changed");
+    expect(error.hint).toContain(`A ${DOMAIN} → ${IP}`);
+    expect(error.hint).toContain(`CNAME ${VALIDATION} → ${TARGET}`);
+    expect(error.hint).toContain("Cloudflare dashboard");
     expect(deletes(cf)).toEqual([]);
     expect(remaining(cf)).toEqual(before);
   });
@@ -220,13 +285,11 @@ describe("removeManagedDns", () => {
   it("deletes nothing when the zone changed after the approval (PLAN_HASH_MISMATCH)", async () => {
     const cf = withRecords();
     const handler = new ScriptedApprovalHandler(() => {
-      // The zone changes while the user approves.
-      cf.fake.addRecord(cf.zone, {
-        type: "AAAA",
-        name: DOMAIN,
-        content: "2001:db8::10",
-        comment: OPSCREW_MANAGED_COMMENT,
-      });
+      // The zone changes while the user approves: OpsCrew's record is deleted by someone else.
+      cf.zone.records.splice(
+        cf.zone.records.findIndex((record) => record.id === cf.validation.id),
+        1,
+      );
       return true;
     });
     const deps = await createTestPhaseDeps({
@@ -235,54 +298,101 @@ describe("removeManagedDns", () => {
     });
     deps.fetch = cf.fake.fetch;
 
-    const error = await removeManagedDns(deps, {
-      plan: plan(),
-      provider: "AWS",
-      names: NAMES,
-    }).catch((e: unknown) => e);
+    const error = (await remove(deps).catch((e: unknown) => e)) as OpsCrewError;
 
     expect(error).toBeInstanceOf(OpsCrewError);
-    expect((error as OpsCrewError).code).toBe("PLAN_HASH_MISMATCH");
-    expect((error as OpsCrewError).hint).toContain(`A ${DOMAIN}`);
+    expect(error.code).toBe("PLAN_HASH_MISMATCH");
+    expect(error.hint).toContain(`A ${DOMAIN}`);
     expect(deletes(cf)).toEqual([]);
-    expect(deps.audit.entries.some((e) => e.action === "cloudflare dns records deleted")).toBe(
+    expect(deps.audit.entries.some((e) => e.action === "cloudflare dns record deleted")).toBe(
       false,
     );
   });
 
-  it("without a token, deletes nothing and lists the records to delete by hand, saying why", async () => {
+  it("when Cloudflare refuses a deletion part-way, records what went and lists the records left", async () => {
+    const cf = withRecords();
+    const { deps } = await depsFor(cf);
+    let sent = 0;
+    deps.fetch = async (url, init) => {
+      if (init?.method === "DELETE" && ++sent === 2) {
+        return new Response(
+          JSON.stringify({
+            success: false,
+            errors: [{ code: 10000, message: "Authentication error" }],
+          }),
+          { status: 403, headers: { "content-type": "application/json" } },
+        );
+      }
+      return cf.fake.fetch(url, init);
+    };
+    const deletion = await planManagedDnsDeletion(cf.managed.client as never, {
+      app: APP,
+      zoneId: cf.zone.id,
+      records: RECORDS,
+    });
+    const [first, second] = deletion?.found ?? [];
+
+    const error = (await remove(deps).catch((e: unknown) => e)) as OpsCrewError;
+
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect(error.message).toContain("Cloudflare");
+    // The record that went is not listed; the one left is.
+    expect(error.hint).toContain(`${second?.type} ${second?.name.replace(/\.$/, "")}`);
+    expect(error.hint).not.toContain(`${first?.type} ${first?.name.replace(/\.$/, "")}`);
+    const entries = deps.audit.entries.filter((e) => e.action === "cloudflare dns record deleted");
+    expect(entries).toHaveLength(1);
+    expect(JSON.stringify([error.message, error.hint])).not.toContain(cf.token);
+  });
+
+  it("without a token, deletes nothing and lists the exact records to delete by hand, saying why", async () => {
     const cf = withRecords();
     const deps = await createTestPhaseDeps();
 
-    const { deletion, left } = await removeManagedDns(deps, {
-      plan: plan(),
-      provider: "Google Cloud",
-      names: NAMES,
-    });
+    const { deletion, left } = await remove(deps, RECORDS, "Google Cloud");
 
     expect(deletion).toBeUndefined();
-    expect(left).toContain(`A, AAAA or CNAME ${DOMAIN}; CNAME ${VALIDATION}`);
-    expect(left).toContain("Cloudflare dashboard");
+    expect(left).toContain(`CNAME ${VALIDATION} → ${TARGET}; A ${DOMAIN} → ${IP}`);
+    expect(left).toContain("Managed by OpsCrew");
     expect(left).toContain("another customer");
-
     const warning = deps.reporter.lines.find((line) => line.level === "warn")?.message ?? "";
     expect(warning).toContain("CLOUDFLARE_API_TOKEN is not set");
-    expect(warning).toContain(`A, AAAA or CNAME ${DOMAIN}`);
-    expect(warning).toContain(`CNAME ${VALIDATION}`);
-    expect(warning).toContain("another customer");
+    expect(warning).toContain(`A ${DOMAIN} → ${IP}`);
     expect(cf.fake.calls).toEqual([]);
+  });
+
+  it("says a host name target is left dangling, and lists a root record as the alternative", async () => {
+    const deps = await createTestPhaseDeps();
+
+    const { left } = await removeManagedDns(deps, {
+      plan: plan(),
+      provider: "Azure",
+      records: [
+        {
+          type: "TXT",
+          name: `asuid.${DOMAIN}`,
+          content: "VERIFICATION-ID",
+          purpose: "x",
+          hideContent: true,
+        },
+        appRecord(DOMAIN, "app.azurecontainerapps.io", "x"),
+      ],
+    });
+
+    expect(left).toContain(`TXT asuid.${DOMAIN};`);
+    expect(left).not.toContain("VERIFICATION-ID");
+    expect(left).toContain("left dangling");
+    expect(left).not.toContain("another customer");
   });
 
   it("with no zone for the domain, deletes nothing and lists the records to delete by hand", async () => {
     const cf = fakeManagedZone("other.example");
     const { deps, handler } = await depsFor(cf);
 
-    const { left } = await removeManagedDns(deps, { plan: plan(), provider: "AWS", names: NAMES });
+    const { left } = await remove(deps);
 
-    expect(left).toContain(`A, AAAA or CNAME ${DOMAIN}`);
+    expect(left).toContain(`A ${DOMAIN} → ${IP}`);
     const warning = deps.reporter.lines.find((line) => line.level === "warn")?.message ?? "";
     expect(warning).toContain(`no zone for ${DOMAIN}`);
-    expect(warning).toContain(`A, AAAA or CNAME ${DOMAIN}`);
     expect(handler.requests).toEqual([]);
     expect(deletes(cf)).toEqual([]);
   });
@@ -293,14 +403,13 @@ describe("removeManagedDns", () => {
     const { left } = await removeManagedDns(deps, {
       plan: plan("none"),
       provider: "Azure",
-      names: NAMES,
+      records: RECORDS,
+      rootRecord: appRecord(DOMAIN, "20.1.2.3", "x"),
     });
 
     expect(left).toContain("at your DNS provider");
-
+    expect(left).toContain(`A ${DOMAIN} → 20.1.2.3, instead of the record at ${DOMAIN} above`);
     const warning = deps.reporter.lines.find((line) => line.level === "warn")?.message ?? "";
     expect(warning).toContain("not on Cloudflare");
-    expect(warning).toContain("at your DNS provider");
-    expect(warning).toContain(`CNAME ${VALIDATION}`);
   });
 });

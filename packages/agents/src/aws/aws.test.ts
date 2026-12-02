@@ -1112,9 +1112,11 @@ describe("AWS destroy removes the domain's records (issue #86)", () => {
 
     expect(engine.applied).toBe(true);
     expect(result.remaining).toEqual([
-      expect.stringContaining("A, AAAA or CNAME shop.example.com; CNAME _abc.shop.example.com"),
+      expect.stringContaining(
+        `CNAME _abc.shop.example.com → _xyz.acm-validations.aws; CNAME shop.example.com → ${OUTPUTS.app_endpoint}`,
+      ),
     ]);
-    expect(result.remaining[0]).toContain("another customer");
+    expect(result.remaining[0]).toContain("left dangling");
   });
 
   it("deletes no record when the destroy is refused", async () => {
