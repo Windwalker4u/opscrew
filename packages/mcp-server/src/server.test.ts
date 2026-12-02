@@ -8,6 +8,7 @@ import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createTestPhaseDeps, forbiddenFetch, ScriptedRunner } from "@opscrew/agents/testing";
 import { fakeSecret, materializeFixture } from "@opscrew/core/testing";
 import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { defaultScanners } from "@opscrew/secops";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OpscrewMcpDeps } from "./deps";
@@ -148,7 +149,7 @@ describe("createOpscrewMcpServer", () => {
       '"your Portainer"',
       "never write the address into a file",
       "Never run tofu, terraform, hcloud, doctl, cntb, ssh or curl against Portainer yourself",
-      "`npx opscrew retarget --to <hetzner|digitalocean|contabo|ovhcloud|kamatera|linode|vultr|own|portainer>`",
+      `\`npx opscrew retarget --to <${[...CLOUD_PROVIDERS.map(({ id }) => id), "own", "portainer"].join("|")}>\``,
       "or to another Cloudflare account, `npx opscrew cloudflare move --to <account>`",
       "continue, switch, finish or abort",
       "`npx opscrew domain buy <domain> [--registrar <id>]`",

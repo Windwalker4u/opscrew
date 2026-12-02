@@ -45,6 +45,19 @@ const OTHER_CREDENTIAL_VARIABLES = [
 ];
 
 /**
+ * The Claude plugin manifest's `keywords` before and after the built-in cloud providers' ids, which
+ * `gen:manifests` writes between them.
+ */
+export const KEYWORDS_BEFORE: readonly string[] = [
+  "devops",
+  "secops",
+  "deploy",
+  "terraform",
+  "opentofu",
+];
+export const KEYWORDS_AFTER: readonly string[] = ["cloudflare", "security", "supabase"];
+
+/**
  * The names (never the values) of the variables Codex forwards to OpsCrew's server from the
  * environment it starts in: every cloud provider's credential variables, then the others.
  */
