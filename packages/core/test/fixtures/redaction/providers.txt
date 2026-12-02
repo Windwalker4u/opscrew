@@ -1,0 +1,23 @@
+# Samples whose rules move with ADR 0041 (one per line): a cloud provider's token patterns now come
+# from its declaration, and provider keys such as hcloud_token are matched by the generic `token`
+# keyword. {{FAKE:<kind>[:<seed>]}} markers are expanded with expandFakeSecrets(). Their redacted
+# output is in golden/providers.txt, and a line there may change only to mask more.
+Authorization: Bearer {{FAKE:digitalocean-token}}
+DIGITALOCEAN_TOKEN={{FAKE:digitalocean-token:env}}
+{"token":"{{FAKE:digitalocean-token:json}}"}
+do {{FAKE:digitalocean-token:a}} google {{FAKE:google-api-key}} jwt {{FAKE:supabase-anon-jwt}}
+{{FAKE:google-api-key:b}},{{FAKE:digitalocean-token:b}}
+{{FAKE:digitalocean-token:c}};{{FAKE:google-api-key:c}}
+{{FAKE:digitalocean-token:e}}-{{FAKE:google-api-key:e}}
+{{FAKE:google-api-key:f}}-{{FAKE:digitalocean-token:f}}
+slack {{FAKE:slack-bot-token}} then {{FAKE:digitalocean-token:d}}
+hcloud_token={{FAKE:hcloud-token}}
+HCLOUD_TOKEN: "{{FAKE:hcloud-token:yaml}}"
+TF_VAR_hcloud_token = "{{FAKE:hcloud-token:tfvar}}"
+export OPSCREW_E2E_HCLOUD_TOKEN='{{FAKE:hcloud-token:e2e}}'
+hcloud_token_value := {{FAKE:hcloud-token:go}}
+"Hcloud_Token" => "{{FAKE:hcloud-token:php}}"
+hcloud_token_prod_eu_central_1_primary_account_readwrite_rotated_2026_q4={{FAKE:hcloud-token:long}}
+hcloud_token: {{FAKE:hcloud-token:a}} hcloud_token: {{FAKE:hcloud-token:b}}
+hcloud_token_file=/run/secrets/opscrew/hcloud_token hcloud_token={{FAKE:hcloud-token:after-file}}
+hcloud_tokenpath: /etc/opscrew/token password={{FAKE:generic-password:after-path}}

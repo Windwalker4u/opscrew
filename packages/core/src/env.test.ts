@@ -1,3 +1,4 @@
+import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
 import { isSecretEnvName, sanitizeAgentEnv } from "./env";
 
@@ -63,24 +64,6 @@ describe("sanitizeAgentEnv", () => {
   it.each([
     "TF_VAR_hcloud_token",
     "TF_VAR_region",
-    "CONTABO_CLIENT_ID",
-    // Contabo's client id and API user (the account's email): parts of its credentials.
-    "CNTB_OAUTH2_CLIENT_ID",
-    "CNTB_OAUTH2_USER",
-    // OVHcloud's endpoint, client id and project id: parts of its credentials.
-    "OVH_ENDPOINT",
-    "OVH_CLIENT_ID",
-    "OVH_CLOUD_PROJECT_SERVICE",
-    // Kamatera's client id and its API address, and its CLI's variables.
-    "KAMATERA_API_CLIENT_ID",
-    "KAMATERA_API_URL",
-    // Akamai Cloud (Linode) API token and CLI variables.
-    "LINODE_TOKEN",
-    "LINODE_CLI_TOKEN",
-    // Vultr's API key and CLI/region variables.
-    "VULTR_API_KEY",
-    "VULTR_REGION",
-    "CLOUDCLI_APICLIENTID",
     "ARM_CLIENT_ID",
     "ARM_SUBSCRIPTION_ID",
     "AZURE_CLIENT_ID",
@@ -120,6 +103,47 @@ describe("sanitizeAgentEnv", () => {
     "github_token",
     "Hcloud_Token",
   ])("removes %s", (name) => {
+    expect(sanitizeAgentEnv({ [name]: FAKE, HOME: "/home/dev" })).toEqual({ HOME: "/home/dev" });
+  });
+
+  // Every cloud server provider's variables, by the prefixes its declaration lists (ADR 0041 D5):
+  // the parts of its credentials that are not secrets, its API address and its CLI's settings.
+  const providerNames = CLOUD_PROVIDER_DECLARATIONS.flatMap(({ credentials }) =>
+    credentials.envPrefixes.flatMap((prefix) =>
+      ["CLIENT_ID", "API_URL", "REGION", "CLI_CONFIG"].map((rest) => `${prefix}_${rest}`),
+    ),
+  );
+
+  it.each(providerNames)("removes the cloud provider variable %s", (name) => {
+    expect(sanitizeAgentEnv({ [name]: FAKE, HOME: "/home/dev" })).toEqual({ HOME: "/home/dev" });
+    expect(sanitizeAgentEnv({ [name.toLowerCase()]: FAKE })).toEqual({});
+  });
+
+  it.each([
+    // Stripped since ADR 0041 D6: their declarations list the prefixes.
+    "HCLOUD_ENDPOINT",
+    "DIGITALOCEAN_API_URL",
+  ])("removes %s, which only the declarations' prefixes cover", (name) => {
+    expect(isSecretEnvName(name)).toBe(false);
+    expect(sanitizeAgentEnv({ [name]: "https://api.example.test", PATH: "/usr/bin" })).toEqual({
+      PATH: "/usr/bin",
+    });
+  });
+
+  it.each([
+    // What the agent environment lost by prefix before ADR 0041: it may only lose more (D6).
+    "CONTABO_CLIENT_ID",
+    "CNTB_OAUTH2_CLIENT_ID",
+    "CNTB_OAUTH2_USER",
+    "OVH_ENDPOINT",
+    "OVH_CLIENT_ID",
+    "OVH_CLOUD_PROJECT_SERVICE",
+    "KAMATERA_API_CLIENT_ID",
+    "KAMATERA_API_URL",
+    "LINODE_CLI_TOKEN",
+    "VULTR_REGION",
+    "CLOUDCLI_APICLIENTID",
+  ])("still removes %s", (name) => {
     expect(sanitizeAgentEnv({ [name]: FAKE, HOME: "/home/dev" })).toEqual({ HOME: "/home/dev" });
   });
 

@@ -122,6 +122,11 @@ local.file "mask" {
 }
 
 loki.process "mask" {
+  // The app's known values first, as the masking file lists them.
+  stage.replace {
+    expression = convert.nonsensitive(local.file.mask.content)
+    replace    = "<opscrew:known-value>"
+  }
   // Values shaped like known kinds of token (OpsCrew's own patterns).
   stage.replace {
     expression = "(?:^|[^A-Za-z0-9_])(gh[pousr]_[A-Za-z0-9]{36,251})"
@@ -160,20 +165,16 @@ loki.process "mask" {
     replace    = "<opscrew:slack-token>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_])(do[por]_v1_[0-9a-f]{64})"
-    replace    = "<opscrew:digitalocean-token>"
-  }
-  stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_-])(AIza[0-9A-Za-z_-]{35})"
-    replace    = "<opscrew:google-api-key>"
-  }
-  stage.replace {
     expression = "(?:^|[^A-Za-z0-9_-])(eyJ[A-Za-z0-9_-]{5,}\\\\.eyJ[A-Za-z0-9_-]{5,}\\\\.[A-Za-z0-9_-]{10,})"
     replace    = "<opscrew:jwt>"
   }
   stage.replace {
-    expression = convert.nonsensitive(local.file.mask.content)
-    replace    = "<opscrew:known-value>"
+    expression = "(?:^|[^A-Za-z0-9_])(AIza[0-9A-Za-z_-]{35})"
+    replace    = "<opscrew:google-api-key>"
+  }
+  stage.replace {
+    expression = "(?:^|[^A-Za-z0-9_])(do[por]_v1_[0-9a-f]{64})"
+    replace    = "<opscrew:digitalocean-token>"
   }
   forward_to = [loki.secretfilter.default.receiver]
 }
@@ -600,6 +601,11 @@ local.file "mask" {
 }
 
 loki.process "mask" {
+  // The app's known values first, as the masking file lists them.
+  stage.replace {
+    expression = convert.nonsensitive(local.file.mask.content)
+    replace    = "<opscrew:known-value>"
+  }
   // Values shaped like known kinds of token (OpsCrew's own patterns).
   stage.replace {
     expression = "(?:^|[^A-Za-z0-9_])(gh[pousr]_[A-Za-z0-9]{36,251})"
@@ -638,20 +644,16 @@ loki.process "mask" {
     replace    = "<opscrew:slack-token>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_])(do[por]_v1_[0-9a-f]{64})"
-    replace    = "<opscrew:digitalocean-token>"
-  }
-  stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_-])(AIza[0-9A-Za-z_-]{35})"
-    replace    = "<opscrew:google-api-key>"
-  }
-  stage.replace {
     expression = "(?:^|[^A-Za-z0-9_-])(eyJ[A-Za-z0-9_-]{5,}\\\\.eyJ[A-Za-z0-9_-]{5,}\\\\.[A-Za-z0-9_-]{10,})"
     replace    = "<opscrew:jwt>"
   }
   stage.replace {
-    expression = convert.nonsensitive(local.file.mask.content)
-    replace    = "<opscrew:known-value>"
+    expression = "(?:^|[^A-Za-z0-9_])(AIza[0-9A-Za-z_-]{35})"
+    replace    = "<opscrew:google-api-key>"
+  }
+  stage.replace {
+    expression = "(?:^|[^A-Za-z0-9_])(do[por]_v1_[0-9a-f]{64})"
+    replace    = "<opscrew:digitalocean-token>"
   }
   forward_to = [loki.secretfilter.default.receiver]
 }
@@ -995,6 +997,11 @@ local.file "mask" {
 }
 
 loki.process "mask" {
+  // The app's known values first, as the masking file lists them.
+  stage.replace {
+    expression = convert.nonsensitive(local.file.mask.content)
+    replace    = "<opscrew:known-value>"
+  }
   // Values shaped like known kinds of token (OpsCrew's own patterns).
   stage.replace {
     expression = "(?:^|[^A-Za-z0-9_])(gh[pousr]_[A-Za-z0-9]{36,251})"
@@ -1033,20 +1040,16 @@ loki.process "mask" {
     replace    = "<opscrew:slack-token>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_])(do[por]_v1_[0-9a-f]{64})"
-    replace    = "<opscrew:digitalocean-token>"
-  }
-  stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_-])(AIza[0-9A-Za-z_-]{35})"
-    replace    = "<opscrew:google-api-key>"
-  }
-  stage.replace {
     expression = "(?:^|[^A-Za-z0-9_-])(eyJ[A-Za-z0-9_-]{5,}\\\\.eyJ[A-Za-z0-9_-]{5,}\\\\.[A-Za-z0-9_-]{10,})"
     replace    = "<opscrew:jwt>"
   }
   stage.replace {
-    expression = convert.nonsensitive(local.file.mask.content)
-    replace    = "<opscrew:known-value>"
+    expression = "(?:^|[^A-Za-z0-9_])(AIza[0-9A-Za-z_-]{35})"
+    replace    = "<opscrew:google-api-key>"
+  }
+  stage.replace {
+    expression = "(?:^|[^A-Za-z0-9_])(do[por]_v1_[0-9a-f]{64})"
+    replace    = "<opscrew:digitalocean-token>"
   }
   forward_to = [loki.secretfilter.default.receiver]
 }

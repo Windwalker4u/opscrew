@@ -300,8 +300,8 @@ function alloyCompose(plan: DeployPlan, setup: AlloySetup): string {
  * Alloy's `config.alloy` on `server` (`app` or an extra server's name):
  * - **Logs:** the app's Compose project's containers on the server, through the proxy, labelled
  *   `app`, `env` and `service` (and `server` with monitoring). Before anything leaves the server
- *   they pass OpsCrew's token patterns (in RE2), the app's known values (the masking file each
- *   deploy writes, read every 10 seconds), then `loki.secretfilter` (Gitleaks' rules).
+ *   they pass the app's known values (the masking file each deploy writes, read every 10
+ *   seconds), OpsCrew's token patterns (in RE2), then `loki.secretfilter` (Gitleaks' rules).
  * - **Grafana Cloud alone:** the server's CPU, load, memory and root filesystem, kept to an
  *   allow-list, and the lines sampled when `logSampling` is below 100; sent with basic auth, the
  *   token from its file.
@@ -461,8 +461,9 @@ function appLogs(plan: DeployPlan, labels: string): string[] {
 }
 
 /**
- * The masking file under `root` (the server's `/`) and the masking stages: OpsCrew's token
- * patterns, the known values, then the `sampling` stages, if any.
+ * The masking file under `root` (the server's `/`) and the masking stages: the known values, then
+ * OpsCrew's token patterns (core's redactor masks registered values first too), then the
+ * `sampling` stages, if any.
  */
 function masking(plan: DeployPlan, root: string, sampling: string[]): string[] {
   const tokenStages = re2TokenPatterns().flatMap(({ id, expression }) => [
@@ -481,12 +482,13 @@ function masking(plan: DeployPlan, root: string, sampling: string[]): string[] {
     "}",
     "",
     'loki.process "mask" {',
-    "  // Values shaped like known kinds of token (OpsCrew's own patterns).",
-    ...tokenStages,
+    "  // The app's known values first, as the masking file lists them.",
     "  stage.replace {",
     "    expression = convert.nonsensitive(local.file.mask.content)",
     '    replace    = "<opscrew:known-value>"',
     "  }",
+    "  // Values shaped like known kinds of token (OpsCrew's own patterns).",
+    ...tokenStages,
     ...sampling,
     "  forward_to = [loki.secretfilter.default.receiver]",
     "}",

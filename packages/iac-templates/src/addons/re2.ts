@@ -1,8 +1,10 @@
+import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { TOKEN_PATTERNS } from "@opscrew/core";
 
 /** One of OpsCrew's token patterns as Alloy's `stage.replace` takes it. */
 export interface Re2TokenPattern {
-  id: keyof typeof TOKEN_PATTERNS;
+  /** The redaction rule's id: a key of `TOKEN_PATTERNS` or a cloud provider's declared rule. */
+  id: string;
   /** RE2 syntax with exactly one capture group: the part `stage.replace` masks. */
   expression: string;
 }
@@ -13,8 +15,10 @@ const LOOKBEHIND = /^\(\?<!\[([^\]]+)\]\)/;
 const LOOKAHEAD = /\(\?!\[[^\]]+\]\)/g;
 
 /**
- * {@link TOKEN_PATTERNS} in RE2 syntax, for Alloy's `stage.replace` (Go's `regexp`, which has no
- * lookaround). `stage.replace` masks only capture groups, so each token is the one capture group:
+ * {@link TOKEN_PATTERNS}, then each cloud server provider's declared token rules (core's
+ * redactor's order, ADR 0041 D5), in RE2 syntax, for Alloy's `stage.replace` (Go's `regexp`,
+ * which has no lookaround). `stage.replace` masks only capture groups, so each token is the one
+ * capture group:
  * - a leading lookbehind becomes a non-capturing `(?:^|[^…])` before the group;
  * - a lookahead is dropped, which can only mask more (the greedy run before it already stops at
  *   the characters it refused), never less;
@@ -23,7 +27,10 @@ const LOOKAHEAD = /\(\?!\[[^\]]+\]\)/g;
  * @throws Error for a pattern this conversion doesn't cover, so a new pattern in core fails here.
  */
 export function re2TokenPatterns(): Re2TokenPattern[] {
-  return Object.entries(TOKEN_PATTERNS).map(([id, pattern]) => {
+  const declared = CLOUD_PROVIDER_DECLARATIONS.flatMap((d) =>
+    d.credentials.redaction.map(({ id, pattern }) => [id, pattern] as const),
+  );
+  return [...Object.entries(TOKEN_PATTERNS), ...declared].map(([id, pattern]) => {
     let source = pattern.source;
     let prefix = "";
     const behind = LOOKBEHIND.exec(source);
@@ -38,7 +45,7 @@ export function re2TokenPatterns(): Re2TokenPattern[] {
     const ownGroup = /\((?!\?)/.test(source);
     const flags = pattern.flags.includes("i") ? "(?i)" : "";
     return {
-      id: id as Re2TokenPattern["id"],
+      id,
       expression: `${flags}${prefix}${ownGroup ? source : `(${source})`}`,
     };
   });
