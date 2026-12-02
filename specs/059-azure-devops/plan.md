@@ -344,3 +344,6 @@ An environment of OpsCrew's name that OpsCrew didn't create is refused before an
 it to OpsCrew's pipeline would stop the user's other pipelines.
 - That the image step still sets `APP_IMAGE` under `commands: restricted` with
   `settableVariables: [APP_IMAGE]` (from T5905's review).
+- The Exclusive lock check's type id (`2ef31ad6-baa0-403a-8b45-2cbc9b4e5563`, `ExclusiveLock`), its
+  empty `settings` and its 43,200-minute timeout (from T5906; the id is the one Azure DevOps's web
+  page writes, not on Microsoft Learn).

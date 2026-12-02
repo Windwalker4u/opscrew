@@ -133,7 +133,7 @@
 
 ## Wave 3
 
-- [ ] T5906 [US1] The definition, its connector and its registration
+- [x] T5906 [US1] The definition, its connector and its registration
   - **Before it starts:** the lead adds `"@opscrew/git-azure-devops": "workspace:*"` to
     `packages/git-platforms/registry/package.json` and runs `pnpm install`.
   - **Owns:** `packages/git-platforms/azure-devops/src/index.ts`,
