@@ -97,12 +97,17 @@ leaves the app without a running copy. The `app_endpoint` output is the load bal
 your app's address, and the `CNAME` target for your domain. A worker app with no web port gets no
 load balancer.
 
-On EC2 + Compose, your app runs on one Graviton instance (Ubuntu 24.04) that starts with the same
-first-boot setup as OpsCrew's servers: Docker with Compose, the `deploy` user and its folders, and
-the host firewall. Its security group takes ports 80 and 443 (and HTTP/3 on UDP 443) from the
-internet and nothing else: there is no SSH from the internet. The `app_endpoint` output is the
-instance's public DNS name (a `CNAME` target), and `instance_public_ip` its public IPv4 address (an
-`A` record target). A later apply never replaces the instance for a newer Ubuntu image.
+On EC2 + Compose, your app runs on one instance (Ubuntu 24.04; Graviton unless you pick another
+instance type) that starts with the same first-boot setup as OpsCrew's servers: Docker with
+Compose, the `deploy` user and its folders, and the host firewall. Its security group takes ports
+80 and 443 (and HTTP/3 on UDP 443) from the internet and nothing else: there is no SSH from the
+internet. The `app_endpoint` output is the instance's public DNS name (a `CNAME` target), and
+`instance_public_ip` its public IPv4 address (an `A` record target). A later apply never replaces
+the instance for a newer Ubuntu image.
+
+On Lightsail Containers, the `app_endpoint` output is the container service's default domain
+(`<service>.<id>.<region>.cs.amazonlightsail.com`); on Lambda, it is the function URL's host
+(`<id>.lambda-url.<region>.on.aws`). Both are bare host names, `CNAME` targets for your domain.
 
 **The EC2 + Compose deploy step isn't finished yet.** The workflow sends the rollout to the
 instance through AWS Systems Manager Run Command, but your app's Compose and environment files
@@ -120,7 +125,32 @@ npx opscrew design --set edge.httpsListener=true
 The next apply attaches the certificate to the load balancer on port 443 and redirects HTTP to
 HTTPS.
 
-## 6. Day-2 operations and teardown
+## 6. Image architecture
+
+Each compute runs one CPU architecture, and OpsCrew runs it and builds your image for it:
+
+| Compute | Architecture | Set by |
+| --- | --- | --- |
+| ECS Fargate, Lambda | arm64 (Graviton) | `compute.architecture` (`arm64` or `x86_64`) |
+| EC2 + Compose, ECS on EC2 | arm64 on Graviton (t4g), else x86_64 | `compute.instanceType` |
+| Lightsail Containers | x86_64 | fixed by Lightsail |
+
+On EC2 and Lightsail the hardware decides: a `compute.architecture` that differs from it is
+refused, and the message says what to change instead. The price assumes Graviton for now,
+also when you choose x86_64 (tracked in issue #87).
+
+The deploy workflow builds the image on GitHub's standard runner with Docker Buildx, for the
+compute's architecture: an arm64 image through QEMU emulation, which makes the build slower than a
+native one but costs nothing extra. To run Fargate or Lambda on x86_64 instead:
+
+```bash
+npx opscrew design --set compute.architecture=x86_64
+```
+
+Changing a running Lambda function's architecture needs a deploy right after the apply: until the
+workflow pushes an image built for the new architecture, the function still has the old image.
+
+## 7. Day-2 operations and teardown
 
 - **Status & CloudWatch logs:** `npx opscrew status` and `npx opscrew logs` read live AWS service
   health, CloudWatch alarms, and redacted CloudWatch Logs.

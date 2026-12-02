@@ -11,12 +11,15 @@
  */
 import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
 import type { AwsTarget } from "@opscrew/plan-schema";
+import { awsComputeArchitecture } from "./design";
 
 /** Commit-pinned official GitHub Actions (avoiding mutable tags). */
 const ACTIONS_CHECKOUT = "actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd"; // v6.0.2
 const CONFIGURE_AWS_CREDENTIALS =
   "aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c26e071d42e0343502"; // v4.0.2
 const AMAZON_ECR_LOGIN = "aws-actions/amazon-ecr-login@062b18b96a7aff071d4dc91bc00c4c1a7945b076"; // v2.0.1
+const SETUP_QEMU = "docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1"; // v4.4.0
+const SETUP_BUILDX = "docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069"; // v4.4.1
 
 /** Escapes a scalar for safe inclusion inside a double-quoted YAML string. */
 function yamlString(value: string): string {
@@ -84,6 +87,18 @@ function ec2ComposeDeployStep(serviceName: string, appName: string): string {
 export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedCloudRenderedFile {
   const { appName, environment, branch, target } = input;
   const serviceName = `opscrew-${appName}-${environment}`;
+  // The image is built for the CPU the compute runs, on GitHub's standard (amd64) runner: an arm64
+  // image through QEMU, since GitHub bills its arm64 runners for private repositories.
+  const arm64 = awsComputeArchitecture(target) === "arm64";
+  const platform = arm64 ? "linux/arm64" : "linux/amd64";
+  const qemuStep = arm64
+    ? `      - name: Set up QEMU to build the arm64 image
+        uses: ${SETUP_QEMU}
+        with:
+          platforms: arm64
+
+`
+    : "";
   const deployStep =
     target.compute === "lightsail-containers"
       ? `      - name: Push image to Lightsail and deploy new version
@@ -169,7 +184,10 @@ jobs:
         id: ecr
         uses: ${AMAZON_ECR_LOGIN}
 
-      - name: Build and push immutable container image
+${qemuStep}      - name: Set up Docker Buildx
+        uses: ${SETUP_BUILDX}
+
+      - name: Build and push immutable container image (${platform})
         env:
           ECR_REGISTRY: \${{ steps.ecr.outputs.registry }}
           ECR_REPOSITORY: ${yamlString(serviceName)}
@@ -177,7 +195,8 @@ jobs:
         run: |
           set -euo pipefail
           IMAGE_URI="$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
-          docker build -t "$IMAGE_URI" .
+          # One platform and no attestation manifest: Lambda accepts only a single image manifest.
+          docker buildx build --platform ${platform} --provenance=false --load -t "$IMAGE_URI" .
           docker push "$IMAGE_URI"
           echo "IMAGE_URI=$IMAGE_URI" >> "$GITHUB_ENV"
 

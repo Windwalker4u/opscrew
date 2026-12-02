@@ -21,6 +21,8 @@ export {
   signAwsV4Request,
 } from "./connector";
 export {
+  type AwsCpuArchitecture,
+  awsComputeArchitecture,
   type DesignAwsInput,
   type DesignAwsResult,
   defaultAwsPreset,
