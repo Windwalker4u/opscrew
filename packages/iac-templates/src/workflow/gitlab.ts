@@ -603,9 +603,10 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
             rules: [{ exists: [local] }],
           })),
           variables: Object.fromEntries(
+            // expand: false, so a `$NAME` in an input never pulls another CI/CD variable in.
             Object.entries(PIPELINE_INPUTS).map(([id, input]) => [
               input.variable,
-              `$[[ inputs.${id} ]]`,
+              { value: `$[[ inputs.${id} ]]`, expand: false },
             ]),
           ),
           workflow: {

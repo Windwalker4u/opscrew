@@ -585,11 +585,11 @@ describe("GitLab CI: one pipeline per project (#126)", () => {
     });
     // Inputs, not pipeline variables: new GitLab.com projects refuse those (C3).
     expect(pipeline.variables).toEqual({
-      OPSCREW_MODE: "$[[ inputs.mode ]]",
-      OPSCREW_TARGET: "$[[ inputs.target ]]",
-      OPSCREW_ROLLBACK_TO: "$[[ inputs.rollback_to ]]",
-      OPSCREW_CLOUD_JOB: "$[[ inputs.cloud_job ]]",
-      OPSCREW_CLOUD_ARGS: "$[[ inputs.cloud_args ]]",
+      OPSCREW_MODE: { value: "$[[ inputs.mode ]]", expand: false },
+      OPSCREW_TARGET: { value: "$[[ inputs.target ]]", expand: false },
+      OPSCREW_ROLLBACK_TO: { value: "$[[ inputs.rollback_to ]]", expand: false },
+      OPSCREW_CLOUD_JOB: { value: "$[[ inputs.cloud_job ]]", expand: false },
+      OPSCREW_CLOUD_ARGS: { value: "$[[ inputs.cloud_args ]]", expand: false },
     });
     expect(pipeline.include).toEqual([
       {
