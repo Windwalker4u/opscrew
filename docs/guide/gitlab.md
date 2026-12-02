@@ -24,9 +24,11 @@ token.
 
 | OpsCrew concept | GitLab |
 |---|---|
-| Deploy pipeline | `.gitlab-ci.yml` (or `.gitlab/opscrew-deploy-<suffix>.yml` for further apps/environments) |
+| Deploy pipeline | `.gitlab-ci.yml` for the first app's prod, which includes `.gitlab/opscrew-deploy-<env>.yml`, `-<app>.yml` or `-<app>-<env>.yml` for every other environment and app (see below) |
+| Deploy history | One GitLab environment per app and environment: `production`, `<env>`, `<app>-production`, `<app>-<env>` |
 | Container registry | `registry.gitlab.com/<namespace>/<project>` (or `registry.<host>` / `cicd.registryHost` on self-managed GitLab), authenticated in CI with `$CI_JOB_TOKEN` |
-| Secrets & environment scoping | Project CI/CD variables (`masked: true`, `raw: true`, `environment_scope`) — **works on GitLab Free** |
+| Secrets & environment scoping | Project CI/CD variables (`masked: true`, `raw: true`), scoped to the app's environment's own GitLab environment — **works on GitLab Free** |
+| Image labels | After each deploy or rollback, the running image is tagged `opscrew-<env>` and the one before it `opscrew-<env>-previous` in the project's registry (prod's are `opscrew-prod`); each build pushes its commit tag (`<commit>`, or `<commit>-<env>` outside prod) |
 | Multiline secrets (SSH deploy key, `.env` files) | Stored as `variable_type: file` (`raw: true`) per GitLab's SSH key guidelines, never echoed in logs |
 | Protected environments | Probed automatically; used when available (GitLab Premium/Ultimate) and skipped cleanly on Free |
 | Merge-request previews | Review Apps (`$CI_MERGE_REQUEST_IID` + `environment.on_stop`), excluding forks, invoking the same server-side `opscrew-preview` standing approval |
@@ -40,16 +42,74 @@ In `opscrew/plan.yaml`:
 cicd:
   provider: gitlab-ci
   registry: gitlab-registry
+  workflowPath: .gitlab-ci.yml
   branch: main
   # Optional, for self-managed GitLab:
   host: gitlab.company.internal
   registryHost: registry.gitlab.company.internal
 ```
 
+Set these in the first app's prod plan, with `workflowPath: .gitlab-ci.yml` (or remove the
+`workflowPath` line and OpsCrew fills it in). An environment you add later with `opscrew env add`
+takes the platform from prod's plan and gets its own file,
+`.gitlab/opscrew-deploy-<env>.yml`; a further app's plans need the same `provider` and `registry`,
+and their `workflowPath` is `.gitlab/opscrew-deploy-<app>.yml` (`-<app>-<env>.yml` outside prod).
+A later `opscrew design` keeps the platform a plan names.
+
+## One pipeline file per project
+
+GitLab runs one pipeline file per project, so OpsCrew writes:
+
+- `.gitlab-ci.yml`, the first app's prod: the pipeline's inputs, the stages (`build`, `deploy`,
+  `verify`, `cleanup`), prod's jobs (`build`, `deploy`, `verify`, `rollback`, `label`), and an
+  `include` of every `.gitlab/opscrew-deploy-*.yml` and of `.gitlab/opscrew-cloud.yml` when they
+  exist;
+- `.gitlab/opscrew-deploy-<env>.yml` (`-<app>.yml`, `-<app>-<env>.yml`) for every other
+  environment and app, whose jobs carry its name (`build-staging`, `deploy-docs-staging`, …), so no
+  two collide.
+
+Each environment deploys on a push to its own branch (or a pipeline you start on that branch),
+and only into its own GitLab environment, so its deploy history and protection rules are its own.
+`.gitlab/opscrew-cloud.yml` holds the jobs of OpsCrew's dashboard: in a pipeline it starts with
+the `cloud_job` input, every OpsCrew deploy job skips.
+
+## Pipeline inputs
+
+`.gitlab-ci.yml` declares these [pipeline inputs](https://docs.gitlab.com/ci/inputs/). A
+pipeline started from **Build > Pipelines > Run pipeline**, or through the API, passes them as
+inputs, not as pipeline variables, so it also runs on new GitLab.com projects, which
+[allow no pipeline variables](https://docs.gitlab.com/ci/variables/#restrict-pipeline-variables)
+since GitLab 17.7. Inputs in a project's main pipeline file need GitLab 17.11 or later.
+
+| Input | Default | What it does |
+|---|---|---|
+| `mode` | `deploy` | `rollback` deploys an earlier image again |
+| `target` | empty | The GitLab environment to act on (`production`, `staging`, `docs-production`, …); empty deploys every environment that follows the branch; a rollback needs one |
+| `rollback_to` | empty | In a rollback, the digest (`sha256:…`) of the app's image to deploy again |
+| `cloud_job` | empty | Set by OpsCrew's dashboard for its own jobs |
+
+## Roll back
+
+Start a pipeline on the environment's branch with `mode: rollback`, `target` set to its GitLab
+environment and `rollback_to` set to the digest of the version to go back to (the registry's
+`opscrew-<env>-previous` tag names the one that ran before). Through the API:
+
+```bash
+curl --request POST --header "PRIVATE-TOKEN: $GITLAB_TOKEN" --header "Content-Type: application/json" \
+  --data '{"ref": "main", "inputs": {"mode": "rollback", "target": "production", "rollback_to": "sha256:…"}}' \
+  "https://gitlab.com/api/v4/projects/<project id>/pipeline"
+```
+
+The rollback job deploys that image with the deploy's own switch, without the release command,
+and keeps the database as it is. It stops before anything changes, and the job fails, when
+`rollback_to` is no image digest, when the server already runs that image, or when the registry
+no longer keeps it. Once it succeeds, GitLab records the deployment in the environment's history
+and the label job tags the image `opscrew-<env>`.
+
 ## Self-hosted GitLab Runner
 
-When `environment.runner` is `server` or `host`, OpsCrew tags the pipeline's `build` and `deploy`
-jobs with `opscrew-<app>-<env>` and installs a pinned `gitlab-runner` binary under `/srv/runners/<app>`
+When `environment.runner` is `server` or `host`, OpsCrew tags the environment's build, deploy,
+rollback and label jobs with `opscrew-<app>-<env>` and installs a pinned `gitlab-runner` binary under `/srv/runners/<app>`
 running as the `deploy` user's systemd user service (`opscrew-runner-<app>.service`). The `glrt-`
 authentication token created through GitLab's `POST /user/runners` API is delivered only on
 standard input during registration and is never written to any plan, log, or file in your

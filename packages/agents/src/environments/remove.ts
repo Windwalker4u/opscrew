@@ -82,7 +82,7 @@ export async function removeEnvironment(
   const repository = [
     infraDir,
     storageRootDir({ ...plan, infra: { ...plan.infra, dir: infraDir } }),
-    workflowPathFor(paths.app, name),
+    workflowPathFor(paths.app, name, plan.cicd.provider),
     // A preview environment's workflow; its rendered recipe is in its folder of the app's.
     ...(plan.environment?.previews === undefined ? [] : [previewWorkflowPathFor(paths.app)]),
   ].map((path) => join(paths.root, path));

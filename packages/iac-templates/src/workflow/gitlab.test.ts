@@ -1,18 +1,75 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell syntax, not JavaScript templates.
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { findExecutable } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { parse } from "yaml";
+import { parseAllDocuments } from "yaml";
 import { testContext, testPlan, testServices } from "../__fixtures__/plans";
 import { IMAGES } from "../pins";
 import { renderGitLabPipeline } from "./gitlab";
 import { renderWorkflow } from "./index";
 
 const SH_BIN = findExecutable("sh");
+
+/**
+ * The YAML documents of a rendered pipeline file, each checked to parse without errors: the
+ * `spec:inputs` header and the jobs for `.gitlab-ci.yml`, the jobs alone for an included file.
+ */
+function documentsOf(content: string): Array<Record<string, Record<string, unknown>>> {
+  return parseAllDocuments(content).map((doc) => {
+    expect(doc.errors).toEqual([]);
+    return doc.toJS() as Record<string, Record<string, unknown>>;
+  });
+}
+
+/** The jobs (and top-level keys) of a rendered pipeline file: its last YAML document. */
+function jobsOf(content: string): Record<string, Record<string, unknown>> {
+  const docs = documentsOf(content);
+  return docs[docs.length - 1] as Record<string, Record<string, unknown>>;
+}
+
+/** `plan` as the environment `name`'s plan, as design writes it (`<app>-<name>`, its own path). */
+function inGitLabEnvironment(
+  plan: DeployPlan,
+  name: string,
+  environment: Record<string, unknown> = {},
+): DeployPlan {
+  return DeployPlanSchema.parse({
+    ...plan,
+    app: { ...plan.app, name: `${plan.app.name}-${name}` },
+    environment: { name, ...environment },
+    cicd: { ...plan.cicd, workflowPath: undefined },
+  });
+}
+
+/** `plan` as the further app `key`'s. */
+function ofGitLabApp(plan: DeployPlan, key: string): DeployPlan {
+  const { dir: _dir, ...infra } = plan.infra;
+  return DeployPlanSchema.parse({
+    ...plan,
+    app: { ...plan.app, key, name: key },
+    infra,
+    cicd: { ...plan.cicd, workflowPath: undefined },
+  });
+}
+
+/** Every job of a rendered pipeline: the entries with a `script`. */
+function jobEntries(content: string): Array<[string, Record<string, unknown>]> {
+  return Object.entries(jobsOf(content)).filter(
+    ([, value]) => typeof value === "object" && value !== null && "script" in value,
+  );
+}
+
+/** The script of the job `id` in `jobs`, its items joined. */
+function scriptOf(jobs: Record<string, Record<string, unknown>>, id: string): string {
+  return ((jobs[id]?.script as string[] | undefined) ?? []).join("\n");
+}
+
+const DIGEST = `sha256:${"b".repeat(64)}`;
+const RUNNING = `sha256:${"a".repeat(64)}`;
 
 function gitlabPlan(overrides: Record<string, unknown> = {}) {
   const base = testPlan({ domain: "shop.example.com" });
@@ -48,8 +105,8 @@ describe("GitLab CI pipeline rendering (042)", () => {
     });
     expect(file.path).toBe(".gitlab-ci.yml");
 
-    const parsed = parse(file.content) as Record<string, Record<string, unknown>>;
-    expect(parsed.stages).toEqual(["build", "deploy", "verify"]);
+    const parsed = jobsOf(file.content);
+    expect(parsed.stages).toEqual(["build", "deploy", "verify", "cleanup"]);
 
     // Every job image & service is digest-pinned from pins.ts (zero floating tags).
     expect(parsed.build?.image).toBe(IMAGES.dockerCli.ref);
@@ -106,7 +163,7 @@ describe("GitLab CI pipeline rendering (042)", () => {
       ],
     });
     const file = renderWorkflow(plan, testContext());
-    const parsed = parse(file.content) as Record<string, Record<string, unknown>>;
+    const parsed = jobsOf(file.content);
     const deployScript = ((parsed.deploy?.script as string[] | undefined) ?? []).join("\n");
     expect(deployScript).toContain("OPSCREW_RELEASE_DB_ENV");
     expect(deployScript).toContain("cat > /srv/apps/shop/release.db.env");
@@ -130,7 +187,7 @@ describe("GitLab CI pipeline rendering (042)", () => {
         services: [{ ...db, options: { logins: "separate" } }],
       });
       const file = renderWorkflow(plan, testContext());
-      const parsed = parse(file.content) as Record<string, Record<string, unknown>>;
+      const parsed = jobsOf(file.content);
       const deployLines = (parsed.deploy?.script as string[] | undefined) ?? [];
       const checkItems = deployLines.filter(
         (line) =>
@@ -207,11 +264,11 @@ describe("GitLab CI pipeline rendering (042)", () => {
       },
     });
     const file = renderWorkflow(plan, testContext());
-    const parsed = parse(file.content) as Record<string, Record<string, unknown>>;
-    const buildScript = ((parsed.build?.script as string[] | undefined) ?? []).join("\n");
+    const parsed = jobsOf(file.content);
+    const buildScript = scriptOf(parsed, "build-api");
     expect(buildScript).toContain("REGISTRY_HOST='registry.company.internal'");
     expect(buildScript).toContain('APP_IMAGE_BASE="${REGISTRY_HOST}/${PROJECT_PATH_LOWER}/api"');
-    const deployScript = ((parsed.deploy?.script as string[] | undefined) ?? []).join("\n");
+    const deployScript = scriptOf(parsed, "deploy-api");
     expect(deployScript).toContain("REGISTRY_HOST='registry.company.internal'");
   });
 
@@ -223,11 +280,13 @@ describe("GitLab CI pipeline rendering (042)", () => {
     });
     expect(plan.cicd.workflowPath).toBe(".gitlab/opscrew-deploy-staging.yml");
     const file = renderWorkflow(plan, testContext());
-    const parsed = parse(file.content) as Record<string, Record<string, unknown>>;
+    const parsed = jobsOf(file.content);
 
-    expect(parsed.build?.tags).toEqual(["opscrew-shop-staging"]);
-    expect(parsed.deploy?.tags).toEqual(["opscrew-shop-staging"]);
-    const deployScript = ((parsed.deploy?.script as string[] | undefined) ?? []).join("\n");
+    expect(parsed["build-staging"]?.tags).toEqual(["opscrew-shop-staging"]);
+    expect(parsed["deploy-staging"]?.tags).toEqual(["opscrew-shop-staging"]);
+    const deployScript = ((parsed["deploy-staging"]?.script as string[] | undefined) ?? []).join(
+      "\n",
+    );
     expect(deployScript).not.toContain("StrictHostKeyChecking");
     expect(deployScript).toContain("/srv/apps/shop-staging");
     expect(deployScript).toContain("OPSCREW_STAGING_APP_ENV");
@@ -248,30 +307,35 @@ describe("GitLab CI pipeline rendering (042)", () => {
       },
     });
     const file = renderWorkflow(plan, testContext());
-    const parsed = parse(file.content) as Record<string, Record<string, unknown>>;
-    expect(parsed.stages).toEqual(["build", "deploy", "verify", "cleanup"]);
-    expect(parsed.preview_up?.image).toBe(IMAGES.dockerCli.ref);
-    expect(parsed.preview_up?.services).toEqual([IMAGES.dockerDind.ref]);
-    expect(parsed.preview_down?.image).toBe(IMAGES.alpine.ref);
+    const parsed = jobsOf(file.content);
+    // An included file: `.gitlab-ci.yml` holds the stages (cleanup among them).
+    expect(file.path).toBe(".gitlab/opscrew-deploy-preview.yml");
+    expect(parsed.stages).toBeUndefined();
+    const up = parsed["preview_up-preview"];
+    const down = parsed["preview_down-preview"];
+    expect(up?.image).toBe(IMAGES.dockerCli.ref);
+    expect(up?.services).toEqual([IMAGES.dockerDind.ref]);
+    expect(down?.image).toBe(IMAGES.alpine.ref);
+    expect(down?.stage).toBe("cleanup");
 
     // Fork guard: source project must equal target project.
-    expect(JSON.stringify(parsed.preview_up?.rules)).toContain(
+    expect(JSON.stringify(up?.rules)).toContain(
       "$CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID",
     );
-    expect(parsed.preview_up?.environment).toEqual({
-      name: "review/mr-$CI_MERGE_REQUEST_IID",
-      on_stop: "preview_down",
+    expect(up?.environment).toEqual({
+      name: "review/preview/mr-$CI_MERGE_REQUEST_IID",
+      on_stop: "preview_down-preview",
       auto_stop_in: "7 days",
     });
-    expect(parsed.preview_down?.environment).toEqual({
-      name: "review/mr-$CI_MERGE_REQUEST_IID",
+    expect(down?.environment).toEqual({
+      name: "review/preview/mr-$CI_MERGE_REQUEST_IID",
       action: "stop",
     });
-    const upScript = ((parsed.preview_up?.script as string[] | undefined) ?? []).join("\n");
+    const upScript = ((up?.script as string[] | undefined) ?? []).join("\n");
     expect(upScript).toContain("OPSCREW_PREVIEW_HOST");
     expect(upScript).toContain("OPSCREW_PREVIEW_SSH_PRIVATE_KEY");
     expect(upScript).toContain("up $CI_MERGE_REQUEST_IID $PREVIEW_IMAGE $CI_COMMIT_SHA");
-    const downScript = ((parsed.preview_down?.script as string[] | undefined) ?? []).join("\n");
+    const downScript = ((down?.script as string[] | undefined) ?? []).join("\n");
     expect(downScript).toContain("down $CI_MERGE_REQUEST_IID");
   });
 
@@ -304,7 +368,7 @@ describe("GitLab CI pipeline rendering (042)", () => {
     () => {
       const plan = gitlabPlan();
       const file = renderWorkflow(plan, testContext());
-      const parsed = parse(file.content) as Record<string, Record<string, unknown>>;
+      const parsed = jobsOf(file.content);
       const buildLines = (parsed.build?.script as string[] | undefined) ?? [];
       const deployLines = (parsed.deploy?.script as string[] | undefined) ?? [];
 
@@ -328,7 +392,7 @@ describe("GitLab CI pipeline rendering (042)", () => {
         gitlabPlan({ services: [{ ...db, options: { logins: "separate" } }] }),
         testContext(),
       );
-      const separateParsed = parse(separateFile.content) as Record<string, Record<string, unknown>>;
+      const separateParsed = jobsOf(separateFile.content);
       const separateDeploy = (separateParsed.deploy?.script as string[] | undefined) ?? [];
       const separateSyntax = spawnSync(sh, ["-n"], {
         input: runnerTraced(separateDeploy),
@@ -434,6 +498,333 @@ describe("GitLab CI pipeline rendering (042)", () => {
         );
       } finally {
         rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
+describe("GitLab CI: one pipeline per project (#126)", () => {
+  const prod = () => gitlabPlan();
+  const variants = (): Array<[string, DeployPlan]> => [
+    ["prod", prod()],
+    ["staging", inGitLabEnvironment(prod(), "staging")],
+    [
+      "staging on the server's runner",
+      inGitLabEnvironment(prod(), "staging", { runner: "server" }),
+    ],
+    [
+      "qa on a runner machine",
+      inGitLabEnvironment(prod(), "qa", {
+        runner: "host",
+        runnerHost: { name: "builder", arch: "amd64" },
+      }),
+    ],
+    ["a further app", ofGitLabApp(prod(), "docs")],
+    ["a further app's staging", inGitLabEnvironment(ofGitLabApp(prod(), "docs"), "staging")],
+    [
+      "a preview environment",
+      gitlabPlan({
+        app: { ...prod().app, name: "shop-preview" },
+        dns: { provider: "cloudflare", zone: "example.com", proxied: true },
+        environment: {
+          name: "preview",
+          previews: { domain: "preview.example.com", lifetimeDays: 7 },
+        },
+      }),
+    ],
+  ];
+
+  it("renders every variant as valid YAML at its own path, with job names no other file shares", () => {
+    const seen = new Map<string, string>();
+    const paths = variants().map(([what, plan]) => {
+      const file = renderWorkflow(plan, testContext());
+      expect(file.path, what).toBe(plan.cicd.workflowPath);
+      // Each job spells out its rules: no YAML anchors or aliases.
+      expect(file.content, what).not.toMatch(/: [&*]a\d+$/m);
+      for (const [id] of jobEntries(file.content)) {
+        // The staging variants are one environment's file rendered twice.
+        if (!what.startsWith("staging on")) {
+          expect(seen.get(id), `${what}: ${id}`).toBeUndefined();
+        }
+        seen.set(id, what);
+      }
+      return file.path;
+    });
+    expect(paths).toEqual([
+      ".gitlab-ci.yml",
+      ".gitlab/opscrew-deploy-staging.yml",
+      ".gitlab/opscrew-deploy-staging.yml",
+      ".gitlab/opscrew-deploy-qa.yml",
+      ".gitlab/opscrew-deploy-docs.yml",
+      ".gitlab/opscrew-deploy-docs-staging.yml",
+      ".gitlab/opscrew-deploy-preview.yml",
+    ]);
+  });
+
+  it(".gitlab-ci.yml declares the pipeline inputs, includes the other files and the dashboard's, and keeps the build stage", () => {
+    const docs = documentsOf(renderWorkflow(prod(), testContext()).content);
+    expect(docs).toHaveLength(2);
+    const [header, pipeline] = docs as [
+      Record<string, Record<string, unknown>>,
+      Record<string, Record<string, unknown>>,
+    ];
+    expect(header).toEqual({
+      spec: {
+        inputs: {
+          mode: expect.objectContaining({ options: ["deploy", "rollback"], default: "deploy" }),
+          target: expect.objectContaining({ default: "" }),
+          rollback_to: expect.objectContaining({
+            default: "",
+            regex: "^(sha256:[0-9a-f]{64})?$",
+          }),
+          cloud_job: expect.objectContaining({ default: "" }),
+        },
+      },
+    });
+    // Inputs, not pipeline variables: new GitLab.com projects refuse those (C3).
+    expect(pipeline.variables).toEqual({
+      OPSCREW_MODE: "$[[ inputs.mode ]]",
+      OPSCREW_TARGET: "$[[ inputs.target ]]",
+      OPSCREW_ROLLBACK_TO: "$[[ inputs.rollback_to ]]",
+      OPSCREW_CLOUD_JOB: "$[[ inputs.cloud_job ]]",
+    });
+    expect(pipeline.include).toEqual([
+      {
+        local: ".gitlab/opscrew-deploy-*.yml",
+        rules: [{ exists: [".gitlab/opscrew-deploy-*.yml"] }],
+      },
+      { local: ".gitlab/opscrew-cloud.yml", rules: [{ exists: [".gitlab/opscrew-cloud.yml"] }] },
+    ]);
+    expect(pipeline.stages).toContain("build");
+    expect(pipeline.workflow).toEqual({
+      rules: [
+        { if: "$CI_COMMIT_BRANCH" },
+        { if: "$CI_MERGE_REQUEST_IID && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID" },
+      ],
+    });
+  });
+
+  it("an included file holds only its jobs: no inputs, includes, variables, workflow or stages", () => {
+    const docs = documentsOf(
+      renderWorkflow(inGitLabEnvironment(prod(), "staging"), testContext()).content,
+    );
+    expect(docs).toHaveLength(1);
+    expect(Object.keys(docs[0] as object)).toEqual([
+      "build-staging",
+      "deploy-staging",
+      "verify-staging",
+      "rollback-staging",
+      "label-staging",
+    ]);
+    const parsed = docs[0] as Record<string, Record<string, unknown>>;
+    expect(parsed["deploy-staging"]?.needs).toEqual([{ job: "build-staging", artifacts: true }]);
+    expect(parsed["verify-staging"]?.needs).toEqual(["deploy-staging"]);
+  });
+
+  it("every job skips in a dashboard pipeline ($OPSCREW_CLOUD_JOB) before any other rule (C1)", () => {
+    for (const [what, plan] of variants()) {
+      for (const [id, job] of jobEntries(renderWorkflow(plan, testContext()).content)) {
+        expect((job.rules as unknown[])[0], `${what}: ${id}`).toEqual({
+          if: "$OPSCREW_CLOUD_JOB",
+          when: "never",
+        });
+      }
+    }
+  });
+
+  it("each environment and app deploys and rolls back in its own GitLab environment (C5)", () => {
+    const names = (plan: DeployPlan) => {
+      const jobs = jobsOf(renderWorkflow(plan, testContext()).content);
+      return Object.entries(jobs)
+        .filter(([id]) => id.startsWith("deploy") || id.startsWith("rollback"))
+        .map(([, job]) => (job.environment as { name: string }).name);
+    };
+    expect(names(prod())).toEqual(["production", "production"]);
+    expect(names(inGitLabEnvironment(prod(), "staging"))).toEqual(["staging", "staging"]);
+    expect(names(inGitLabEnvironment(prod(), "staging", { secrets: "prefixed" }))).toEqual([
+      "staging",
+      "staging",
+    ]);
+    expect(names(inGitLabEnvironment(prod(), "staging", { secrets: "environment" }))).toEqual([
+      "staging",
+      "staging",
+    ]);
+    expect(names(ofGitLabApp(prod(), "docs"))).toEqual(["docs-production", "docs-production"]);
+    expect(names(inGitLabEnvironment(ofGitLabApp(prod(), "docs"), "staging"))).toEqual([
+      "docs-staging",
+      "docs-staging",
+    ]);
+  });
+
+  it("deploys only from the environment's branch, and only when the target input names it or none", () => {
+    const jobs = jobsOf(
+      renderWorkflow(inGitLabEnvironment(prod(), "staging"), testContext()).content,
+    );
+    for (const id of ["build-staging", "deploy-staging", "verify-staging"]) {
+      expect(jobs[id]?.rules, id).toEqual([
+        { if: "$OPSCREW_CLOUD_JOB", when: "never" },
+        { if: '$OPSCREW_MODE == "rollback"', when: "never" },
+        { if: '$OPSCREW_TARGET && $OPSCREW_TARGET != "staging"', when: "never" },
+        { if: '$CI_COMMIT_BRANCH == "main"' },
+      ]);
+    }
+  });
+
+  it("rolls back only the GitLab environment its target input names, to the image rollback_to names (C8)", () => {
+    const jobs = jobsOf(renderWorkflow(ofGitLabApp(prod(), "docs"), testContext()).content);
+    const rollback = jobs["rollback-docs"] as Record<string, unknown>;
+    expect(rollback.rules).toEqual([
+      { if: "$OPSCREW_CLOUD_JOB", when: "never" },
+      {
+        if: '$OPSCREW_MODE == "rollback" && $OPSCREW_TARGET == "docs-production" && $CI_COMMIT_BRANCH == "main"',
+      },
+    ]);
+    const script = (rollback.script as string[]).join("\n");
+    expect(script).not.toContain("OPSCREW_ROLLBACK_IMAGE");
+    expect(script).toContain('TARGET_IMAGE="${APP_IMAGE_BASE}@${OPSCREW_ROLLBACK_TO}"');
+    // The deploy's own switch script, in mode rollback (no release command).
+    expect(script).toContain('sh -s -- "$TARGET_IMAGE" rollback');
+    expect(script).toContain('export APP_IMAGE="$1"');
+  });
+
+  it.skipIf(!SH_BIN)(
+    "a rollback fails before anything changes on a bad digest, the running image, or one the registry lost, and records the deployed image",
+    () => {
+      const sh = SH_BIN as string;
+      const jobs = jobsOf(renderWorkflow(prod(), testContext()).content);
+      const script = scriptOf(jobs, "rollback");
+      const dir = mkdtempSync(join(tmpdir(), "opscrew-gitlab-rollback-"));
+      try {
+        const slash = (path: string) => path.replace(/\\/g, "/");
+        const bin = join(dir, "bin");
+        const log = slash(join(dir, "ssh.log"));
+        spawnSync(sh, ["-c", `mkdir -p "${slash(bin)}"`]);
+        const ssh = [
+          "#!/bin/sh",
+          `printf '%s\\n' "$*" >> "${log}"`,
+          'case "$*" in',
+          '  *"cat /srv/apps/shop/.env"*) printf \'APP_IMAGE=%s\\n\' "$RUNNING_REF" ;;',
+          '  *"docker pull"*) [ "$PULL_OK" = 1 ] || exit 1 ;;',
+          "  *) cat > /dev/null ;;",
+          "esac",
+        ].join("\n");
+        writeFileSync(join(bin, "ssh"), ssh, "utf8");
+        writeFileSync(join(bin, "scp"), "#!/bin/sh\nexit 0\n", "utf8");
+        chmodSync(join(bin, "ssh"), 0o755);
+        chmodSync(join(bin, "scp"), 0o755);
+        const pathSep = process.platform === "win32" ? ";" : ":";
+        const image = "registry.gitlab.com/acme/shop";
+        const run = (o: { to: string; pullOk?: boolean }) => {
+          rmSync(join(dir, "ssh.log"), { force: true });
+          rmSync(join(dir, "rollback.env"), { force: true });
+          const result = spawnSync(sh, ["-c", script], {
+            cwd: dir,
+            encoding: "utf8",
+            env: {
+              ...process.env,
+              PATH: `${bin}${pathSep}${process.env.PATH ?? ""}`,
+              HOME: slash(dir),
+              OPSCREW_HOST: "203.0.113.10",
+              OPSCREW_SSH_PRIVATE_KEY: "key",
+              OPSCREW_SSH_KNOWN_HOSTS: "known",
+              CI_REGISTRY: "registry.gitlab.com",
+              CI_REGISTRY_IMAGE: image,
+              CI_REGISTRY_USER: "gitlab-ci-token",
+              CI_JOB_TOKEN: "job-tok",
+              OPSCREW_ROLLBACK_TO: o.to,
+              RUNNING_REF: `${image}@${RUNNING}`,
+              PULL_OK: o.pullOk === false ? "0" : "1",
+            },
+          });
+          const calls = existsSync(join(dir, "ssh.log"))
+            ? readFileSync(join(dir, "ssh.log"), "utf8")
+            : "";
+          return { ...result, calls };
+        };
+
+        const bad = run({ to: "latest" });
+        expect(bad.status).not.toBe(0);
+        expect(bad.stderr).toContain("not an image digest");
+        expect(bad.calls).toBe("");
+
+        const same = run({ to: RUNNING });
+        expect(same.status).not.toBe(0);
+        expect(same.stderr).toContain(`already runs ${RUNNING}`);
+        expect(same.calls).not.toContain("sh -s --");
+        expect(same.calls).not.toContain("cat >");
+
+        const lost = run({ to: DIGEST, pullOk: false });
+        expect(lost.status).not.toBe(0);
+        expect(lost.stderr).toContain(`keeps no image ${image}@${DIGEST}`);
+        expect(lost.calls).not.toContain("sh -s --");
+
+        const ok = run({ to: DIGEST });
+        expect(ok.status, ok.stderr).toBe(0);
+        expect(ok.calls).toContain(`sh -s -- ${image}@${DIGEST} rollback`);
+        expect(readFileSync(join(dir, "rollback.env"), "utf8")).toBe(
+          `APP_IMAGE=${image}@${DIGEST}\nPREVIOUS_IMAGE=${image}@${RUNNING}\n`,
+        );
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("tags each environment's commit build and labels the image it runs opscrew-<env>, as on GHCR (C7)", () => {
+    const prodJobs = jobsOf(renderWorkflow(prod(), testContext()).content);
+    const prodBuild = scriptOf(prodJobs, "build");
+    expect(prodBuild).toContain('docker push "${APP_IMAGE_BASE}:$CI_COMMIT_SHA"');
+    const prodLabel = scriptOf(prodJobs, "label");
+    expect(prodLabel).toContain(
+      'docker buildx imagetools create --tag "$APP_IMAGE_BASE:opscrew-prod" "$APP_IMAGE"',
+    );
+    expect(prodLabel).toContain(
+      'docker buildx imagetools create --tag "$APP_IMAGE_BASE:opscrew-prod-previous" "$PREVIOUS_IMAGE"',
+    );
+    expect(prodJobs.label?.needs).toEqual([
+      { job: "build", artifacts: true, optional: true },
+      { job: "deploy", artifacts: true, optional: true },
+      { job: "rollback", artifacts: true, optional: true },
+    ]);
+    expect(prodJobs.deploy?.artifacts).toEqual({ reports: { dotenv: "deploy.env" } });
+    expect(prodJobs.rollback?.artifacts).toEqual({ reports: { dotenv: "rollback.env" } });
+    // After a deploy and after a rollback.
+    expect(prodJobs.label?.rules).toEqual([
+      { if: "$OPSCREW_CLOUD_JOB", when: "never" },
+      {
+        if: '$OPSCREW_MODE == "rollback" && $OPSCREW_TARGET == "production" && $CI_COMMIT_BRANCH == "main"',
+      },
+      { if: '$OPSCREW_MODE == "rollback"', when: "never" },
+      { if: '$OPSCREW_TARGET && $OPSCREW_TARGET != "production"', when: "never" },
+      { if: '$CI_COMMIT_BRANCH == "main"' },
+    ]);
+
+    const staging = jobsOf(
+      renderWorkflow(inGitLabEnvironment(prod(), "staging"), testContext()).content,
+    );
+    const stagingBuild = scriptOf(staging, "build-staging");
+    expect(stagingBuild).toContain('docker push "${APP_IMAGE_BASE}:$CI_COMMIT_SHA-staging"');
+    expect(scriptOf(staging, "label-staging")).toContain(
+      '--tag "$APP_IMAGE_BASE:opscrew-staging" "$APP_IMAGE"',
+    );
+  });
+
+  it.skipIf(!SH_BIN)(
+    "every job's script passes POSIX sh -n, item by item as GitLab runs them",
+    () => {
+      const sh = SH_BIN as string;
+      for (const [what, plan] of variants()) {
+        for (const [id, job] of jobEntries(renderWorkflow(plan, testContext()).content)) {
+          const items = [
+            ...((job.before_script as string[] | undefined) ?? []),
+            ...(job.script as string[]),
+          ];
+          const syntax = spawnSync(sh, ["-n"], {
+            input: items.map((item) => `: trace\n${item.trim()}`).join("\n"),
+            encoding: "utf8",
+          });
+          expect(syntax.status, `${what}: ${id}: ${syntax.stderr}`).toBe(0);
+        }
       }
     },
   );

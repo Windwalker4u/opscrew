@@ -26,10 +26,13 @@ function within(dir: string, path: string): boolean {
 }
 
 /**
- * Every app's deploy workflow (`workflowPathFor`): `.github/workflows/opscrew-deploy*.yml`, which
- * GitHub's `*` matches within the folder only.
+ * Every app's deploy workflow on the plan's platform (`workflowPathFor`):
+ * `.github/workflows/opscrew-deploy*.yml`, or Forgejo's or Gitea's folder, which `*` matches
+ * within the folder only.
  */
-const DEPLOY_WORKFLOWS = workflowPathFor().replace(/\.yml$/, "*.yml");
+function deployWorkflows(plan: DeployPlan): string {
+  return workflowPathFor(undefined, undefined, plan.cicd.provider).replace(/\.yml$/, "*.yml");
+}
 
 /** Every app's preview workflow (`previewWorkflowPathFor`): `.github/workflows/opscrew-preview*.yml`. */
 const PREVIEW_WORKFLOWS = previewWorkflowPathFor().replace(/\.yml$/, "*.yml");
@@ -64,7 +67,7 @@ export function pushPaths(
     ...new Set([
       "**",
       "!opscrew/**",
-      `!${DEPLOY_WORKFLOWS}`,
+      `!${deployWorkflows(plan)}`,
       `!${PREVIEW_WORKFLOWS}`,
       ...apart.map((dir) => `!${inFolder(dir)}`),
       ...always,

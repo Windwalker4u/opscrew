@@ -19,6 +19,7 @@ import {
 } from "../testing";
 import { noOtherApps } from "../testing/other-apps";
 import {
+  platformEnvironmentName,
   publishPlatformChangeRequest,
   setPlatformDeploySecrets,
   setupGitPlatform,
@@ -57,6 +58,23 @@ function gitlabPlan() {
 }
 
 describe("git-platform agents integration (GitLab)", () => {
+  it("scopes each environment's and app's variables to its own GitLab environment, prefixed secrets too (#126 C5)", () => {
+    const plan = gitlabPlan();
+    const named = (o: Record<string, unknown>) => DeployPlanSchema.parse({ ...plan, ...o });
+    expect(platformEnvironmentName(plan)).toBe("production");
+    expect(
+      platformEnvironmentName(
+        named({
+          app: { ...plan.app, name: "shop-staging" },
+          environment: { name: "staging", secrets: "prefixed" },
+        }),
+      ),
+    ).toBe("staging");
+    expect(
+      platformEnvironmentName(named({ app: { ...plan.app, key: "docs", name: "docs" } })),
+    ).toBe("docs-production");
+  });
+
   it("gates secret upload and merge request creation behind approvals (Constitution I)", async () => {
     const token = fakeSecret("gitlab-token", "agents-gitlab");
     const { fetch, calls } = fakeFetch(

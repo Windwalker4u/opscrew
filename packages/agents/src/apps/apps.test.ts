@@ -349,6 +349,28 @@ describe("listApps and removeApp", () => {
     expect(deps.reporter.text()).toContain("Removed the app docs's files: .opscrew/apps/docs,");
     expect(await resolveApp(root, undefined)).toBeUndefined();
   });
+
+  it("removes a GitLab app's own pipeline files, never .gitlab-ci.yml", async () => {
+    const root = await twoSites();
+    const base = testPlan();
+    const gitlab = DeployPlanSchema.parse({
+      ...base,
+      cicd: { ...base.cicd, provider: "gitlab-ci", registry: "gitlab-registry" },
+    });
+    await addApp(root, "docs", "sites/docs");
+    await writePlan(root, appPlan("docs", undefined, gitlab), "docs");
+    await writePlan(root, appPlan("docs", "staging", gitlab), "docs", "staging");
+    const deps = await createTestPhaseDeps({ root, app: "docs" });
+    const kept = ".gitlab-ci.yml";
+    const gone = [".gitlab/opscrew-deploy-docs.yml", ".gitlab/opscrew-deploy-docs-staging.yml"];
+    for (const file of [kept, ...gone]) {
+      await mkdir(dirname(join(root, file)), { recursive: true });
+      await writeFile(join(root, file), "x\n");
+    }
+    const removed = await removeApp(deps);
+    expect(removed).toEqual(expect.arrayContaining(gone));
+    await expect(readFile(join(root, kept), "utf8")).resolves.toBe("x\n");
+  });
 });
 
 describe("a further app's paths, environments and names", () => {

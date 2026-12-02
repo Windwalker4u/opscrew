@@ -13,7 +13,7 @@ import {
   DEPLOY_SECRETS,
   deploySecretName,
   deploySecretNamesFor,
-  githubEnvironment,
+  gitlabEnvironmentName,
 } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -328,7 +328,11 @@ export async function publishPlatformDeployment(
   return { plan, published: result };
 }
 
-/** Default deployment environment name for a plan on any git platform. */
+/**
+ * The deployment environment of a plan on a git platform other than GitHub, which its deploy
+ * secrets are scoped to where the platform has environments (GitLab): the one its pipeline deploys
+ * in ({@link gitlabEnvironmentName}), its own for each environment and app.
+ */
 export function platformEnvironmentName(plan: DeployPlan): string {
-  return githubEnvironment(plan) ?? "production";
+  return gitlabEnvironmentName(plan);
 }

@@ -49,6 +49,9 @@ describe("Forgejo and Gitea Actions workflows (Feature 043)", () => {
     });
     const rendered = renderWorkflow(plan, testContext());
     expect(rendered.path).toBe(".forgejo/workflows/opscrew-deploy.yml");
+    // A push that changes only another app's or environment's deploy workflow deploys nothing here.
+    expect(rendered.content).toContain('- "!.forgejo/workflows/opscrew-deploy*.yml"');
+    expect(rendered.content).not.toContain(".github/workflows/opscrew-deploy");
     expect(rendered.content).toContain("registry: codeberg.org");
     expect(rendered.content).toContain("Forgejo Container Registry");
     expect(rendered.content).toContain(
