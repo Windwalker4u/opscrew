@@ -231,7 +231,10 @@ export interface ManagedCloudProviderDefinition {
     readonly githubOrgId?: string;
     readonly githubRepoId?: string;
     readonly branch?: string;
+    /** The app's container port (the plan's `app.port`). */
     readonly containerPort?: number;
+    /** The app's health route (the plan's `app.healthPath`). */
+    readonly healthPath?: string;
     readonly endpointUrl?: string;
     readonly secretNames?: readonly string[];
   }) => readonly ManagedCloudRenderedFile[];
@@ -241,6 +244,10 @@ export interface ManagedCloudProviderDefinition {
     readonly environment: string;
     readonly target: unknown;
     readonly branch?: string;
+    /** The app's container port (the plan's `app.port`). */
+    readonly containerPort?: number;
+    /** The app's health route (the plan's `app.healthPath`). */
+    readonly healthPath?: string;
     readonly imageRegistry?: "ghcr" | "ecr" | "acr" | "artifact-registry";
     readonly roleArnVar?: string;
     readonly clientIdVar?: string;

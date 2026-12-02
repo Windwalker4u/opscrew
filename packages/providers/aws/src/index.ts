@@ -14,6 +14,7 @@ import { applyAwsOverrides, parseAwsSetFlag } from "./overrides";
 import { AWS_REGIONS } from "./pricing";
 import { renderAwsDeployWorkflow } from "./workflow";
 
+export { type AwsCpuArchitecture, awsComputeArchitecture } from "./architecture";
 export {
   type AwsCredentials,
   AwsProviderError,
@@ -21,8 +22,6 @@ export {
   signAwsV4Request,
 } from "./connector";
 export {
-  type AwsCpuArchitecture,
-  awsComputeArchitecture,
   type DesignAwsInput,
   type DesignAwsResult,
   defaultAwsPreset,
@@ -138,6 +137,7 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
         ...(input.branch === undefined ? {} : { branch: input.branch }),
       },
       ...(input.containerPort === undefined ? {} : { containerPort: input.containerPort }),
+      ...(input.healthPath === undefined ? {} : { healthPath: input.healthPath }),
       ...(input.endpointUrl === undefined ? {} : { endpointUrl: input.endpointUrl }),
     });
   },
@@ -148,6 +148,8 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       workflowPath: `.github/workflows/opscrew-deploy${input.environment === "prod" ? "" : `-${input.environment}`}.yml`,
       target: AwsTargetSchema.parse(input.target),
       branch: input.branch ?? "main",
+      ...(input.containerPort === undefined ? {} : { containerPort: input.containerPort }),
+      ...(input.healthPath === undefined ? {} : { healthPath: input.healthPath }),
     }),
 };
 

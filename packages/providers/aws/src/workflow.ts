@@ -11,7 +11,9 @@
  */
 import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
 import type { AwsTarget } from "@opscrew/plan-schema";
-import { awsComputeArchitecture } from "./design";
+import { awsComputeArchitecture } from "./architecture";
+import { AwsProviderError } from "./connector";
+import { ecsTaskSettings } from "./ecs-task";
 
 /** Commit-pinned official GitHub Actions (avoiding mutable tags). */
 const ACTIONS_CHECKOUT = "actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd"; // v6.0.2
@@ -33,6 +35,42 @@ export interface RenderAwsWorkflowInput {
   readonly branch: string;
   readonly target: AwsTarget;
   readonly healthUrl?: string;
+  /** The app's container port (the plan's `app.port`); default 8080, as the HCL's. */
+  readonly containerPort?: number;
+  /** The app's health route (the plan's `app.healthPath`); default `/health`. */
+  readonly healthPath?: string;
+}
+
+/**
+ * The Lightsail rollout: a deployment of the image just pushed to ECR (the service pulls it with
+ * its image puller role), with the app's port open and named as the public endpoint, health-checked
+ * on the app's route. The job only sends it: following the rollout needs
+ * `lightsail:GetContainerServiceDeployments`, which has no resource type and so can't be scoped to
+ * one app, so the role doesn't get it (#87).
+ */
+function lightsailDeployStep(serviceName: string, port: number, healthPath: string): string {
+  // GitHub evaluates `${{ … }}` anywhere in a workflow, `env:` values included.
+  if (healthPath.includes("${{")) {
+    throw new AwsProviderError(
+      "INVALID_INPUT",
+      `The app's health route "${healthPath}" holds "\${{", which GitHub Actions would evaluate as an expression. Fix app.healthPath in opscrew/plan.yaml and try again.`,
+    );
+  }
+  return `      - name: Deploy the image to Lightsail
+        env:
+          SERVICE_NAME: ${yamlString(serviceName)}
+          APP_PORT: ${yamlString(String(port))}
+          HEALTH_PATH: ${yamlString(healthPath)}
+        run: |
+          set -euo pipefail
+          jq -n --arg img "$IMAGE_URI" --arg port "$APP_PORT" '{app: {image: $img, ports: {($port): "HTTP"}}}' > containers.json
+          jq -n --arg port "$APP_PORT" --arg path "$HEALTH_PATH" '{containerName: "app", containerPort: ($port | tonumber), healthCheck: {path: $path, successCodes: "200-399"}}' > public-endpoint.json
+          VERSION=$(aws lightsail create-container-service-deployment \\
+            --service-name "$SERVICE_NAME" \\
+            --containers file://containers.json \\
+            --public-endpoint file://public-endpoint.json \\
+            --query 'containerService.nextDeployment.version' --output text)
+          echo "::notice::Sent deployment $VERSION to Lightsail (health check on $HEALTH_PATH, port $APP_PORT). This job does not wait for it: follow it in the Lightsail console (Containers, $SERVICE_NAME, Deployments) or run aws lightsail get-container-service-deployments --service-name $SERVICE_NAME yourself."`;
 }
 
 /**
@@ -83,6 +121,69 @@ function ec2ComposeDeployStep(serviceName: string, appName: string): string {
           echo "::notice::Sent the rollout to the EC2 host as Run Command $COMMAND_ID. This job does not wait for it: see its result in AWS Systems Manager, Run Command history."`;
 }
 
+/**
+ * The ECS rollout: registers the release's task definition and points the service at it. The
+ * task definition is the HCL's (the same settings, from `ecsTaskSettings`), rendered here: reading
+ * the HCL's back needs `ecs:DescribeTaskDefinition`, which has no resource type and so would read
+ * every task definition in the account (#87). The image and the execution role's ARN are filled in
+ * at run time, the account from `sts get-caller-identity` (which needs no permission).
+ */
+function ecsDeployStep(input: RenderAwsWorkflowInput): string {
+  const { appName, environment, target } = input;
+  const serviceName = `opscrew-${appName}-${environment}`;
+  const task = ecsTaskSettings(target, input.containerPort);
+  const taskDefinition = {
+    family: serviceName,
+    networkMode: "awsvpc",
+    requiresCompatibilities: [task.launchType],
+    cpu: String(task.cpu),
+    memory: String(task.memoryMb),
+    runtimePlatform: { cpuArchitecture: task.cpuArchitecture, operatingSystemFamily: "LINUX" },
+    containerDefinitions: [
+      {
+        name: "app",
+        image: "",
+        essential: true,
+        ...(task.port === undefined
+          ? {}
+          : { portMappings: [{ containerPort: task.port, protocol: "tcp" }] }),
+        logConfiguration: {
+          logDriver: "awslogs",
+          options: {
+            "awslogs-group": `/opscrew/${appName}/${environment}/app`,
+            "awslogs-region": target.region,
+            "awslogs-stream-prefix": "app",
+          },
+        },
+      },
+    ],
+  };
+  return `      - name: Register the release's ECS task definition and roll it out
+        env:
+          SERVICE_NAME: ${yamlString(serviceName)}
+          TASK_DEFINITION: ${yamlString(JSON.stringify(taskDefinition))}
+        run: |
+          set -euo pipefail
+          IDENTITY=$(aws sts get-caller-identity --query '[Account,Arn]' --output text)
+          read -r ACCOUNT_ID CALLER_ARN <<< "$IDENTITY"
+          if [ -z "$ACCOUNT_ID" ] || [ -z "$CALLER_ARN" ]; then
+            echo "::error::AWS did not return this job's account (sts get-caller-identity). Check the OIDC role's login step above."
+            exit 1
+          fi
+          PARTITION=$(echo "$CALLER_ARN" | cut -d: -f2)
+          printf '%s' "$TASK_DEFINITION" | jq --arg img "$IMAGE_URI" \\
+            --arg exec "arn:$PARTITION:iam::$ACCOUNT_ID:role/$SERVICE_NAME-ecs-exec" \\
+            '.executionRoleArn = $exec | .containerDefinitions[0].image = $img' > task-definition.json
+          NEW_TD_ARN=$(aws ecs register-task-definition --cli-input-json file://task-definition.json --query 'taskDefinition.taskDefinitionArn' --output text)
+          aws ecs update-service \\
+            --cluster "$SERVICE_NAME" \\
+            --service "$SERVICE_NAME" \\
+            --task-definition "$NEW_TD_ARN"
+          aws ecs wait services-stable \\
+            --cluster "$SERVICE_NAME" \\
+            --services "$SERVICE_NAME"`;
+}
+
 /** Renders the keyless OIDC GitHub Actions deploy workflow for an AWS managed target. */
 export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedCloudRenderedFile {
   const { appName, environment, branch, target } = input;
@@ -101,20 +202,7 @@ export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedC
     : "";
   const deployStep =
     target.compute === "lightsail-containers"
-      ? `      - name: Push image to Lightsail and deploy new version
-        env:
-          SERVICE_NAME: ${yamlString(serviceName)}
-        run: |
-          set -euo pipefail
-          aws lightsail push-container-image \\
-            --service-name "$SERVICE_NAME" \\
-            --label app \\
-            --image "$IMAGE_URI"
-          LIGHTSAIL_IMG=$(aws lightsail get-container-images --service-name "$SERVICE_NAME" --query 'containerImages[0].image' --output text)
-          jq -n --arg img "$LIGHTSAIL_IMG" '{app: {image: $img}}' > containers.json
-          aws lightsail create-container-service-deployment \\
-            --service-name "$SERVICE_NAME" \\
-            --containers file://containers.json`
+      ? lightsailDeployStep(serviceName, input.containerPort ?? 8080, input.healthPath ?? "/health")
       : target.compute === "lambda-web"
         ? `      - name: Update Lambda Web Function revision with built image
         env:
@@ -128,26 +216,7 @@ export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedC
             --function-name "$SERVICE_NAME"`
         : target.compute === "ec2-compose"
           ? ec2ComposeDeployStep(serviceName, appName)
-          : `      - name: Register new ECS task definition with built image and roll out
-        env:
-          SERVICE_NAME: ${yamlString(serviceName)}
-        run: |
-          set -euo pipefail
-          aws ecs describe-task-definition \\
-            --task-definition "$SERVICE_NAME" \\
-            --query 'taskDefinition' > td.json
-          jq --arg img "$IMAGE_URI" '
-            del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities, .registeredAt, .registeredBy)
-            | .containerDefinitions[0].image = $img
-          ' td.json > new-td.json
-          NEW_TD_ARN=$(aws ecs register-task-definition --cli-input-json file://new-td.json --query 'taskDefinition.taskDefinitionArn' --output text)
-          aws ecs update-service \\
-            --cluster "$SERVICE_NAME" \\
-            --service "$SERVICE_NAME" \\
-            --task-definition "$NEW_TD_ARN"
-          aws ecs wait services-stable \\
-            --cluster "$SERVICE_NAME" \\
-            --services "$SERVICE_NAME"`;
+          : ecsDeployStep(input);
 
   const content = `# Generated by OpsCrew (feature 034): keyless GitHub Actions OIDC deploy to AWS (${target.compute}).
 # Uses short-lived OIDC tokens (id-token: write) — zero long-lived AWS keys stored in GitHub Secrets.

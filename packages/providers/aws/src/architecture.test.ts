@@ -96,12 +96,6 @@ const VARIANTS = [
     arch: "x86_64",
     hcl: /cpu_architecture\s+= "X86_64"/,
   },
-  {
-    name: "lambda-web set to x86_64",
-    target: () => target("balanced", ["compute.service=lambda-web", "compute.architecture=x86_64"]),
-    arch: "x86_64",
-    hcl: /architectures = \["x86_64"\]/,
-  },
 ] as const;
 
 describe("034 AWS image architecture matches the compute's design, HCL and build (#87)", () => {
@@ -146,6 +140,15 @@ describe("034 AWS image architecture matches the compute's design, HCL and build
     );
   });
 
+  it("refuses x86_64 for Lambda Web Functions, whose prices AWS lists for Arm only", () => {
+    expect(() =>
+      applyAwsOverrides(target("balanced"), [
+        "compute.service=lambda-web",
+        "compute.architecture=x86_64",
+      ]),
+    ).toThrow(/Lambda Web Functions run on arm64 only[\s\S]*compute\.architecture=arm64/);
+  });
+
   it("refuses an architecture the EC2 instance type or Lightsail doesn't run, naming what to change", () => {
     const lean = target("lean");
     expect(() =>
@@ -188,7 +191,7 @@ describe("034 AWS image architecture matches the compute's design, HCL and build
       expect(switched.components.compute?.config.architecture, sets.join(" ")).toBeUndefined();
       expect(awsComputeArchitecture(switched)).toBe("x86_64");
     }
-    // Lambda keeps it: it runs either.
+    // Lambda keeps it.
     expect(
       applyAwsOverrides(fargate, ["compute.service=lambda-web"]).target.components.compute?.config
         .architecture,

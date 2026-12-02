@@ -168,6 +168,7 @@ export async function runAwsProvision(
     ...(options.githubRepoId === undefined ? {} : { githubRepoId: options.githubRepoId }),
     branch: plan.cicd.branch,
     containerPort: plan.app.port,
+    healthPath: plan.app.healthPath,
     ...(endpointUrl === undefined ? {} : { endpointUrl }),
   });
 
@@ -176,6 +177,8 @@ export async function runAwsProvision(
     environment: deps.paths.environment,
     target,
     branch: plan.cicd.branch,
+    containerPort: plan.app.port,
+    healthPath: plan.app.healthPath,
     imageRegistry: plan.cicd.registry === "ghcr" ? "ghcr" : "ecr",
   });
 

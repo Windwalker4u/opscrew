@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { AWS_UNIT_RATES_USD, applyAwsOverrides, designAwsTarget, renderAwsHcl } from "./index";
+import {
+  AWS_MANAGED_PROVIDER,
+  AWS_UNIT_RATES_USD,
+  applyAwsOverrides,
+  designAwsTarget,
+  renderAwsHcl,
+} from "./index";
 
 const webFacts = {
   appKind: "fullstack" as const,
@@ -170,5 +176,33 @@ describe("034 AWS ECS web compute behind an Application Load Balancer (ADR 0040 
     expect(compute).not.toContain("health_check_grace_period_seconds");
     expect(compute).not.toContain("ingress {");
     expect(files.get("infra/outputs.tf")).not.toContain("app_endpoint");
+  });
+});
+
+describe("034 the provider contract carries the plan's port and health route (#87)", () => {
+  it("renderHcl checks the plan's health route on the ALB, renderWorkflow deploys its port", () => {
+    const { target } = designAwsTarget({ facts: webFacts, requirements, preset: "balanced" });
+    const files = AWS_MANAGED_PROVIDER.renderHcl?.({
+      appName: "shop",
+      environment: "prod",
+      target,
+      githubRepo: "acme/shop",
+      containerPort: 3000,
+      healthPath: "/up",
+    });
+    const compute = files?.find((f) => f.path.endsWith("compute.tf"))?.content ?? "";
+    expect(compute).toContain('path    = "/up"');
+    expect(compute).toContain("container_port   = 3000");
+
+    const lightsail = applyAwsOverrides(target, ["compute.service=lightsail-containers"]).target;
+    const workflow = AWS_MANAGED_PROVIDER.renderWorkflow?.({
+      appName: "shop",
+      environment: "prod",
+      target: lightsail,
+      containerPort: 3000,
+      healthPath: "/up",
+    });
+    expect(workflow?.content).toContain('APP_PORT: "3000"');
+    expect(workflow?.content).toContain('HEALTH_PATH: "/up"');
   });
 });

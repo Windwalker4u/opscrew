@@ -16,12 +16,14 @@ import {
   type ProjectFacts,
   type Requirements,
 } from "@opscrew/plan-schema";
-import { AwsProviderError } from "./connector";
 import {
   AWS_REGIONS,
   AWS_UNIT_RATES_USD,
+  awsComputeMonthlyPrice,
   awsRegionFor,
+  ec2HostMonthlyUsd,
   estimateAwsMonthlyCost,
+  fargateTaskMonthlyUsd,
   regionalUsd,
   roundUsd,
 } from "./pricing";
@@ -43,58 +45,6 @@ export interface DesignAwsResult {
   readonly target: AwsTarget;
   readonly totalMonthlyUsd: number;
   readonly warnings: readonly string[];
-}
-
-/** A CPU architecture AWS compute runs (Lambda's and ECS's names for them). */
-export type AwsCpuArchitecture = "arm64" | "x86_64";
-
-/** Graviton (arm64) EC2 instance types: `a1`, or a `g` in the family's suffix (t4g, m7gd, c6gn). */
-const GRAVITON_INSTANCE_TYPE = /^(?:a1|[a-z]+\d+[a-z]*g[a-z]*)\./;
-
-/** The computes whose architecture follows their hardware, not `compute.architecture`. */
-export const FIXED_ARCHITECTURE_COMPUTES: readonly string[] = [
-  "ec2-compose",
-  "ecs-ec2",
-  "lightsail-containers",
-];
-
-/**
- * The CPU architecture the target's compute runs, read from its design config: the one source the
- * HCL runs and the deploy workflow builds the image for (#87).
- * - EC2 (`ec2-compose`, `ecs-ec2`): the instance type's (Graviton is arm64); the design picks t4g.
- * - Lightsail Containers: x86_64. Its docs name no architecture and no setting for one; its nodes
- *   run amd64 images (arm64-only images fail there with "exec format error").
- * - Fargate and Lambda: `compute.architecture` (`arm64`, the default the design prices, or `x86_64`).
- *
- * A `compute.architecture` that isn't arm64 or x86_64, or that differs from what an EC2 or
- * Lightsail compute runs, is refused in plain words.
- */
-export function awsComputeArchitecture(target: AwsTarget): AwsCpuArchitecture {
-  const cfg = target.components.compute?.config ?? {};
-  const set = cfg.architecture;
-  if (set !== undefined && set !== "arm64" && set !== "x86_64") {
-    throw new AwsProviderError(
-      "INVALID_INPUT",
-      `compute.architecture "${String(set)}" is not one AWS runs. Set it to arm64 or x86_64 (--set compute.architecture=arm64) and try again.`,
-    );
-  }
-  if (!FIXED_ARCHITECTURE_COMPUTES.includes(target.compute)) return set ?? "arm64";
-
-  const runs: AwsCpuArchitecture =
-    target.compute === "lightsail-containers"
-      ? "x86_64"
-      : typeof cfg.instanceType !== "string" || GRAVITON_INSTANCE_TYPE.test(cfg.instanceType)
-        ? "arm64"
-        : "x86_64";
-  if (set !== undefined && set !== runs) {
-    throw new AwsProviderError(
-      "INVALID_INPUT",
-      target.compute === "lightsail-containers"
-        ? `compute.architecture is ${set}, but Lightsail Containers run only x86_64. Set compute.architecture=x86_64, or pick a compute that runs ${set} (--set compute.service=ecs-fargate).`
-        : `compute.architecture is ${set}, but ${target.compute} runs the instance type's architecture (${runs} for ${typeof cfg.instanceType === "string" ? cfg.instanceType : "the default t4g"}). Pick an instance type for ${set} with --set compute.instanceType=<type> (Graviton types such as t4g are arm64), or set compute.architecture=${runs}.`,
-    );
-  }
-  return runs;
 }
 
 /** Chooses the default AWS preset from interview requirements when the user didn't pick one explicitly. */
@@ -143,6 +93,16 @@ function selectCompute(
   // A worker app serves no web port, so its ECS tasks get no load balancer (and no ALB cost).
   const web = input.facts.appKind !== "worker";
   const ipv4 = AWS_UNIT_RATES_USD.publicIpv4Monthly;
+  /** The config with its price: the one the estimate and `--set` reprice the compute with. */
+  const priced = (compute: AwsComputeKind, config: AwsComponentDecision["config"]) => ({
+    monthlyCostUsd:
+      awsComputeMonthlyPrice({ compute, region, components: { compute: { config } } })
+        ?.monthlyUsd ?? 0,
+    config,
+  });
+  /** Graviton Fargate tasks, for the alternatives. */
+  const fargateUsd = (cpu: number, memoryMb: number, tasks = 1) =>
+    regionalUsd(fargateTaskMonthlyUsd(cpu, memoryMb, "arm64") * tasks, region);
 
   switch (chosen) {
     case "lambda-web":
@@ -159,14 +119,11 @@ function selectCompute(
             },
             {
               service: "ecs-fargate",
-              monthlyCostUsd: roundUsd(
-                regionalUsd(AWS_UNIT_RATES_USD.fargateQuarterMonthly, region) + albCost + ipv4,
-              ),
+              monthlyCostUsd: roundUsd(fargateUsd(256, 512) + albCost + ipv4),
               whyNot: "ALB ($18/mo) + Fargate + IPv4 adds ~$29/mo base before serving any traffic.",
             },
           ],
-          monthlyCostUsd: regionalUsd(AWS_UNIT_RATES_USD.lambdaWebBaselineMonthly, region),
-          config: { memoryMb: 512, architecture: "arm64", runtime: "nodejs22.x" },
+          ...priced("lambda-web", { memoryMb: 512, architecture: "arm64", runtime: "nodejs22.x" }),
         },
       };
 
@@ -179,20 +136,17 @@ function selectCompute(
           alternatives: [
             {
               service: "ecs-fargate",
-              monthlyCostUsd: roundUsd(
-                regionalUsd(AWS_UNIT_RATES_USD.fargateQuarterMonthly, region) + albCost + ipv4,
-              ),
+              monthlyCostUsd: roundUsd(fargateUsd(256, 512) + albCost + ipv4),
               whyNot: "Requires ALB (~$18/mo) and public IPv4 charges (~$3.65/mo each).",
             },
             {
               service: "ec2-compose",
-              monthlyCostUsd: regionalUsd(AWS_UNIT_RATES_USD.ec2MicroComposeMonthly, region),
+              monthlyCostUsd: ec2HostMonthlyUsd("t4g.micro", 20, true, region),
               whyNot:
                 "Requires managing an EC2 host OS instead of a flat-rate managed container endpoint.",
             },
           ],
-          monthlyCostUsd: AWS_UNIT_RATES_USD.lightsailNanoMonthly,
-          config: { power: "nano", scale: 1 },
+          ...priced("lightsail-containers", { power: "nano", scale: 1 }),
         },
       };
 
@@ -205,24 +159,16 @@ function selectCompute(
           alternatives: [
             {
               service: "ecs-fargate",
-              monthlyCostUsd: roundUsd(
-                regionalUsd(AWS_UNIT_RATES_USD.fargateHalfMonthly, region) + albCost + ipv4,
-              ),
+              monthlyCostUsd: roundUsd(fargateUsd(512, 1024) + albCost + ipv4),
               whyNot:
                 "Higher baseline cost for small steady apps with workers due to ALB + per-task billing.",
             },
           ],
-          monthlyCostUsd: regionalUsd(
-            hasWorkers
-              ? AWS_UNIT_RATES_USD.ec2SmallComposeMonthly
-              : AWS_UNIT_RATES_USD.ec2MicroComposeMonthly,
-            region,
-          ),
-          config: {
+          ...priced("ec2-compose", {
             instanceType: hasWorkers ? "t4g.small" : "t4g.micro",
             volumeGb: 20,
             ipv4: true,
-          },
+          }),
         },
       };
 
@@ -235,17 +181,11 @@ function selectCompute(
           alternatives: [
             {
               service: "ecs-fargate",
-              monthlyCostUsd: roundUsd(
-                regionalUsd(AWS_UNIT_RATES_USD.fargateOneMonthly * 2, region) + albCost,
-              ),
+              monthlyCostUsd: roundUsd(fargateUsd(1024, 2048, 2) + albCost),
               whyNot: "Higher per-vCPU cost at sustained high utilization and no GPU instances.",
             },
           ],
-          monthlyCostUsd: roundUsd(
-            regionalUsd(AWS_UNIT_RATES_USD.ec2SmallComposeMonthly * 2, region) +
-              (web ? albCost : 0),
-          ),
-          config: { instanceType: "t4g.medium", desiredCount: 2, alb: web },
+          ...priced("ecs-ec2", { instanceType: "t4g.medium", desiredCount: 2, alb: web }),
         },
       };
 
@@ -256,20 +196,12 @@ function selectCompute(
           service: "lambda-event",
           why: "Event-driven AWS Lambda Event Functions for lightweight scheduled or queue jobs.",
           alternatives: [],
-          monthlyCostUsd: regionalUsd(1.0, region),
-          config: { memoryMb: 256, architecture: "arm64" },
+          ...priced("lambda-event", { memoryMb: 256, architecture: "arm64" }),
         },
       };
 
     default: {
       const replicas = preset === "production-ha" ? 2 : 1;
-      const taskUnit =
-        preset === "production-ha"
-          ? AWS_UNIT_RATES_USD.fargateHalfMonthly
-          : AWS_UNIT_RATES_USD.fargateQuarterMonthly;
-      const workerTasks = hasWorkers ? 1 : 0;
-      const computeUsd = regionalUsd(taskUnit * (replicas + workerTasks), region);
-      const totalUsd = roundUsd(computeUsd + (web ? albCost : 0) + ipv4 * (replicas + 1));
       return {
         compute: "ecs-fargate",
         decision: {
@@ -284,18 +216,18 @@ function selectCompute(
             },
             {
               service: "ec2-compose",
-              monthlyCostUsd: regionalUsd(AWS_UNIT_RATES_USD.ec2SmallComposeMonthly, region),
+              monthlyCostUsd: ec2HostMonthlyUsd("t4g.small", 20, true, region),
               whyNot: "Single-server scaling ceiling without multi-AZ task failover.",
             },
           ],
-          monthlyCostUsd: totalUsd,
-          config: {
+          ...priced("ecs-fargate", {
             cpu: preset === "production-ha" ? 512 : 256,
             memoryMb: preset === "production-ha" ? 1024 : 512,
             desiredCount: replicas,
+            ...(hasWorkers ? { workerTasks: 1 } : {}),
             architecture: "arm64",
             alb: web,
-          },
+          }),
         },
       };
     }
@@ -341,7 +273,7 @@ function selectDatabase(
         },
         {
           service: "ec2-ebs-postgres",
-          monthlyCostUsd: regionalUsd(AWS_UNIT_RATES_USD.ec2MicroComposeMonthly, region),
+          monthlyCostUsd: ec2HostMonthlyUsd("t4g.micro", 20, false, region),
           whyNot: "Self-managed backups and patching instead of managed RDS automated snapshots.",
         },
       ],
@@ -407,7 +339,7 @@ function selectDatabase(
       service: `ec2-ebs-${engine}`,
       why: `Runs ${engine} on dedicated EC2 + EBS so existing ${engine} drivers work unchanged (Redshift/Neptune are incompatible).`,
       alternatives: [],
-      monthlyCostUsd: regionalUsd(AWS_UNIT_RATES_USD.ec2SmallComposeMonthly, region),
+      monthlyCostUsd: ec2HostMonthlyUsd("t4g.small", 50, false, region),
       config: { instanceType: "t4g.small", volumeGb: 50 },
     };
   }

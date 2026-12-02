@@ -1,9 +1,16 @@
 /**
  * Dated AWS baseline pricing catalog (`us-east-1`, On-Demand Linux, 730 h/mo; checked 2026-11-26 in
- * `specs/034-aws/research.md`) and itemized monthly cost estimator.
+ * `specs/034-aws/research.md`; compute rates per architecture read 2026-12-02) and itemized monthly
+ * cost estimator.
  */
 import type { ManagedCloudCostLine, ManagedCloudRegion } from "@opscrew/contracts";
 import type { AwsTarget, Region } from "@opscrew/plan-schema";
+import {
+  type AwsComputeShape,
+  type AwsCpuArchitecture,
+  awsComputeArchitecture,
+} from "./architecture";
+import { AwsProviderError } from "./connector";
 
 /** Date the static baseline prices were verified against official AWS pricing pages. */
 export const AWS_PRICES_AS_OF = "2026-11-26" as const;
@@ -71,15 +78,12 @@ export const AWS_UNIT_RATES_USD = {
   lightsailNanoMonthly: 7.0,
   lightsailMicroMonthly: 10.0,
   lightsailSmallMonthly: 25.0,
-  /** EC2 t4g.micro ($6.13) + 20 GB gp3 ($1.60) + 1 IPv4 ($3.65). */
-  ec2MicroComposeMonthly: 11.4,
-  ec2SmallComposeMonthly: 18.0,
-  /** ECS Fargate 0.25 vCPU / 0.5 GB Arm/Graviton (~$7.20) or 0.5 vCPU / 1 GB (~$14.40). */
-  fargateQuarterMonthly: 7.5,
-  fargateHalfMonthly: 14.5,
-  fargateOneMonthly: 29.0,
-  /** Lambda Web Functions low/spiky baseline (free-tier / minimal warm memory). */
+  /** EBS gp3 storage ($0.08/GB-month). */
+  gp3GbMonthly: 0.08,
+  /** Lambda Web Functions low/spiky baseline on Arm (free-tier / minimal warm memory). */
   lambdaWebBaselineMonthly: 2.0,
+  /** Lambda event functions' scheduled/queue baseline (256 MB on Arm). */
+  lambdaEventBaselineMonthly: 1.0,
   /** RDS db.t4g.micro Single-AZ ($11.68 + $2.30 gp3 20 GB). */
   rdsMicroSingleAzMonthly: 14.0,
   rdsSmallSingleAzMonthly: 28.0,
@@ -101,6 +105,185 @@ export const AWS_UNIT_RATES_USD = {
   openSearchServerlessMinMonthly: 175.0,
 } as const;
 
+/** Seconds AWS bills in a 730-hour month. */
+const SECONDS_PER_MONTH = 730 * 3600;
+
+/**
+ * Fargate Linux rates per vCPU-second and per GB-second, `us-east-1`
+ * (https://aws.amazon.com/fargate/pricing/, read 2026-12-02).
+ */
+export const AWS_FARGATE_RATES_USD: Readonly<
+  Record<AwsCpuArchitecture, { readonly vcpuSecond: number; readonly gbSecond: number }>
+> = {
+  arm64: { vcpuSecond: 0.0000089944, gbSecond: 0.0000009889 },
+  x86_64: { vcpuSecond: 0.000011244, gbSecond: 0.000001235 },
+};
+
+/**
+ * Lambda duration per GB-second (first tier), `us-east-1`, from AWS's price list for Lambda
+ * (https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AWSLambda/current/us-east-1/index.json,
+ * published 2026-11-25, read 2026-12-02). That list names Lambda Web Functions rates for Arm only.
+ */
+export const AWS_LAMBDA_GB_SECOND_USD: Readonly<Record<AwsCpuArchitecture, number>> = {
+  arm64: 0.0000133334,
+  x86_64: 0.0000166667,
+};
+
+/**
+ * EC2 On-Demand Linux hourly prices, `us-east-1`, for the burstable types the design picks (t4g)
+ * and their x86_64 counterparts (t3, t3a), from AWS's price data behind
+ * https://aws.amazon.com/ec2/pricing/on-demand/ (published 2026-12-01, read 2026-12-02).
+ */
+export const AWS_EC2_HOURLY_USD: Readonly<Record<string, number>> = {
+  "t4g.nano": 0.0042,
+  "t4g.micro": 0.0084,
+  "t4g.small": 0.0168,
+  "t4g.medium": 0.0336,
+  "t4g.large": 0.0672,
+  "t4g.xlarge": 0.1344,
+  "t4g.2xlarge": 0.2688,
+  "t3.nano": 0.0052,
+  "t3.micro": 0.0104,
+  "t3.small": 0.0208,
+  "t3.medium": 0.0416,
+  "t3.large": 0.0832,
+  "t3.xlarge": 0.1664,
+  "t3.2xlarge": 0.3328,
+  "t3a.nano": 0.0047,
+  "t3a.micro": 0.0094,
+  "t3a.small": 0.0188,
+  "t3a.medium": 0.0376,
+  "t3a.large": 0.0752,
+  "t3a.xlarge": 0.1504,
+  "t3a.2xlarge": 0.3008,
+};
+
+/** One Fargate task's monthly `us-east-1` price for its CPU units (1024 = 1 vCPU) and memory. */
+export function fargateTaskMonthlyUsd(
+  cpuUnits: number,
+  memoryMb: number,
+  arch: AwsCpuArchitecture,
+): number {
+  const rate = AWS_FARGATE_RATES_USD[arch];
+  return (
+    ((cpuUnits / 1024) * rate.vcpuSecond + (memoryMb / 1024) * rate.gbSecond) * SECONDS_PER_MONTH
+  );
+}
+
+/** An EC2 instance type's monthly `us-east-1` price, or `undefined` when OpsCrew has none. */
+export function ec2InstanceMonthlyUsd(instanceType: string): number | undefined {
+  const hourly = AWS_EC2_HOURLY_USD[instanceType];
+  return hourly === undefined ? undefined : hourly * 730;
+}
+
+/**
+ * One EC2 host's monthly price in `region`: the instance, its gp3 disk and (with `ipv4`) its public
+ * IPv4 address. An instance type with no known price is left out (see `awsComputeMonthlyPrice`).
+ */
+export function ec2HostMonthlyUsd(
+  instanceType: string,
+  volumeGb: number,
+  ipv4: boolean,
+  region: string,
+): number {
+  const local =
+    (ec2InstanceMonthlyUsd(instanceType) ?? 0) + volumeGb * AWS_UNIT_RATES_USD.gp3GbMonthly;
+  return roundUsd(regionalUsd(local, region) + (ipv4 ? AWS_UNIT_RATES_USD.publicIpv4Monthly : 0));
+}
+
+const EC2_PRICES_URL = "https://aws.amazon.com/ec2/pricing/on-demand/";
+
+/** Lightsail container power prices per node, from `AWS_UNIT_RATES_USD`. */
+const LIGHTSAIL_POWER_MONTHLY_USD: Readonly<Record<string, number>> = {
+  nano: AWS_UNIT_RATES_USD.lightsailNanoMonthly,
+  micro: AWS_UNIT_RATES_USD.lightsailMicroMonthly,
+  small: AWS_UNIT_RATES_USD.lightsailSmallMonthly,
+};
+
+/**
+ * The compute's monthly price from its design config and the architecture it runs (#87), and,
+ * when AWS lists no price for part of it, the plain sentence saying what the estimate leaves out.
+ * `undefined` for a compute OpsCrew has no price model for.
+ *
+ * - `ecs-fargate`: the web and worker tasks at the architecture's Fargate rate, the ALB (`alb`)
+ *   and a public IPv4 address per web task plus one.
+ * - `ecs-ec2`: `desiredCount` instances of `instanceType`, and the ALB.
+ * - `ec2-compose`: one `instanceType` host with its disk and public IPv4 address.
+ * - `lightsail-containers`: the power's flat monthly price × `scale` (the same in every region).
+ * - Lambda: the low-traffic baseline (Web Functions on Arm; event functions at the architecture's
+ *   duration rate).
+ */
+export function awsComputeMonthlyPrice(
+  target: AwsComputeShape & Pick<AwsTarget, "region">,
+): { readonly monthlyUsd: number; readonly unpriced?: string } | undefined {
+  const { compute, region } = target;
+  const cfg = target.components.compute?.config ?? {};
+  const arch = awsComputeArchitecture(target);
+  const num = (key: string, fallback: number) =>
+    typeof cfg[key] === "number" ? (cfg[key] as number) : fallback;
+  const alb = cfg.alb !== false ? regionalUsd(AWS_UNIT_RATES_USD.albBaseMonthly, region) : 0;
+  const instanceType = (fallback: string) =>
+    typeof cfg.instanceType === "string" ? cfg.instanceType : fallback;
+  const unpricedInstance = (type: string) =>
+    ec2InstanceMonthlyUsd(type) === undefined
+      ? `OpsCrew has no price for the instance type ${type}, so the estimate leaves the instance out. See its price at ${EC2_PRICES_URL}.`
+      : undefined;
+  const withNote = (monthlyUsd: number, unpriced: string | undefined) => ({
+    monthlyUsd: roundUsd(monthlyUsd),
+    ...(unpriced === undefined ? {} : { unpriced }),
+  });
+
+  switch (compute) {
+    case "ecs-fargate": {
+      const replicas = num("desiredCount", 1);
+      const tasks = replicas + num("workerTasks", 0);
+      const task = fargateTaskMonthlyUsd(num("cpu", 256), num("memoryMb", 512), arch);
+      return withNote(
+        regionalUsd(task * tasks, region) +
+          alb +
+          AWS_UNIT_RATES_USD.publicIpv4Monthly * (replicas + 1),
+        undefined,
+      );
+    }
+    case "ecs-ec2": {
+      const type = instanceType("t4g.medium");
+      const instances = (ec2InstanceMonthlyUsd(type) ?? 0) * num("desiredCount", 2);
+      return withNote(regionalUsd(instances, region) + alb, unpricedInstance(type));
+    }
+    case "ec2-compose": {
+      const type = instanceType("t4g.micro");
+      return withNote(
+        ec2HostMonthlyUsd(type, num("volumeGb", 20), cfg.ipv4 !== false, region),
+        unpricedInstance(type),
+      );
+    }
+    case "lightsail-containers": {
+      const power = typeof cfg.power === "string" ? cfg.power : "nano";
+      const perNode = LIGHTSAIL_POWER_MONTHLY_USD[power];
+      return withNote(
+        (perNode ?? 0) * num("scale", 1),
+        perNode === undefined
+          ? `OpsCrew has no price for the Lightsail power ${power}, so the estimate leaves the container service out. See its price at https://aws.amazon.com/lightsail/pricing/.`
+          : undefined,
+      );
+    }
+    case "lambda-web":
+      // awsComputeArchitecture refuses x86_64 here: AWS lists Web Functions prices for Arm only.
+      return withNote(regionalUsd(AWS_UNIT_RATES_USD.lambdaWebBaselineMonthly, region), undefined);
+    case "lambda-event":
+      return withNote(
+        regionalUsd(
+          (AWS_UNIT_RATES_USD.lambdaEventBaselineMonthly * AWS_LAMBDA_GB_SECOND_USD[arch]) /
+            AWS_LAMBDA_GB_SECOND_USD.arm64,
+          region,
+        ),
+        undefined,
+      );
+    default:
+      return undefined;
+  }
+}
+
 /** Rounds USD amounts cleanly to 2 decimal places. */
 export function roundUsd(amount: number): number {
   return Math.round(amount * 100) / 100;
@@ -112,6 +295,19 @@ export function regionalUsd(usEast1Usd: number, region: string, globalFixed = fa
   return roundUsd(globalFixed ? usEast1Usd : usEast1Usd * awsRegionMultiplier(region));
 }
 
+/**
+ * What the compute's price leaves out, if anything. A target whose architecture is refused gets
+ * no note: its stored prices still add up, so the `--set` that fixes it can run.
+ */
+function unpricedCompute(target: AwsTarget): string | undefined {
+  try {
+    return awsComputeMonthlyPrice(target)?.unpriced;
+  } catch (error) {
+    if (error instanceof AwsProviderError) return undefined;
+    throw error;
+  }
+}
+
 /** Itemizes monthly USD costs across all components and observability choices of an `AwsTarget`. */
 export function estimateAwsMonthlyCost(target: AwsTarget): {
   readonly lines: readonly ManagedCloudCostLine[];
@@ -120,6 +316,8 @@ export function estimateAwsMonthlyCost(target: AwsTarget): {
 } {
   const lines: ManagedCloudCostLine[] = [];
   const warnings: string[] = [];
+  const unpriced = unpricedCompute(target);
+  if (unpriced !== undefined) warnings.push(unpriced);
 
   for (const [key, comp] of Object.entries(target.components)) {
     lines.push({

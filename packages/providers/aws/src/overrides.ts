@@ -4,9 +4,15 @@
  * cost & field diff before apply.
  */
 import { type AwsTarget, AwsTargetSchema } from "@opscrew/plan-schema";
+import { awsComputeArchitecture, FIXED_ARCHITECTURE_COMPUTES } from "./architecture";
 import { AwsProviderError } from "./connector";
-import { awsComputeArchitecture, FIXED_ARCHITECTURE_COMPUTES } from "./design";
-import { AWS_UNIT_RATES_USD, estimateAwsMonthlyCost, regionalUsd, roundUsd } from "./pricing";
+import {
+  AWS_UNIT_RATES_USD,
+  awsComputeMonthlyPrice,
+  estimateAwsMonthlyCost,
+  regionalUsd,
+  roundUsd,
+} from "./pricing";
 
 export interface AwsOverrideEntry {
   readonly path: string;
@@ -106,11 +112,13 @@ export function applyAwsOverrides(
   const before = estimateAwsMonthlyCost(target);
   const draft: AwsTarget = structuredClone(target);
   const changes: string[] = [];
+  let computeChanged = false;
 
   for (const expr of expressions) {
     const entry = parseAwsSetFlag(expr);
     const parts = entry.path.split(".");
     const [head, field, sub] = parts;
+    if (head === "compute") computeChanged = true;
 
     if (parts.length === 1 && (head === "region" || head === "preset" || head === "compute")) {
       const prev = draft[head];
@@ -199,6 +207,10 @@ export function applyAwsOverrides(
 
   // Refuses an architecture AWS doesn't run, or one the compute's hardware doesn't, at --set time.
   awsComputeArchitecture(parsed.data);
+  // Reprices the compute once all its fields are set: its architecture, instance type or size.
+  const compute = parsed.data.components.compute;
+  const repriced = computeChanged ? awsComputeMonthlyPrice(parsed.data) : undefined;
+  if (compute !== undefined && repriced !== undefined) compute.monthlyCostUsd = repriced.monthlyUsd;
   const after = estimateAwsMonthlyCost(parsed.data);
   return {
     target: parsed.data,
