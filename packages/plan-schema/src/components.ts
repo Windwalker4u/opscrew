@@ -407,7 +407,7 @@ export function poolerName(service: Pick<PlanService, "name">): string {
 
 /**
  * Object storage: an S3-compatible bucket at a provider, or Garage on the user's own server.
- * `contabo` is Contabo's Object Storage, which OpsCrew orders (or reuses) through Contabo's API.
+ * Contabo's bucket is in its Object Storage, which OpsCrew orders (or reuses) through Contabo's API.
  */
 const ObjectStorageSchema = z.strictObject({
   provider: z.enum(["r2", "digitalocean", "hetzner", "contabo", "garage"]),

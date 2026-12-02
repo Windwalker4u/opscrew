@@ -3,8 +3,8 @@ import { IsoDateTimeSchema } from "./enums";
 import { EnvironmentNameSchema } from "./plan";
 
 /**
- * A credential's name, as `opscrew rotate` takes it: a lower-case name (`db`, `deploy-key`,
- * `hetzner`), optionally followed by `:` and a part (`app:SECRET_KEY_BASE`, `grant:laptop/cache`).
+ * A credential's name, as `opscrew rotate` takes it: a lower-case name (`db`, `deploy-key`, a
+ * provider's id), optionally followed by `:` and a part (`app:SECRET_KEY_BASE`, `grant:laptop/cache`).
  */
 export const CredentialNameSchema = z.string().regex(/^[a-z][a-z0-9-]*(?::[A-Za-z0-9_./-]+)?$/, {
   message:

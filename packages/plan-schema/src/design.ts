@@ -15,11 +15,11 @@ export const BillingSchema = z.enum(["hourly", "monthly", "free"]);
 export type Billing = z.infer<typeof BillingSchema>;
 
 /**
- * The provider that bills an item, by OpsCrew's id for it (`hetzner`, `digitalocean`, `contabo`,
+ * The provider that bills an item, by OpsCrew's id for it (a cloud server provider's id,
  * `cloudflare`, …): after a move, an environment's ended items are the old provider's.
  */
 export const CostProviderSchema = z.string().regex(/^[a-z][a-z0-9-]*$/, {
-  message: "must be a provider id in lower case, for example hetzner",
+  message: "must be a provider id in lower case, for example cloudflare",
 });
 
 /** One running item of a cost estimate. */
@@ -150,7 +150,7 @@ export type CostEstimate = z.infer<typeof CostEstimateSchema>;
 
 /** One deployment option offered by the Architect (not persisted). */
 export const DesignOptionSchema = z.strictObject({
-  /** For example `hetzner-single-cpx22-nbg1` or `digitalocean-single-s-2vcpu-4gb-fra1`. */
+  /** `<provider>-single-<server type>-<location>` for a cloud server, for example. */
   id: z.string().min(1),
   title: z.string().min(1),
   summary: z.string().min(1),

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { Currency, Money, PhaseName } from "@opscrew/contracts";
+import { orText } from "@opscrew/core";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import type { z } from "zod";
 import {
@@ -8,6 +9,7 @@ import {
   type ArtifactError,
   type ArtifactKind,
   type CloudDeployTarget,
+  type CloudProvider,
   CloudProviderSchema,
   CostEstimateSchema,
   type CurrencySchema,
@@ -20,6 +22,7 @@ import {
   type DesignOption,
   DesignOptionListSchema,
   DesignOptionSchema,
+  isCloudProvider,
   type LocalhostDeployTarget,
   likelyCloudflareZone,
   type Money as MoneyExport,
@@ -55,12 +58,10 @@ function issuesOf(kind: ArtifactKind, text: string) {
   throw new Error("expected the fixture to be rejected");
 }
 
-/** The target as a Hetzner/DigitalOcean target; fails the test for any other target. */
+/** The target as a cloud server's target; fails the test for any other target. */
 function cloud(target: DeployTarget): CloudDeployTarget {
-  if (target.provider !== "hetzner" && target.provider !== "digitalocean") {
-    throw new Error("expected a Hetzner or DigitalOcean target");
-  }
-  return target;
+  if (!isCloudProvider(target.provider)) throw new Error("expected a cloud server's target");
+  return target as CloudDeployTarget;
 }
 
 function pathsOf(result: { success: boolean; error?: z.ZodError }) {
@@ -491,9 +492,9 @@ describe("DeployPlan target provider", () => {
     return parseArtifact("plan", await fixture("plan.yaml"), "fixture");
   }
 
-  it("accepts Hetzner Cloud and DigitalOcean and nothing else", async () => {
+  it("accepts every cloud server provider and nothing else", async () => {
     const plan = await validPlan();
-    for (const provider of ["hetzner", "digitalocean"]) {
+    for (const provider of CloudProviderSchema.options) {
       const target = { ...plan.target, provider };
       expect(DeployPlanSchema.safeParse({ ...plan, target }).success, provider).toBe(true);
     }
@@ -615,19 +616,7 @@ describe("DeployPlan target on a server the user owns", () => {
       arch: "amd64" | "arm64";
       access: "public" | "tunnel";
       home?: { ipv4: boolean } | undefined;
-      shares?:
-        | {
-            app: string;
-            provider:
-              | "hetzner"
-              | "digitalocean"
-              | "contabo"
-              | "ovhcloud"
-              | "kamatera"
-              | "linode"
-              | "vultr";
-          }
-        | undefined;
+      shares?: { app: string; provider: CloudProvider } | undefined;
       edge: "caddy" | "nginx" | "openlitespeed";
     }>();
     expectTypeOf<CloudDeployTarget["image"]>().toEqualTypeOf<string>();
@@ -738,37 +727,11 @@ describe("DeployPlan target on a server the user owns", () => {
       "fixture",
     );
     expect(RequirementsSchema.parse({ ...requirements, provider: "own" }).provider).toBe("own");
-    expect(VpsProviderSchema.options).toEqual([
-      "hetzner",
-      "digitalocean",
-      "contabo",
-      "ovhcloud",
-      "kamatera",
-      "linode",
-      "vultr",
-      "own",
-    ]);
-    expect(CloudProviderSchema.options).toEqual([
-      "hetzner",
-      "digitalocean",
-      "contabo",
-      "ovhcloud",
-      "kamatera",
-      "linode",
-      "vultr",
-    ]);
-    expect(Object.keys(DEFAULT_IMAGES)).toEqual([
-      "hetzner",
-      "digitalocean",
-      "contabo",
-      "ovhcloud",
-      "kamatera",
-      "linode",
-      "vultr",
-    ]);
+    expect(VpsProviderSchema.options).toEqual([...CloudProviderSchema.options, "own"]);
+    expect(Object.keys(DEFAULT_IMAGES)).toEqual(CloudProviderSchema.options);
   });
 
-  it("needs a region for Hetzner and DigitalOcean only, and allows one for an own server", async () => {
+  it("needs a region for a cloud server only, and allows one for an own server", async () => {
     const requirements = parseArtifact(
       "requirements",
       await fixture("requirements.yaml"),
@@ -779,7 +742,7 @@ describe("DeployPlan target on a server the user owns", () => {
     expect(RequirementsSchema.parse({ ...requirements, provider: "own" }).region).toBe(
       "eu-central",
     );
-    for (const provider of ["hetzner", "digitalocean"]) {
+    for (const provider of CloudProviderSchema.options) {
       const result = RequirementsSchema.safeParse({ ...noRegion, provider });
       expect(pathsOf(result), provider).toEqual(["region"]);
       expect(result.error?.issues[0]?.message).toContain(`"${provider}"`);
@@ -1282,14 +1245,7 @@ describe("DeployPlan target on an existing Portainer", () => {
       "portainer",
     );
     expect(DeployProviderSchema.options).toEqual([
-      "hetzner",
-      "digitalocean",
-      "contabo",
-      "ovhcloud",
-      "kamatera",
-      "linode",
-      "vultr",
-      "own",
+      ...VpsProviderSchema.options,
       "portainer",
       "localhost",
       "cloudflare-workers",
@@ -1304,24 +1260,8 @@ describe("DeployPlan target on an existing Portainer", () => {
     );
     // A Portainer target has no server to create or price.
     expect(VpsProviderSchema.options).not.toContain("portainer");
-    expect(CloudProviderSchema.options).toEqual([
-      "hetzner",
-      "digitalocean",
-      "contabo",
-      "ovhcloud",
-      "kamatera",
-      "linode",
-      "vultr",
-    ]);
-    expect(Object.keys(DEFAULT_IMAGES)).toEqual([
-      "hetzner",
-      "digitalocean",
-      "contabo",
-      "ovhcloud",
-      "kamatera",
-      "linode",
-      "vultr",
-    ]);
+    expect(CloudProviderSchema.options).not.toContain("portainer");
+    expect(Object.keys(DEFAULT_IMAGES)).toEqual(CloudProviderSchema.options);
   });
 });
 
@@ -1613,8 +1553,7 @@ describe("DeployPlan environment", () => {
   });
 
   it('runs the deploy job on the server only on a cloud or own server ("server")', async () => {
-    const message =
-      'can be "server" only on a server OpsCrew creates or your own server (target.provider hetzner, digitalocean, contabo, ovhcloud, kamatera, linode, vultr or own); use "github" here';
+    const message = `can be "server" only on a server OpsCrew creates or your own server (target.provider ${orText(VpsProviderSchema.options)}); use "github" here`;
     const plan = await staging({ runner: "server" });
     for (const target of [plan.target, own]) {
       expect(DeployPlanSchema.safeParse({ ...plan, target }).success, target.provider).toBe(true);
@@ -1660,8 +1599,7 @@ describe("DeployPlan environment", () => {
       );
       expect(parseArtifact("plan", text, "plan.yaml")).toEqual(parsed);
     }
-    const message =
-      'can be "host" only on a server OpsCrew creates or your own server (target.provider hetzner, digitalocean, contabo, ovhcloud, kamatera, linode, vultr or own): a runner machine deploys to the server over SSH; use "github" here';
+    const message = `can be "host" only on a server OpsCrew creates or your own server (target.provider ${orText(VpsProviderSchema.options)}): a runner machine deploys to the server over SSH; use "github" here`;
     for (const target of [portainer, local]) {
       const result = DeployPlanSchema.safeParse({ ...plan, target, dns: noDns });
       expect(issue(result), target.provider).toEqual([{ path: "environment.runner", message }]);

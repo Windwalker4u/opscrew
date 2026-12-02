@@ -2,6 +2,7 @@
 // `network`, `deployment.placement` and `move` (T1801a, ADR 0022).
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { orText } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 import {
@@ -19,6 +20,7 @@ import {
   serializeArtifact,
   serverOfService,
   servicesOn,
+  VpsProviderSchema,
   WireGuardKeySchema,
 } from "./index";
 import { toJsonSchemas } from "./json-schema";
@@ -340,13 +342,11 @@ describe("where extra servers and the network go", () => {
     expect(issues(DeployPlanSchema.safeParse(portainer))).toEqual([
       {
         path: "servers",
-        message:
-          "is refused with a Portainer target: extra servers run on a cloud server or your own server (target.provider hetzner, digitalocean, contabo, ovhcloud, kamatera, linode, vultr or own); remove servers, or choose such a target",
+        message: `is refused with a Portainer target: extra servers run on a cloud server or your own server (target.provider ${orText(VpsProviderSchema.options)}); remove servers, or choose such a target`,
       },
       {
         path: "network",
-        message:
-          "is refused with a Portainer target: the private network links a cloud server or your own server (target.provider hetzner, digitalocean, contabo, ovhcloud, kamatera, linode, vultr or own); remove network, or choose such a target",
+        message: `is refused with a Portainer target: the private network links a cloud server or your own server (target.provider ${orText(VpsProviderSchema.options)}); remove network, or choose such a target`,
       },
     ]);
     const local = await splitPlan({
