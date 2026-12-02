@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { FAKE_SECRET_KINDS, fakeSecret, fakeToken } from "./fake-secrets";
 
+describe("fakeSecret", () => {
+  it("makes an Azure DevOps PAT: 84 characters, FAKE first, AZDO after the first 76", () => {
+    const pat = fakeSecret("azure-devops-token");
+    expect(pat).toMatch(/^FAKE[A-Za-z0-9]{72}AZDO[A-Za-z0-9]{4}$/);
+    expect(fakeSecret("azure-devops-token", "other")).not.toBe(pat);
+  });
+});
+
 describe("fakeToken", () => {
   it.each([
     ["hex", /^[0-9a-f]{64}$/],
