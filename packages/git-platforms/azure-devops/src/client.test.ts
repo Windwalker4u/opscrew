@@ -15,6 +15,12 @@ const remoteOf = (url: string): GitPlatformRemote => {
 const remote = remoteOf("https://dev.azure.com/acme/Shop/_git/web");
 const MARKER = "Managed by OpsCrew (opscrew-production); do not edit.";
 const ENV = { environment: "production" };
+/** The Exclusive lock check's type, as Azure DevOps's web page writes it (not on Microsoft Learn). */
+const EXCLUSIVE_LOCK = { id: "2ef31ad6-baa0-403a-8b45-2cbc9b4e5563", name: "ExclusiveLock" };
+const TASK_CHECK = { id: "fe1de3ee-a436-41b4-bb20-f6eb4cb879a7", name: "Task Check" };
+const typeId = (type: unknown) => (type as { id?: string } | undefined)?.id;
+const isTask = (type: unknown) => typeId(type) === TASK_CHECK.id;
+const isLock = (type: unknown) => typeId(type) === EXCLUSIVE_LOCK.id;
 /** An OpenSSH deploy key, built at run time so no key-shaped literal is committed. */
 const deployKey = (seed: string) =>
   fakeSecret("private-key-pem", seed).replaceAll("PRIVATE KEY", "OPENSSH PRIVATE KEY");
@@ -466,7 +472,19 @@ describe("ensurePipeline", () => {
         pipelines: [{ id: pipeline?.id, authorized: true }],
       });
     }
-    expect(api.state.checks.map((c) => [c.resource.type, c.settings])).toEqual(
+    // The environment's Exclusive lock comes first, then a Branch control check on each resource.
+    expect(api.state.checks.map((c) => [c.resource.type, c.type])).toEqual([
+      ["environment", EXCLUSIVE_LOCK],
+      ["variablegroup", TASK_CHECK],
+      ["environment", TASK_CHECK],
+    ]);
+    expect(api.state.checks[0]).toMatchObject({
+      settings: {},
+      timeout: 43200,
+      resource: { type: "environment", id: String(environment?.id), name: "production" },
+    });
+    const branchChecks = api.state.checks.filter((c) => isTask(c.type));
+    expect(branchChecks.map((c) => [c.resource.type, c.settings])).toEqual(
       ["variablegroup", "environment"].map((type) => [
         type,
         {
@@ -485,10 +503,6 @@ describe("ensurePipeline", () => {
         },
       ]),
     );
-    expect(api.state.checks[0]?.type).toEqual({
-      id: "fe1de3ee-a436-41b4-bb20-f6eb4cb879a7",
-      name: "Task Check",
-    });
 
     // A second run changes nothing and adds nothing.
     const before = api.calls.length;
@@ -500,7 +514,7 @@ describe("ensurePipeline", () => {
     const again = api.calls.slice(before);
     expect(again.filter((c) => c.method === "POST")).toEqual([]);
     expect(api.state.pipelines).toHaveLength(2);
-    expect(api.state.checks).toHaveLength(2);
+    expect(api.state.checks).toHaveLength(3);
   });
 
   it("takes another pipeline's access away and covers an existing secure file", async () => {
@@ -579,6 +593,53 @@ describe("ensurePipeline", () => {
     const refused = await caught(checks.client.ensurePipeline(remote, input));
     expect(refused.code).toBe("CREDENTIALS_INVALID");
     expect(refused.hint).toContain("Pipeline Resources (Use & manage)");
+  });
+
+  it("refuses before any other change when the environment's Exclusive lock can't be set", async () => {
+    const input = {
+      workflowFile: ".azure-pipelines/opscrew-deploy.yml",
+      environment: "production",
+      branch: "main",
+    };
+    for (const reply of [
+      { status: 403, body: { message: "Denied." } },
+      // A reply that isn't the lock (an Azure DevOps without the check type answers another).
+      { body: { id: 9, type: TASK_CHECK, resource: { type: "environment", id: "1" } } },
+    ]) {
+      const { api, client } = setup();
+      await client.ensureEnvironment(remote, "production");
+      api.reply("POST /Shop/_apis/pipelines/checks/configurations", reply);
+      const error = await caught(client.ensurePipeline(remote, input));
+      expect(error.code).toBe(reply.status === 403 ? "CREDENTIALS_INVALID" : "PROVIDER_ERROR");
+      expect(error.message).toContain("exclusive lock");
+      expect(error.message).toContain("production");
+      // No pipeline, no group, no permission and no branch check: nothing else changed.
+      expect(api.state.pipelines).toEqual([]);
+      expect(api.state.groups).toEqual([]);
+      expect(api.state.permissions.size).toBe(0);
+      expect(api.calls.filter((c) => c.method !== "GET").map((c) => c.path)).toEqual([
+        "/Shop/_apis/pipelines/environments",
+        "/Shop/_apis/pipelines/checks/configurations",
+      ]);
+    }
+  });
+
+  it("keeps an Exclusive lock the environment already has", async () => {
+    const { api, client } = setup();
+    await client.ensureEnvironment(remote, "production");
+    const environment = api.state.environments[0];
+    api.state.checks.push({
+      id: 5,
+      type: EXCLUSIVE_LOCK,
+      settings: {},
+      resource: { type: "environment", id: String(environment?.id) },
+    });
+    await client.ensurePipeline(remote, {
+      workflowFile: ".azure-pipelines/opscrew-deploy.yml",
+      environment: "production",
+      branch: "main",
+    });
+    expect(api.state.checks.filter((c) => isLock(c.type))).toHaveLength(1);
   });
 });
 

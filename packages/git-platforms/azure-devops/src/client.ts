@@ -56,6 +56,16 @@ const BRANCH_CONTROL = {
   name: "evaluatebranchProtection",
   version: "0.0.1",
 };
+/**
+ * The Exclusive lock check, which lets one run at a time use the environment, beside the pipeline's
+ * `lockBehavior: sequential`
+ * (https://learn.microsoft.com/en-us/azure/devops/pipelines/process/approvals#exclusive-lock).
+ * Microsoft Learn doesn't list its type id; this is the one Azure DevOps's web page writes, which
+ * the live pass confirms.
+ */
+const EXCLUSIVE_LOCK = { id: "2ef31ad6-baa0-403a-8b45-2cbc9b4e5563", name: "ExclusiveLock" };
+/** The web page's default timeout for a check: 30 days, in minutes. */
+const LOCK_TIMEOUT = 43_200;
 
 const groupName = (environment: string) => `opscrew-${environment}`;
 const secureFileName = (environment: string) => `opscrew-${environment}-ssh-key`;
@@ -857,15 +867,20 @@ export class AzureDevOpsClient implements GitPlatformClient {
     }
   }
 
-  /** The allowed branches of each Branch control check on `resource`. */
-  async #branchChecks(remote: GitPlatformRemote, resource: Resource): Promise<string[]> {
+  /** The checks on `resource`, with their settings. */
+  async #checks(remote: GitPlatformRemote, resource: Resource) {
     const url = this.#url(remote, "pipelines/checks/configurations", CHECKS_API, {
       resourceType: resource.type,
       resourceId: resource.id,
       $expand: "settings",
     });
     const op = { what: `read the checks on ${resource.name}`, scope: SCOPES.resources };
-    return (await this.#get(url, op, List(CheckSchema))).value
+    return (await this.#get(url, op, List(CheckSchema))).value;
+  }
+
+  /** The allowed branches of each Branch control check on `resource`. */
+  async #branchChecks(remote: GitPlatformRemote, resource: Resource): Promise<string[]> {
+    return (await this.#checks(remote, resource))
       .filter(
         (c) => c.type?.id === TASK_CHECK.id && c.settings?.definitionRef?.id === BRANCH_CONTROL.id,
       )
@@ -905,10 +920,47 @@ export class AzureDevOpsClient implements GitPlatformClient {
   }
 
   /**
+   * Adds an Exclusive lock check to the environment, unless it has one, so two deploys, or a deploy
+   * and a rollback, never run at once. Refuses unless the reply shows the lock.
+   */
+  async #ensureExclusiveLock(remote: GitPlatformRemote, environment: Resource) {
+    const checks = await this.#checks(remote, environment);
+    if (checks.some((c) => c.type?.id === EXCLUSIVE_LOCK.id)) return;
+    const op = {
+      what: `add an exclusive lock to environment ${environment.name}`,
+      scope: SCOPES.resources,
+    };
+    const { json } = await this.#request(
+      "POST",
+      this.#url(remote, "pipelines/checks/configurations", CHECKS_API),
+      op,
+      {
+        body: {
+          type: EXCLUSIVE_LOCK,
+          settings: {},
+          timeout: LOCK_TIMEOUT,
+          resource: { type: environment.type, id: environment.id, name: environment.name },
+        },
+      },
+    );
+    if (this.#parse(CheckSchema, json, op.what).type?.id !== EXCLUSIVE_LOCK.id) {
+      throw new OpsCrewError(
+        "PROVIDER_ERROR",
+        `Azure DevOps did not add an exclusive lock to environment ${environment.name}, so OpsCrew stopped before registering the pipeline: without it, two deploys could run at once.`,
+        {
+          hint: `Add an Exclusive lock check to ${environment.name} (Pipelines > Environments > Approvals and checks), then run \`opscrew provision\` again.`,
+        },
+      );
+    }
+  }
+
+  /**
    * Registers `workflowFile` as the pipeline `\OpsCrew\<file's base name>` (Azure DevOps runs no
    * file without one), creates the environment's variable group when it is missing, and lets only
    * that pipeline, from `branch` only, use the group, the deployment environment and the deploy
    * key's secure file: open access off, every other pipeline off, a Branch control check on each.
+   * The environment gets its Exclusive lock before any other change here, so the pipeline's
+   * `lockBehavior: sequential` runs one deploy or rollback at a time.
    */
   async ensurePipeline(
     remote: GitPlatformRemote,
@@ -920,6 +972,13 @@ export class AzureDevOpsClient implements GitPlatformClient {
     const existingGroup = await this.#group(remote, env);
     const existingEnvironment = await this.#ownEnvironment(remote, env);
     const file = await this.#secureFile(remote, env);
+    const environment = existingEnvironment ?? (await this.#ensureEnvironment(remote, env));
+    const environmentResource: Resource = {
+      type: "environment",
+      id: String(environment.id),
+      name: environment.name,
+    };
+    await this.#ensureExclusiveLock(remote, environmentResource);
     const name = pipelineName(input.workflowFile);
     let pipeline = await this.#findDefinition(remote, name);
     if (pipeline === undefined) {
@@ -939,10 +998,9 @@ export class AzureDevOpsClient implements GitPlatformClient {
       pipeline = this.#parse(DefinitionSchema, json, op.what).id;
     }
     const group = existingGroup ?? (await this.#saveGroup(remote, env, undefined, {}));
-    const environment = existingEnvironment ?? (await this.#ensureEnvironment(remote, env));
     const resources: Resource[] = [
       { type: "variablegroup", id: String(group.id), name: group.name },
-      { type: "environment", id: String(environment.id), name: environment.name },
+      environmentResource,
       ...(file ? [{ type: "securefile" as const, id: file.id, name: file.name }] : []),
     ];
     for (const resource of resources) {
