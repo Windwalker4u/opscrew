@@ -8,6 +8,11 @@ these steps in order for every release.
 
 - `main` is green: `pnpm check` and `node plugin/validate.mjs` pass, and the last CI runs on `main`
   succeeded.
+- `node scripts/provider-fixture-smoke.mjs` passes: a provider package alone still adds a provider.
+- The provider catalogue matches the hosted dashboard. Compare `opscrew providers --json` from
+  this build with the last release's (`npx -y opscrew@<last version> providers --json`). A new or
+  removed `cloud-server` id, or a change in any provider's `capabilities`, ships only together
+  with the hosted dashboard's matching change in the same release (ADR 0041 D11).
 - Every live test that covers what changed since the last release has passed, and
   [e2e-coverage.md](e2e-coverage.md) records the run.
 - You have npm 11.15 or later (`npx -y npm@11.21.1` works too) and are logged in to npm with 2FA:

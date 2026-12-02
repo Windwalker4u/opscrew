@@ -66,13 +66,16 @@ itself freely, but not three or more of the others on a line: link to
 ```bash
 pnpm install           # links the new package into the workspace
 pnpm gen:providers     # writes every generated list from the packages
-pnpm install           # again when the registry's dependencies changed; the generator says so
+pnpm install           # links the registry's new dependency; the generator asks for it
+pnpm gen:providers     # again, now that the CLI can load the new provider
 pnpm check
 ```
 
 `pnpm gen:providers` reads no network, clock or environment, so the same packages always give the
 same files. Each generated file has a test that fails with "run `pnpm gen:providers`" when it is
-out of date.
+out of date. `node scripts/provider-fixture-smoke.mjs` shows the whole path offline: it adds a
+fixture provider to a temporary copy of the repository, checks that only the files below change
+and that the CLI and the MCP server offer it, then removes it again.
 
 ## What the pull request may change
 

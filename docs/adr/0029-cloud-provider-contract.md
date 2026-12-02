@@ -48,7 +48,9 @@ kinds, not on which cloud.
 - **D4: dependencies point one way:** provider packages → contracts and core; the registry → the
   providers and plan-schema; agents, iac-templates, secops, detect, mcp-server and the CLI → the
   registry. plan-schema keeps literal provider enums, and a registry test keeps them equal to the
-  registry's ids.
+  registry's ids. *Amended by [ADR 0041](0041-provider-packages-as-source.md):* each package's
+  `declaration.json` is the source, and `pnpm gen:providers` writes the ids into contracts and
+  the registry, so plan-schema and the other consumers no longer keep their own lists.
 - **D5: first-boot setup stays OpsCrew's.** A provider's module never ships
   `cloud-init.yaml.tftpl`; iac-templates adds the shared one to every server module it writes.
   `scripts/gen-provider-modules.ts` embeds each provider's `module/` folder into its
@@ -143,7 +145,9 @@ kinds, not on which cloud.
 ## Consequences
 
 - Adding a cloud server provider is one package and one line in the registry, plus its id in
-  plan-schema's enums and the docs. Contabo is the first.
+  plan-schema's enums and the docs. Contabo is the first. Since
+  [ADR 0041](0041-provider-packages-as-source.md) it is the package and its guide page alone, with
+  every list generated from them.
 - Hetzner's and DigitalOcean's plans, generated files, prices and messages are unchanged by the
   move. The snapshot tests prove it.
 - Object storage (bucket providers r2, hetzner, digitalocean, garage) stays outside the contract

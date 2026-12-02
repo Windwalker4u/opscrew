@@ -40,7 +40,10 @@ overrides this file.
 - `packages/iac-templates` — vendored HCL modules + runtime templates (compose, Caddyfile,
   cloud-init, GitHub workflow) and the renderer.
 - `packages/providers/*` — one package per cloud server provider (`@opscrew/provider-<id>`): its
-  definition (the contract in ADR 0029), connector and server module. `packages/providers/registry`
+  `declaration.json` (the facts every package reads), definition (the contract in ADR 0029),
+  connector and server module. `pnpm gen:providers` writes every provider list from these packages
+  (ADR 0041), and `node scripts/provider-fixture-smoke.mjs` checks offline that a package alone
+  adds a provider. `packages/providers/registry`
   (`@opscrew/providers`) lists and validates them and is the one place code reads provider facts from
   (`CLOUD_PROVIDERS`, `cloudProvider(id)`); no other code branches on a cloud provider's id. Phases reach a
   provider's API through `vpsConnector` and `providerProfile` in `packages/agents/src/providers`.
@@ -135,7 +138,8 @@ It reviews every pull request and merges it; nothing reaches `main` any other wa
    - **If GitHub refuses** (your access may not allow assigning), say so in the issue's first
      comment ("taking this"); the lead assigns you.
 4. **Read the closest feature folder** in `specs/` as the template for your own. For a new server
-   provider, that's `specs/026-contabo-provider-plugins/`, with `packages/providers/contabo/`.
+   provider, follow [Adding a cloud server provider](docs/guide/provider-packages.md) instead,
+   with the newest package under `packages/providers/` as the example.
 
 ### How to work
 
@@ -186,6 +190,10 @@ You share the repository, not a chat, so use issues titled `[NNN] …`.
 - the agents' provider wiring;
 - `AGENTS.md` or `CLAUDE.md`;
 - root configuration or `pnpm-lock.yaml`.
+
+Files that `pnpm gen:providers` writes (the `generated` folders, the JSON schemas, the plugin
+manifests, the generated blocks in Markdown, and the lockfile it asks you to refresh) are exempt:
+a provider pull request may change them without an issue.
 
 A dependency to add goes through an issue too. If no one answers within a day and the change is
 small and additive (a new optional field, a new enum value), make it and link the issue.
