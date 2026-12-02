@@ -49,7 +49,7 @@ and "design N." for its Design sections), [research.md](research.md). Issue #83.
 
 ## Wave 2 (after T5701, in parallel)
 
-- [ ] T5702 [US1] [US4] The rendered primary and standby
+- [x] T5702 [US1] [US4] The rendered primary and standby
   - **Owns:** `packages/iac-templates/src/catalog/entries.ts`,
     `packages/iac-templates/src/catalog/index.ts`, `packages/iac-templates/src/catalog/replica.ts`
     (new), `packages/iac-templates/src/runtime/**`, `packages/iac-templates/src/workflow/index.ts`,
@@ -188,7 +188,40 @@ and "design N." for its Design sections), [research.md](research.md). Issue #83.
   - **Verify:** `OPSCREW_DOCKER_TESTS=1 OPSCREW_TEST_TMP=D:/opscrew-test-tmp npx vitest run --root packages/agents src/replica/replica.docker.test.ts && pnpm lint`
   - **Effort:** high
 
-## Wave 4 (after T5704 and T5706, in parallel)
+- [ ] T5711 [US1] [US3] The standby in the deploy's other scripts (lead, from T5702's report)
+  - **Owns:** `packages/iac-templates/src/workflow/switch.ts`, `workflow/servers.ts`,
+    `workflow/gitlab.ts`, `catalog/pooler.ts`, and their tests.
+  - **Reads:** T5702's `standbyStart` and `placedReplica` (`catalog/replica.ts`, `runtime/move.ts`).
+  - **Depends:** T5702.
+  - **Accept:**
+    - **A standby on the app's server** (after a promotion) gets `standbyStart(plan, APP_SERVER)`
+      in the app server's start script, before its `up`. Every server's standby step runs before
+      the primary's.
+    - **The port repair** (`portRepair`) never recreates a standby. A standby whose port is missing
+      is handled by `standbyStart`, which starts it only when `standby.signal` is there.
+    - **GitLab's deploy** gets the same standby rule as GitHub's, wherever it deploys extra servers.
+    - **The pooler** started beside a standby or a primary doesn't keep
+      `OPSCREW_REPLICATOR_PASSWORD` in its environment.
+    - **Without `replica`,** every rendered file is byte for byte as before.
+  - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates && pnpm lint`
+  - **Effort:** high
+
+- [ ] T5712 [US1] The network filter and rotate (lead, from T5702's report)
+  - **Owns:** `packages/agents/src/network/**`, `packages/agents/src/rotate/**`, and their tests.
+  - **Reads:** T5702's rendered ports and `replicator-password` secret; `secure/servers.ts`.
+  - **Depends:** T5702.
+  - **Accept:**
+    - **The filter:** the primary's 5432 rule admits the standby server's private address, so
+      replication isn't dropped. The standby's published port admits the app's and the copies'
+      addresses, like the primary's. A test covers both.
+    - **Rotate** leaves `replicator-password` unchanged, and says it is kept and why (lead's answer
+      2: rotating it also needs the standby's `primary_conninfo`). The database's other secrets
+      rotate as before.
+    - **Without `replica`,** the filter and rotate are unchanged.
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && npx vitest run --root packages/agents src/network src/rotate && pnpm lint`
+  - **Effort:** high
+
+## Wave 4 (after T5704, T5706, T5711 and T5712, in parallel)
 
 - [ ] T5708 [US3] Promote and rebuild
   - **Owns:** `packages/agents/src/replica/promote.ts`, `packages/agents/src/replica/rebuild.ts`,
