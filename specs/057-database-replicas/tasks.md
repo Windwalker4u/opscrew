@@ -199,6 +199,10 @@ and "design N." for its Design sections), [research.md](research.md). Issue #83.
     `move/deploys.ts` (pausing deploys); `move/finish.ts`; T5704's `bootstrap.ts`.
   - **Depends:** T5704, T5706.
   - **Accept:**
+    - **Guard before clearing (lead, from T5703):** `clearStandby` cannot tell a standby from a
+      primary, so the rebuild runs it only on the server `deployment.replicas.<db>` records as the
+      standby, or on the old primary recorded as fenced; any other server is refused before
+      anything is deleted, with a test.
     - **Promote with the primary reachable:** one approval, with `allowDestroy` and the
       standby's server as `confirmPhrase`, whose details show the lag.
       - The fake shells see, in order: the pause, `fence`, `promote`, `proveWrite`, the env
