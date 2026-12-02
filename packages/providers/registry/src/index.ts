@@ -1,28 +1,15 @@
 /**
- * The built-in cloud server providers (ADR 0029): the one place OpsCrew reads provider facts from.
- * Every definition is validated when this module loads.
+ * The built-in cloud server providers (ADR 0029, ADR 0041): the one place OpsCrew reads provider
+ * facts from. Every definition in the generated list is validated when this module loads.
  */
 import type { CloudProviderDefinition } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";
-import { definition as contabo } from "@opscrew/provider-contabo";
-import { definition as digitalocean } from "@opscrew/provider-digitalocean";
-import { definition as hetzner } from "@opscrew/provider-hetzner";
-import { definition as kamatera } from "@opscrew/provider-kamatera";
-import { definition as linode } from "@opscrew/provider-linode";
-import { definition as ovhcloud } from "@opscrew/provider-ovhcloud";
-import { definition as vultr } from "@opscrew/provider-vultr";
+import { CLOUD_PROVIDER_DEFINITIONS } from "./generated/definitions";
 import { validateCloudProvider } from "./validate";
 
-/** The built-in cloud server providers, in order: Hetzner, DigitalOcean, Contabo, OVHcloud, Kamatera, Linode, Vultr. */
-export const CLOUD_PROVIDERS: readonly CloudProviderDefinition[] = [
-  hetzner,
-  digitalocean,
-  contabo,
-  ovhcloud,
-  kamatera,
-  linode,
-  vultr,
-].map(validateCloudProvider);
+/** The built-in cloud server providers, in the generated list's order (ADR 0041). */
+export const CLOUD_PROVIDERS: readonly CloudProviderDefinition[] =
+  CLOUD_PROVIDER_DEFINITIONS.map(validateCloudProvider);
 
 /**
  * Each cloud provider's credential variables and its name, for help texts: the first variable

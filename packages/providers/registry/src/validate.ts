@@ -1,4 +1,8 @@
-import { CLOUD_PROVIDER_CONTRACT_VERSION, type CloudProviderDefinition } from "@opscrew/contracts";
+import {
+  CLOUD_PROVIDER_CONTRACT_VERSION,
+  CLOUD_PROVIDER_DECLARATIONS,
+  type CloudProviderDefinition,
+} from "@opscrew/contracts";
 import { isRecord, OpsCrewError, zodIssues } from "@opscrew/core";
 import { CurrencySchema, PlainUrlSchema, RegionSchema } from "@opscrew/plan-schema";
 import { z } from "zod";
@@ -323,7 +327,42 @@ const definitionSchema: z.ZodType<Definition> = z
       });
     }
     checkRootVariables(definition, ctx);
+    checkDeclaration(definition, ctx);
   });
+
+/**
+ * The fields a definition takes from its declaration (ADR 0041 D1, D8) equal the generated list's
+ * copy of it, and the list declares the definition at all.
+ */
+function checkDeclaration(definition: Definition, ctx: z.RefinementCtx): void {
+  const declared = CLOUD_PROVIDER_DECLARATIONS.find(({ id }) => id === definition.id);
+  if (declared === undefined) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["id"],
+      message:
+        "has no declaration in the generated list; add the package's declaration.json and run `pnpm gen:providers`",
+    });
+    return;
+  }
+  const shared = [
+    [["offering", "defaultImage"], definition.offering.defaultImage, declared.defaultImage],
+    [
+      ["credentials", "envPrefixes"],
+      definition.credentials.envPrefixes,
+      declared.credentials.envPrefixes,
+    ],
+  ] as const;
+  for (const [path, value, expected] of shared) {
+    if (JSON.stringify(value) !== JSON.stringify(expected)) {
+      ctx.addIssue({
+        code: "custom",
+        path: [...path],
+        message: `must be ${JSON.stringify(expected)}, as its declaration says`,
+      });
+    }
+  }
+}
 
 /**
  * Each root variable (ADR 0029, D11): an HCL identifier clashing with no server variable, declared
