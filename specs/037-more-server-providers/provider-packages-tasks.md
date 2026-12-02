@@ -93,7 +93,7 @@ breaks the rule goes back to its task.
   - Verify: `pnpm turbo run typecheck test --filter=@opscrew/provider-hetzner --filter=@opscrew/provider-digitalocean --filter=@opscrew/provider-contabo --filter=@opscrew/provider-ovhcloud --filter=@opscrew/provider-kamatera --filter=@opscrew/provider-linode --filter=@opscrew/provider-vultr --filter=@opscrew/providers && pnpm lint`
   - Effort: high
 
-- [ ] T3714 [P] The generator and the fixture provider
+- [x] T3714 [P] The generator and the fixture provider
   - Owns: `scripts/gen-providers.ts`, `scripts/__fixtures__/provider-fixture/**`, `packages/providers/registry/src/generate.test.ts`
   - Reads: ADR 0041 D2, D3, D12; `scripts/gen-provider-modules.ts`; `packages/plan-schema/scripts/gen-schemas.ts`; `packages/providers/vultr/**` (the shape of a package)
   - Depends: T3712
