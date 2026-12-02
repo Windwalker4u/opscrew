@@ -1,6 +1,11 @@
 import path from "node:path";
 import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
-import type { AwsTarget } from "@opscrew/plan-schema";
+import {
+  AwsComputeKindSchema,
+  type AwsTarget,
+  AzureComputeKindSchema,
+  GcpComputeKindSchema,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { awsHostFiles } from "../aws/host";
 import { loadAwsPlugin } from "../aws/loader";
@@ -54,13 +59,8 @@ describe("the lists of files OpsCrew renders into a managed-cloud root", () => {
         requirements: { provider: "aws", region: "eu-central", domain: "shop.example.com" },
         preset,
       }).target;
-      for (const compute of [
-        "ecs-fargate",
-        "ecs-ec2",
-        "ec2-compose",
-        "lightsail-containers",
-        "lambda-web",
-      ]) {
+      // Classic Lambda runs event jobs only and has no web root of its own to render.
+      for (const compute of AwsComputeKindSchema.options.filter((c) => c !== "lambda-event")) {
         const target = aws.applyOverrides?.({
           target: base,
           setFlags: [`compute.service=${compute}`, "edge.httpsListener=true"],
@@ -96,7 +96,7 @@ describe("the lists of files OpsCrew renders into a managed-cloud root", () => {
           },
           preset,
         }).target;
-        for (const compute of ["container-apps", "app-service", "vm-compose"]) {
+        for (const compute of AzureComputeKindSchema.options) {
           const target = azure.applyOverrides?.({
             target: base,
             setFlags: [`compute=${compute}`, "compute.customDomain=true"],
@@ -125,7 +125,7 @@ describe("the lists of files OpsCrew renders into a managed-cloud root", () => {
         requirements: { provider: "gcp", region: "eu-central", domain: "shop.example.com" },
         preset,
       }).target;
-      for (const compute of ["cloud-run", "compute-engine"]) {
+      for (const compute of GcpComputeKindSchema.options) {
         const target = gcp.applyOverrides?.({
           target: base,
           setFlags: [`compute=${compute}`],

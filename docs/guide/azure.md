@@ -81,6 +81,9 @@ At the zone apex, Azure validates that certificate over HTTP; on a subdomain, by
 find both records in the zone with the values Azure gave, whoever wrote them, and keep the binding in
 the first plan. When the domain goes, OpsCrew removes `custom-domain.tf` and says so, and the same
 run's plan shows the binding's removal for your approval.
+A run that replaces the Container Apps environment or the app (a region change, for example) can
+fail its first apply on the binding, because the new app has no domain yet; the next run binds it again
+on its own.
 
 If your DNS isn't on Cloudflare, OpsCrew lists the records for you to create yourself. It can't tell a
 root domain (`example.com`) from a subdomain there, so for a Container App it also lists the `A`

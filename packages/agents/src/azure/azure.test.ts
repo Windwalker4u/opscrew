@@ -716,6 +716,108 @@ describe("Azure apply result ok=false fails closed (issue #87)", () => {
     expect(cloudflare.writes()).toEqual([]);
   });
 
+  describe("binding in the first plan only when the zone holds the earlier outputs' values", () => {
+    const fqdn = "opscrew-shop-api-prod.blueriver-1a2b3c.westeurope.azurecontainerapps.io";
+    const outputs = {
+      asuid_validation_records: [
+        { name: "asuid.shop.example.com", value: "VERIFICATION-TOKEN-123" },
+      ],
+      app_fqdn: fqdn,
+      static_ip: "20.50.0.7",
+    };
+
+    /** A provision whose earlier outputs exist, noting at each plan whether the binding is rendered. */
+    async function provisionWith(
+      zoneName: string,
+      records: { type: string; name: string; content: string; comment?: string }[],
+    ) {
+      const { deps, root } = await createTestDeps();
+      const designed = await runAzureDesign(deps, {
+        optionId: "azure-lean",
+        allowWorkspaceFallback: true,
+      });
+      const infraDir = path.join(root, designed.plan.infra.dir);
+      const cloudflare = fakeManagedZone(zoneName);
+      for (const record of records) cloudflare.fake.addRecord(cloudflare.zone, record);
+      const engine = fakeEngine({ outputs });
+      const bindingAtPlan: boolean[] = [];
+      const plan = engine.plan.bind(engine);
+      engine.plan = vi.fn(async (...args: Parameters<IacEngine["plan"]>) => {
+        bindingAtPlan.push((await readdir(infraDir)).includes("custom-domain.tf"));
+        return plan(...args);
+      });
+      await runAzureProvision(deps, {
+        plan: designed.plan,
+        engine,
+        githubRepo: "acme/shop",
+        connector: fakeConnector(),
+        allowWorkspaceFallback: true,
+        cloudflare: cloudflare.managed,
+      });
+      return { bindingAtPlan, cloudflare, infraDir };
+    }
+
+    it("plans the binding second when the asuid TXT holds another value, after updating it", async () => {
+      const { bindingAtPlan, cloudflare } = await provisionWith("example.com", [
+        {
+          type: "TXT",
+          name: "asuid.shop.example.com",
+          content: '"AN-OLD-TOKEN"',
+          comment: OPSCREW_MANAGED_COMMENT,
+        },
+        { type: "CNAME", name: "shop.example.com", content: fqdn },
+      ]);
+      expect(bindingAtPlan).toEqual([false, true]);
+      expect(cloudflare.records()).toContain('TXT asuid.shop.example.com "VERIFICATION-TOKEN-123"');
+    });
+
+    it("plans the binding second when the CNAME points at another host, after updating it", async () => {
+      const { bindingAtPlan, cloudflare } = await provisionWith("example.com", [
+        { type: "TXT", name: "asuid.shop.example.com", content: '"VERIFICATION-TOKEN-123"' },
+        {
+          type: "CNAME",
+          name: "shop.example.com",
+          content: "old-host.example.net",
+          comment: OPSCREW_MANAGED_COMMENT,
+        },
+      ]);
+      expect(bindingAtPlan).toEqual([false, true]);
+      expect(cloudflare.records()).toContain(`CNAME shop.example.com ${fqdn}`);
+    });
+
+    it("keeps the binding in the first plan at a Container App's apex with the A record to static_ip", async () => {
+      const { bindingAtPlan, cloudflare } = await provisionWith("shop.example.com", [
+        { type: "TXT", name: "asuid.shop.example.com", content: '"VERIFICATION-TOKEN-123"' },
+        { type: "A", name: "shop.example.com", content: "20.50.0.7" },
+      ]);
+      expect(bindingAtPlan).toEqual([true]);
+      expect(cloudflare.writes()).toEqual([]);
+    });
+  });
+
+  it("stops before planning when the earlier outputs can't be read", async () => {
+    const { deps } = await createTestDeps();
+    const designed = await runAzureDesign(deps, {
+      optionId: "azure-lean",
+      allowWorkspaceFallback: true,
+    });
+    const engine = fakeEngine();
+    engine.output = vi.fn(async () => {
+      throw new Error("state file is locked");
+    });
+    await expect(
+      runAzureProvision(deps, {
+        plan: designed.plan,
+        engine,
+        githubRepo: "acme/shop",
+        connector: fakeConnector(),
+        allowWorkspaceFallback: true,
+        cloudflare: fakeManagedZone().managed,
+      }),
+    ).rejects.toThrow(/could not read the outputs of the earlier apply/);
+    expect(engine.plan).not.toHaveBeenCalled();
+  });
+
   it("lists an A record to the environment's IP for a root domain when its DNS is not on Cloudflare", async () => {
     const { deps } = await createTestDeps();
     const designed = await runAzureDesign(deps, {

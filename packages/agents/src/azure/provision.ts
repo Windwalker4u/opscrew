@@ -189,7 +189,19 @@ export async function runAzureProvision(
   const appType = apexIp ? "A" : "CNAME";
   /** {@link verifiedInZone} with the outputs an earlier apply left in the state (none at first). */
   async function verifiedEarlier(zone: ManagedDnsZone, name: string): Promise<boolean> {
-    const earlier = await options.engine.output(infraDir, { env: deps.env }).catch(() => ({}));
+    // Without a state the engine answers no outputs; a failure here is a real one, and going on
+    // without the outputs would plan the binding's removal.
+    const earlier = await options.engine
+      .output(infraDir, { env: deps.env })
+      .catch((error: unknown) => {
+        throw new OpsCrewError(
+          "ENGINE_FAILED",
+          deps.redactor.redact(
+            `OpsCrew could not read the outputs of the earlier apply in ${plan.infra.dir} (${error instanceof Error ? error.message : String(error)}). They tell it whether ${name} stays bound to the app, so it stopped before planning. Nothing was changed.`,
+          ),
+          { hint: "Fix the cause shown above, then run `opscrew provision` again.", cause: error },
+        );
+      });
     return verifiedInZone(zone, name, earlier, addressOf(earlier));
   }
   /** Where the domain points: the environment's IP at a Container App's apex, else `app_fqdn`. */
