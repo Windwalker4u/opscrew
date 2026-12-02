@@ -49,6 +49,7 @@
   },
   "dependencies": {
     "@clack/prompts": "^1.8.1",
+    "@google/genai": "^3.6.1",
     "@modelcontextprotocol/server": "^2.4.0",
     "commander": "^15.0.0",
     "fast-xml-parser": "^5.11.2",
@@ -104,6 +105,7 @@
     "@opscrew/provider-vultr": "workspace:*",
     "@opscrew/providers": "workspace:*",
     "@opscrew/runtime-claude": "workspace:*",
+    "@opscrew/runtime-gemini": "workspace:*",
     "@opscrew/runtime-openai": "workspace:*",
     "@opscrew/secops": "workspace:*",
     "tsup": "^8.5.1"

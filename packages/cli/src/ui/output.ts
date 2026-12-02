@@ -7,11 +7,19 @@ export function formatUsd(amount: number): string {
   return `$${amount.toFixed(amount < 1 ? 4 : 2)}`;
 }
 
+/** What a phase's model run cost: its USD, and why it is 0 when it is (`AnalyzeResult.priced`). */
+export interface RunCost {
+  costUsd: number;
+  /** `local`: a model on this machine or a private network; `unknown`: no reported price. */
+  priced?: "local" | "unknown";
+}
+
 /**
  * Prints the model spend of this run and the project total from `.opscrew/costs.jsonl`. Call it
- * only when a model ran. A free run whose ledger entry is a local model says so instead of $0.
+ * only when a model ran. A local model's run says it had no charge, and a run without a known
+ * price says so, instead of $0.
  */
-export async function printCosts(ctx: CliContext, deps: PhaseDeps, runUsd: number): Promise<void> {
+export async function printCosts(ctx: CliContext, deps: PhaseDeps, cost: RunCost): Promise<void> {
   let entries: CostEntry[] | undefined;
   try {
     entries = await deps.costs.entries();
@@ -21,9 +29,11 @@ export async function printCosts(ctx: CliContext, deps: PhaseDeps, runUsd: numbe
   const total = entries?.reduce((sum, entry) => sum + entry.costUsd, 0);
   const project = total === undefined ? "" : `; ${formatUsd(total)} in total for this project`;
   const run =
-    runUsd === 0 && entries?.at(-1)?.priced === "local"
+    cost.priced === "local"
       ? "local model, no charge (compute is yours)"
-      : `${formatUsd(runUsd)} for this run`;
+      : cost.priced === "unknown"
+        ? "price unknown for this run (the model reported no cost)"
+        : `${formatUsd(cost.costUsd)} for this run`;
   ctx.stdout(`Model cost: ${run}${project}.\n`);
 }
 

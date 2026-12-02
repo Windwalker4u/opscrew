@@ -2,7 +2,7 @@ import { type AdaptResult, runAdapt } from "@opscrew/agents";
 import { environmentsOf } from "@opscrew/plan-schema";
 import type { Command } from "commander";
 import type { CliContext } from "../context";
-import { createPhaseDeps, MODEL_SETUP_HINT, modelOption, servicesOf } from "../deps";
+import { budgetOption, createPhaseDeps, MODEL_SETUP_HINT, modelOption, servicesOf } from "../deps";
 import { resolveCliApp } from "../ui/app";
 import { addEnvOption, chooseEnvironment } from "../ui/environment";
 import { printCosts, printNextSteps } from "../ui/output";
@@ -15,6 +15,8 @@ interface AdaptFlags {
   ai: boolean;
   push: boolean;
   model?: string;
+  /** `--max-budget <usd>`: the Code-change agent's spending limit. */
+  maxBudget?: number;
   yes?: boolean;
 }
 
@@ -58,7 +60,12 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .option(
       "--model <id>",
-      "Model for the Code-change agent (default claude-opus-5-5 or gpt-6.2-sol, or OPSCREW_MODEL)",
+      "Model for the Code-change agent (default claude-opus-5-5, gpt-6.2-sol or gemini-4-hydrogen, or OPSCREW_MODEL)",
+    )
+    .option(
+      "--max-budget <usd>",
+      "Spending limit of the Code-change agent in US dollars (default 3; none on an OpenAI-compatible server)",
+      budgetOption,
     );
   addEnvOption(command).action(async (flags: AdaptFlags) => {
     const model = modelOption(ctx, flags.model);
@@ -84,10 +91,11 @@ export function register(program: Command, ctx: CliContext): void {
       push: flags.push,
       ...(model === undefined ? {} : { model }),
       ...(github === undefined ? {} : { github }),
+      ...(flags.maxBudget === undefined ? {} : { maxBudgetUsd: flags.maxBudget }),
     });
     if (result.aiRan) {
       ctx.stdout("\n");
-      await printCosts(ctx, deps, result.costUsd);
+      await printCosts(ctx, deps, result);
     }
     if (flags.ai && deps.runtime === undefined && result.manual.length > 0) {
       ctx.stdout(`\n${MODEL_SETUP_HINT}\n`);

@@ -2,13 +2,15 @@ import { runAnalyze } from "@opscrew/agents";
 import { toPosixRelative } from "@opscrew/core";
 import type { Command } from "commander";
 import type { CliContext } from "../context";
-import { createPhaseDeps, MODEL_SETUP_HINT, modelOption } from "../deps";
+import { budgetOption, createPhaseDeps, MODEL_SETUP_HINT, modelOption } from "../deps";
 import { addAppOption, chooseApp } from "../ui/app";
 import { printCosts, printNextSteps } from "../ui/output";
 
 interface AnalyzeFlags {
   ai: boolean;
   model?: string;
+  /** `--max-budget <usd>`: the Analyst's spending limit. */
+  maxBudget?: number;
   /** `--app <key>`: the repository's app. */
   app?: string;
   /** `--dir <folder>`: the first app's folder, in a repository with several apps. */
@@ -28,7 +30,12 @@ export function register(program: Command, ctx: CliContext): void {
     .option("--no-ai", "Use only the deterministic analysis (no model, no cost)")
     .option(
       "--model <id>",
-      "Model for the Analyst (default claude-haiku-5-5 or gpt-6-luna, or OPSCREW_MODEL)",
+      "Model for the Analyst (default claude-haiku-5-5, gpt-6-luna or gemini-3.8-flash, or OPSCREW_MODEL)",
+    )
+    .option(
+      "--max-budget <usd>",
+      "Spending limit of the Analyst in US dollars (default 0.5; none on an OpenAI-compatible server)",
+      budgetOption,
     )
     .option(
       "--dir <folder>",
@@ -46,6 +53,7 @@ export function register(program: Command, ctx: CliContext): void {
       ai: flags.ai,
       ...(model === undefined ? {} : { model }),
       ...(flags.dir === undefined ? {} : { appDir: flags.dir }),
+      ...(flags.maxBudget === undefined ? {} : { maxBudgetUsd: flags.maxBudget }),
     });
 
     const { architecture } = result;
@@ -56,7 +64,7 @@ export function register(program: Command, ctx: CliContext): void {
     }
     if (deps.runtime !== undefined && (result.costUsd > 0 || architecture.aiEnriched)) {
       ctx.stdout("\n");
-      await printCosts(ctx, deps, result.costUsd);
+      await printCosts(ctx, deps, result);
     }
     if (flags.ai && deps.runtime === undefined) ctx.stdout(`\n${MODEL_SETUP_HINT}\n`);
     const markdown = toPosixRelative(deps.paths.root, deps.paths.files.architectureMd);

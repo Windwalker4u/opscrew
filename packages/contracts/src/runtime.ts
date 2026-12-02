@@ -91,6 +91,12 @@ export interface PhaseResult<T = unknown> {
   /** Final assistant text, redacted. */
   text: string;
   costUsd: number;
+  /**
+   * `local`: the model ran on this machine or a private network and reported no cost, so
+   * `costUsd` is 0 because there is no charge (the compute is the user's), not because the price
+   * is unknown.
+   */
+  priced?: "local";
   turns: number;
   sessionId?: string;
   model?: string;
@@ -106,7 +112,7 @@ export interface RuntimeAvailability {
   hint?: string;
 }
 
-/** Runs one LLM-backed phase. Implemented by `@opscrew/runtime-claude` and `@opscrew/runtime-openai`; faked in tests. */
+/** Runs one LLM-backed phase. Implemented by `@opscrew/runtime-claude`, `@opscrew/runtime-openai` and `@opscrew/runtime-gemini`; faked in tests. */
 export interface AgentRuntime {
   readonly id: string;
   /** Default model id for `phase` when the caller did not specify `--model` or `OPSCREW_MODEL`. */

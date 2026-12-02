@@ -4,9 +4,18 @@ import path from "node:path";
 import { NodeCommandRunner } from "@opscrew/core";
 import { FakeAgentRuntime, fakeSecret } from "@opscrew/core/testing";
 import { ClaudeAgentRuntime } from "@opscrew/runtime-claude";
-import { OpenAIAgentRuntime } from "@opscrew/runtime-openai";
+import { GeminiAgentRuntime } from "@opscrew/runtime-gemini";
+import { OpenAIAgentRuntime, OpenAICompatibleAgentRuntime } from "@opscrew/runtime-openai";
 import { describe, expect, it } from "vitest";
-import { createPhaseDeps, modelOption, promptsOf, servicesOf, withServices } from "./deps";
+import {
+  budgetOption,
+  createPhaseDeps,
+  MODEL_SETUP_HINT,
+  modelOption,
+  promptsOf,
+  servicesOf,
+  withServices,
+} from "./deps";
 import { createTestContext } from "./test-context";
 import { clackPrompts } from "./ui/prompts";
 
@@ -107,6 +116,88 @@ describe("createPhaseDeps", () => {
     });
     expect(createPhaseDeps(typo).runtime).toBeInstanceOf(OpenAIAgentRuntime);
     expect(typo.errors).toContain('Ignoring unknown OPSCREW_RUNTIME="openaai"');
+    expect(typo.errors).toContain('"gemini"');
+    expect(typo.errors).toContain('"openai-compatible"');
+  });
+
+  it("orders Anthropic, OpenAI, Gemini, then an OpenAI-compatible server; OPSCREW_RUNTIME forces one", () => {
+    const anthropic = { ANTHROPIC_API_KEY: fakeSecret("anthropic-key") };
+    const openai = { OPENAI_API_KEY: fakeSecret("openai-key") };
+    const gemini = { GEMINI_API_KEY: fakeSecret("google-api-key") };
+    const compatible = { OPSCREW_COMPATIBLE_BASE_URL: "http://localhost:11434/v1" };
+    const runtimeOf = (env: Record<string, string>) =>
+      createPhaseDeps(createTestContext({ cwd: root, env: { OPSCREW_HOME: home, ...env } }))
+        .runtime;
+
+    expect(runtimeOf({ ...anthropic, ...openai, ...gemini, ...compatible })).toBeInstanceOf(
+      ClaudeAgentRuntime,
+    );
+    expect(runtimeOf({ ...openai, ...gemini, ...compatible })).toBeInstanceOf(OpenAIAgentRuntime);
+    expect(runtimeOf({ ...gemini, ...compatible })).toBeInstanceOf(GeminiAgentRuntime);
+    expect(runtimeOf({ GOOGLE_API_KEY: fakeSecret("google-api-key") })).toBeInstanceOf(
+      GeminiAgentRuntime,
+    );
+    expect(runtimeOf({ GOOGLE_GENAI_USE_VERTEXAI: "True" })).toBeInstanceOf(GeminiAgentRuntime);
+    expect(runtimeOf(compatible)).toBeInstanceOf(OpenAICompatibleAgentRuntime);
+
+    const all = { ...anthropic, ...openai, ...gemini, ...compatible };
+    expect(runtimeOf({ ...all, OPSCREW_RUNTIME: "gemini" })).toBeInstanceOf(GeminiAgentRuntime);
+    expect(runtimeOf({ ...all, OPSCREW_RUNTIME: "openai-compatible" })).toBeInstanceOf(
+      OpenAICompatibleAgentRuntime,
+    );
+    expect(runtimeOf({ ...all, OPSCREW_RUNTIME: "Claude" })).toBeInstanceOf(ClaudeAgentRuntime);
+
+    const noAi = createTestContext({ cwd: root, env: { ...all, OPSCREW_RUNTIME: "gemini" } });
+    expect(createPhaseDeps(noAi, { ai: false }).runtime).toBeUndefined();
+  });
+
+  it("gives the Gemini and compatible runtimes the model named, and the compatible one none by default", async () => {
+    const gemini = createTestContext({
+      cwd: root,
+      env: { OPSCREW_HOME: home, GEMINI_API_KEY: fakeSecret("google-api-key") },
+    });
+    expect(createPhaseDeps(gemini).runtime?.defaultModelFor?.("adapt")).toBe("gemini-4-hydrogen");
+    expect(
+      createPhaseDeps(gemini, { model: "gemini-4-neon" }).runtime?.defaultModelFor?.("analyze"),
+    ).toBe("gemini-4-neon");
+
+    const compatible = createTestContext({
+      cwd: root,
+      env: { OPSCREW_HOME: home, OPSCREW_COMPATIBLE_BASE_URL: "http://localhost:11434/v1" },
+    });
+    const unnamed = createPhaseDeps(compatible).runtime;
+    expect(await unnamed?.isConfigured()).toMatchObject({
+      ok: false,
+      hint: expect.stringMatching(/--model.*OPSCREW_MODEL/),
+    });
+    const named = createPhaseDeps(compatible, { model: "qwen-coder" }).runtime;
+    expect(await named?.isConfigured()).toEqual({ ok: true });
+    expect(named?.defaultModelFor?.("adapt")).toBe("qwen-coder");
+  });
+
+  it("registers the Gemini and compatible keys with the redactor", () => {
+    const keys = {
+      GEMINI_API_KEY: fakeSecret("google-api-key", "gemini"),
+      GOOGLE_API_KEY: fakeSecret("google-api-key", "google"),
+      OPSCREW_COMPATIBLE_API_KEY: fakeSecret("hcloud-token", "compatible"),
+    };
+    const deps = createPhaseDeps(createTestContext({ cwd: root, env: keys }));
+    for (const key of Object.values(keys)) {
+      expect(deps.redactor.redact(`key ${key}`)).not.toContain(key);
+    }
+  });
+
+  it("names every runtime's variables in the setup hint", () => {
+    for (const name of [
+      "ANTHROPIC_API_KEY",
+      "OPENAI_API_KEY",
+      "GEMINI_API_KEY",
+      "GOOGLE_GENAI_USE_VERTEXAI",
+      "OPSCREW_COMPATIBLE_BASE_URL",
+      "OPSCREW_RUNTIME",
+    ]) {
+      expect(MODEL_SETUP_HINT).toContain(name);
+    }
   });
 
   it("uses attached services, but never a runtime with --no-ai", async () => {
@@ -149,6 +240,16 @@ describe("createPhaseDeps", () => {
       expect(stored).toContain("Commit 2 files");
     } finally {
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("budgetOption", () => {
+  it("takes a positive number of US dollars", () => {
+    expect(budgetOption("2")).toBe(2);
+    expect(budgetOption(" 0.25 ")).toBe(0.25);
+    for (const bad of ["0", "-1", "two", "", "Infinity"]) {
+      expect(() => budgetOption(bad)).toThrow("Give the spending limit in US dollars");
     }
   });
 });

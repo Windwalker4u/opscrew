@@ -1,4 +1,4 @@
-import type { PhaseResult } from "@opscrew/contracts";
+import type { AgentRuntime, PhaseResult, RuntimeEvent } from "@opscrew/contracts";
 import {
   ensureStateDir,
   errorMessage,
@@ -58,6 +58,11 @@ export interface AnalyzeOptions {
    * the one in its record's folder (`opscrew/apps/<key>/app.yaml`): another folder is refused.
    */
   appDir?: string;
+  /**
+   * Spending limit of the Analyst in USD (CLI `--max-budget`). Default USD 0.50, and none on an
+   * OpenAI-compatible server, which often reports no cost (a local one costs nothing).
+   */
+  maxBudgetUsd?: number;
 }
 
 export interface AnalyzeResult {
@@ -66,12 +71,46 @@ export interface AnalyzeResult {
   markdown: string;
   /** Model spend in USD (0 when no model ran). */
   costUsd: number;
+  /**
+   * Set when the model ran with `costUsd` 0: `local` for a model on this machine or a private
+   * network (no charge), `unknown` when the model reported no cost (its price is unknown).
+   */
+  priced?: RunPricing;
   /** Why the AI step did not refine the result, when it was requested but skipped or failed. */
   aiSkippedReason?: string;
 }
 
 const MAX_TURNS = 25;
 const MAX_BUDGET_USD = 0.5;
+
+/** Why a model run's `costUsd` is 0: no charge (`local`), or no reported price (`unknown`). */
+export type RunPricing = "local" | "unknown";
+
+/** The pricing of a run that took turns and cost USD 0, from the runtime's `priced`. */
+export function runPricing(result: PhaseResult<unknown>): RunPricing | undefined {
+  if (result.priced !== undefined) return result.priced;
+  return result.turns > 0 && result.costUsd === 0 ? "unknown" : undefined;
+}
+
+/**
+ * The phase's spending limit: the one given, else `fallback`, except on an OpenAI-compatible
+ * server, which gets none unless one is given (it often reports no cost; spec 052 US2.3).
+ */
+export function phaseBudget(
+  runtime: AgentRuntime,
+  given: number | undefined,
+  fallback: number,
+): number | undefined {
+  if (given !== undefined) return given;
+  return runtime.id === "openai-compatible" ? undefined : fallback;
+}
+
+/** Shows a runtime's `Warning:` status events (an unencrypted server address) as warnings. */
+export function warnOnRuntimeWarning(event: RuntimeEvent, warn: (message: string) => void): void {
+  if (event.kind === "status" && event.message.startsWith("Warning: ")) {
+    warn(event.message.slice("Warning: ".length));
+  }
+}
 
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
 
@@ -90,8 +129,6 @@ export async function runAnalyze(
   options: AnalyzeOptions = {},
 ): Promise<AnalyzeResult> {
   const { ai = true } = options;
-  const model =
-    options.model ?? deps.runtime?.defaultModelFor?.("analyze") ?? DEFAULT_ANALYST_MODEL;
   const { reporter, paths } = deps;
   return runPhase(deps, "analyze", async () => {
     await ensureStateDir(paths);
@@ -141,10 +178,12 @@ export async function runAnalyze(
     };
 
     let costUsd = 0;
+    let priced: RunPricing | undefined;
     let aiSkippedReason: string | undefined;
     if (ai) {
-      const enriched = await enrich(deps, architecture, deterministic, model, summarizeOptions);
+      const enriched = await enrich(deps, architecture, deterministic, options, summarizeOptions);
       costUsd = enriched.costUsd;
+      priced = enriched.priced;
       if (enriched.architecture !== undefined) architecture = enriched.architecture;
       else aiSkippedReason = enriched.reason;
     }
@@ -172,6 +211,7 @@ export async function runAnalyze(
       architecture,
       markdown,
       costUsd,
+      ...(priced !== undefined ? { priced } : {}),
       ...(aiSkippedReason !== undefined ? { aiSkippedReason } : {}),
     };
   });
@@ -224,19 +264,21 @@ interface Enrichment {
   architecture?: Architecture;
   reason?: string;
   costUsd: number;
+  priced?: RunPricing;
 }
 
 async function enrich(
   deps: PhaseDeps,
   base: Architecture,
   deterministic: { summary: string; risks: string[] },
-  model: string,
+  options: AnalyzeOptions,
   summarizeOptions: { appCandidates: string[] },
 ): Promise<Enrichment> {
   const { reporter, redactor, runtime } = deps;
+  let priced: RunPricing | undefined;
   const skip = (reason: string, costUsd = 0): Enrichment => {
     reporter.warn(`Skipped the AI step: ${reason} The deterministic analysis was written instead.`);
-    return { reason, costUsd };
+    return { reason, costUsd, ...(priced === undefined ? {} : { priced }) };
   };
 
   if (runtime === undefined) {
@@ -249,6 +291,9 @@ async function enrich(
     const hint = availability.hint !== undefined ? ` ${availability.hint}` : "";
     return skip(redactor.redact(`${availability.reason ?? "The model is not available."}${hint}`));
   }
+  // Only now: a runtime without a model (an OpenAI-compatible server) says so in `isConfigured`.
+  const model = options.model ?? runtime.defaultModelFor?.("analyze") ?? DEFAULT_ANALYST_MODEL;
+  const maxBudgetUsd = phaseBudget(runtime, options.maxBudgetUsd, MAX_BUDGET_USD);
 
   reporter.step(`Asking the Analyst (${model}) to review the code (read-only)`);
   let result: PhaseResult<AnalystOutput>;
@@ -267,16 +312,28 @@ async function enrich(
       },
       model,
       maxTurns: MAX_TURNS,
-      maxBudgetUsd: MAX_BUDGET_USD,
+      ...(maxBudgetUsd === undefined ? {} : { maxBudgetUsd }),
+      onEvent: (event) => warnOnRuntimeWarning(event, (message) => reporter.warn(message)),
     });
   } catch (error) {
     return skip(redactor.redact(`the Analyst failed (${errorMessage(error)}).`));
   }
 
   const { costUsd } = result;
-  await deps.costs.append({ phase: "analyze", model: result.model ?? model, costUsd });
+  priced = runPricing(result);
+  await deps.costs.append({
+    phase: "analyze",
+    model: result.model ?? model,
+    costUsd,
+    ...(result.priced === undefined ? {} : { priced: result.priced }),
+  });
+  const turns = plural(result.turns, "turn");
   reporter.info(
-    `The Analyst used ${plural(result.turns, "turn")} and cost $${costUsd.toFixed(4)}.`,
+    priced === "local"
+      ? `The Analyst used ${turns} on a local model (no charge).`
+      : priced === "unknown"
+        ? `The Analyst used ${turns}; its price is unknown (the model reported no cost).`
+        : `The Analyst used ${turns} and cost $${costUsd.toFixed(4)}.`,
   );
 
   if (!result.ok || result.output === undefined) {
@@ -311,7 +368,7 @@ async function enrich(
     return skip("the refined architecture did not pass validation.", costUsd);
   }
   reporter.success("The Analyst refined the summary and risks.");
-  return { architecture: candidate.data, costUsd };
+  return { architecture: candidate.data, costUsd, ...(priced === undefined ? {} : { priced }) };
 }
 
 const CORRECTABLE = ["appKind", "port", "startCommand", "healthEndpoint"] as const;

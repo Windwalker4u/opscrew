@@ -44,11 +44,14 @@ import {
   DefaultToolPolicy,
   NodeCommandRunner,
   nodeRealpath,
+  orText,
   registerEnvSecrets,
   systemClock,
 } from "@opscrew/core";
 import { ClaudeAgentRuntime } from "@opscrew/runtime-claude";
-import { OpenAIAgentRuntime } from "@opscrew/runtime-openai";
+import { GeminiAgentRuntime } from "@opscrew/runtime-gemini";
+import { OpenAIAgentRuntime, OpenAICompatibleAgentRuntime } from "@opscrew/runtime-openai";
+import { InvalidArgumentError } from "commander";
 import { createApprovalHandler, PlanOnlyApprovalHandler } from "./approval";
 import type { ValueInput } from "./commands/values";
 import type { CliContext } from "./context";
@@ -182,7 +185,7 @@ interface PhaseDepsOptions {
   environment?: string;
   /** Allow a model for this run (`--no-ai` sets false). Default true. */
   ai?: boolean;
-  /** Default model of the Claude runtime (phases usually name their own). */
+  /** Model named with `--model` or `OPSCREW_MODEL`: every runtime's default for this run. */
   model?: string;
   /** Every `--approve <hash>`: the non-interactive handler grants exactly these plans. */
   approveHashes?: readonly string[];
@@ -216,35 +219,61 @@ function openaiConfigured(env: Record<string, string | undefined>): boolean {
   return (env.OPENAI_API_KEY ?? "").trim() !== "";
 }
 
-/** Picks which built-in AI runtime to create from `env`, or `undefined` when none is configured. */
+/** A Gemini API key, or the Vertex AI flag (`true` in any case, as `@google/genai` reads it). */
+function geminiConfigured(env: Record<string, string | undefined>): boolean {
+  return (
+    ["GEMINI_API_KEY", "GOOGLE_API_KEY"].some((name) => (env[name] ?? "").trim() !== "") ||
+    ["GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_GENAI_USE_ENTERPRISE"].some(
+      (name) => env[name]?.trim().toLowerCase() === "true",
+    )
+  );
+}
+
+/** The address of an OpenAI-compatible server (Ollama, vLLM, LM Studio, llama.cpp). */
+function compatibleConfigured(env: Record<string, string | undefined>): boolean {
+  return (env.OPSCREW_COMPATIBLE_BASE_URL ?? "").trim() !== "";
+}
+
+const RUNTIME_KINDS = ["claude", "openai", "gemini", "openai-compatible"] as const;
+type RuntimeKind = (typeof RUNTIME_KINDS)[number];
+
+/**
+ * Picks which built-in AI runtime to create from `env` (spec 052 US1.3): `OPSCREW_RUNTIME` when it
+ * names one, else the first configured of Anthropic, OpenAI, Gemini and an OpenAI-compatible
+ * server, or `undefined` when none is.
+ */
 function selectRuntimeKind(
   env: Record<string, string | undefined>,
   reporter: Reporter,
-): "claude" | "openai" | undefined {
+): RuntimeKind | undefined {
   const raw = env.OPSCREW_RUNTIME?.trim() ?? "";
   const forced = raw.toLowerCase();
-  if (forced === "openai") return "openai";
-  if (forced === "claude" || forced === "anthropic") return "claude";
+  if (forced === "anthropic") return "claude";
+  const named = RUNTIME_KINDS.find((kind) => kind === forced);
+  if (named !== undefined) return named;
   if (raw !== "") {
     reporter.warn(
-      `Ignoring unknown OPSCREW_RUNTIME=${JSON.stringify(raw)}; expected "claude" or "openai".`,
+      `Ignoring unknown OPSCREW_RUNTIME=${JSON.stringify(raw)}; expected ${orText(RUNTIME_KINDS.map((kind) => JSON.stringify(kind)))}.`,
     );
   }
   if (claudeConfigured(env)) return "claude";
   if (openaiConfigured(env)) return "openai";
+  if (geminiConfigured(env)) return "gemini";
+  if (compatibleConfigured(env)) return "openai-compatible";
   return undefined;
 }
 
 /** Plain-English hint shown when a command could use a model but none is configured. */
 export const MODEL_SETUP_HINT =
-  "To use the AI agents, set ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN), OPENAI_API_KEY (with optional OPENAI_BASE_URL for compatible gateways), or set CLAUDE_CODE_USE_BEDROCK=1, CLAUDE_CODE_USE_VERTEX=1 or CLAUDE_CODE_USE_FOUNDRY=1 with that provider's credentials.";
+  "To use the AI agents, set ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN), OPENAI_API_KEY (with optional OPENAI_BASE_URL for compatible gateways), GEMINI_API_KEY (or GOOGLE_API_KEY; or GOOGLE_GENAI_USE_VERTEXAI=true with GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_LOCATION for Vertex AI), or OPSCREW_COMPATIBLE_BASE_URL with --model or OPSCREW_MODEL for an open model on an OpenAI-compatible server (Ollama, vLLM, LM Studio, llama.cpp), or set CLAUDE_CODE_USE_BEDROCK=1, CLAUDE_CODE_USE_VERTEX=1 or CLAUDE_CODE_USE_FOUNDRY=1 with that provider's credentials. With several set, OPSCREW_RUNTIME (claude, openai, gemini or openai-compatible) picks one.";
 
 /**
  * Builds the {@link PhaseDeps} for one command run from `ctx` (see `buildPhaseDeps`): project
  * paths (honouring `OPSCREW_HOME`), the file-backed stores, an approval gate with the interactive
  * handler on a TTY or the `--approve <hash>` handler otherwise, a `NodeCommandRunner`, the global
- * `fetch`, and `ctx.redactor` with the environment's secrets registered. The Claude runtime is
- * added only when `ai` is not false and Claude credentials are configured.
+ * `fetch`, and `ctx.redactor` with the environment's secrets registered. An AI runtime (Claude,
+ * OpenAI, Gemini or an OpenAI-compatible server, see `selectRuntimeKind`) is added only when `ai`
+ * is not false and one is configured or forced with `OPSCREW_RUNTIME`.
  */
 export function createPhaseDeps(ctx: CliContext, options: PhaseDepsOptions = {}): PhaseDeps {
   const extra = servicesOf(ctx);
@@ -302,28 +331,24 @@ export function createPhaseDeps(ctx: CliContext, options: PhaseDepsOptions = {})
   if (extra.runtime !== undefined) return { ...deps, runtime: extra.runtime };
   const chosen = selectRuntimeKind(ctx.env, deps.reporter);
   if (chosen === undefined) return deps;
-  if (chosen === "openai") {
-    const runtime = new OpenAIAgentRuntime({
-      policy: new DefaultToolPolicy({ realpath: nodeRealpath }),
-      audit: deps.audit,
-      redact: ctx.redactor.redact,
-      approvals: deps.approvals,
-      runner: deps.runner,
-      fetch: deps.fetch,
-      env: ctx.env,
-      ...(options.model === undefined ? {} : { defaultModel: options.model }),
-    });
-    return { ...deps, runtime };
-  }
-  // Phases record their own spend in the cost ledger, so the runtime gets none (no doubles).
-  const confirmInstall = sdkInstallConsent(ctx, options.assumeYes === true);
-  const runtime = new ClaudeAgentRuntime({
+  // Phases record their own spend in the cost ledger, so no runtime gets one (no doubles).
+  const shared = {
     policy: new DefaultToolPolicy({ realpath: nodeRealpath }),
     audit: deps.audit,
     redact: ctx.redactor.redact,
     approvals: deps.approvals,
     env: ctx.env,
     ...(options.model === undefined ? {} : { defaultModel: options.model }),
+  };
+  const local = { ...shared, runner: deps.runner, fetch: deps.fetch };
+  if (chosen === "openai") return { ...deps, runtime: new OpenAIAgentRuntime(local) };
+  if (chosen === "gemini") return { ...deps, runtime: new GeminiAgentRuntime(local) };
+  if (chosen === "openai-compatible") {
+    return { ...deps, runtime: new OpenAICompatibleAgentRuntime(local) };
+  }
+  const confirmInstall = sdkInstallConsent(ctx, options.assumeYes === true);
+  const runtime = new ClaudeAgentRuntime({
+    ...shared,
     sdk: {
       homeDir: deps.paths.homeDir,
       runner: deps.runner,
@@ -349,6 +374,15 @@ export function sdkInstallConsent(
     const answer = await prompts.confirm({ message: question, initialValue: true });
     return !prompts.isCancel(answer) && answer === true;
   };
+}
+
+/** Commander parser of `--max-budget <usd>`: a positive, finite number of US dollars. */
+export function budgetOption(value: string): number {
+  const usd = value.trim() === "" ? Number.NaN : Number(value.trim());
+  if (!Number.isFinite(usd) || usd <= 0) {
+    throw new InvalidArgumentError("Give the spending limit in US dollars, such as 0.5 or 2.");
+  }
+  return usd;
 }
 
 /** `--model <id>`, else `OPSCREW_MODEL`, else undefined (the phase's default model). */

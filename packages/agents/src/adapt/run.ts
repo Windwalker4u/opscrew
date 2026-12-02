@@ -30,6 +30,7 @@ import {
   readArtifact,
 } from "@opscrew/plan-schema";
 import { scanDockerfile } from "@opscrew/secops";
+import { phaseBudget, type RunPricing, runPricing, warnOnRuntimeWarning } from "../analyze/run";
 import { appFlag } from "../apps/choice";
 import type { PhaseDeps } from "../context";
 import { backgroundJobsWarning } from "../design/background-jobs";
@@ -106,6 +107,11 @@ export interface RunAdaptOptions {
   /** Model for the Code-change agent. Default `claude-opus-5-5`. */
   model?: string;
   /**
+   * Spending limit of the Code-change agent in USD (CLI `--max-budget`). Default USD 3, and none
+   * on an OpenAI-compatible server, which often reports no cost (a local one costs nothing).
+   */
+  maxBudgetUsd?: number;
+  /**
    * GitHub client override (tests, MCP). Default: a `GitHubClient` with the token from
    * `GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`; without a token no pull request is opened.
    */
@@ -138,6 +144,8 @@ export interface AdaptResult {
   /** True when the Code-change agent ran. */
   aiRan: boolean;
   costUsd: number;
+  /** Why the agent's `costUsd` is 0 when it is: no charge (`local`) or no reported price (`unknown`). */
+  priced?: RunPricing;
   committed: boolean;
   commitSha?: string;
   pushed: boolean;
@@ -209,7 +217,6 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
   const { paths, reporter } = deps;
   const ai = options.ai ?? true;
   const push = options.push ?? true;
-  const model = options.model ?? deps.runtime?.defaultModelFor?.("adapt") ?? CODE_CHANGE_MODEL;
   const { say, warn, audit } = voice(deps);
 
   reporter.step("Preparing the code for deployment");
@@ -605,11 +612,20 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
   // 4. Code-change agent for everything else.
   let aiRan = false;
   let costUsd = 0;
+  let priced: RunPricing | undefined;
   let addedDependencies: string[] = [];
   if (forAgent.length > 0) {
     const runtime = await codeChangeRuntime(deps, ai);
     if (typeof runtime !== "string") {
       aiRan = true;
+      // Only now: a runtime without a model (an OpenAI-compatible server) says so in `isConfigured`.
+      const model = options.model ?? runtime.defaultModelFor?.("adapt") ?? CODE_CHANGE_MODEL;
+      const maxBudgetUsd = phaseBudget(runtime, options.maxBudgetUsd, 3);
+      if (runtime.id === "openai-compatible") {
+        warn(
+          "The Code-change agent runs on an open model through an OpenAI-compatible server. Small open models can make wrong edits: review every change before you approve the commit, which needs the same approval as on any other model.",
+        );
+      }
       reporter.step(
         `Running the Code-change agent (${model}) on ${plural(forAgent.length, "change")}`,
       );
@@ -627,13 +643,20 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
         model,
         effort: "high",
         maxTurns: 60,
-        maxBudgetUsd: 3,
+        ...(maxBudgetUsd === undefined ? {} : { maxBudgetUsd }),
         onEvent: (event) => {
           if (event.kind === "tool-denied") warn(`Blocked agent action: ${event.message}`);
+          warnOnRuntimeWarning(event, warn);
         },
       });
       costUsd = result.costUsd;
-      await deps.costs.append({ phase: "adapt", model: result.model ?? model, costUsd });
+      priced = runPricing(result);
+      await deps.costs.append({
+        phase: "adapt",
+        model: result.model ?? model,
+        costUsd,
+        ...(result.priced === undefined ? {} : { priced: result.priced }),
+      });
       const report = result.ok ? CodeChangeReportSchema.safeParse(result.output) : undefined;
       if (report?.success) {
         addedDependencies = applyReport(report.data, forAgent, set, warn);
@@ -688,6 +711,7 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
     addedDependencies,
     aiRan,
     costUsd,
+    ...(priced === undefined ? {} : { priced }),
     committed: false,
     pushed: false,
   };

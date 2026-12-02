@@ -65,6 +65,10 @@ const ALWAYS_PREFIXES = [
   "CLOUDCLI_",
   "ARM_",
   "VSCODE_GIT_ASKPASS_",
+  // The Gemini and OpenAI-compatible runtimes run in OpsCrew's own process, never in the agent's.
+  "GEMINI_",
+  "GOOGLE_GENAI_",
+  "OPSCREW_COMPATIBLE_",
 ];
 
 /** Model credentials the agent SDK needs; never removed. */
@@ -83,6 +87,8 @@ const CLOUD_FAMILIES: CloudFamily[] = [
     matches: (n) =>
       n === "GOOGLE_APPLICATION_CREDENTIALS" ||
       n === "GOOGLE_CREDENTIALS" ||
+      n === "GOOGLE_CLOUD_PROJECT" ||
+      n === "GOOGLE_CLOUD_LOCATION" ||
       n.startsWith("CLOUDSDK_"),
   },
   {
@@ -105,9 +111,11 @@ function isRemoved(name: string, env: Record<string, string | undefined>): boole
 /**
  * Returns a new environment for the agent subprocess without secrets ({@link isSecretEnvName}),
  * `TF_VAR_*`, `ARM_*`, `CONTABO_*`, `CNTB_*` (Contabo's credentials), `OVH_*` (OVHcloud's), `KAMATERA_*` and `CLOUDCLI_*` (Kamatera's), the account names of provider credentials (`CLOUDFLARE_EMAIL`,
- * `NAMECHEAP_API_USER`) and credential channels such as `SSH_AUTH_SOCK`.
+ * `NAMECHEAP_API_USER`), credential channels such as `SSH_AUTH_SOCK`, and the Gemini and
+ * OpenAI-compatible runtimes' variables (`GEMINI_*`, `GOOGLE_GENAI_*`, `OPSCREW_COMPATIBLE_*`).
  * `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are kept; `AWS_*`, Google
- * credentials/`CLOUDSDK_*` and `AZURE_*` (plus `ANTHROPIC_FOUNDRY_API_KEY`) are kept only when
+ * credentials/`GOOGLE_CLOUD_PROJECT`/`GOOGLE_CLOUD_LOCATION`/`CLOUDSDK_*` and `AZURE_*` (plus
+ * `ANTHROPIC_FOUNDRY_API_KEY`) are kept only when
  * `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` or `CLAUDE_CODE_USE_FOUNDRY` is `1`.
  * Undefined values are dropped. The input is not modified.
  */

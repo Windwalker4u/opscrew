@@ -97,6 +97,15 @@ describe("sanitizeAgentEnv", () => {
     "SMTP_PASSWD",
     "JWT_PRIVATE_KEY",
     "OPENAI_API_KEY",
+    // Gemini, Vertex AI (for Gemini) and the OpenAI-compatible server: the model runtimes' own.
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_GENAI_USE_VERTEXAI",
+    "GOOGLE_GENAI_USE_ENTERPRISE",
+    "GOOGLE_CLOUD_PROJECT",
+    "GOOGLE_CLOUD_LOCATION",
+    "OPSCREW_COMPATIBLE_BASE_URL",
+    "OPSCREW_COMPATIBLE_API_KEY",
     "OPSCREW_E2E_HCLOUD_TOKEN",
     "STRIPE_SECRET_KEY",
     "CLIENT_SECRET_VALUE",
@@ -167,6 +176,23 @@ describe("sanitizeAgentEnv", () => {
     expect(sanitizeAgentEnv(env)).toEqual({
       ANTHROPIC_VERTEX_PROJECT_ID: "demo",
       CLOUD_ML_REGION: "us-east5",
+    });
+  });
+
+  it("keeps the Google Cloud project and location for Claude on Vertex, never Gemini's variables", () => {
+    const vertex = { GOOGLE_CLOUD_PROJECT: "demo", GOOGLE_CLOUD_LOCATION: "global" };
+    const gemini = {
+      GEMINI_API_KEY: FAKE,
+      GOOGLE_API_KEY: FAKE,
+      GOOGLE_GENAI_USE_VERTEXAI: "true",
+      OPSCREW_COMPATIBLE_BASE_URL: "http://localhost:11434/v1",
+    };
+    expect(sanitizeAgentEnv({ ...vertex, ...gemini, CLAUDE_CODE_USE_VERTEX: "1" })).toEqual({
+      ...vertex,
+      CLAUDE_CODE_USE_VERTEX: "1",
+    });
+    expect(sanitizeAgentEnv({ ...vertex, ...gemini, PATH: "/usr/bin" })).toEqual({
+      PATH: "/usr/bin",
     });
   });
 

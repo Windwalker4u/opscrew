@@ -153,10 +153,13 @@ export class OpenAICompatibleAgentRuntime implements AgentRuntime {
     throw new OpsCrewError("RUNTIME_NOT_CONFIGURED", NO_MODEL_MESSAGE, { hint: NO_MODEL_HINT });
   }
 
+  /** Needs a usable `OPSCREW_COMPATIBLE_BASE_URL` and a named model. */
   async isConfigured(): Promise<RuntimeAvailability> {
     const url = baseUrlOf(this.#env());
-    if (typeof url !== "string") return { ok: true };
-    return { ok: false, reason: url, hint: CONFIG_HINT };
+    if (typeof url === "string") return { ok: false, reason: url, hint: CONFIG_HINT };
+    if (this.#model === undefined)
+      return { ok: false, reason: NO_MODEL_MESSAGE, hint: NO_MODEL_HINT };
+    return { ok: true };
   }
 
   async runPhase<T>(request: PhaseRequest<T>): Promise<PhaseResult<T>> {
@@ -208,13 +211,15 @@ class CompatiblePhaseRun<T> extends PhaseRun<T> {
     }
     this.emit({ kind: "status", message: `Agent session started (${this.model}).` });
 
-    const result = await this.#loop(url, local);
+    const looped = await this.#loop(url, local);
+    const result: PhaseResult<T> =
+      local && this.costUsd === 0 ? { ...looped, priced: "local" } : looped;
     if (this.turns > 0) {
       await this.options.costLedger?.append({
         phase: this.request.phase,
         model: this.model,
         costUsd: this.costUsd,
-        ...(local && this.costUsd === 0 ? { priced: "local" as const } : {}),
+        ...(result.priced === undefined ? {} : { priced: result.priced }),
       });
     }
     return this.finish(result);
