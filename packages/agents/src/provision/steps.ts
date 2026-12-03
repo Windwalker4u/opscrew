@@ -39,6 +39,7 @@ import {
   publishDeploySetup,
   type RecoveryCopy,
 } from "./publish";
+import { pushStartsRun } from "./push-paths";
 import { withCloudflareZone } from "./render";
 import { deploySecretsStoredFor } from "./secrets";
 import { withPlacement } from "./servers";
@@ -293,9 +294,22 @@ export function mergeDeploysNote(
   plan: Pick<DeployPlan, "cicd">,
   published: PublishResult,
   storedNow: boolean,
+  /** The deploy workflow's `on.push.paths` (`workflowPushPaths`), when it has a filter. */
+  workflow: { pushPaths?: readonly string[] } = {},
 ): string | undefined {
   const { base } = published;
-  if (published.prUrl) return `Merging ${published.prUrl} deploys the app.`;
+  if (published.prUrl) {
+    const { changed } = published;
+    // A merge that changes none of the files the deploy reads (only opscrew/plan.yaml) starts no run.
+    if (
+      workflow.pushPaths !== undefined &&
+      changed !== undefined &&
+      !pushStartsRun(workflow.pushPaths, changed)
+    ) {
+      return `Merging ${published.prUrl} records the change but starts no deploy, since it changes none of the files the deploy reads. The app gets it at the next deploy: run ${posix.basename(plan.cicd.workflowPath)} on ${base} in GitHub Actions, or wait for the next push.`;
+    }
+    return `Merging ${published.prUrl} deploys the app.`;
+  }
   if (published.published) {
     return published.branch !== base
       ? `Merging ${published.branch} into ${base} deploys the app.`
