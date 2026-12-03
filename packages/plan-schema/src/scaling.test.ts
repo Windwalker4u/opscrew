@@ -237,6 +237,132 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
     expect(hasRemoteAppCopies(plan)).toBe(false);
   });
 
+  it("validates scaling.loadBalancer.kind provider and cloudflare against the provider registry (058 Wave A)", async () => {
+    const plan = await basePlan();
+    const withCopy = {
+      ...plan,
+      app: { ...plan.app, servers: ["web-2"] },
+      servers: [
+        {
+          name: "web-2",
+          target: {
+            provider: "hetzner" as const,
+            mode: "vps-compose" as const,
+            location: "nbg1",
+            serverType: "cpx22",
+            backups: false,
+          },
+        },
+      ],
+      network: networkFor(["web-2"]),
+    };
+
+    // 1. Supported provider ("hetzner") accepts kind: "provider" with optional size & health interval.
+    const hetznerLb = DeployPlanSchema.parse({
+      ...withCopy,
+      scaling: {
+        loadBalancer: {
+          kind: "provider",
+          policy: "least_conn",
+          size: "lb11",
+          healthCheckIntervalSeconds: 15,
+        },
+      },
+    });
+    expect(hetznerLb.scaling?.loadBalancer).toEqual({
+      kind: "provider",
+      policy: "least_conn",
+      size: "lb11",
+      healthCheckIntervalSeconds: 15,
+    });
+
+    // 2. Provider without managed LB ("contabo") is refused with a plain message naming supported providers.
+    const contaboLb = DeployPlanSchema.safeParse({
+      ...withCopy,
+      target: {
+        provider: "contabo",
+        mode: "vps-compose",
+        location: "EU",
+        serverType: "V45",
+        backups: false,
+        edge: "caddy",
+      },
+      servers: [
+        {
+          name: "web-2",
+          target: {
+            provider: "contabo",
+            mode: "vps-compose",
+            location: "EU",
+            serverType: "V45",
+            backups: false,
+          },
+        },
+      ],
+      scaling: { loadBalancer: { kind: "provider" } },
+    });
+    expect(contaboLb.success).toBe(false);
+    if (!contaboLb.success) {
+      expect(
+        contaboLb.error.issues.some(
+          (i) =>
+            i.message.includes("has no managed cloud load balancer") &&
+            i.message.includes("hetzner") &&
+            i.message.includes("digitalocean") &&
+            i.message.includes("ovhcloud"),
+        ),
+      ).toBe(true);
+    }
+
+    // 3. Cross-provider web copies refuse kind: "provider" and recommend "cloudflare" or "edge".
+    const mixedProviders = DeployPlanSchema.safeParse({
+      ...withCopy,
+      servers: [
+        {
+          name: "web-2",
+          target: {
+            provider: "digitalocean",
+            mode: "vps-compose",
+            location: "fra1",
+            serverType: "s-2vcpu-2gb",
+            backups: false,
+          },
+        },
+      ],
+      scaling: { loadBalancer: { kind: "provider" } },
+    });
+    expect(mixedProviders.success).toBe(false);
+    if (!mixedProviders.success) {
+      expect(
+        mixedProviders.error.issues.some((i) =>
+          i.message.includes('use kind "cloudflare" or "edge" for cross-provider load balancing'),
+        ),
+      ).toBe(true);
+    }
+
+    // 4. kind: "cloudflare" works across mixed providers with Cloudflare DNS + domain, and refuses without them.
+    const cfOk = DeployPlanSchema.safeParse({
+      ...withCopy,
+      dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true },
+      scaling: { loadBalancer: { kind: "cloudflare", policy: "least_conn" } },
+    });
+    expect(cfOk.success).toBe(true);
+
+    const cfNoDns = DeployPlanSchema.safeParse({
+      ...withCopy,
+      dns: { provider: "none", proxied: false },
+      scaling: { loadBalancer: { kind: "cloudflare" } },
+    });
+    expect(cfNoDns.success).toBe(false);
+    if (!cfNoDns.success) {
+      expect(
+        cfNoDns.error.issues.some((i) =>
+          i.message.includes("requires Cloudflare DNS with a domain"),
+        ),
+      ).toBe(true);
+    }
+  });
+
   it("accepts ProjectFacts.statelessIssues in ArchitectureSchema", async () => {
     const raw = JSON.parse(await fixture("architecture.json")) as Record<string, unknown>;
     const facts = raw.facts as Record<string, unknown>;

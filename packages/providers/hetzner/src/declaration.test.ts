@@ -13,6 +13,12 @@ describe("Hetzner's declaration", () => {
       defaultImage: "ubuntu-24.04",
       credentials: { envPrefixes: ["HCLOUD", "HETZNER"], redaction: [] },
       agentPolicy: { commands: ["hcloud"], configDirs: ["hcloud"] },
+      loadBalancer: {
+        defaultSize: "lb11",
+        priceKey: "lb11",
+        monthlyPrice: 6.49,
+        currency: "EUR",
+      },
     });
   });
 

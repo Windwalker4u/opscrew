@@ -174,6 +174,14 @@ const DeclarationSchema = z.strictObject({
     commands: z.array(z.string()),
     configDirs: z.array(z.string()),
   }),
+  loadBalancer: z
+    .strictObject({
+      defaultSize: z.string().min(1, "must name the default load balancer size"),
+      priceKey: z.string().min(1, "must name a price key"),
+      monthlyPrice: z.number().nonnegative("must be a non-negative monthly price"),
+      currency: z.enum(["EUR", "USD"]),
+    })
+    .optional(),
 });
 
 /** A path in the declaration as problems name it, for example `credentials.redaction[0]`. */

@@ -32,6 +32,16 @@ export type EdgeOriginAuth = "cloudflare-aop" | "mtls-client-cert" | "shared-hea
  */
 export type EdgeOriginIpFiltering = "compact-cidrs" | "dynamic-ips";
 
+/** Optional multi-origin edge load balancing capability (for example Cloudflare Load Balancing, Feature 058). */
+export interface EdgeProviderLoadBalancing {
+  /** Base monthly price in USD (for example $5/mo for 2 origins on Cloudflare). */
+  baseMonthlyUsd: number;
+  /** Additional monthly price in USD per origin beyond the first 2. */
+  perAdditionalOriginUsd: number;
+  /** Vendored Terraform/OpenTofu load balancer module shipped by the edge provider package. */
+  module: EdgeProviderTerraformModule;
+}
+
 /** Capabilities of an edge proxy provider. */
 export interface EdgeProviderCapabilities {
   /** How the edge authenticates upstream requests to the origin server. */
@@ -48,6 +58,8 @@ export interface EdgeProviderCapabilities {
    * (for example `CF-Connecting-IP`, `X-Real-IP`, `X-Forwarded-For`, `Fastly-Client-IP`).
    */
   realIpHeader: string;
+  /** Optional multi-origin load balancing capability (Feature 058 Wave A). */
+  loadBalancing?: EdgeProviderLoadBalancing;
 }
 
 /** How an edge/DNS provider's API credentials are supplied. */

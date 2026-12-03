@@ -1,6 +1,7 @@
 import type { CloudProviderDefinition, ModuleCall } from "@opscrew/contracts";
 import declaration from "../declaration.json";
 import { DIGITALOCEAN_CREDENTIALS, digitaloceanConnector } from "./connector";
+import { LOAD_BALANCER_MODULE_FILES } from "./generated/load-balancer-module";
 import { MODULE_FILES } from "./generated/module";
 import { SECOPS } from "./secops";
 import { BACKUP_PERCENT, SNAPSHOT_PER_GB_HOUR, SNAPSHOT_PER_GB_MONTH } from "./static-prices";
@@ -144,6 +145,7 @@ export const definition: CloudProviderDefinition = {
     mirroredAttributes: {},
     lifecycleIgnored: ["image", "ssh_keys", "user_data"],
     module: { name: "digitalocean-droplet", files: MODULE_FILES },
+    loadBalancerModule: { name: "digitalocean-load-balancer", files: LOAD_BALANCER_MODULE_FILES },
     credentialsComment:
       "Token from the DIGITALOCEAN_TOKEN environment variable (never stored in files or state).",
     deleteProtectionVariable: false,

@@ -24,6 +24,12 @@ describe("DigitalOcean's declaration", () => {
         ],
       },
       agentPolicy: { commands: ["doctl"], configDirs: ["doctl"] },
+      loadBalancer: {
+        defaultSize: "1",
+        priceKey: "load-balancer-node",
+        monthlyPrice: 12,
+        currency: "USD",
+      },
     });
   });
 

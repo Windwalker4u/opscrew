@@ -34,6 +34,12 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
       commands: ["hcloud"],
       configDirs: ["hcloud"],
     },
+    loadBalancer: {
+      defaultSize: "lb11",
+      priceKey: "lb11",
+      monthlyPrice: 6.49,
+      currency: "EUR",
+    },
   },
   {
     contractVersion: 1,
@@ -53,6 +59,12 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
     agentPolicy: {
       commands: ["doctl"],
       configDirs: ["doctl"],
+    },
+    loadBalancer: {
+      defaultSize: "1",
+      priceKey: "load-balancer-node",
+      monthlyPrice: 12,
+      currency: "USD",
     },
   },
   {
@@ -81,6 +93,12 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
     agentPolicy: {
       commands: ["ovhcloud", "openstack"],
       configDirs: [],
+    },
+    loadBalancer: {
+      defaultSize: "small",
+      priceKey: "octavia-small",
+      monthlyPrice: 6.94,
+      currency: "EUR",
     },
   },
   {

@@ -184,3 +184,26 @@ sustained web process memory pressure, or hitting the largest single-server tier
   `servers` and `app.servers`.
 - If `storage.sqlite`, `storage.files`, or framework `statelessIssues` from `opscrew/architecture.json`
   are present, advise lists each concrete blocker and its fix before suggesting horizontal copies.
+
+## Managed cloud and Cloudflare load balancers (optional HA)
+
+Phase 1's default `kind: edge` load balancer costs nothing extra and works across any mix of
+providers and own servers. When you want to remove the front server as a single point of failure,
+set `scaling.loadBalancer.kind` in `opscrew/plan.yaml` (paid add-ons on your account; `opscrew
+design` shows the estimated monthly price before you approve any plan):
+
+- **`kind: provider`** — uses your cloud server provider's own managed load balancer (declared in
+  the provider registry and shipped as a vendored Terraform/OpenTofu module in each supporting
+  provider package: Hetzner Cloud `lb11` ~€6.49/mo, DigitalOcean Load Balancer $12/mo per node,
+  OVHcloud Octavia Small ~€6.94/mo). All web copies must be on the same provider; providers without
+  a managed load balancer (such as Contabo) are refused with a clear list of alternatives.
+- **`kind: cloudflare`** — uses Cloudflare Load Balancing ($5/mo base for 2 origins + $5/mo per
+  additional origin, excluding usage add-ons) through `@opscrew/edge-providers`. Requires
+  Cloudflare DNS with a domain and works across any mix of cloud providers and servers you own.
+
+```yaml
+scaling:
+  loadBalancer:
+    kind: provider    # "edge" ($0 default), "provider", or "cloudflare"
+    policy: least_conn
+```

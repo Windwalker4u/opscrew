@@ -1,0 +1,38 @@
+variable "app_name" {
+  description = "App name used to name the DigitalOcean Load Balancer."
+  type        = string
+}
+
+variable "region" {
+  description = "DigitalOcean region slug (for example fra1, nyc3)."
+  type        = string
+}
+
+variable "size_unit" {
+  description = "Number of DigitalOcean Load Balancer nodes ($12/mo per node)."
+  type        = number
+  default     = 1
+}
+
+variable "algorithm" {
+  description = "Load-balancing algorithm (round_robin or least_connections)."
+  type        = string
+  default     = "round_robin"
+}
+
+variable "droplet_ids" {
+  description = "List of DigitalOcean Droplet IDs running web copies."
+  type        = list(number)
+}
+
+variable "health_path" {
+  description = "HTTP health-check path probed on port 80."
+  type        = string
+  default     = "/health"
+}
+
+variable "health_interval_seconds" {
+  description = "Interval in seconds between target health checks."
+  type        = number
+  default     = 15
+}

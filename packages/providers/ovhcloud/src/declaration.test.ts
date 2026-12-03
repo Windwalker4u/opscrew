@@ -12,6 +12,12 @@ describe("OVHcloud's declaration", () => {
       defaultImage: "Ubuntu 24.04",
       credentials: { envPrefixes: ["OVH"], redaction: [] },
       agentPolicy: { commands: ["ovhcloud", "openstack"], configDirs: [] },
+      loadBalancer: {
+        defaultSize: "small",
+        priceKey: "octavia-small",
+        monthlyPrice: 6.94,
+        currency: "EUR",
+      },
     });
   });
 

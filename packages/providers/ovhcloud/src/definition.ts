@@ -14,6 +14,7 @@ import {
   OVHCLOUD_ENV,
 } from "./client";
 import { ovhcloudConnector } from "./connector";
+import { LOAD_BALANCER_MODULE_FILES } from "./generated/load-balancer-module";
 import { MODULE_FILES } from "./generated/module";
 import { STATIC_SNAPSHOT_PER_GB_HOUR_EUR, STATIC_SNAPSHOT_PER_GB_MONTH_EUR } from "./static-prices";
 
@@ -253,6 +254,7 @@ export const definition: CloudProviderDefinition = {
     mirroredAttributes: {},
     lifecycleIgnored: ["user_data", "image_id", "ssh_key_name"],
     module: { name: "ovhcloud-instance", files: MODULE_FILES },
+    loadBalancerModule: { name: "ovhcloud-load-balancer", files: LOAD_BALANCER_MODULE_FILES },
     credentialsComment: `Credentials from the ${listText([OVHCLOUD_ENV.endpoint, OVHCLOUD_ENV.clientId, OVHCLOUD_ENV.clientSecret])} environment variables (never stored in files or state); the Public Cloud project's id from TF_VAR_${PROJECT_VARIABLE}.`,
     deleteProtectionVariable: false,
     descriptions: {

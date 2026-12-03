@@ -226,6 +226,11 @@ export interface ProviderTerraform {
    * without `cloud-init.yaml.tftpl`, which OpsCrew adds to every server module.
    */
   module: { name: string; files: Readonly<Record<string, string>> };
+  /**
+   * Optional vendored managed load balancer module (Feature 058 Wave A): its folder name and HCL
+   * files shipped beside the server module when `declaration.json` declares `loadBalancer`.
+   */
+  loadBalancerModule?: { name: string; files: Readonly<Record<string, string>> };
   /** The comment above the provider block, for example `Token from the HCLOUD_TOKEN …`. */
   credentialsComment: string;
   /** Whether the server module has a `delete_protection` switch. */
@@ -446,6 +451,17 @@ export interface RegExpJson {
   flags: string;
 }
 
+/** Optional managed cloud load balancer capability declared in `declaration.json` (Feature 058). */
+export interface ProviderLoadBalancerDeclaration {
+  /** Default managed load balancer size or tier (for example `"lb11"`, `"1"`, `"small"`). */
+  defaultSize: string;
+  /** Stable price key used by `design` and provider pricing lookups. */
+  priceKey: string;
+  /** Baseline monthly price in {@link currency} (live provider prices win when available). */
+  monthlyPrice: number;
+  currency: Currency;
+}
+
 /**
  * The facts about a cloud server provider that the layers below the registry need (ADR 0041 D1,
  * D13): plain data in `declaration.json` at the package's root, which OpsCrew reads and never
@@ -478,6 +494,8 @@ export interface CloudProviderDeclaration<Pattern = RegExpJson> {
     commands: readonly string[];
     configDirs: readonly string[];
   };
+  /** Optional managed cloud load balancer capability (Feature 058 Wave A); absent if unsupported. */
+  loadBalancer?: ProviderLoadBalancerDeclaration;
 }
 
 /**

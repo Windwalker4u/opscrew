@@ -193,6 +193,19 @@ const terraform = z.object({
   mirroredAttributes: z.record(z.string(), lines),
   lifecycleIgnored: lines,
   module: z.object({ name: z.string(), files: moduleFiles }),
+  loadBalancerModule: z
+    .object({
+      name: z.string().regex(/^[a-z][a-z0-9-]*$/, "must be a lower-case folder name"),
+      files: z
+        .record(z.string().min(1), z.string().min(1))
+        .refine(
+          (f) => ["main.tf", "variables.tf", "outputs.tf", "versions.tf"].every((k) => k in f),
+          {
+            message: "must contain main.tf, variables.tf, outputs.tf, and versions.tf",
+          },
+        ),
+    })
+    .optional(),
   credentialsComment: z.string(),
   deleteProtectionVariable: z.boolean(),
   firstBoot: z.enum(["cloud-init", "script"]).optional(),

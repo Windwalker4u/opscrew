@@ -3,6 +3,7 @@
  * the app's servers and the user's devices (`network`), a service's move between servers (`move`),
  * where services run, and the plan's rules across them.
  */
+import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { MeshControlUrlSchema, MeshTagSchema, orText, TAILSCALE_INTERFACE } from "@opscrew/core";
 import { z } from "zod";
 import { APP_SERVER, ComponentNameSchema, type PlanService } from "./components";
@@ -424,7 +425,8 @@ export function networkSshInterface(
 interface PlacementFields {
   app: { servers?: readonly string[] | undefined };
   target: { provider: string };
-  servers?: readonly { name: string }[];
+  dns?: { provider: string; domain?: string | undefined } | undefined;
+  servers?: readonly { name: string; target?: { provider: string } | undefined }[];
   services: readonly PlanService[];
   processes?:
     | {
@@ -441,7 +443,11 @@ interface PlacementFields {
         files?: unknown;
       }
     | undefined;
-  scaling?: unknown;
+  scaling?:
+    | {
+        loadBalancer?: { kind: "edge" | "provider" | "cloudflare" } | undefined;
+      }
+    | undefined;
   environment?: { previews?: unknown } | undefined;
   network?: Network;
   move?: Move;
@@ -622,6 +628,38 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
         ["scaling"],
         "is refused in a preview environment: previews run on one server; remove scaling",
       );
+    }
+    const lbKind = plan.scaling.loadBalancer?.kind;
+    if (!nonVps && !isPreview && lbKind === "provider") {
+      const supported = CLOUD_PROVIDER_DECLARATIONS.filter((d) => d.loadBalancer !== undefined).map(
+        (d) => d.id,
+      );
+      const currentDecl = CLOUD_PROVIDER_DECLARATIONS.find((d) => d.id === plan.target.provider);
+      if (currentDecl?.loadBalancer === undefined) {
+        const list = supported.length > 0 ? orText(supported) : "none";
+        issue(
+          ["scaling", "loadBalancer", "kind"],
+          `is "provider", but "${plan.target.provider}" has no managed cloud load balancer in OpsCrew; providers that support one are ${list}, or use kind "edge" (zero extra cost) or "cloudflare"`,
+        );
+      } else {
+        for (const webCopy of plan.app.servers ?? []) {
+          const entry = servers.find((s) => s.name === webCopy);
+          const copyProvider = entry?.target?.provider;
+          if (copyProvider !== undefined && copyProvider !== plan.target.provider) {
+            issue(
+              ["scaling", "loadBalancer", "kind"],
+              `is "provider", which only balances servers on "${plan.target.provider}", but web copy "${webCopy}" is on "${copyProvider}"; use kind "cloudflare" or "edge" for cross-provider load balancing`,
+            );
+          }
+        }
+      }
+    } else if (!nonVps && !isPreview && lbKind === "cloudflare") {
+      if (plan.dns?.provider !== "cloudflare" || !plan.dns.domain) {
+        issue(
+          ["scaling", "loadBalancer", "kind"],
+          'is "cloudflare", which requires Cloudflare DNS with a domain (dns.provider "cloudflare" and dns.domain); set those or use kind "edge" or "provider"',
+        );
+      }
     }
   }
 

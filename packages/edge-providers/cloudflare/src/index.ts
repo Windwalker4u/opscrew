@@ -4,6 +4,7 @@
  * account moves) remain in `@opscrew/connector-cloudflare`.
  */
 import { EDGE_PROVIDER_CONTRACT_VERSION, type EdgeProviderDefinition } from "@opscrew/contracts";
+import { CLOUDFLARE_LOAD_BALANCER_MODULE } from "./load-balancer-module";
 
 export const definition: EdgeProviderDefinition = {
   contractVersion: EDGE_PROVIDER_CONTRACT_VERSION,
@@ -13,6 +14,11 @@ export const definition: EdgeProviderDefinition = {
     originAuth: "cloudflare-aop",
     originIpFiltering: "compact-cidrs",
     realIpHeader: "CF-Connecting-IP",
+    loadBalancing: {
+      baseMonthlyUsd: 5,
+      perAdditionalOriginUsd: 5,
+      module: CLOUDFLARE_LOAD_BALANCER_MODULE,
+    },
   },
   credentials: {
     envVars: ["CLOUDFLARE_API_TOKEN"],

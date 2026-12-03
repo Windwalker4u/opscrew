@@ -8,6 +8,7 @@ import { isRecord } from "@opscrew/core";
 import declaration from "../declaration.json";
 import { HETZNER_TOKEN_HINT } from "./client";
 import { HETZNER_CREDENTIALS, hetznerConnector } from "./connector";
+import { LOAD_BALANCER_MODULE_FILES } from "./generated/load-balancer-module";
 import { MODULE_FILES } from "./generated/module";
 import {
   STATIC_BACKUP_PERCENT,
@@ -144,6 +145,7 @@ export const definition: CloudProviderDefinition = {
     mirroredAttributes: { hcloud_firewall: ["apply_to"] },
     lifecycleIgnored: ["image", "ssh_keys", "user_data"],
     module: { name: "hetzner-vps", files: MODULE_FILES },
+    loadBalancerModule: { name: "hetzner-load-balancer", files: LOAD_BALANCER_MODULE_FILES },
     credentialsComment:
       "Token from the HCLOUD_TOKEN environment variable (never stored in files or state).",
     deleteProtectionVariable: true,

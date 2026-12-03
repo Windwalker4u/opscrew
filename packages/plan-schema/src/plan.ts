@@ -59,21 +59,40 @@ import { checkPlacement, MoveSchema, NetworkSchema, ReplicaRecordSchema } from "
 const POSTGRES_PROVIDERS = new Set(["postgres", "supabase"]);
 
 /**
+ * Load-balancer kind for multi-copy web servers (`scaling.loadBalancer.kind`, 033 & 058):
+ * - `"edge"`: $0 front-server reverse proxy over the private network (works across any mix of providers/own servers).
+ * - `"provider"`: the servers' own cloud provider's managed load balancer (capability declared per provider in `declaration.json`).
+ * - `"cloudflare"`: Cloudflare Load Balancing across any mix of providers/own servers (via `@opscrew/edge-providers`).
+ */
+export const LoadBalancerKindSchema = z.enum(["edge", "provider", "cloudflare"]);
+export type LoadBalancerKind = z.output<typeof LoadBalancerKindSchema>;
+
+/**
  * Load-balancing policy for multi-copy web servers (`scaling.loadBalancer.policy`, 033).
  */
 export const LoadBalancerPolicySchema = z.enum(["round_robin", "least_conn", "ip_hash"]);
 export type LoadBalancerPolicy = z.output<typeof LoadBalancerPolicySchema>;
 
 /**
- * Multi-server scaling settings (`plan.scaling`, 033 Phase 1).
+ * Multi-server scaling settings (`plan.scaling`, 033 Phase 1 + 058 Wave A).
  * `loadBalancer.kind: "edge"` balances requests across `app` and `app.servers` from the front
- * server's reverse proxy over the WireGuard private network.
+ * server's reverse proxy over the WireGuard private network; `"provider"` uses the cloud server
+ * provider's managed load balancer; `"cloudflare"` uses Cloudflare Load Balancing.
  */
 export const ScalingSchema = z.strictObject({
   loadBalancer: z
     .strictObject({
-      kind: z.literal("edge"),
+      kind: LoadBalancerKindSchema,
       policy: LoadBalancerPolicySchema.default("round_robin"),
+      /** Optional provider-specific load balancer size/tier (for example `lb11`, `2`, `small`). */
+      size: z
+        .string()
+        .regex(/^[a-z0-9][a-z0-9-]{0,31}$/, {
+          message: "must be a lower-case size or tier name such as lb11 or small",
+        })
+        .optional(),
+      /** Optional health-check probe interval in seconds (5–300). */
+      healthCheckIntervalSeconds: z.number().int().min(5).max(300).optional(),
     })
     .optional(),
 });
