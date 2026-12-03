@@ -415,3 +415,10 @@ None.
   (`opscrew db promote [<db>]`). It is required only when the plan has more than one database
   with a replica; otherwise it is inferred. T5708 and T5710 build it this way, and the guide's
   examples match.
+- **Deploy order after a promotion** (from T5711): with the standby on the app's server and the
+  primary on an extra server, the extra server's step (the primary) runs before the app's
+  start, so the primary updates first. The standby reconnects on its own, so nothing breaks; an
+  early app-server step in `workflow/index.ts` would restore "standby first".
+- **GitLab and Azure Pipelines deploy no extra servers** (from T5711), so a replica, like any
+  extra server, needs GitHub Actions. 059's close makes the schema refuse extra servers for those
+  CI providers.

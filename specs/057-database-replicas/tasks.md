@@ -188,7 +188,7 @@ and "design N." for its Design sections), [research.md](research.md). Issue #83.
   - **Verify:** `OPSCREW_DOCKER_TESTS=1 OPSCREW_TEST_TMP=D:/opscrew-test-tmp npx vitest run --root packages/agents src/replica/replica.docker.test.ts && pnpm lint`
   - **Effort:** high
 
-- [ ] T5711 [US1] [US3] The standby in the deploy's other scripts (lead, from T5702's report)
+- [x] T5711 [US1] [US3] The standby in the deploy's other scripts (lead, from T5702's report)
   - **Owns:** `packages/iac-templates/src/workflow/switch.ts`, `workflow/servers.ts`,
     `workflow/gitlab.ts`, `catalog/pooler.ts`, and their tests.
   - **Reads:** T5702's `standbyStart` and `placedReplica` (`catalog/replica.ts`, `runtime/move.ts`).
