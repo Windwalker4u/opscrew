@@ -43,9 +43,10 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
     when needed. Remember the last successful posting username in per-user OpsCrew settings and
     reuse it while available. Offer account selection again if it becomes unavailable.
     [#77](https://github.com/opscrew-hub/opscrew/issues/77) · [PR #110](https://github.com/opscrew-hub/opscrew/pull/110)
-  - **060 port bug reporting to the other plugins.** Start this next feature after the Antigravity
-    flow lands. Reuse the shared form, GitHub CLI sign-in and the remembered posting account
-    across supported plugins. Show the account with the exact redacted report for each approval,
+  - **060 port bug reporting to the other plugins.** Built at once beside 051, on #110's branch
+    (the founder, 2026-12-03: a plugin feature goes to every plugin straight away).
+    Reuse the shared form, GitHub CLI sign-in and the remembered posting account across supported
+    plugins. Show the account with the exact redacted report for each approval,
     let the user change it and verify the posting identity before submission.
     [#123](https://github.com/opscrew-hub/opscrew/issues/123)
   - **061 Generated workflow security updates.** Record the generator, template revision and exact
