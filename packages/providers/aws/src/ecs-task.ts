@@ -3,7 +3,8 @@
  * revision the deploy workflow registers, which can't read the HCL's back
  * (`ecs:DescribeTaskDefinition` has no resource type, so it can't be scoped to one app).
  */
-import type { AwsTarget } from "@opscrew/plan-schema";
+import type { ManagedCloudWorker } from "@opscrew/contracts";
+import type { AwsComponentDecision, AwsPins, AwsTarget } from "@opscrew/plan-schema";
 import { type AwsComputeShape, awsComputeArchitecture } from "./architecture";
 import { AwsProviderError } from "./connector";
 
@@ -87,6 +88,188 @@ export function ecsEc2Capacity(target: AwsComputeShape): AwsEcsEc2Capacity {
   };
 }
 
+/** What `awsBehindNat` reads: the network's design config and the pins. */
+export type AwsNetworkShape = {
+  readonly pins?: Pick<AwsPins, "noNat">;
+  readonly components: { readonly network?: Pick<AwsComponentDecision, "config"> };
+};
+
+/**
+ * Whether the app's compute sits in private subnets behind a NAT Gateway (`network.natGateway`,
+ * unless `pins.noNat`), with no public IP of its own; else in public subnets with one (ADR 0040
+ * D9). The one source the HCL and the price read (#87).
+ */
+export function awsBehindNat(target: AwsNetworkShape): boolean {
+  return target.components.network?.config.natGateway === true && target.pins?.noNat !== true;
+}
+
+/**
+ * vCPUs and memory (GiB) of the EC2 instance types OpsCrew prices (`AWS_EC2_HOURLY_USD`), from
+ * https://aws.amazon.com/ec2/instance-types/t4/ and https://aws.amazon.com/ec2/instance-types/t3/
+ * (read 2026-12-03): t4g, t3 and t3a come in the same sizes.
+ */
+export const AWS_EC2_INSTANCE_SIZES: Readonly<
+  Record<string, { readonly vcpus: number; readonly memoryGib: number }>
+> = Object.fromEntries(
+  ["t4g", "t3", "t3a"].flatMap((family) =>
+    (
+      [
+        ["nano", 2, 0.5],
+        ["micro", 2, 1],
+        ["small", 2, 2],
+        ["medium", 2, 4],
+        ["large", 2, 8],
+        ["xlarge", 4, 16],
+        ["2xlarge", 8, 32],
+      ] as const
+    ).map(([size, vcpus, memoryGib]) => [`${family}.${size}`, { vcpus, memoryGib }]),
+  ),
+);
+
+/**
+ * The memory (MiB) ECS places tasks in on an instance of `memoryGib`: less than installed, since
+ * the kernel and the OS keep some. AWS's example
+ * (https://docs.aws.amazon.com/AmazonECS/latest/developerguide/memory-management.html): an
+ * m4.large's 8 GiB (8192 MiB) registers 7985 MiB, 2.5% less, and tasks that take all of it
+ * contend with critical system processes. OpsCrew counts 10% less, at least 256 MiB: that loss
+ * and room for the OS and the ECS agent.
+ */
+function ecsAvailableMemoryMib(memoryGib: number): number {
+  const mib = memoryGib * 1024;
+  return mib - Math.max(256, Math.ceil(mib * 0.1));
+}
+
+/** Whether an instance of `size` holds `copies` tasks of `cpu` units and `memoryMb`. */
+function ecsEc2Holds(
+  size: { readonly vcpus: number; readonly memoryGib: number },
+  copies: number,
+  cpu: number,
+  memoryMb: number,
+): boolean {
+  // ECS registers 1,024 CPU units per vCPU
+  // (https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_definition_parameters.html).
+  return (
+    copies * memoryMb <= ecsAvailableMemoryMib(size.memoryGib) && copies * cpu <= size.vcpus * 1024
+  );
+}
+
+/**
+ * Refuses an `ecs-ec2` task size two copies of which don't fit one instance (#87). A rolling
+ * deploy (minimum 100%, maximum 200%) starts each new copy beside the old one, and the instance
+ * refresh that brings a new AMI moves one instance's tasks onto another, so each instance must
+ * hold two copies of what it runs: its web task (there are as many as instances) and its share of
+ * the `workerTasks` worker tasks, which ECS spreads across the instances' zones. Every task has
+ * the same size (`compute.cpu`, `compute.memoryMb`). An instance type of unknown size is not
+ * checked: its price already says OpsCrew doesn't know it.
+ */
+export function checkEcsEc2Fit(target: AwsComputeShape, workerTasks: number): void {
+  if (target.compute !== "ecs-ec2") return;
+  const { instanceType, instances } = ecsEc2Capacity(target);
+  const size = AWS_EC2_INSTANCE_SIZES[instanceType];
+  if (size === undefined || instances < 1) return;
+  const cfg = target.components.compute?.config ?? {};
+  const cpu = typeof cfg.cpu === "number" ? cfg.cpu : 256;
+  const memoryMb = typeof cfg.memoryMb === "number" ? cfg.memoryMb : 512;
+  const workersEach = Math.ceil(Math.max(0, workerTasks) / instances);
+  const copies = 2 * (1 + workersEach);
+  if (ecsEc2Holds(size, copies, cpu, memoryMb)) return;
+
+  const available = ecsAvailableMemoryMib(size.memoryGib);
+  const units = size.vcpus * 1024;
+  const family = instanceType.split(".")[0];
+  const larger = Object.entries(AWS_EC2_INSTANCE_SIZES)
+    .filter(([type, s]) => type.split(".")[0] === family && ecsEc2Holds(s, copies, cpu, memoryMb))
+    .sort(([, a], [, b]) => a.memoryGib - b.memoryGib || a.vcpus - b.vcpus)[0]?.[0];
+  const tasks =
+    workersEach === 0
+      ? "one task per instance"
+      : `the web and ${workersEach} worker task${workersEach === 1 ? "" : "s"} per instance`;
+  const smaller = [
+    ...(copies * memoryMb > available
+      ? [`compute.memoryMb to at most ${Math.floor(available / copies)}`]
+      : []),
+    ...(copies * cpu > units ? [`compute.cpu to at most ${Math.floor(units / copies)}`] : []),
+  ].join(" and ");
+  const options = [
+    `set ${smaller}`,
+    ...(larger === undefined
+      ? []
+      : [`pick a larger instance type (--set compute.instanceType=${larger})`]),
+    ...(workersEach > 0 ? ["run more instances (--set compute.desiredCount=<n>)"] : []),
+  ];
+  throw new AwsProviderError(
+    "INVALID_INPUT",
+    `Two copies of the ECS tasks (${tasks}, ${cpu} CPU units and ${memoryMb} MB each) need ${copies * memoryMb} MB and ${copies * cpu} CPU units on one ${instanceType}, which gives ECS about ${available} MB and ${units} CPU units. A rolling deploy starts each new copy beside the old one, so it could never place them. To fix it, ${options.slice(0, -1).join(", ")}${options.length > 1 ? `, or ${options.at(-1)}` : options[0]}.`,
+  );
+}
+
+/** A worker's name: an ECS service and task definition family suffix, and an HCL map key. */
+const WORKER_NAME = /^[a-z][a-z0-9-]{0,62}$/;
+
+/**
+ * The app's workers (the contract's `ManagedCloudWorker`), checked (#87): names ECS and HCL take,
+ * each once, 1-10 copies as the plan allows, and a one-line command.
+ */
+export function checkedWorkers(
+  workers: readonly ManagedCloudWorker[] | undefined,
+): readonly ManagedCloudWorker[] {
+  const fix = "Fix processes.workers in opscrew/plan.yaml and try again.";
+  const seen = new Set<string>();
+  for (const worker of workers ?? []) {
+    if (!WORKER_NAME.test(worker.name)) {
+      throw new AwsProviderError(
+        "INVALID_INPUT",
+        `The worker name "${worker.name}" can't name an ECS service: it must start with a lower-case letter and hold at most 63 lower-case letters, digits or hyphens. ${fix}`,
+      );
+    }
+    if (seen.has(worker.name)) {
+      throw new AwsProviderError(
+        "INVALID_INPUT",
+        `The worker ${worker.name} is listed more than once. ${fix}`,
+      );
+    }
+    seen.add(worker.name);
+    if (!Number.isInteger(worker.count) || worker.count < 1 || worker.count > 10) {
+      throw new AwsProviderError(
+        "INVALID_INPUT",
+        `The worker ${worker.name} has ${worker.count} copies, and a worker runs 1 to 10. ${fix}`,
+      );
+    }
+    if (!/^[^\r\n\0]*\S[^\r\n\0]*$/.test(worker.command)) {
+      throw new AwsProviderError(
+        "INVALID_INPUT",
+        `The worker ${worker.name}'s command must be one shell command on a single line. ${fix}`,
+      );
+    }
+  }
+  return workers ?? [];
+}
+
+/** A word that means nothing to a POSIX shell: no quotes, variables, globs, `~` or operators. */
+const PLAIN_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
+
+/** POSIX's special builtins, the builtins scripts use most, and the reserved words. */
+const SHELL_WORDS: ReadonlySet<string> = new Set([
+  ...[".", ":", "break", "continue", "eval", "exec", "exit", "export", "readonly", "return"],
+  ...["set", "shift", "times", "trap", "unset", "source", "cd", "ulimit", "umask", "alias"],
+  ...["command", "wait", "read", "!", "{", "}", "if", "then", "else", "elif", "fi", "for"],
+  ...["while", "until", "do", "done", "case", "esac", "in"],
+]);
+
+/**
+ * How ECS starts a worker's command (#87), as OpsCrew's servers start one (iac-templates'
+ * `oneOffStart`): plain words in exec form, so the image's own ENTRYPOINT gets them (in an image
+ * with no shell too); anything a shell must read (`&&`, `$VAR`, quotes, a leading `VAR=value`, a
+ * builtin) through `sh -c` with `exec`, so the worker is PID 1 and gets ECS's SIGTERM.
+ */
+export function ecsWorkerCommand(command: string): string[] {
+  const words = command.trim().split(/[ \t]+/);
+  const first = words[0] ?? "";
+  const plain =
+    words.every((word) => PLAIN_WORD.test(word)) && !first.includes("=") && !SHELL_WORDS.has(first);
+  return plain ? words : ["sh", "-c", `exec ${command}`];
+}
+
 /** How a rendering names the values the container takes from elsewhere. */
 export interface EcsContainerRefs<T> {
   readonly image: T;
@@ -109,17 +292,19 @@ export type EcsContainerValue<T> =
  * The app's container, in ECS's container definition shape: the one source of the HCL's
  * `container_definitions` and of the task definition the deploy workflow registers, so the two
  * never differ (#87). Each secret becomes an environment variable ECS reads at task start with the
- * execution role, by reference only: no value is ever in the task definition. `command` is the
- * HCL placeholder's only (#87): the deploy registers the app's image with its own command.
+ * execution role, by reference only: no value is ever in the task definition. `command`: the HCL
+ * placeholder's, or a worker's in the deploy; the web task's deploy runs the image's own (#87).
+ * `name`: the container's and its log streams' prefix, `app` for the web task, else a worker's.
  */
 export function ecsAppContainer<T>(
   task: AwsEcsTaskSettings,
   refs: EcsContainerRefs<T>,
   secretNames: readonly string[],
-  command?: readonly string[],
+  options: { readonly command?: readonly string[]; readonly name?: string | T } = {},
 ): { readonly [key: string]: EcsContainerValue<T> } {
+  const { command, name = "app" } = options;
   return {
-    name: "app",
+    name,
     image: refs.image,
     essential: true,
     ...(command === undefined ? {} : { command }),
@@ -136,7 +321,7 @@ export function ecsAppContainer<T>(
       options: {
         "awslogs-group": refs.logGroup,
         "awslogs-region": refs.region,
-        "awslogs-stream-prefix": "app",
+        "awslogs-stream-prefix": name,
       },
     },
   };

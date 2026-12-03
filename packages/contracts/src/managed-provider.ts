@@ -61,6 +61,21 @@ export interface ManagedCloudRenderedFile {
   readonly kind: "iac" | "workflow" | "runtime" | "docs";
 }
 
+/**
+ * One of the app's enabled workers (the plan's `processes.workers`), for a renderer that runs each
+ * from the app's image beside the web process.
+ */
+export interface ManagedCloudWorker {
+  /** The worker's name (`ComponentNameSchema`: lower-case letters, digits and hyphens). */
+  readonly name: string;
+  /** Its start command: one shell command line. */
+  readonly command: string;
+  /** Copies that run. */
+  readonly count: number;
+  /** A scheduler that must never run twice, not even for a moment during a deploy. */
+  readonly single: boolean;
+}
+
 /** Out-of-band secret write performed after plan-hash approval (never embedded in Terraform state). */
 export interface ManagedCloudSecretWrite {
   readonly store: "secrets-manager" | "ssm-parameter" | "key-vault" | "secret-manager";
@@ -246,6 +261,8 @@ export interface ManagedCloudProviderDefinition {
     readonly healthPath?: string;
     readonly endpointUrl?: string;
     readonly secretNames?: readonly string[];
+    /** The app's enabled workers (the plan's `processes.workers`). */
+    readonly workers?: readonly ManagedCloudWorker[];
   }) => readonly ManagedCloudRenderedFile[];
   /** Pure keyless OIDC GitHub Actions deploy workflow renderer. */
   readonly renderWorkflow?: (input: {
@@ -259,6 +276,8 @@ export interface ManagedCloudProviderDefinition {
     readonly healthPath?: string;
     /** The app's secret environment variables (names only), as `renderHcl`'s `secretNames`. */
     readonly secretNames?: readonly string[];
+    /** The app's enabled workers, as `renderHcl`'s `workers`. */
+    readonly workers?: readonly ManagedCloudWorker[];
     readonly imageRegistry?: "ghcr" | "ecr" | "acr" | "artifact-registry";
     readonly roleArnVar?: string;
     readonly clientIdVar?: string;

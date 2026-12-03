@@ -11,7 +11,12 @@ import {
   awsComputeArchitecture,
 } from "./architecture";
 import { AwsProviderError } from "./connector";
-import { ECS_EC2_ROOT_VOLUME_GB, ecsEc2Capacity } from "./ecs-task";
+import {
+  type AwsNetworkShape,
+  awsBehindNat,
+  ECS_EC2_ROOT_VOLUME_GB,
+  ecsEc2Capacity,
+} from "./ecs-task";
 
 /** Date the static baseline prices were verified against official AWS pricing pages. */
 export const AWS_PRICES_AS_OF = "2026-11-26" as const;
@@ -208,15 +213,15 @@ const LIGHTSAIL_POWER_MONTHLY_USD: Readonly<Record<string, number>> = {
  *
  * - `ecs-fargate`: the web and worker tasks at the architecture's Fargate rate, the ALB (`alb`)
  *   and a public IPv4 address per web task plus one.
- * - `ecs-ec2`: the instances of `ecsEc2Capacity` (each with its root volume and IPv4 address),
- *   and the ALB.
+ * - `ecs-ec2`: the instances of `ecsEc2Capacity` (each with its root volume, and its public IPv4
+ *   address unless it sits behind the NAT Gateway, `awsBehindNat`), and the ALB.
  * - `ec2-compose`: one `instanceType` host with its disk and public IPv4 address.
  * - `lightsail-containers`: the power's flat monthly price × `scale` (the same in every region).
  * - Lambda: the low-traffic baseline (Web Functions on Arm; event functions at the architecture's
  *   duration rate).
  */
 export function awsComputeMonthlyPrice(
-  target: AwsComputeShape & Pick<AwsTarget, "region">,
+  target: AwsComputeShape & AwsNetworkShape & Pick<AwsTarget, "region">,
 ): { readonly monthlyUsd: number; readonly unpriced?: string } | undefined {
   const { compute, region } = target;
   const cfg = target.components.compute?.config ?? {};
@@ -248,17 +253,15 @@ export function awsComputeMonthlyPrice(
       );
     }
     case "ecs-ec2": {
-      // The instances the HCL's Auto Scaling group runs, each with its root volume and public IPv4
-      // address (#87). Like Fargate's, the estimate counts the address even where a NAT Gateway
-      // keeps the instances in private subnets without one.
+      // The instances the HCL's Auto Scaling group runs, each with its root volume, and a public
+      // IPv4 address unless they sit in private subnets behind the NAT Gateway (#87).
       const { instanceType: type, instances } = ecsEc2Capacity(target);
       const perInstance =
         (ec2InstanceMonthlyUsd(type) ?? 0) +
         ECS_EC2_ROOT_VOLUME_GB * AWS_UNIT_RATES_USD.gp3GbMonthly;
+      const ipv4 = awsBehindNat(target) ? 0 : AWS_UNIT_RATES_USD.publicIpv4Monthly;
       return withNote(
-        regionalUsd(perInstance * instances, region) +
-          AWS_UNIT_RATES_USD.publicIpv4Monthly * instances +
-          alb,
+        regionalUsd(perInstance * instances, region) + ipv4 * instances + alb,
         unpricedInstance(type),
       );
     }

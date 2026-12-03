@@ -9,12 +9,18 @@
  * All interpolated identifiers are YAML-escaped; ECS registers a new task-definition revision
  * pinned to the newly pushed `$IMAGE_URI` before updating the service.
  */
-import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
+import type { ManagedCloudRenderedFile, ManagedCloudWorker } from "@opscrew/contracts";
 import type { AwsTarget } from "@opscrew/plan-schema";
 import { type AwsAppSecrets, awsAppSecrets } from "./app-secrets";
 import { awsComputeArchitecture } from "./architecture";
 import { AwsProviderError } from "./connector";
-import { ecsAppContainer, ecsTaskSettings } from "./ecs-task";
+import {
+  checkedWorkers,
+  type EcsContainerRefs,
+  ecsAppContainer,
+  ecsTaskSettings,
+  ecsWorkerCommand,
+} from "./ecs-task";
 
 /** Commit-pinned official GitHub Actions (avoiding mutable tags). */
 const ACTIONS_CHECKOUT = "actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd"; // v6.0.2
@@ -42,6 +48,8 @@ export interface RenderAwsWorkflowInput {
   readonly healthPath?: string;
   /** The app's secret environment variables (names only), as the HCL's `secretNames`. */
   readonly secretNames?: readonly string[];
+  /** The app's enabled workers, as the HCL's `workers`. */
+  readonly workers?: readonly ManagedCloudWorker[];
 }
 
 /**
@@ -184,41 +192,59 @@ function ec2ComposeDeployStep(serviceName: string, appName: string): string {
 }
 
 /**
- * The ECS rollout: registers the release's task definition and points the service at it. The
- * task definition is the HCL's (the same settings, from `ecsTaskSettings`), rendered here: reading
- * the HCL's back needs `ecs:DescribeTaskDefinition`, which has no resource type and so would read
- * every task definition in the account (#87). The image and the execution role's ARN are filled in
- * at run time, the account from `sts get-caller-identity` (which needs no permission).
+ * The ECS rollout: registers the release's task definition and points the service at it, and the
+ * same for each worker's service with the worker's command (#87); then waits until every service
+ * is stable. The task definitions are the HCL's (the same settings, from `ecsTaskSettings`),
+ * rendered here: reading the HCL's back needs `ecs:DescribeTaskDefinition`, which has no resource
+ * type and so would read every task definition in the account (#87). The image and the execution
+ * role's ARN are filled in at run time, the account from `sts get-caller-identity` (which needs no
+ * permission).
  */
 function ecsDeployStep(input: RenderAwsWorkflowInput): string {
   const { appName, environment, target } = input;
   const serviceName = `opscrew-${appName}-${environment}`;
   const task = ecsTaskSettings(target, input.containerPort);
   const secrets = awsAppSecrets(target, appName, environment, input.secretNames);
-  const taskDefinition = {
-    family: serviceName,
+  const refs: EcsContainerRefs<string> = {
+    image: "",
+    logGroup: `/opscrew/${appName}/${environment}/app`,
+    region: target.region,
+    // Each ARN's start (which holds the account) is put before it at run time.
+    secretValueFrom: (name) =>
+      secrets.store === "secrets-manager" ? `:${name}::` : `parameter${secrets.ssmPath}/${name}`,
+  };
+  const taskDefinitionOf = (family: string, container: ReturnType<typeof ecsAppContainer>) => ({
+    family,
     networkMode: task.networkMode,
     requiresCompatibilities: [task.launchType],
     cpu: String(task.cpu),
     memory: String(task.memoryMb),
     runtimePlatform: { cpuArchitecture: task.cpuArchitecture, operatingSystemFamily: "LINUX" },
-    containerDefinitions: [
-      ecsAppContainer(
-        task,
-        {
-          image: "",
-          logGroup: `/opscrew/${appName}/${environment}/app`,
-          region: target.region,
-          // Each ARN's start (which holds the account) is put before it at run time.
-          secretValueFrom: (name) =>
-            secrets.store === "secrets-manager"
-              ? `:${name}::`
-              : `parameter${secrets.ssmPath}/${name}`,
-        },
-        secrets.names,
+    containerDefinitions: [container],
+  });
+  const taskDefinition = taskDefinitionOf(serviceName, ecsAppContainer(task, refs, secrets.names));
+  const workers = checkedWorkers(input.workers);
+  for (const worker of workers) {
+    // GitHub evaluates `${{ … }}` anywhere in a workflow, `env:` values included.
+    if (worker.command.includes("${{")) {
+      throw new AwsProviderError(
+        "INVALID_INPUT",
+        `The worker ${worker.name}'s command holds "\${{", which GitHub Actions would evaluate as an expression. Fix its command in processes.workers of opscrew/plan.yaml and try again.`,
+      );
+    }
+  }
+  const workerTaskDefinitions = Object.fromEntries(
+    workers.map((worker) => [
+      worker.name,
+      taskDefinitionOf(
+        `${serviceName}-${worker.name}`,
+        ecsAppContainer({ ...task, port: undefined }, refs, secrets.names, {
+          command: ecsWorkerCommand(worker.command),
+          name: worker.name,
+        }),
       ),
-    ],
-  };
+    ]),
+  );
   // A parameter's ARN is built from the account; the secret's ends in six characters AWS picked,
   // so the job reads it (the secret's metadata, never its value).
   const hasSecrets = secrets.names.length > 0;
@@ -231,10 +257,40 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): string {
   const secretsFilter = hasSecrets
     ? " | .containerDefinitions[0].secrets |= map(.valueFrom = $secret + .valueFrom)"
     : "";
-  return `      - name: Register the release's ECS task definition and roll it out
+  const fill = `jq --arg img "$IMAGE_URI" \\
+            --arg exec "arn:$PARTITION:iam::$ACCOUNT_ID:role/$SERVICE_NAME-ecs-exec"${secretsArg} \\
+            '.executionRoleArn = $exec | .containerDefinitions[0].image = $img${secretsFilter}' > task-definition.json`;
+  // Every service is pointed at its revision before the job waits, so the rollouts run together.
+  const workersRollout =
+    workers.length === 0
+      ? ""
+      : `
+          for WORKER in $(jq -r 'keys[]' <<< "$WORKER_TASK_DEFINITIONS"); do
+            jq -c --arg w "$WORKER" '.[$w]' <<< "$WORKER_TASK_DEFINITIONS" | ${fill.replaceAll("\n            ", "\n              ")}
+            WORKER_TD_ARN=$(aws ecs register-task-definition --cli-input-json file://task-definition.json --query 'taskDefinition.taskDefinitionArn' --output text)
+            aws ecs update-service \\
+              --cluster "$SERVICE_NAME" \\
+              --service "$SERVICE_NAME-$WORKER" \\
+              --task-definition "$WORKER_TD_ARN"
+          done`;
+  const workersWait =
+    workers.length === 0
+      ? ""
+      : `
+          for WORKER in $(jq -r 'keys[]' <<< "$WORKER_TASK_DEFINITIONS"); do
+            aws ecs wait services-stable \\
+              --cluster "$SERVICE_NAME" \\
+              --services "$SERVICE_NAME-$WORKER"
+          done`;
+  return `      - name: Register the release's ECS task definition${workers.length === 0 ? "" : "s"} and roll ${workers.length === 0 ? "it" : "them"} out
         env:
           SERVICE_NAME: ${yamlString(serviceName)}
-          TASK_DEFINITION: ${yamlString(JSON.stringify(taskDefinition))}
+          TASK_DEFINITION: ${yamlString(JSON.stringify(taskDefinition))}${
+            workers.length === 0
+              ? ""
+              : `
+          WORKER_TASK_DEFINITIONS: ${yamlString(JSON.stringify(workerTaskDefinitions))}`
+          }
         run: |
           set -euo pipefail
           IDENTITY=$(aws sts get-caller-identity --query '[Account,Arn]' --output text)
@@ -244,17 +300,15 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): string {
             exit 1
           fi
           PARTITION=$(echo "$CALLER_ARN" | cut -d: -f2)${secretArnStart}
-          printf '%s' "$TASK_DEFINITION" | jq --arg img "$IMAGE_URI" \\
-            --arg exec "arn:$PARTITION:iam::$ACCOUNT_ID:role/$SERVICE_NAME-ecs-exec"${secretsArg} \\
-            '.executionRoleArn = $exec | .containerDefinitions[0].image = $img${secretsFilter}' > task-definition.json
+          printf '%s' "$TASK_DEFINITION" | ${fill}
           NEW_TD_ARN=$(aws ecs register-task-definition --cli-input-json file://task-definition.json --query 'taskDefinition.taskDefinitionArn' --output text)
           aws ecs update-service \\
             --cluster "$SERVICE_NAME" \\
             --service "$SERVICE_NAME" \\
-            --task-definition "$NEW_TD_ARN"
+            --task-definition "$NEW_TD_ARN"${workersRollout}
           aws ecs wait services-stable \\
             --cluster "$SERVICE_NAME" \\
-            --services "$SERVICE_NAME"`;
+            --services "$SERVICE_NAME"${workersWait}`;
 }
 
 /** Renders the keyless OIDC GitHub Actions deploy workflow for an AWS managed target. */

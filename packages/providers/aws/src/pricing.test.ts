@@ -70,6 +70,25 @@ describe("034 AWS compute pricing follows the architecture (#87)", () => {
     );
   });
 
+  it("Fargate: one worker task per worker the app has, each at the web task's size (#87)", () => {
+    const withWorkers = designAwsTarget({
+      facts: {
+        appKind: "fullstack",
+        languages: ["python"],
+        services: [],
+        cronJobs: [],
+        workers: [{ name: "queue" }, { name: "beat" }],
+      },
+      requirements,
+      preset: "balanced",
+    }).target;
+    expect(withWorkers.components.compute?.config.workerTasks).toBe(2);
+    expect(computeUsd(withWorkers) - computeUsd(designed("balanced"))).toBeCloseTo(
+      2 * fargateTaskUsd("arm64", 0.25, 0.5),
+      1,
+    );
+  });
+
   it("Lambda event functions: x86_64 at the x86 duration rate", () => {
     const arm = designed("lean", "lambda-event");
     const x86 = applyAwsOverrides(arm, ["compute.architecture=x86_64"]).target;

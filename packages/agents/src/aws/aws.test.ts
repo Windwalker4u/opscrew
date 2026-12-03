@@ -1520,3 +1520,148 @@ describe("opscrew provision on AWS passes the app's secret values from the envir
     expect(engine.applyCalls).toBe(1);
   });
 });
+
+describe("AWS runs the app's workers on ECS (#87)", () => {
+  /** The app's facts with a Procfile worker and a library one whose command nothing gives. */
+  async function withWorkers(deps: PhaseDeps): Promise<void> {
+    await writeArtifact("architecture", deps.paths.files.architecture, {
+      ...sampleArchitecture(),
+      facts: {
+        ...sampleFacts(),
+        workers: [
+          {
+            name: "worker",
+            command: "node dist/worker.js",
+            source: "procfile",
+            single: false,
+            evidence: ["Procfile"],
+          },
+          { name: "bullmq", source: "library", single: false, evidence: ["package.json"] },
+        ],
+      },
+    });
+  }
+
+  it("design puts the workers in the plan and prices a task for each copy; provision renders a service each; drift sees no change", async () => {
+    const { deps, root } = await createTestDeps();
+    await withWorkers(deps);
+    const designed = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    // The library worker has no command: left out, and design says so.
+    expect(designed.plan.processes.workers).toEqual([
+      expect.objectContaining({ name: "worker", command: "node dist/worker.js", count: 1 }),
+    ]);
+    expect(designed.warnings.join("\n")).toMatch(/worker bullmq[\s\S]*no command that starts it/);
+    expect(designed.target.components.compute?.config.workerTasks).toBe(1);
+
+    const result = await runAwsProvision(deps, {
+      plan: designed.plan,
+      engine: fakeEngine(),
+      githubRepo: "acme/shop",
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+      cloudflare: fakeManagedZone().managed,
+    });
+    const compute = await readFile(path.join(root, designed.plan.infra.dir, "compute.tf"), "utf8");
+    expect(compute).toContain('resource "aws_ecs_service" "worker"');
+    expect(compute).toMatch(/workers = \{\n\s+worker = \{\n\s+count\s+= 1\n\s+single = false/);
+    const workflowPath = result.renderedFiles.find((f) => f.startsWith(".github/workflows/"));
+    const workflow = await readFile(path.join(root, workflowPath ?? ""), "utf8");
+    expect(workflow).toContain('\\"command\\":[\\"node\\",\\"dist/worker.js\\"]');
+
+    const drift = await runAwsDrift(deps, {
+      plan: designed.plan,
+      engine: fakeEngine(),
+      githubRepo: "acme/shop",
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+    });
+    expect(drift.driftedFiles).toEqual([]);
+  });
+
+  it("a re-design keeps the user's copies and turned-off workers, and prices only what runs", async () => {
+    const { deps, root } = await createTestDeps();
+    await withWorkers(deps);
+    const first = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    const [worker] = first.plan.processes.workers;
+    if (worker === undefined) throw new Error("no worker designed");
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...first.plan,
+      processes: {
+        ...first.plan.processes,
+        workers: [
+          { ...worker, count: 3 },
+          {
+            ...worker,
+            name: "mailer",
+            command: "node dist/mail.js",
+            source: "user",
+            enabled: false,
+          },
+        ],
+      },
+      updatedAt: "2026-11-27T13:00:00.000Z",
+    });
+
+    const again = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    expect(again.plan.processes.workers.map((w) => [w.name, w.count, w.enabled])).toEqual([
+      ["worker", 3, true],
+      ["mailer", 1, false],
+    ]);
+    expect(again.target.components.compute?.config.workerTasks).toBe(3);
+    expect(again.target.components.compute?.monthlyCostUsd).toBeGreaterThan(
+      first.target.components.compute?.monthlyCostUsd ?? Number.POSITIVE_INFINITY,
+    );
+
+    await runAwsProvision(deps, {
+      plan: again.plan,
+      engine: fakeEngine(),
+      githubRepo: "acme/shop",
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+      cloudflare: fakeManagedZone().managed,
+    });
+    const compute = await readFile(path.join(root, again.plan.infra.dir, "compute.tf"), "utf8");
+    expect(compute).toMatch(/worker = \{\n\s+count\s+= 3/);
+    expect(compute).not.toContain("mailer");
+  });
+
+  it("an app without workers keeps its compute exactly as before", async () => {
+    const { deps } = await createTestDeps();
+    const designed = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    expect(designed.plan.processes.workers).toEqual([]);
+    expect(designed.target.components.compute?.config).not.toHaveProperty("workerTasks");
+  });
+
+  it("steers an app with workers away from Lambda, and refuses a compute that runs only the web process", async () => {
+    const { deps } = await createTestDeps();
+    await withWorkers(deps);
+    const lean = await runAwsDesign(deps, { optionId: "aws-lean", allowWorkspaceFallback: true });
+    expect(lean.target.compute).toBe("ec2-compose");
+
+    for (const service of ["lambda-web", "lightsail-containers"]) {
+      await expect(
+        runAwsDesign(deps, {
+          optionId: "aws-lean",
+          setFlags: [`compute.service=${service}`],
+          allowWorkspaceFallback: true,
+        }),
+      ).rejects.toThrow(
+        new RegExp(
+          `workers \\(worker\\) would never run[\\s\\S]*only the web process on ${service}`,
+        ),
+      );
+    }
+  });
+});

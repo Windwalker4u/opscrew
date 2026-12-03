@@ -6,6 +6,7 @@
 import { type AwsTarget, AwsTargetSchema } from "@opscrew/plan-schema";
 import { awsComputeArchitecture, FIXED_ARCHITECTURE_COMPUTES } from "./architecture";
 import { AwsProviderError } from "./connector";
+import { checkEcsEc2Fit } from "./ecs-task";
 import {
   AWS_UNIT_RATES_USD,
   awsComputeMonthlyPrice,
@@ -118,7 +119,10 @@ export function applyAwsOverrides(
     const entry = parseAwsSetFlag(expr);
     const parts = entry.path.split(".");
     const [head, field, sub] = parts;
-    if (head === "compute") computeChanged = true;
+    // The compute's price reads the network too: instances behind a NAT Gateway have no IPv4.
+    if (head === "compute" || head === "network" || entry.path === "pins.noNat") {
+      computeChanged = true;
+    }
 
     if (parts.length === 1 && (head === "region" || head === "preset" || head === "compute")) {
       const prev = draft[head];
@@ -207,6 +211,9 @@ export function applyAwsOverrides(
 
   // Refuses an architecture AWS doesn't run, or one the compute's hardware doesn't, at --set time.
   awsComputeArchitecture(parsed.data);
+  // And an ECS on EC2 task size two copies of which don't fit one instance.
+  const workerTasks = parsed.data.components.compute?.config.workerTasks;
+  checkEcsEc2Fit(parsed.data, typeof workerTasks === "number" ? workerTasks : 0);
   // Reprices the compute once all its fields are set: its architecture, instance type or size.
   const compute = parsed.data.components.compute;
   const repriced = computeChanged ? awsComputeMonthlyPrice(parsed.data) : undefined;
