@@ -467,12 +467,13 @@ export async function promoteReplica(
       confirmPhrase: from,
     });
     if (!off.approved) {
-      throw typedApprovalRefused(
-        `${db} was not promoted: ${oldWords} was not confirmed off`,
-        off.reason,
-        again,
-        from,
-        hash,
+      // A script types the old server with --confirm-off, beside the standby's --confirm.
+      throw new OpsCrewError(
+        "APPROVAL_REFUSED",
+        `${db} was not promoted: ${oldWords} was not confirmed off${off.reason === undefined ? "" : `: ${off.reason}`}. Nothing was changed.`,
+        {
+          hint: `Run \`${again}\` again and type ${to}, then ${from} (in a script: --confirm ${to} --confirm-off ${from} --approve ${hash}).`,
+        },
       );
     }
   }

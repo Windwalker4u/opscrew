@@ -27,13 +27,15 @@ describe("Feature 041: --plan-only parity across mutating commands", () => {
     return dir;
   }
 
-  it("exposes --plan-only on destroy, promote, rollback, restore, rotate, retarget, secure, and values set|unset", async () => {
+  it("exposes --plan-only on destroy, promote, rollback, restore, db, rotate, retarget, secure, and values set|unset", async () => {
     const dir = await tempDir();
     const cases: string[][] = [
       ["destroy", "--help"],
       ["promote", "--help"],
       ["rollback", "--help"],
       ["restore", "--help"],
+      ["db", "promote", "--help"],
+      ["db", "replica", "rebuild", "--help"],
       ["rotate", "--help"],
       ["retarget", "--help"],
       ["secure", "--help"],

@@ -71,13 +71,20 @@ const REBUILD: ApprovalRequest = {
   confirmPhrase: "data",
 };
 
-/** What the agent throws for a refused approval, with its hint for a script. */
-function refusedError(name: string, reason: string | undefined): OpsCrewError {
+/**
+ * What the agent throws for a refused approval, with its hint for a script: the standby's server
+ * with --confirm, and for the second approval the old server's with --confirm-off too.
+ */
+function refusedError(request: ApprovalRequest, reason: string | undefined): OpsCrewError {
+  const script =
+    request === OFF
+      ? `--confirm ${PROMOTE.confirmPhrase} --confirm-off ${OFF.confirmPhrase}`
+      : `--confirm ${request.confirmPhrase}`;
   return new OpsCrewError(
     "APPROVAL_REFUSED",
     `db was not promoted: ${reason}. Nothing was changed.`,
     {
-      hint: `Run \`npx opscrew db promote --env staging\` again and type ${name} (in a script: --confirm ${name} --approve ${HASH}).`,
+      hint: `Run \`npx opscrew db promote --env staging\` again and type ${request.confirmPhrase} (in a script: ${script} --approve ${HASH}).`,
     },
   );
 }
@@ -88,7 +95,7 @@ function unreachable(decisions: (string | undefined)[]) {
     for (const request of [PROMOTE, OFF]) {
       const decision = await deps.approvals.request(request);
       decisions.push(decision.approved ? "approved" : decision.reason);
-      if (!decision.approved) throw refusedError(request.confirmPhrase ?? "", decision.reason);
+      if (!decision.approved) throw refusedError(request, decision.reason);
     }
     return {};
   };

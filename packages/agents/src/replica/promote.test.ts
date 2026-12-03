@@ -220,7 +220,12 @@ describe("opscrew db promote with the old primary unreachable", () => {
       confirmPhrase: "data",
       planHash: first?.planHash,
     });
-    expect(error.hint).toContain(`--confirm data --approve ${first?.planHash}`);
+    expect(error.message).toBe(
+      "db was not promoted: server data was not confirmed off. Nothing was changed.",
+    );
+    expect(error.hint).toBe(
+      `Run \`npx opscrew db promote\` again and type standby, then data (in a script: --confirm standby --confirm-off data --approve ${first?.planHash}).`,
+    );
     await unchanged(w);
   });
 
