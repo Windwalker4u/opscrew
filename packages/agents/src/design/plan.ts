@@ -90,6 +90,8 @@ export interface OptionToPlanInput {
    * threads there follow that server's vCPUs, not the app server's.
    */
   placed?: Readonly<Record<string, string>>;
+  /** True when `storage.sqlite.dir` comes from `opscrew/declared.yaml`, suppressing `sqliteMove`. */
+  declaredSqlite?: boolean;
 }
 
 /**
@@ -413,7 +415,8 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
   // points the app there.
   const sqlite = components.storage?.sqlite;
   const files = components.storage?.files;
-  const move = sqlite === undefined ? undefined : sqliteMove(facts);
+  const move =
+    sqlite === undefined || input.declaredSqlite === true ? undefined : sqliteMove(facts);
   if (
     hosting === undefined &&
     (sqlite !== undefined || files !== undefined) &&

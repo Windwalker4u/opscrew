@@ -1,6 +1,6 @@
 import { OpsCrewError, resolveProjectPaths, toPosixRelative } from "@opscrew/core";
 import { isSecretLikely } from "@opscrew/detect";
-import { serviceSpec } from "@opscrew/iac-templates";
+import { releaseCommandInImage, serviceSpec } from "@opscrew/iac-templates";
 import {
   CronJobSchema,
   type DeclaredApp,
@@ -16,6 +16,7 @@ import type { z } from "zod";
 import { BUILDER_NAMES, runtimeLanguageOf } from "../design/builder";
 import { workerName } from "../design/components";
 import { newPostgresOptions } from "../design/postgres-logins";
+import { migrationsInImage } from "../design/release";
 import { SQLITE_RECREATE_NOTE } from "../design/strategy";
 import { declaredKinds, detectedKind } from "./facts";
 
@@ -39,7 +40,7 @@ export interface DeclaredParts {
 }
 
 /** The fragment's file in the repository: `opscrew/declared.yaml`, or a further app's. */
-function declaredFile(key: string | undefined): string {
+export function declaredFile(key: string | undefined): string {
   // Only the layout is needed, so any root does: the path is shown relative to it.
   const paths = resolveProjectPaths(".", { env: {}, app: key });
   return toPosixRelative(paths.root, paths.files.declared);
@@ -382,13 +383,24 @@ export function applyDeclared(
     env.push({ name: "CRON_SECRET", secret: true, source: "generated" });
     env.sort(byName);
   }
+  const nextBuild = buildWith(merged.app.build, own.build, file);
+  let nextMigrations = merged.app.migrations;
+  if (own.releaseCommand !== undefined) {
+    const detectedInImage = releaseCommandInImage(facts, nextBuild);
+    const matchesDetected =
+      own.releaseCommand === detectedInImage || own.releaseCommand === facts.build.releaseCommand;
+    nextMigrations = matchesDetected
+      ? migrationsInImage(facts, own.releaseCommand, nextBuild)
+      : undefined;
+  }
+  const { migrations: _prevMigrations, ...restApp } = merged.app;
   const sqlite = merged.storage?.sqlite !== undefined && merged.deploy.strategy !== "recreate";
   const applied = checked(
     DeployPlanSchema,
     {
       ...merged,
       app: {
-        ...merged.app,
+        ...restApp,
         ...defined({
           port: own.port,
           healthPath: own.healthPath,
@@ -397,8 +409,9 @@ export function applyDeclared(
           releaseCommand: own.releaseCommand,
           maxBodyMb: own.maxBodyMb,
         }),
+        ...(nextMigrations === undefined ? {} : { migrations: nextMigrations }),
         env,
-        ...defined({ build: buildWith(merged.app.build, own.build, file) }),
+        ...defined({ build: nextBuild }),
       },
       ...(sqlite
         ? { deploy: { ...merged.deploy, strategy: "recreate", reason: SQLITE_RECREATE_NOTE } }

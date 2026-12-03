@@ -1099,6 +1099,8 @@ export function designComponents(input: {
   previous?: DeployPlan | undefined;
   /** The inspected vCPUs of the user's own server, which decide whether Dragonfly is offered. */
   vcpus?: number | undefined;
+  /** Declared `storage.sqlite.dir` from `opscrew/declared.yaml` (overrides automatic `sqliteMove`). */
+  declaredSqlite?: string | undefined;
 }): DesignedComponents {
   const { facts, requirements, previous } = input;
   const lines: string[] = [];
@@ -1194,7 +1196,11 @@ export function designComponents(input: {
     (kind) => used.has(kind) && EXTERNAL_KINDS.has(kind) && !runs.has(kind),
   );
   const sqlite =
-    facts.sqlite === undefined ? undefined : { dir: sqliteMove(facts)?.dir ?? facts.sqlite.dir };
+    input.declaredSqlite !== undefined
+      ? { dir: input.declaredSqlite }
+      : facts.sqlite === undefined
+        ? undefined
+        : { dir: sqliteMove(facts)?.dir ?? facts.sqlite.dir };
   const keptStorage = {
     ...(sqlite === undefined ? {} : { sqlite }),
     ...(facts.files === undefined ? {} : { files: { dir: facts.files.dir } }),
@@ -1208,7 +1214,7 @@ export function designComponents(input: {
     externalServices,
   };
 
-  lines.push(...componentLines(components, facts));
+  lines.push(...componentLines(components, facts, input.declaredSqlite !== undefined));
   lines.push(...externalLines(facts, externalServices, settingProblem));
   const bucketLine =
     facts.objectStorage === undefined
@@ -1241,7 +1247,11 @@ export function designComponents(input: {
 }
 
 /** The components, one plain sentence each, with each licence that is not permissive (FR-1327). */
-function componentLines(components: Components, facts: ProjectFacts): string[] {
+function componentLines(
+  components: Components,
+  facts: ProjectFacts,
+  declaredSqlite = false,
+): string[] {
   const lines: string[] = [];
   for (const service of components.services) {
     const spec = serviceSpec(service.kind);
@@ -1281,7 +1291,7 @@ function componentLines(components: Components, facts: ProjectFacts): string[] {
   const sqlite = components.storage?.sqlite;
   if (sqlite !== undefined) {
     const files = facts.sqlite?.paths ?? [];
-    const move = sqliteMove(facts);
+    const move = declaredSqlite ? undefined : sqliteMove(facts);
     lines.push(
       `The app keeps its SQLite database${files.length > 1 ? "s" : ""} in ${sqlite.dir}/ on a persistent volume, so each deploy stops the old version before the new one starts: two copies never write to it at once.${
         move === undefined

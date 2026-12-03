@@ -23,6 +23,7 @@ import {
   type CloudDeployTarget,
   type CloudProvider,
   CloudProviderSchema,
+  type DeclaredApp,
   type DeployPlan,
   DeployPlanSchema,
   type DeployProvider,
@@ -60,6 +61,14 @@ import {
   withDesignedCheck,
 } from "../check/settings";
 import type { PhaseDeps } from "../context";
+import {
+  applyDeclared,
+  declaredForTarget,
+  readDeclared,
+  withDeclaredComponents,
+  withDeclaredFacts,
+  withoutDeclaredChanges,
+} from "../declared";
 import { commandFlags } from "../environments/choice";
 import { requireOwnHostnames } from "../environments/hostnames";
 import { environmentPaths, referenceAppName } from "../environments/paths";
@@ -406,8 +415,17 @@ export interface DesignPreview {
 }
 
 interface DesignInputs {
+  /** Raw facts from `architecture.json` (never merged with `declared.yaml`). */
+  rawFacts: ProjectFacts;
+  /** Facts with the target-filtered declared fragment laid over them. */
   facts: ProjectFacts;
   requirements: Requirements;
+  /** Raw fragment from `opscrew/declared.yaml` (or a further app's), if present. */
+  rawDeclared: DeclaredApp | undefined;
+  /** Fragment filtered for the current target (`serverless` / `hosting` strip unused parts). */
+  declared: DeclaredApp | undefined;
+  /** Plain sentences naming declared parts not used on this target. */
+  notUsedLines: string[];
 }
 
 /** Collects warnings: redacted, sent to the reporter and kept for the result. */
@@ -636,35 +654,63 @@ async function pricePortainer(
 async function readInputs(deps: PhaseDeps, facts?: ProjectFacts): Promise<DesignInputs> {
   const { paths } = deps;
   deps.reporter.step("Designing deployment options");
-  const resolvedFacts =
-    facts ?? (await readArtifact("architecture", paths.files.architecture)).facts;
+  const rawFacts = facts ?? (await readArtifact("architecture", paths.files.architecture)).facts;
+  const rawDeclared = await readDeclared(paths.files);
   const answered = await readEnvironmentRequirements(paths);
   // This computer has no region, domain or DNS, whatever prod's answers say.
   const requirements = answered.provider === "localhost" ? onThisComputer(answered) : answered;
-  await requireChosenApp(paths, resolvedFacts, requirements);
-  return { facts: resolvedFacts, requirements };
+  await requireChosenApp(paths, rawFacts, requirements);
+  const file = toPosixRelative(paths.root, paths.files.declared);
+  const trimmed = isServerlessProvider(requirements.provider)
+    ? declaredForTarget(rawDeclared, "serverless", serverlessName(requirements.provider), file)
+    : requirements.provider === "hosting"
+      ? declaredForTarget(rawDeclared, "hosting", "a hosting account", file)
+      : { declared: rawDeclared, notUsed: [] };
+  const mergedFacts = withDeclaredFacts(rawFacts, trimmed.declared);
+  return {
+    rawFacts,
+    facts: mergedFacts,
+    requirements,
+    rawDeclared,
+    declared: trimmed.declared,
+    notUsedLines: trimmed.notUsed,
+  };
 }
 
 /**
  * What runs next to the app ({@link designComponents}, keeping the edits of `previous`: the
- * plan's own, or its source's for a promoted environment), its warnings said, after refusing an SQLite
- * folder or a kept folder a persistent volume cannot take (for SQLite the folder the database is
- * moved to, when the framework reads its path from the environment, `sqliteMove`).
+ * plan's own, or its source's for a promoted environment, with `declared`'s components merged in
+ * before sizing and folder checks), its warnings said, after refusing an SQLite folder or a kept
+ * folder a persistent volume cannot take (for SQLite the declared folder when set, else the folder
+ * the database is moved to when the framework reads its path from the environment, `sqliteMove`).
  */
 async function componentsFor(
   deps: PhaseDeps,
-  { facts, requirements }: DesignInputs,
+  { rawFacts, facts, requirements, declared }: DesignInputs,
   previous: DeployPlan | undefined,
   warn: (text: string) => void,
   vcpus: number | undefined,
 ): Promise<Designed> {
-  const designed = designComponents({ facts, requirements, previous, vcpus });
-  const { sqlite, files } = designed.components.storage ?? {};
-  if (sqlite !== undefined) await checkSqliteFolder(deps.paths.root, facts, sqlite.dir);
-  if (files !== undefined) await checkKeptFolder(deps.paths.root, facts, files.dir);
+  const declaredSqlite = declared?.storage?.sqlite?.dir;
+  const designed = designComponents({
+    facts,
+    requirements,
+    previous,
+    vcpus,
+    ...(declaredSqlite === undefined ? {} : { declaredSqlite }),
+  });
+  const components = withDeclaredComponents(
+    designed.components,
+    declared,
+    rawFacts,
+    deps.paths.app,
+  );
+  const { sqlite, files } = components.storage ?? {};
+  if (sqlite !== undefined) await checkSqliteFolder(deps.paths.root, rawFacts, sqlite.dir);
+  if (files !== undefined) await checkKeptFolder(deps.paths.root, rawFacts, files.dir);
   const { warnings, ...rest } = designed;
   for (const warning of warnings) warn(warning);
-  return rest;
+  return { ...rest, components };
 }
 
 /**
@@ -1038,8 +1084,9 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   const inputs = await readInputs(deps);
   if (inputs.requirements.provider === "aws") {
     const awsRes = await runAwsDesign(deps, {
-      facts: inputs.facts,
+      facts: inputs.rawFacts,
       requirements: inputs.requirements,
+      ...(inputs.rawDeclared === undefined ? {} : { declared: inputs.rawDeclared }),
       ...(options.optionId === undefined ? {} : { optionId: options.optionId }),
       ...(options.choose === undefined ? {} : { choose: options.choose }),
       ...(options.setFlags === undefined ? {} : { setFlags: options.setFlags }),
@@ -1056,8 +1103,9 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   }
   if (inputs.requirements.provider === "azure") {
     const azureRes = await runAzureDesign(deps, {
-      facts: inputs.facts,
+      facts: inputs.rawFacts,
       requirements: inputs.requirements,
+      ...(inputs.rawDeclared === undefined ? {} : { declared: inputs.rawDeclared }),
       ...(options.optionId === undefined ? {} : { optionId: options.optionId }),
       ...(options.choose === undefined ? {} : { choose: options.choose }),
       ...(options.setFlags === undefined ? {} : { setFlags: options.setFlags }),
@@ -1074,8 +1122,9 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   }
   if (inputs.requirements.provider === "gcp") {
     const gcpRes = await runGcpDesign(deps, {
-      facts: inputs.facts,
+      facts: inputs.rawFacts,
       requirements: inputs.requirements,
+      ...(inputs.rawDeclared === undefined ? {} : { declared: inputs.rawDeclared }),
       ...(options.optionId === undefined ? {} : { optionId: options.optionId }),
       ...(options.choose === undefined ? {} : { choose: options.choose }),
       ...(options.setFlags === undefined ? {} : { setFlags: options.setFlags }),
@@ -1222,14 +1271,23 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   const { serverless, hosting } = preview;
   let build: BuilderChoice | undefined;
   if (serverless === undefined && hosting === undefined) {
+    const declaredBuilder =
+      inputs.declared?.app?.build?.builder === undefined
+        ? undefined
+        : {
+            builder: inputs.declared.app.build.builder,
+            file: toPosixRelative(paths.root, paths.files.declared),
+          };
     const choice = chooseBuilder(
       facts,
       basis?.plan ?? previous,
       chosen.target.architecture === "arm" ? "arm64" : "amd64",
+      declaredBuilder,
     );
     if ("refused" in choice) {
+      const targetFile = declaredBuilder?.file ?? toPosixRelative(paths.root, paths.files.plan);
       throw new OpsCrewError("INVALID_INPUT", choice.refused, {
-        hint: `Change app.build.builder in ${toPosixRelative(paths.root, paths.files.plan)}, then run \`opscrew design${await appFlag(paths.root, paths.app)}\` again.`,
+        hint: `Change app.build.builder in ${targetFile}, then run \`opscrew design${await appFlag(paths.root, paths.app)}\` again.`,
       });
     }
     for (const warning of choice.warnings) warn(warning);
@@ -1249,12 +1307,9 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     collectCodeChangeSignals(paths.root, facts).catch((): CodeChangeSignals => ({})),
     readScanReport(paths.files.scanReportJson),
   ]);
-  const derivedChanges = deriveCodeChanges(
-    facts,
-    build?.builder,
-    scan,
-    signals,
-    chosen.target.provider,
+  const derivedChanges = withoutDeclaredChanges(
+    deriveCodeChanges(facts, build?.builder, scan, signals, chosen.target.provider),
+    inputs.declared,
   );
   const codeChanges =
     serverless === undefined ? derivedChanges : serverlessCodeChanges(serverless, derivedChanges);
@@ -1276,6 +1331,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       ...(build !== undefined ? { build } : {}),
       components: planned,
       placed: edits.placed,
+      ...(inputs.declared?.storage?.sqlite === undefined ? {} : { declaredSqlite: true }),
     });
   let planned = components;
   let fresh = planFor(planned);
@@ -1314,9 +1370,20 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     const { plan, added } = previous
       ? keepPlanSettings(edited.plan, previous, requirements)
       : { plan: edited.plan, added: [] };
-    return { plan: shaped(plan), lines: edited.lines, added };
+    const applied = applyDeclared(shaped(plan), inputs.declared, inputs.rawFacts);
+    return {
+      plan: applied.plan,
+      lines: edited.lines,
+      declaredLines: applied.lines,
+      added,
+    };
   };
-  const { plan: own, lines: ownLines, added: ownAdded } = ownPlan(fresh);
+  const {
+    plan: own,
+    lines: ownLines,
+    declaredLines: ownDeclaredLines,
+    added: ownAdded,
+  } = ownPlan(fresh);
   // Where the shared parts come from, now that the plan's target (on this computer, where its
   // image comes from) is chosen.
   const source = await unplacedSource(paths, own);
@@ -1336,6 +1403,10 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       : ownPlan(planFor(sourceComponents(planned, source.plan, keep)), source.plan);
   const shared = fromSource?.plan ?? own;
   const keptLines = fromSource?.lines ?? ownLines;
+  const declaredLines = [
+    ...inputs.notUsedLines,
+    ...(fromSource?.declaredLines ?? ownDeclaredLines),
+  ].map(say);
   const added = fromSource?.added ?? ownAdded;
   // The scheduled check: on for prod and off elsewhere, unless the plan already says; the
   // snapshots: the previous plan's, else proposed on an own server or Portainer (FR-2410).
@@ -1447,6 +1518,8 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   }
   // A value the user set where design follows analysis is kept, and said with what it found.
   for (const line of keptLines) reporter.info(say(line));
+  // Values taken from opscrew/declared.yaml over analysis, and declared parts not used here.
+  for (const line of declaredLines) reporter.info(line);
   // What the previews are, and what a preview environment left out of plan.yaml.
   const previewLines = [
     ...(planPreviews === undefined ? [] : [previewsLine(planPreviews)]),
@@ -1651,6 +1724,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     priceSource,
     warnings,
     lines: [
+      ...declaredLines,
       ...previewLines,
       ...buildLines,
       ...componentLines,

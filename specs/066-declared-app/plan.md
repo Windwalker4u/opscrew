@@ -42,9 +42,21 @@ applies it after its keep rules, reporting each override. Nothing new is stored 
    - design (`design/`) uses `withDeclaredFacts` and `applyDeclared`, and prints the override
      lines;
    - the AWS, Azure and Google Cloud designs apply `app.port`, `app.healthPath` and `app.env`, and
-     print "not used on <target>" for the rest; the server-less targets do the same for the parts
-     they can't use.
-5. **Docs:** `docs/guide/declared-app.md`, linked from the guide index.
+     print "not used on <target>" for the rest; the server-less targets and hosting accounts do the
+     same for the parts they can't use.
+5. **Decisions recorded in T6604:**
+   - **Declared `storage.sqlite.dir` vs. Laravel/Prisma `sqliteMove`:** when the fragment declares
+     `storage.sqlite.dir`, the declared folder wins (FR-6604) and suppresses `sqliteMove`'s automatic
+     relocation (`storage/database` / `data`) and `DB_DATABASE` / `DATABASE_URL` derivation.
+     `checkSqliteFolder` still validates the declared folder against the repository, so declaring a
+     folder that holds application files (such as Laravel's `database/`) is refused plainly while a
+     clean folder is mounted as declared without overriding the app's own path variable.
+   - **`app.migrations` with a declared `app.releaseCommand`:** when the fragment declares
+     `app.releaseCommand`, `applyDeclared` keeps `migrationsInImage` only if the declared command
+     matches what detection found for the image; if the fragment overrides `app.releaseCommand` to a
+     different command, `app.migrations` is omitted so rollbacks never run a different tool's down
+     migration against the declared command (and re-designs stay idempotent under SC-6601).
+6. **Docs:** `docs/guide/declared-app.md`, linked from the guide index.
 
 ## Waves
 
