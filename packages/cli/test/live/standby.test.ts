@@ -592,7 +592,7 @@ ${run.tail(lastStatus, 40)}`);
         const planned = await run.opscrew("db", "promote", "--plan-only");
         expect(planned.exitCode, run.tail(planned.output)).toBe(0);
         log(
-          `observed: the plan ${/can't be reached|cannot be reached|not reachable/i.test(planned.output) ? "says the primary's server can't be reached" : "does not say the server can't be reached"}`,
+          `observed: the plan ${/can't reach|can't be reached/i.test(planned.output) ? "says OpsCrew can't reach the primary's server" : "does not say the server can't be reached"}`,
         );
         await run.opscrewOk(
           "db",
