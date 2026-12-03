@@ -566,6 +566,7 @@ describe("UpCloud's cloud provider definition", () => {
       '    ssh_sources    = join(" ", var.ssh_allowed_cidrs)',
       '    web_sources    = var.web ? join(" ", var.http_allowed_cidrs) : ""',
       '    wireguard_port = var.wireguard_port == null ? "" : tostring(var.wireguard_port)',
+      '    mesh_ssh_port  = var.mesh_ssh_port == null ? "" : tostring(var.mesh_ssh_port)',
       // biome-ignore lint/suspicious/noTemplateCurlyInString: HCL interpolation, not JavaScript.
       '  cloud_config = templatefile("${path.module}/cloud-init.yaml.tftpl", {',
       "    ssh_public_key  = var.ssh_public_key",
@@ -1358,7 +1359,7 @@ if (engine === undefined) {
 describe("the module's variables", () => {
   const variables = () => definition.terraform.module.files["variables.tf"] ?? "";
 
-  it("check each network of the server's own firewall and its WireGuard port", () => {
+  it("check each network of the server's own firewall, its WireGuard port and the mesh's SSH port", () => {
     for (const name of ["ssh_allowed_cidrs", "http_allowed_cidrs"]) {
       expect(block(`variable "${name}" {`, variables()), name).toContain(
         `    condition     = alltrue([for cidr in var.${name} : can(cidrhost(cidr, 0))])`,
@@ -1366,6 +1367,9 @@ describe("the module's variables", () => {
     }
     expect(variables()).toContain(
       "    condition     = var.wireguard_port == null ? true : var.wireguard_port >= 1 && var.wireguard_port <= 65535 && floor(var.wireguard_port) == var.wireguard_port",
+    );
+    expect(variables()).toContain(
+      "    condition     = var.mesh_ssh_port == null ? true : var.mesh_ssh_port >= 1 && var.mesh_ssh_port <= 65535 && floor(var.mesh_ssh_port) == var.mesh_ssh_port",
     );
   });
 
@@ -1401,6 +1405,7 @@ describe("the module's variables", () => {
       const SSH = "Each network in ssh_allowed_cidrs must be an address range such as";
       const WEB = "Each network in http_allowed_cidrs must be an address range such as";
       const PORT = "The WireGuard port must be a whole number from 1 to 65535";
+      const MESH = "The mesh SSH port must be a whole number from 1 to 65535";
       const cases: [Record<string, unknown>, string | undefined][] = [
         [{}, undefined],
         [{ name: "a" }, undefined],
@@ -1421,6 +1426,9 @@ describe("the module's variables", () => {
         [{ wireguard_port: 0 }, PORT],
         [{ wireguard_port: 65536 }, PORT],
         [{ wireguard_port: 51820.5 }, PORT],
+        [{ mesh_ssh_port: 22 }, undefined],
+        [{ mesh_ssh_port: 0 }, MESH],
+        [{ mesh_ssh_port: 22.5 }, MESH],
       ];
       for (const [values, error] of cases) {
         const result = await plan(values);

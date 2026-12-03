@@ -18,6 +18,7 @@ locals {
     ssh_sources    = join(" ", var.ssh_allowed_cidrs)
     web_sources    = var.web ? join(" ", var.http_allowed_cidrs) : ""
     wireguard_port = var.wireguard_port == null ? "" : tostring(var.wireguard_port)
+    mesh_ssh_port  = var.mesh_ssh_port == null ? "" : tostring(var.mesh_ssh_port)
   })
 
   # The first boot every cloud-init provider gets. The scheduled check's key goes in as a second

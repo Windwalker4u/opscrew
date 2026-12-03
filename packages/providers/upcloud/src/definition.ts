@@ -5,6 +5,7 @@ import type {
   ProviderSecOps,
 } from "@opscrew/contracts";
 import { isRecord } from "@opscrew/core";
+import declaration from "../declaration.json";
 import { UPCLOUD_CONTROL_PANEL_URL, UPCLOUD_CREDENTIALS_HINT, UPCLOUD_ENV } from "./client";
 import { UPCLOUD_CREDENTIALS, upcloudConnector } from "./connector";
 import { MODULE_FILES } from "./generated/module";
@@ -83,7 +84,7 @@ const SECOPS: ProviderSecOps = {
 /** UpCloud, as OpsCrew creates cloud servers there (ADR 0029). */
 export const definition: CloudProviderDefinition = {
   contractVersion: 1,
-  id: "upcloud",
+  id: declaration.id,
   displayName: "UpCloud",
   name: "UpCloud",
   serverNoun: "server",
@@ -99,18 +100,18 @@ export const definition: CloudProviderDefinition = {
     labels: { [UPCLOUD_ENV.token]: "UpCloud API token" },
     mode: "any",
     createUrl: UPCLOUD_CREDENTIALS.createUrl,
-    tokenRules: [
-      {
-        id: "upcloud-token",
-        title: "UpCloud API token",
-        severity: "critical",
-        // `ucat_` and 26 characters of Crockford's base32 (no I, L, O or U).
-        pattern: /(?<![A-Za-z0-9_])ucat_[0-9A-HJKMNP-TV-Z]{26}(?![A-Za-z0-9_])/gi,
-        description:
-          "An UpCloud API token is written in this file. It acts with every right of the account that made it: it can create, change and delete servers, disks and backups, and spend the account's credits.",
-      },
-    ],
-    envPrefixes: ["UPCLOUD"],
+    // The declaration's token format, `ucat_` and 26 characters of Crockford's base32 (no I, L, O
+    // or U), its pattern built from its JSON (ADR 0041, D13).
+    tokenRules: declaration.credentials.redaction.map(({ id, pattern, sample }) => ({
+      id,
+      title: "UpCloud API token",
+      severity: "critical",
+      pattern: new RegExp(pattern.source, pattern.flags),
+      description:
+        "An UpCloud API token is written in this file. It acts with every right of the account that made it: it can create, change and delete servers, disks and backups, and spend the account's credits.",
+      sample,
+    })),
+    envPrefixes: declaration.credentials.envPrefixes,
     apiPattern: /api\.upcloud\.com|upcloudltd\/upcloud|upcloud_/i,
   },
   connector: (deps) => upcloudConnector(deps),
@@ -150,7 +151,7 @@ export const definition: CloudProviderDefinition = {
     currency: "EUR",
     // By the started hour, at the monthly price over 672 hours, up to the monthly price.
     billing: { model: "hourly", counts: "started-hour", setupFee: false },
-    defaultImage: "Ubuntu 24.04",
+    defaultImage: declaration.defaultImage,
     // Simple Backup's week plan: a daily backup kept 7 days.
     backupPercent: STATIC_RATES.weekPlanBackupPercent,
     providerBackups: true,
@@ -281,5 +282,19 @@ export const definition: CloudProviderDefinition = {
         "The server's Simple Backup copies, if UpCloud keeps them after the delete: it bills each per GB per month while it exists, so check UpCloud's control panel and delete them there.",
     },
     secops: SECOPS,
+  },
+  // A server's, a disk's and a backup's ids at UpCloud are UUIDs; its states are UpCloud's.
+  samples: {
+    location: "de-fra1",
+    serverType: "PREMIUM-2xCPU-2GB",
+    monthly: 16,
+    pricesIncludeVat: false,
+    server: { id: "00a1b2c3-d4e5-4f60-8a1b-2c3d4e5f6a7b", status: "started" },
+    newServer: {
+      id: "00a1b2c3-d4e5-4f60-8a1b-2c3d4e5f6a7c",
+      ipv4: "198.51.100.90",
+      ipv6: "2001:db8:90::1",
+    },
+    snapshotId: "01b2c3d4-e5f6-4a70-9b1c-2d3e4f5a6b7c",
   },
 };

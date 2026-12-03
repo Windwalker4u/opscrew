@@ -12,6 +12,7 @@ export const CLOUD_PROVIDER_IDS = [
   "linode",
   "vultr",
   "scaleway",
+  "upcloud",
 ] as const;
 
 /** The id of a built-in cloud server provider. */
@@ -143,6 +144,26 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
     agentPolicy: {
       commands: ["scw"],
       configDirs: ["scw"],
+    },
+  },
+  {
+    contractVersion: 1,
+    id: "upcloud",
+    order: 90,
+    defaultImage: "Ubuntu 24.04",
+    credentials: {
+      envPrefixes: ["UPCLOUD"],
+      redaction: [
+        {
+          id: "upcloud-token",
+          pattern: /(?<![A-Za-z0-9_])ucat_[0-9A-HJKMNP-TV-Z]{26}(?![A-Za-z0-9_])/gi,
+          sample: "ucat_{{digits:26}}",
+        },
+      ],
+    },
+    agentPolicy: {
+      commands: ["upctl"],
+      configDirs: ["upctl.yaml"],
     },
   },
 ];

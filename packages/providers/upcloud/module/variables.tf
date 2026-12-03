@@ -89,6 +89,17 @@ variable "wireguard_port" {
   }
 }
 
+variable "mesh_ssh_port" {
+  description = "TCP SSH port admitted on tailscale0 (and tailscale0 admitted in forward, governed by DOCKER-USER) in the server's own firewall when the server joins a Tailscale/Headscale mesh; null for none."
+  type        = number
+  default     = null
+
+  validation {
+    condition     = var.mesh_ssh_port == null ? true : var.mesh_ssh_port >= 1 && var.mesh_ssh_port <= 65535 && floor(var.mesh_ssh_port) == var.mesh_ssh_port
+    error_message = "The mesh SSH port must be a whole number from 1 to 65535, or null for none."
+  }
+}
+
 variable "ssh_key_id" {
   description = "Unused: UpCloud keeps no key object, so every server takes the deploy key's text (ssh_public_key). OpsCrew passes the app's other servers the same text here."
   type        = string

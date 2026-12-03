@@ -30,6 +30,8 @@ export interface UpcloudPlanOptions {
   httpCidrs?: string[];
   /** The WireGuard port, or none. */
   wireguardPort?: number;
+  /** The SSH port the mesh reaches on `tailscale0`, or none. */
+  meshSshPort?: number;
   /** Whether the boothook holds the server firewall's step (as the module writes it). */
   firewallStep?: boolean;
   /** The cloud-config part; by default a stub, which the checks don't read. */
@@ -53,6 +55,7 @@ export function userData(options: UpcloudPlanOptions = {}): string {
           ssh_sources: (options.sshCidrs ?? ["203.0.113.7/32"]).join(" "),
           web_sources: (options.httpCidrs ?? ["173.245.48.0/20"]).join(" "),
           wireguard_port: options.wireguardPort === undefined ? "" : String(options.wireguardPort),
+          mesh_ssh_port: options.meshSshPort === undefined ? "" : String(options.meshSshPort),
         });
   return [
     `Content-Type: multipart/mixed; boundary="${MIME_BOUNDARY}"`,

@@ -23,6 +23,7 @@
     "@opscrew/provider-linode": "workspace:*",
     "@opscrew/provider-ovhcloud": "workspace:*",
     "@opscrew/provider-scaleway": "workspace:*",
+    "@opscrew/provider-upcloud": "workspace:*",
     "@opscrew/provider-vultr": "workspace:*",
     "zod": "^4.6.5"
   }
