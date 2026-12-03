@@ -96,9 +96,28 @@ describe("services[].replica", () => {
     expect(capped.services[0]?.replica).toEqual({ server: "standby", maxSlotWalKeepGb: 8 });
   });
 
-  it("accepts the app's server once the primary sits on an extra server", async () => {
-    const plan = DeployPlanSchema.parse(withoutStandby(await replicaPlan({}, { server: "app" })));
-    expect(plan.services[0]?.replica?.server).toBe("app");
+  it("accepts the app's server only after a promotion moved the primary off it", async () => {
+    const promoted = (record: Record<string, unknown>) => ({
+      deployment: { replicas: { db: { server: "app", major: 17, ...record } } },
+    });
+    // The promotion's plan: the old primary on the app's server, fenced.
+    const fenced = withoutStandby(
+      await replicaPlan(promoted({ fencedAt: "2026-12-02T10:00:00.000Z" }), { server: "app" }),
+    );
+    expect(DeployPlanSchema.parse(fenced).services[0]?.replica?.server).toBe("app");
+    // The rebuild's: the old primary copied again, a standby that streams.
+    const rebuilt = withoutStandby(await replicaPlan(promoted({}), { server: "app" }));
+    expect(DeployPlanSchema.safeParse(rebuilt).success).toBe(true);
+    // No promotion: refused.
+    expect(
+      issues(DeployPlanSchema.safeParse(withoutStandby(await replicaPlan({}, { server: "app" })))),
+    ).toEqual([
+      {
+        path: "services.0.replica.server",
+        message:
+          "is the app's server, which holds db's standby only after opscrew db promote moved the primary off it (deployment.replicas.db then names the app's server): add a server to servers[] for the standby and name it here",
+      },
+    ]);
   });
 
   it("refuses a cap outside 1 to 1000 GB and an unknown field", async () => {
@@ -208,18 +227,38 @@ describe("services[].replica", () => {
     expect(DeployPlanSchema.safeParse(other).success).toBe(true);
   });
 
-  it("refuses a retarget", async () => {
+  it("refuses a retarget, but for the old primary a promotion stopped", async () => {
     const plan = await replicaPlan();
     const retarget = {
       from: { target: { ...plan.target, location: "fsn1" } },
       step: "started",
       startedAt: plan.createdAt,
     };
-    expect(issues(DeployPlanSchema.safeParse({ ...plan, retarget }))).toContainEqual({
+    const refusal = {
       path: "services.0.replica",
       message:
-        "is refused while the app moves to another target (retarget): remove replica and run opscrew provision before opscrew retarget, then add a new replica once the move finished",
+        "is refused while the app moves to another target (retarget): remove replica and run opscrew provision before opscrew retarget, then add a new replica once the move finished. Only the old primary a promotion stopped (fencedAt in deployment.replicas.db) may stay during a retarget",
+    };
+    expect(issues(DeployPlanSchema.safeParse({ ...plan, retarget }))).toContainEqual(refusal);
+    // A streaming standby, recorded: still refused.
+    const streaming = await replicaPlan({
+      retarget,
+      deployment: { replicas: { db: { server: "standby", major: 17 } } },
     });
+    expect(issues(DeployPlanSchema.safeParse(streaming))).toContainEqual(refusal);
+    // After a promotion: the old primary was the app's server, it is off, and the app moves.
+    const promoted = withoutStandby(
+      await replicaPlan(
+        {
+          retarget,
+          deployment: {
+            replicas: { db: { server: "app", major: 17, fencedAt: "2026-12-02T10:00:00.000Z" } },
+          },
+        },
+        { server: "app" },
+      ),
+    );
+    expect(DeployPlanSchema.safeParse(promoted).success).toBe(true);
   });
 });
 
