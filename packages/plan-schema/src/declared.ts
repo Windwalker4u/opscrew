@@ -7,7 +7,14 @@
  * {@link DECLARED_BY_DESIGN}.
  */
 import { z } from "zod";
-import { PlanServiceSchema, ProcessesSchema, StorageSchema } from "./components";
+import {
+  ComponentNameSchema,
+  CronJobSchema,
+  ServerNameSchema,
+  ServiceEntrySchema,
+  StorageSchema,
+  WorkerSchema,
+} from "./components";
 import {
   CommandLineSchema,
   EnvVarNameSchema,
@@ -17,7 +24,7 @@ import {
   RepoPathSchema,
   UrlPathSchema,
 } from "./enums";
-import { AppBuildSchema, DeployPlanSchema } from "./plan";
+import { AppBuildSchema, AppVariableSchema, MaxBodyMbSchema } from "./plan";
 
 /** The message for a field of the plan that only design sets. */
 export const DECLARED_BY_DESIGN = "is set by design, not declared; remove it";
@@ -77,10 +84,6 @@ function declaredFields<S extends Record<string, z.ZodType>>(
   ) as { [K in keyof S]: Undefaulted<S[K]> };
 }
 
-const planFields = DeployPlanSchema.in.shape;
-const PlanVariableSchema = planFields.app.shape.env.element;
-const WorkerSchema = ProcessesSchema.unwrap().shape.workers.unwrap().element;
-const CronJobSchema = ProcessesSchema.unwrap().shape.cron.unwrap().element;
 const { source: _source, ...workerFields } = WorkerSchema.shape;
 
 /** One of the app's variables: its name and how to treat it, never its value. */
@@ -105,7 +108,7 @@ const DeclaredVariableSchema = z
   })
   .superRefine((variable, ctx) =>
     asInPlan(
-      PlanVariableSchema,
+      AppVariableSchema,
       { ...variable, secret: variable.secret ?? false, source: "user" },
       ctx,
     ),
@@ -145,12 +148,15 @@ const DeclaredWebSchema = z.strictObject({
     "Runs before each new version takes traffic, such as the database migrations.",
   ),
   memoryMb: MemoryMbSchema.optional().describe("The web process's memory limit, in MB."),
+  maxBodyMb: MaxBodyMbSchema.optional().describe(
+    "The largest request body the proxy accepts, in MB, such as the upload limit.",
+  ),
   env: z
     .array(DeclaredVariableSchema)
     .optional()
     .describe("The app's variables, merged by name with the ones detection finds."),
   build: DeclaredBuildSchema.optional().describe("How the app's image is built."),
-  ...byDesign("name", "key", "sharedPaths", "migrations", "maxBodyMb", "servers"),
+  ...byDesign("name", "key", "sharedPaths", "migrations", "servers"),
 });
 
 /** A cron job: the plan's. */
@@ -184,35 +190,43 @@ const DeclaredWorkerSchema = z
   .superRefine((worker, ctx) => asInPlan(WorkerSchema, { ...worker, source: "user" }, ctx));
 
 /** A service entry of one of the plan's kinds: what the catalog does not fill in. */
-function declaredService<E extends (typeof PlanServiceSchema.in.options)[number]>(entry: E) {
-  const { name, kind, options, server } = entry.shape;
+function declaredService<K extends z.ZodType, O extends z.ZodType>(entry: {
+  shape: { kind: K; options: O };
+}) {
   return z.strictObject({
-    kind: kind.describe("The service's kind in OpsCrew's catalog."),
-    name: name.describe("Its Compose service and data folder name; absent: the kind's default."),
-    options: z.optional(undefaulted(options)).describe("The kind's settings."),
+    kind: entry.shape.kind.describe("The service's kind in OpsCrew's catalog."),
+    name: ComponentNameSchema.optional().describe(
+      "Its Compose service and data folder name; absent: the kind's default.",
+    ),
+    options: z.optional(undefaulted(entry.shape.options)).describe("The kind's settings."),
     enabled: z
       .boolean()
       .optional()
       .describe("false turns off a service detection finds, keeping its entry."),
     memoryMb: MemoryMbSchema.optional().describe("Its memory limit, in MB; absent: the catalog's."),
-    server: server.describe("The extra server it runs on; absent: the app's server."),
+    server: ServerNameSchema.optional().describe(
+      "The extra server it runs on; absent: the app's server.",
+    ),
     ...byDesign("version", "replica", "variable", "reason", "licence"),
   });
 }
 
-const [valkey, dragonfly, postgres, mongodb, kafka, redpanda, others] =
-  PlanServiceSchema.in.options;
+/** {@link declaredService} of each of the plan's service entries. */
+type DeclaredServiceEntries<T extends readonly unknown[]> = {
+  [I in keyof T]: T[I] extends {
+    shape: { kind: infer K extends z.ZodType; options: infer O extends z.ZodType };
+  }
+    ? ReturnType<typeof declaredService<K, O>>
+    : never;
+};
 
 /** A backing service OpsCrew runs next to the app. */
-const DeclaredServiceSchema = z.discriminatedUnion("kind", [
-  declaredService(valkey),
-  declaredService(dragonfly),
-  declaredService(postgres),
-  declaredService(mongodb),
-  declaredService(kafka),
-  declaredService(redpanda),
-  declaredService(others),
-]);
+const DeclaredServiceSchema = z.discriminatedUnion(
+  "kind",
+  ServiceEntrySchema.options.map((entry) =>
+    declaredService<z.ZodType, z.ZodType>(entry),
+  ) as unknown as DeclaredServiceEntries<typeof ServiceEntrySchema.options>,
+);
 
 /**
  * `opscrew/declared.yaml`: what is declared about the app, used over what analyse detects field
@@ -249,12 +263,32 @@ export const DeclaredAppSchema = z.strictObject({
     .optional()
     .describe("Persistent folders."),
   ...byDesign(
-    ...(Object.keys(planFields).filter(
-      (key) => !["schemaVersion", "app", "processes", "services", "storage"].includes(key),
-    ) as Exclude<
-      keyof typeof planFields,
-      "schemaVersion" | "app" | "processes" | "services" | "storage"
-    >[]),
+    "createdAt",
+    "updatedAt",
+    "environment",
+    "target",
+    "servers",
+    "scaling",
+    "deploy",
+    "snapshots",
+    "externalServices",
+    "cost",
+    "codeChanges",
+    "infra",
+    "dns",
+    "cicd",
+    "security",
+    "network",
+    "supplyChain",
+    "portainer",
+    "gitea",
+    "observability",
+    "credentials",
+    "approvals",
+    "deployment",
+    "retarget",
+    "cloudflareMove",
+    "move",
   ),
 });
 export type DeclaredApp = z.output<typeof DeclaredAppSchema>;

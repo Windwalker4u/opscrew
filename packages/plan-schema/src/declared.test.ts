@@ -1,17 +1,21 @@
 import { readFile } from "node:fs/promises";
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 import { parse } from "yaml";
 import {
   AppBuildSchema,
+  AppVariableSchema,
   type ArtifactError,
+  CronJobSchema,
   DECLARED_BY_DESIGN,
+  type DeclaredApp,
   DeclaredAppSchema,
   DeployPlanSchema,
-  PlanServiceSchema,
-  ProcessesSchema,
+  type PostgresExtension,
   parseArtifact,
   SelfHostedServiceKindSchema,
+  ServiceEntrySchema,
   StorageSchema,
+  WorkerSchema,
 } from "./index";
 
 const FILE = "opscrew/declared.yaml";
@@ -25,6 +29,7 @@ app:
   dockerfile: apps/web/Dockerfile
   releaseCommand: npm run migrate
   memoryMb: 768
+  maxBodyMb: 250
   env:
     - name: DATABASE_URL
       secret: true
@@ -106,6 +111,7 @@ describe("DeclaredAppSchema", () => {
         dockerfile: "apps/web/Dockerfile",
         releaseCommand: "npm run migrate",
         memoryMb: 768,
+        maxBodyMb: 250,
         env: [
           { name: "DATABASE_URL", secret: true },
           { name: "LOG_LEVEL", optional: true },
@@ -273,6 +279,13 @@ processes:
     ]);
   });
 
+  it("types a service's options by its kind", () => {
+    type Postgres = Extract<NonNullable<DeclaredApp["services"]>[number], { kind: "postgres" }>;
+    expectTypeOf<NonNullable<Postgres["options"]>["extensions"]>().toEqualTypeOf<
+      PostgresExtension[] | undefined
+    >();
+  });
+
   it("takes every service kind of the catalog", () => {
     for (const kind of SelfHostedServiceKindSchema.options) {
       expect(
@@ -289,21 +302,15 @@ processes:
     const plan = DeployPlanSchema.in.shape;
     expect(keys(declared)).toEqual(keys(plan));
     expect(keys(app)).toEqual(keys(plan.app.shape));
-    expect(keys(app.env.unwrap().element.shape)).toEqual(keys(plan.app.shape.env.element.shape));
+    expect(keys(app.env.unwrap().element.shape)).toEqual(keys(AppVariableSchema.shape));
     expect(keys(app.build.unwrap().shape)).toEqual(keys(AppBuildSchema.shape));
     const processes = declared.processes.unwrap().shape;
-    const planProcesses = ProcessesSchema.unwrap().shape;
-    expect(keys(processes.workers.unwrap().element.shape)).toEqual(
-      keys(planProcesses.workers.unwrap().element.shape),
-    );
-    expect(keys(processes.cron.unwrap().element.shape)).toEqual(
-      keys(planProcesses.cron.unwrap().element.shape),
-    );
-    const services = declared.services.unwrap().element.options;
-    const planServices = PlanServiceSchema.in.options;
-    expect(services).toHaveLength(planServices.length);
-    for (const [i, entry] of services.entries()) {
-      expect(keys(entry.shape)).toEqual(keys(planServices[i]?.shape ?? {}));
+    expect(keys(processes.workers.unwrap().element.shape)).toEqual(keys(WorkerSchema.shape));
+    expect(keys(processes.cron.unwrap().element.shape)).toEqual(keys(CronJobSchema.shape));
+    const planService = keys(ServiceEntrySchema.options[0].shape);
+    for (const entry of ServiceEntrySchema.options) expect(keys(entry.shape)).toEqual(planService);
+    for (const entry of declared.services.unwrap().element.options) {
+      expect(keys(entry.shape)).toEqual(planService);
     }
     expect(keys(declared.storage.unwrap().shape)).toEqual(keys(StorageSchema.shape));
   });
