@@ -28,7 +28,13 @@ import {
   taxLabel,
 } from "@opscrew/core";
 import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
-import { APP_SERVER, type CloudProvider, isCloudProvider } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  type CloudProvider,
+  type DeployPlan,
+  isCloudProvider,
+  postgresReplica,
+} from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import { defaultTcpConnect, formatUtc } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
@@ -38,7 +44,10 @@ import { refusedBeforeChange } from "../previews/host";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { providerProfile, VPS_PROVIDERS, vpsConnector } from "../providers";
 import { missing } from "../provision/credentials";
+import { REBUILD_COMMAND } from "../provision/replica";
 import type { GitHubApi } from "../provision/types";
+import { primaryServer, type ReplicatedService } from "../replica/bootstrap";
+import { planRebuild, type RebuildPlan, rebuildSteps, runRebuild } from "../replica/rebuild";
 import { MAINTENANCE_WINDOW_TITLE } from "../retarget/texts";
 import {
   gitClient,
@@ -638,7 +647,9 @@ async function appHealth(
  * snapshot `id` among those OpsCrew took of the app's servers, asks the destroy-grade approval
  * (`allowDestroy`, the server's name typed, `--confirm <name>` in a script; its hash covers the
  * snapshot, the server and the text), rebuilds that server from it in place through its
- * connector, and checks that the app answers, as `opscrew verify` does. When the rotation record
+ * connector, and checks that the app answers, as `opscrew verify` does. A PostgreSQL standby whose
+ * primary or standby runs on that server (057) is copied again within the same plan once the
+ * server is back, before that check ({@link restoredStandbys}). When the rotation record
  * says a service on that server was rotated after the snapshot was taken (025, T2520), the restore
  * also pauses the app's deploys in GitHub from before the rebuild (refused while another pause
  * holds them) and, once the server is back, gives each service behind its current values again
@@ -688,10 +699,10 @@ export async function restoreServerSnapshot(
   const again = `opscrew restore --server ${id}${flags}`;
   // The app's server, by whatever name it has now (only an extra server's name leaves the look
   // out): not while apps from other repositories share it (FR-3012).
-  const extra = (run.plan.servers ?? []).some(
+  const extra = (run.plan.servers ?? []).find(
     (candidate) => cloudServerName(run.plan, candidate.name) === server.name,
   );
-  if (!extra) {
+  if (extra === undefined) {
     await requireNoOtherApps(deps, run.plan, "restoring the whole server", again, {
       skip: options.skipOtherAppsCheck,
       services: services.otherApps,
@@ -703,9 +714,14 @@ export async function restoreServerSnapshot(
     if (!api) throw new Error("requireNoDeployOrMove checks the GitHub token first.");
     return { api, ...(await githubCoordinates(gitClient(deps))) };
   });
+  const standbys = restoredStandbys(run.plan, extra?.name ?? APP_SERVER, flags);
   const lines = restoreLines(found, snapshots, [
     ...(relogin === undefined ? [] : serverReloginLines(relogin)),
     ...restoredKeyLines(keys, flags),
+    ...standbys.flatMap((standby) => [
+      `Then OpsCrew copies the standby of ${standby.service.name} again (\`opscrew db replica rebuild\`), since the restore replaced a data folder that replication can't follow:`,
+      ...standby.lines,
+    ]),
   ]);
   const hash = sha256Hex(
     JSON.stringify({
@@ -775,6 +791,10 @@ export async function restoreServerSnapshot(
       relogin === undefined
         ? []
         : await reloginRestoredServer(run, relogin, { id, hash, again }, services);
+    let plan = run.plan;
+    for (const standby of standbys) {
+      plan = await runRebuild(deps, plan, standby, rebuildSteps(deps, plan, services));
+    }
     deps.reporter.step("Checking that the app answers (up to 5 minutes)");
     const health = await appHealth(run, services);
     if (health !== undefined && health.status !== "pass") {
@@ -822,6 +842,24 @@ export async function restoreServerSnapshot(
         throw keptPaused(error, again);
       }),
   );
+}
+
+/**
+ * The standbys a whole-server restore of `server` (`app` or an extra server's name) copies again
+ * (plan 22.): each recorded one whose primary or standby runs there, since the restore replaces a
+ * data folder that replication can't follow. Each passes the rebuild's guard before anything
+ * changes.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when a standby's record fails the guard.
+ */
+function restoredStandbys(plan: DeployPlan, server: string, flags: string): RebuildPlan[] {
+  return plan.services
+    .filter(
+      (service): service is ReplicatedService =>
+        service.enabled &&
+        plan.deployment.replicas?.[service.name] !== undefined &&
+        (primaryServer(service) === server || postgresReplica(service)?.server === server),
+    )
+    .map((service) => planRebuild(plan, service, `${REBUILD_COMMAND} ${service.name}${flags}`));
 }
 
 /**

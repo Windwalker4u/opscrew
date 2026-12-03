@@ -467,6 +467,26 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore across the app's servers (D8, D1
     expect(shown).not.toContain(DATA_IPV4);
   });
 
+  it("says a PostgreSQL's standby follows the restore through replication (057)", async () => {
+    const base = splitStagingPlan();
+    const db = base.services.find((s) => s.name === "db");
+    const world = await snapshotWorld(
+      DeployPlanSchema.parse({
+        ...base,
+        services: base.services.map((s) => (s === db ? { ...s, replica: { server: "app" } } : s)),
+        deployment: {
+          ...base.deployment,
+          replicas: { db: { server: "app", major: Number.parseInt(db?.version ?? "", 10) } },
+        },
+      }),
+    );
+    await store(world, "data", about([{ ...DB }]));
+    await restoreSnapshot(world.deps, ID, { services: world.services, only: "db" });
+    expect(world.deps.reporter.text()).toContain(
+      "The standby of db on the app's server follows this restore through replication: it needs nothing more.",
+    );
+  });
+
   /** The split plan's snapshot {@link ID}: Valkey on the app's server, PostgreSQL on `data`. */
   async function split() {
     const world = await snapshotWorld(splitStagingPlan());

@@ -9,12 +9,20 @@ import type {
 } from "@opscrew/contracts";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { fakeSecret, fakeToken } from "@opscrew/core/testing";
-import { type CloudProvider, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import {
+  type CloudProvider,
+  type DeployPlan,
+  DeployPlanSchema,
+  readArtifact,
+} from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { localPlan } from "../localhost/__fixtures__/computer";
 import { networked, splitPlan } from "../network/__fixtures__/plans";
 import { inEnvironment } from "../promote/__fixtures__/world";
+import { teach } from "../replica/__fixtures__/switch";
+import { FakeDatabaseServer } from "../replica/__fixtures__/world";
+import { updateServerAddresses } from "../shared/server-record";
 import {
   firstAppLook,
   noOtherApps,
@@ -909,5 +917,158 @@ describe("--server refused for a second app (FR-3011)", () => {
       expect(error.hint).toContain("`opscrew snapshot` takes a snapshot of this app's data");
     }
     expect(provider.events).toEqual([]);
+  });
+});
+
+describe("opscrew restore --server of a database's primary or standby (057, plan 22.)", () => {
+  const STANDBY_IPV4 = "203.0.113.31";
+
+  /**
+   * The split staging plan, `db`'s primary on `primary` and its standby on `standby` (with the
+   * server `standby` on the network when it is used), recorded as streaming; `cache` on `data`
+   * when `db` is not there.
+   */
+  function replicaPlan(primary: "data" | "app", standby: "data" | "standby"): DeployPlan {
+    const onData = primary === "data" || standby === "data";
+    const split = splitStagingPlan();
+    const { network: _network, ...rest } = split;
+    const { plan } = networked({
+      ...rest,
+      servers: [
+        ...(split.servers ?? []),
+        ...(standby === "data"
+          ? []
+          : [
+              {
+                name: "standby",
+                target: {
+                  provider: "hetzner" as const,
+                  mode: "vps-compose" as const,
+                  location: "nbg1",
+                  serverType: "cx23",
+                  backups: false,
+                },
+              },
+            ]),
+      ],
+      services: split.services.map((s) => {
+        if (s.name === "cache") return onData ? s : { ...s, server: "data" };
+        if (s.name !== "db") return s;
+        const { server: _server, ...db } = s;
+        return {
+          ...db,
+          ...(primary === "app" ? {} : { server: primary }),
+          replica: { server: standby },
+        };
+      }),
+    });
+    const db = plan.services.find((s) => s.name === "db");
+    return DeployPlanSchema.parse({
+      ...plan,
+      deployment: {
+        ...plan.deployment,
+        lastApplyAt: "2026-11-01T08:00:00.000Z",
+        placement: { db: primary, cache: onData ? "app" : "data" },
+        replicas: { db: { server: standby, major: Number.parseInt(db?.version ?? "", 10) } },
+      },
+    });
+  }
+
+  /** The world of `plan`, its database's two servers faked as the replica's commands see them. */
+  async function replicaWorldOf(
+    plan: DeployPlan,
+    primaryHost: string,
+    standbyHost: string,
+    standbyName: string,
+  ) {
+    const world = await keyedWorld(plan);
+    world.deps.fetch = health([200]).fetch;
+    await updateServerAddresses(world.deps.paths, (current) => ({
+      ...current,
+      servers: { ...current.servers, standby: { ipv4: STANDBY_IPV4 } },
+    }));
+    const log: string[] = [];
+    const primary = new FakeDatabaseServer(primaryHost);
+    const standby = new FakeDatabaseServer(standbyHost);
+    teach(standby, "standby", log);
+    // The primary's readings name the standby's server and slot.
+    teach(primary, "primary", log).peer = { server: standbyName, slot: `opscrew_${standbyName}` };
+    primary.ready = true;
+    primary.running.add("db");
+    // The restore cut the standby off: its slot is kept, unused.
+    primary.slot = { active: false, walStatus: "reserved" };
+    standby.primary = primary;
+    standby.copied = true;
+    const byHost = new Map([
+      [primaryHost, primary],
+      [standbyHost, standby],
+    ]);
+    const remote = (host: string) => {
+      const server = byHost.get(host);
+      if (server === undefined) throw new Error(`no fake database server at ${host}`);
+      return server;
+    };
+    // A clock that moves only when the waits sleep.
+    let clock = 0;
+    const waits = {
+      remote,
+      sleep: async (ms: number) => {
+        clock += ms;
+      },
+      now: () => clock,
+    };
+    return { world, log, primary, standby, waits };
+  }
+
+  for (const [which, primary, standby, primaryHost, standbyHost] of [
+    ["the primary's", "data", "standby", DATA_IPV4, STANDBY_IPV4],
+    ["the standby's", "app", "data", SERVER_IPV4, DATA_IPV4],
+  ] as const) {
+    it(`copies the standby again after a restore of ${which} server, in the same plan`, async () => {
+      const t = await replicaWorldOf(
+        replicaPlan(primary, standby),
+        primaryHost,
+        standbyHost,
+        standby,
+      );
+      const provider = fakeServerApi({ listedId: "43" });
+      await restoreServerSnapshot(t.world.deps, "770011", {
+        services: services(t.world, provider.api, t.waits),
+      });
+
+      expect(provider.events).toEqual(["rebuild 43 770011"]);
+      expect(t.world.handler.requests).toHaveLength(1);
+      const details = t.world.handler.requests[0]?.details ?? "";
+      expect(details).toContain(
+        "Then OpsCrew copies the standby of db again (`opscrew db replica rebuild`), since the restore replaced a data folder that replication can't follow:",
+      );
+      expect(details).toContain(`find "$PGDATA" -mindepth 1 -delete`);
+      expect(details).toContain("pg_basebackup");
+      expect(t.log).toEqual(["standby: clear"]);
+      expect(t.standby.calls.some((c) => c.command.includes("pg_basebackup"))).toBe(true);
+      const actions = t.world.deps.audit.entries.map((entry) => entry.action);
+      expect(actions.indexOf("server rebuilt")).toBeLessThan(
+        actions.indexOf("delete the data of db's standby for its rebuild"),
+      );
+      expect(actions).toContain("record the rebuilt standby of db");
+      const written = await readArtifact("plan", t.world.deps.paths.files.plan);
+      expect(written.deployment.replicas?.db?.server).toBe(standby);
+      expect(written.deployment.replicas?.db?.fencedAt).toBeUndefined();
+    });
+  }
+
+  it("copies no standby after a restore of a server without one", async () => {
+    const t = await replicaWorldOf(
+      replicaPlan("app", "standby"),
+      SERVER_IPV4,
+      STANDBY_IPV4,
+      "standby",
+    );
+    const provider = fakeServerApi({ listedId: "43" });
+    await restoreServerSnapshot(t.world.deps, "770011", {
+      services: services(t.world, provider.api, t.waits),
+    });
+    expect(t.world.handler.requests[0]?.details).not.toContain("copies the standby");
+    expect(t.log).toEqual([]);
   });
 });
