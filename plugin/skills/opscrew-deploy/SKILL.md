@@ -713,6 +713,15 @@ infrastructure. Follow these steps in order and keep the user informed in plain 
   `npx opscrew provision --finish-move` deletes the old one after they type the service's name.
   A Kafka or Redpanda without `login: true` in its options has no login: say that only the app's
   servers reach it.
+- **A PostgreSQL standby.** A PostgreSQL can have `replica: { server }`, a standby on another
+  server of the private network that the app may read from (`DATABASE_REPLICA_URL`). Only when the
+  user asks to switch the app to it, call `opscrew_db_promote` (with `db` only when several
+  databases have a replica): without `planHash` it returns the plan and its hash and changes
+  nothing; show it to the user. Called again with that `planHash`, it promotes only after the USER
+  types the standby's server name (and the old server's, when it can't be reached) in a dialog.
+  Afterwards the user runs `npx opscrew provision`, merges its pull request and runs it again to
+  resume the deploys; `npx opscrew db replica rebuild` in their terminal makes the old primary the
+  standby again.
 - **Devices on the private network.** The user's laptop or phone can join the app's private
   network, to reach each server's SSH, Beszel and Portainer on its private address without a
   public port or an SSH tunnel. Adding a device is terminal-only, with no tool on purpose: tell

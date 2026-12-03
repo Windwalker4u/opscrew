@@ -455,14 +455,22 @@ can't be on the primary's own server, since it would fail with it.
    runs: a one-off container of the database's own image runs `pg_basebackup` on the standby's
    server, which copies the database over the private network. The primary keeps running. Provision
    then waits up to 10 minutes for the standby to stream and records it under
-   `deployment.replicas` in `opscrew/plan.yaml`.
+   `deployment.replicas` in `opscrew/plan.yaml`. A copy that failed tries again at the next
+   `npx opscrew provision` while the standby's data folder is still empty. When it left files
+   there, provision says so and copies nothing: `npx opscrew db replica rebuild` empties the
+   folder and copies again (see [Copying the standby again](#copying-the-standby-again)).
 5. From the next `npx opscrew provision`, which publishes the files, your app's read variables
    name the standby (see [What your app reads from](#what-your-app-reads-from)).
 
 The standby logs in to the primary as `replicator`, a login that can only copy the database. Its
 password is generated and kept like the database's other passwords, never in your repository or on
-a command line. `npx opscrew rotate db` keeps it as it is and says so, because changing it also
-needs a change on the standby that OpsCrew doesn't make yet.
+a command line.
+
+`npx opscrew rotate db` also writes the database's new passwords into its env file on the
+standby's server, so they are there if the standby becomes the primary, and restarts nothing
+there: the standby replays the primary's changes, password changes included. It keeps the
+`replicator` password as it is and says so, because changing it also needs a change on the
+standby that OpsCrew doesn't make yet.
 
 The replication runs inside the private network, which encrypts it, so PostgreSQL's port is never
 open to the internet. Both servers run the same pinned image with the same settings, and
@@ -481,6 +489,8 @@ down can never fill the primary's disk and stop your app.
 
 - **Provision fills it in**: the smaller of 10 GB and 20 % of the primary's disk, or 10 GB when
   OpsCrew can't tell the disk's size. Set it yourself (1 to 1000) to change it.
+  `npx opscrew provision --plan-only` shows the limit it would set without writing it; the run
+  that applies writes it.
 - **Past the limit**, the primary drops the oldest changes and keeps running. The standby can then
   no longer catch up and must be copied again with `npx opscrew db replica rebuild` (see
   [Copying the standby again](#copying-the-standby-again)).
@@ -529,16 +539,20 @@ Your app gets the standby's address next to the primary's:
 
 | Variable | Given | Address |
 |---|---|---|
-| `DATABASE_REPLICA_URL` | always, with a replica | `postgresql://app_runtime:<password>@<the standby's private address>:5432/app` |
+| `DATABASE_REPLICA_URL` | always, with a replica | `postgresql://<login>:<password>@<the standby's private address>:5432/app` |
 | `DB_READ_HOST`, `DB_READ_PORT` | when your app reads `DB_HOST` ([the split settings](#the-split-settings)) | the standby's private address, `5432` |
 
 The standby's address is its private address, or `db` (its Compose name) when the standby runs on
 the app's own server.
 
-- **The same login** as `DATABASE_URL`, `app_runtime`, connected directly, never through
+- **The same login** as `DATABASE_URL`: `app_runtime` with [two logins](#two-logins)
+  (`logins: separate`), otherwise `app`. It connects directly, never through
   [the pooler](#a-connection-pooler-for-php-apps).
 - **They name the primary** until the standby is recorded as streaming, and again once a
-  promotion stopped it, so your app always reaches a working database through them.
+  promotion stopped it.
+- **They keep naming the standby while it is down.** Reads sent to it then fail, and once its
+  slot is `lost` (see [The disk limit](#the-disk-limit)) they grow more and more out of date until
+  it is copied again. An app that can't take either keeps its reads on the primary.
 - **The release command** gets none of them: migrations always run on the primary.
 
 OpsCrew doesn't change your app's code. Your app reads from the standby only once its own
@@ -723,6 +737,10 @@ npx opscrew db promote --plan-only                       # the plan and its hash
 npx opscrew db promote --approve <hash> --confirm standby
 ```
 
+Both this command and [the rebuild](#copying-the-standby-again) take the database's name as
+`opscrew/plan.yaml` names it (`npx opscrew db promote [db]`), needed only when several databases
+have a replica.
+
 Without `--approve`, it shows the plan and asks you to type the standby's server name. The plan
 reads the standby first, and the primary when it is reachable, and shows how far behind the
 standby is: writes the standby hasn't received yet don't reach the new primary. Then, each step
@@ -739,20 +757,49 @@ written to the audit log:
 6. **`opscrew/plan.yaml` is rewritten:** the database's `server` is the former standby's server,
    `replica.server` the old primary's, and `deployment.replicas` says the old primary is stopped.
 
-Run `npx opscrew provision` afterwards: it publishes the rewritten files, and the deploys resume.
-
 When the old primary's server can't be reached, OpsCrew can't stop its database. The plan then asks
 for a second typed name, the old server's, to confirm it is off: turn it off first, in the
 provider's console. In a script that is `--confirm-off <the old server>`. A database that comes
 back on that server later is stopped by the next deploy, since its folder holds no standby copy.
 
 If a step fails, the run stops, says what it did and prints the command that resumes it.
-`opscrew/plan.yaml` changes only at the end. From [Claude Code](mcp-clients.md), the tool
-`opscrew_db_promote` returns the plan and its hash, and promotes only after you type the name or
-names in its dialog.
+`opscrew/plan.yaml` changes only at the end.
 
-A promotion moves the database only. When the app's own server failed with the primary on it, the
-app needs a server again too: see [Moving your app somewhere else](retarget.md).
+From [Claude Code](mcp-clients.md), the tool `opscrew_db_promote` returns the plan and its hash
+first, changing nothing. Called again with that hash as `planHash`, it promotes only after you
+type the server name, or both names, in its dialogs; a plan that changed since is refused. The
+rebuild has no tool: run it in your terminal.
+
+#### After a promotion
+
+The deploys stay paused until the deploy branch holds the promoted `opscrew/plan.yaml`:
+
+1. Run `npx opscrew provision`. It publishes the rewritten files in a pull request.
+2. Merge the pull request.
+3. Run `npx opscrew provision` again. It resumes the deploys and starts one.
+
+Until then, a deploy that starts skips its deploy job, and its run says why: the database's
+promotion is being published. `npx opscrew rollback` is refused in that time too, since it would
+deploy files from before the promotion.
+
+Provision refuses an `opscrew/plan.yaml` that doesn't record the promotion, since its files would
+point the app back at the old primary:
+
+- **If the promotion stopped part way**, run `npx opscrew db promote` to finish it.
+- **If it finished**, on this computer or another, pull the latest file (`git pull`), then run
+  `npx opscrew provision` again.
+
+Then `npx opscrew db replica rebuild` makes the old primary the standby again.
+
+#### When the app's own server held the primary
+
+When the primary ran on the app's own server and that server failed, promote all the same. The
+plan can't reach the old server, so you type its name a second time to confirm it is off. The
+promotion can't point the app there at the new primary or check its health, so **the app has no
+server until you move it**: run `npx opscrew retarget` next (see
+[Moving your app somewhere else](retarget.md)). The plan allows it, since the old primary on the
+app's server is recorded as stopped, and the app gets the database's new address on its new
+server.
 
 ### Copying the standby again
 
@@ -760,7 +807,8 @@ app needs a server again too: see [Moving your app somewhere else](retarget.md).
 it:
 
 - **after a promotion**, to make the old primary the new standby;
-- **when the slot is `lost`**: the standby fell behind further than [the limit](#the-disk-limit).
+- **when the slot is `lost`**: the standby fell behind further than [the limit](#the-disk-limit);
+- **after a first copy that failed part way** and left files in the standby's data folder.
 
 A whole-server restore runs it within its own plan. It is a plan you approve by its hash, with
 the standby's server name typed:
@@ -770,8 +818,16 @@ npx opscrew db replica rebuild --plan-only
 npx opscrew db replica rebuild --approve <hash> --confirm <the standby's server>
 ```
 
-It stops the database there again if it is an old primary, empties its data folder, copies the
-primary, waits for it to stream and records it.
+It deletes data only on the standby's server (`replica.server`), never on the primary's, and once
+`deployment.replicas` records the standby, only on the server it records, as the standby or as the
+stopped old primary. Unless that server holds the stopped old primary, it first
+checks the database there, before any approval: it must be stopped, or a standby. One that
+answers as a primary is refused, since your `opscrew/plan.yaml` may be out of date (`git pull`
+brings the latest). Then it stops the database there again if it is an old primary, empties its
+data folder, copies the primary, waits for it to stream and records it.
+
+After a promotion away from the app's own server, the rebuild makes the app's server the standby:
+`replica.server` is then `app`, which `opscrew/plan.yaml` allows only after such a promotion.
 
 The data is deleted in place, since a small server may lack room for a second copy. For an old
 primary, that includes the writes the standby never got before the promotion. To keep them, copy
@@ -797,7 +853,9 @@ image on that folder with `--network none`.
   the deploy updates the standby's server before the primary's, so the standby is never older.
 
 A move of the database to another server (`services[].server`) or of the app to another target is
-refused the same way while it has a standby: remove it first, and add a new one afterwards.
+refused the same way while it has a standby: remove it first, and add a new one afterwards. The
+one exception is [the app's own server after a promotion](#when-the-apps-own-server-held-the-primary):
+with the old primary stopped there, the app can move.
 
 ### Removing a replica
 
@@ -805,8 +863,10 @@ Remove `replica` from the database in `opscrew/plan.yaml` and run `npx opscrew p
 says the database restarts once at the next deploy, to turn replication off. After that deploy,
 `npx opscrew provision` asks you to approve dropping the standby's slot on the primary, so the
 primary stops keeping changes for it, then forgets the standby. The database's data isn't touched.
-To delete the standby's server as well, take it out of `servers`: see
-[Removing a server](split-placement.md#removing-a-server).
+
+When the standby runs on a server of `servers`, that server then runs nothing, which
+`opscrew/plan.yaml` refuses. In the same change, either take it out of `servers`, which deletes it at that provision after your approval (see
+[Removing a server](split-placement.md#removing-a-server)), or place something else on it.
 
 ## Settings for small servers
 

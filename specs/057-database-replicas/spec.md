@@ -156,10 +156,14 @@ it.
 ## Requirements *(mandatory)*
 
 - **FR-5701**: A PostgreSQL service MUST accept `replica: { server, maxSlotWalKeepGb? }`.
-  - `server` is an extra server of the plan, or `app` (only after a promotion).
+  - `server` is an extra server of the plan, or `app` only after a promotion moved the primary
+    off the app's server (or the rebuild that followed it): `deployment.replicas` then records
+    the app's server, as the fenced old primary or as the standby copied again.
   - It MUST differ from the primary's server and be a member of the plan's network.
   - It is refused on other kinds, on targets without extra servers, during a move or retarget of
-    the app, and when the plan's version differs from the one the standby was built on.
+    the app, and when the plan's version differs from the one the standby was built on. The one
+    exception: a retarget is allowed while the record shows the old primary stopped by a promotion
+    (`fencedAt`), so an app whose own server held the primary and failed can move.
 - **FR-5702**: With `replica`, the primary and the standby MUST run:
   - asynchronous streaming replication from one physical slot per standby;
   - `wal_level=replica`, `wal_log_hints=on`, and `max_slot_wal_keep_size` from
@@ -189,7 +193,9 @@ it.
 - **FR-5709**: `opscrew db replica rebuild` MUST copy the standby again through an approved plan
   with `allowDestroy` and the server's name typed. It is needed after a `lost` slot, a promotion
   (the old primary) or a whole-server restore.
-- **FR-5710**: Removing `replica` MUST drop its slot in the same approved plan.
+- **FR-5710**: Removing `replica` MUST drop its slot on the primary through an approval of its
+  own, which provision asks after the deploy that turned replication off (while the standby still
+  streams, the slot stays), and then clear `deployment.replicas`.
 - **FR-5711**: Without `replica`, every rendered file MUST stay byte for byte as before.
 - **FR-5712**: The guide MUST explain the replica, its disk limit, that it is not a backup, the
   read configuration per framework, read-your-writes, the switch, the rebuild, and upgrades.
