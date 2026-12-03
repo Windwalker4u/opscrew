@@ -83,6 +83,14 @@ describe("contentDigest", () => {
     expect(contentDigest(a)).toBe(contentDigest(b));
   });
 
+  it("is unchanged by a pin bump on an action named by its full address (Forgejo, Gitea)", () => {
+    const at = (c: string, tag: string) =>
+      `      - uses: https://github.com/actions/checkout@${sha(c)} # ${tag}\n`;
+    expect(contentDigest(at("a", "v7.0.1"))).toBe(contentDigest(at("b", "v7.1.0")));
+    const otherHost = `      - uses: https://code.forgejo.org/actions/checkout@${sha("a")} # v7.0.1\n`;
+    expect(contentDigest(otherHost)).not.toBe(contentDigest(at("a", "v7.0.1")));
+  });
+
   it("is unchanged by an image's new tag and digest", () => {
     const bumped = workflow.replace(IMAGES.caddy.ref, `caddy:2.12.0-alpine@${digest("c")}`);
     expect(bumped).not.toBe(workflow);
