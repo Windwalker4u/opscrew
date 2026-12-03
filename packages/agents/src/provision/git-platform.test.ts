@@ -5,7 +5,9 @@ import { FakeZone } from "@opscrew/connector-cloudflare/testing";
 import type { GitPlatformClient } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { fakeFetch, fakeSecret } from "@opscrew/core/testing";
+import { EDGE_PROVIDERS } from "@opscrew/edge-providers";
 import { gitPlatform } from "@opscrew/git-platforms";
+import { gitlabEnvironmentName, usesSharedOriginHeader } from "@opscrew/iac-templates";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { repositoryPrivate } from "../shared/github";
@@ -21,7 +23,6 @@ import {
 } from "../testing";
 import { noOtherApps } from "../testing/other-apps";
 import {
-  platformEnvironmentName,
   publishPlatformChangeRequest,
   registryLoginSecrets,
   setPlatformDeploySecrets,
@@ -96,7 +97,7 @@ describe("git-platform agents integration (GitLab)", () => {
     const deniedDeps = await createTestPhaseDeps({ approvalHandler: denied });
     await expect(
       setPlatformDeploySecrets(deniedDeps, setup, plan, {
-        environment: platformEnvironmentName(plan),
+        environment: gitlabEnvironmentName(plan),
         secrets,
       }),
     ).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
@@ -113,7 +114,7 @@ describe("git-platform agents integration (GitLab)", () => {
       approvalHandler: new ScriptedApprovalHandler(() => true),
     });
     await setPlatformDeploySecrets(deps, setup, plan, {
-      environment: platformEnvironmentName(plan),
+      environment: gitlabEnvironmentName(plan),
       secrets,
     });
     // Pipeline variables go first: no secret is stored on a project that still lets them override.
@@ -130,7 +131,7 @@ describe("git-platform agents integration (GitLab)", () => {
     // Prod's own variables live in production: nothing is removed there.
     deleted.length = 0;
     await setPlatformDeploySecrets(deps, setup, base, {
-      environment: platformEnvironmentName(base),
+      environment: gitlabEnvironmentName(base),
       secrets,
     });
     expect(deleted).toEqual([]);
@@ -149,7 +150,7 @@ describe("git-platform agents integration (GitLab)", () => {
     } as Parameters<typeof setPlatformDeploySecrets>[1];
     await expect(
       setPlatformDeploySecrets(deps, refusing, plan, {
-        environment: platformEnvironmentName(plan),
+        environment: gitlabEnvironmentName(plan),
         secrets,
       }),
     ).rejects.toBe(refusal);
@@ -159,18 +160,18 @@ describe("git-platform agents integration (GitLab)", () => {
   it("scopes each environment's and app's variables to its own GitLab environment, prefixed secrets too (#126 C5)", () => {
     const plan = gitlabPlan();
     const named = (o: Record<string, unknown>) => DeployPlanSchema.parse({ ...plan, ...o });
-    expect(platformEnvironmentName(plan)).toBe("production");
+    expect(gitlabEnvironmentName(plan)).toBe("production");
     expect(
-      platformEnvironmentName(
+      gitlabEnvironmentName(
         named({
           app: { ...plan.app, name: "shop-staging" },
           environment: { name: "staging", secrets: "prefixed" },
         }),
       ),
     ).toBe("staging");
-    expect(
-      platformEnvironmentName(named({ app: { ...plan.app, key: "docs", name: "docs" } })),
-    ).toBe("docs-production");
+    expect(gitlabEnvironmentName(named({ app: { ...plan.app, key: "docs", name: "docs" } }))).toBe(
+      "docs-production",
+    );
   });
 
   it("gates secret upload and merge request creation behind approvals (Constitution I)", async () => {
@@ -663,7 +664,7 @@ describe("git-platform agents integration (Azure DevOps, 059)", () => {
     const deniedDeps = await createTestPhaseDeps({ approvalHandler: denied });
     await expect(
       setPlatformDeploySecrets(deniedDeps, setup, plan, {
-        environment: platformEnvironmentName(plan),
+        environment: gitlabEnvironmentName(plan),
         branch: plan.cicd.branch,
         secrets,
       }),
@@ -685,13 +686,12 @@ describe("git-platform agents integration (Azure DevOps, 059)", () => {
       approvalHandler: new ScriptedApprovalHandler(() => true),
     });
     await setPlatformDeploySecrets(deps, setup, plan, {
-      environment: platformEnvironmentName(plan),
+      environment: gitlabEnvironmentName(plan),
       branch: plan.cicd.branch,
       secrets,
     });
     expect(calls).toEqual([
       "restrictPipelineVariables",
-      "ensureEnvironment production",
       "ensurePipeline .azure-pipelines/opscrew-deploy.yml production main",
       "setSecret OPSCREW_HOST@production",
       "setSecret OPSCREW_REGISTRY_TOKEN@production",
@@ -716,7 +716,7 @@ describe("git-platform agents integration (Azure DevOps, 059)", () => {
     const handler = new ScriptedApprovalHandler(() => true);
     const deps = await createTestPhaseDeps({ approvalHandler: handler });
     await setPlatformDeploySecrets(deps, setup, plan, {
-      environment: platformEnvironmentName(plan),
+      environment: gitlabEnvironmentName(plan),
       secrets: { OPSCREW_HOST: "198.51.100.10" },
     });
     expect(calls).toContain(
@@ -746,7 +746,7 @@ describe("git-platform agents integration (Azure DevOps, 059)", () => {
       });
       await expect(
         setPlatformDeploySecrets(deps, setup, plan, {
-          environment: platformEnvironmentName(plan),
+          environment: gitlabEnvironmentName(plan),
           secrets: { OPSCREW_HOST: "198.51.100.10" },
         }),
       ).rejects.toBe(refusal);
@@ -828,6 +828,68 @@ describe("git-platform agents integration (Azure DevOps, 059)", () => {
     );
   });
 
+  it("reads environments and the environment's resources at setup, so a refusal comes before any change", async () => {
+    const reads: string[] = [];
+    const client = recordingAzureClient([], {
+      environmentCapability: async () => {
+        reads.push("environmentCapability");
+        return { available: true, protectedAvailable: true };
+      },
+      secretExists: async (_r: unknown, name: string, o?: { environment?: string }) => {
+        reads.push(`secretExists ${name}@${o?.environment}`);
+        return false;
+      },
+    });
+    const deps = await createTestPhaseDeps({
+      runner: gitRunner("https://dev.azure.com/acme/Shop/_git/web"),
+    });
+    await setupGitPlatform(deps, azurePlan(), { client });
+    expect(reads).toEqual(["environmentCapability", "secretExists OPSCREW_HOST@production"]);
+
+    // An Azure DevOps Server without the environments API, or a resource of OpsCrew's name that
+    // OpsCrew didn't create, stops setup.
+    for (const method of ["environmentCapability", "secretExists"]) {
+      const refusal = new OpsCrewError("PHASE_PRECONDITION", `Refused in ${method}.`);
+      const refusing = recordingAzureClient([], {
+        [method]: async () => {
+          throw refusal;
+        },
+      });
+      await expect(setupGitPlatform(deps, azurePlan(), { client: refusing })).rejects.toBe(refusal);
+    }
+  });
+
+  it("refuses, for GitLab CI and Azure Pipelines, every edge that needs OpsCrew's origin header (plan-schema's list matches the edges')", () => {
+    for (const edge of EDGE_PROVIDERS.filter((e) => e.id !== "cloudflare")) {
+      const plan = (provider: string) => ({
+        ...testPlan(),
+        dns: {
+          provider: edge.id === "gcore" ? "bunny" : "gcore",
+          edge: edge.id,
+          domain: "shop.example.com",
+          proxied: true,
+        },
+        security: { ...testPlan().security, httpAllowedFrom: "edge" },
+        cicd: { provider, registryHost: "acmeshop.azurecr.io", branch: "main" },
+      });
+      const github = DeployPlanSchema.parse(plan("github-actions"));
+      for (const provider of ["gitlab-ci", "azure-pipelines"]) {
+        expect(DeployPlanSchema.safeParse(plan(provider)).success, `${edge.id} ${provider}`).toBe(
+          !usesSharedOriginHeader(github),
+        );
+      }
+    }
+  });
+
+  it("only warns about a missing registry login in a --plan-only run, which changes nothing", async () => {
+    const deps = await createTestPhaseDeps({ env: { OPSCREW_REGISTRY_USER: "acmeshop" } });
+    expect(registryLoginSecrets(deps, azurePlan(), { planOnly: true })).toEqual({});
+    expect(deps.reporter.text()).toContain(
+      "Azure Pipelines pushes the image to your registry acmeshop.azurecr.io, but OPSCREW_REGISTRY_TOKEN is not set. Set OPSCREW_REGISTRY_USER",
+    );
+    expect(deps.reporter.text()).toContain("before `opscrew provision` stores the deploy secrets.");
+  });
+
   it.skipIf(!findExecutable("git"))(
     "runs runProvision end-to-end for an Azure Pipelines plan: the registry login stored, the calls in order",
     async () => {
@@ -867,6 +929,7 @@ describe("git-platform agents integration (Azure DevOps, 059)", () => {
         calls: string[],
         handler: ScriptedApprovalHandler,
         engine: FakeEngine,
+        overrides: Record<string, unknown> = {},
       ) =>
         runProvision(
           await createTestPhaseDeps({
@@ -884,7 +947,7 @@ describe("git-platform agents integration (Azure DevOps, 059)", () => {
               remote: readyRemote,
               sleep: async () => undefined,
               sharedCloudflare: fakeSharedCloudflare(new FakeZone()),
-              gitPlatform: recordingAzureClient(calls),
+              gitPlatform: recordingAzureClient(calls, overrides),
             },
           },
         );
@@ -902,6 +965,23 @@ describe("git-platform agents integration (Azure DevOps, 059)", () => {
       expect(refusedHandler.requests).toEqual([]);
       expect(refusedEngine.applied).toEqual([]);
       expect(refusedCalls).toEqual([]);
+
+      // An Azure DevOps Server without the environments API, or a group, environment or key file
+      // of OpsCrew's name it didn't create: refused before the infrastructure is applied.
+      for (const method of ["environmentCapability", "secretExists"]) {
+        const handler = new ScriptedApprovalHandler(() => true);
+        const engine = new FakeEngine();
+        const login = { OPSCREW_REGISTRY_USER: "acmeshop", OPSCREW_REGISTRY_TOKEN: registryToken };
+        await expect(
+          run(login, [], handler, engine, {
+            [method]: async () => {
+              throw new OpsCrewError("PHASE_PRECONDITION", `Refused in ${method}.`);
+            },
+          }),
+        ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+        expect(handler.requests.map((r) => r.kind)).not.toContain("iac-apply");
+        expect(engine.applied).toEqual([]);
+      }
 
       const calls: string[] = [];
       const handler = new ScriptedApprovalHandler(() => true);
@@ -927,7 +1007,6 @@ describe("git-platform agents integration (Azure DevOps, 059)", () => {
       const first = calls.findIndex((c) => c.startsWith("setSecret"));
       expect(calls.slice(0, first)).toEqual([
         "restrictPipelineVariables",
-        "ensureEnvironment production",
         "ensurePipeline .azure-pipelines/opscrew-deploy.yml production main",
       ]);
       expect(calls).toContain("setSecret OPSCREW_REGISTRY_USER@production");

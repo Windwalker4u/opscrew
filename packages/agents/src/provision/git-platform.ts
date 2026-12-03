@@ -8,10 +8,8 @@ import type {
   PhaseName,
 } from "@opscrew/contracts";
 import { OpsCrewError, toPosixRelative, writeFileAtomic } from "@opscrew/core";
-import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
+import { gitPlatformByCicdProvider, gitPlatformWording } from "@opscrew/git-platforms";
 import {
-  azureSecureFileName,
-  azureVariableGroupName,
   DEPLOY_SECRETS,
   deploySecretName,
   deploySecretNamesFor,
@@ -30,7 +28,7 @@ import type { ProvisionPhase } from "./steps";
 
 /**
  * The deployment environment an earlier OpsCrew stored every GitLab environment's prefixed deploy
- * secrets in, before each environment and app had its own ({@link platformEnvironmentName}).
+ * secrets in, before each environment and app had its own ({@link gitlabEnvironmentName}).
  */
 const SHARED_ENVIRONMENT = "production";
 
@@ -45,11 +43,14 @@ export interface GitPlatformSetup {
 
 /**
  * Resolves the repository's git platform, checks its API token, reads repository metadata, and
- * computes the container image name for `plan`.
+ * computes the container image name for `plan`. Before any change it also reads what the deploy
+ * needs there: deployment environments (an Azure DevOps Server without their API is refused) and,
+ * where OpsCrew registers the pipeline itself (`ensurePipeline`), the environment's resources,
+ * so one of OpsCrew's names it didn't create is refused now.
  */
 export async function setupGitPlatform(
   deps: Pick<PhaseDeps, "paths" | "runner" | "env" | "redactor" | "fetch" | "version">,
-  plan: Pick<DeployPlan, "app" | "cicd">,
+  plan: DeployPlan,
   options: { client?: GitPlatformClient | null } = {},
 ): Promise<GitPlatformSetup> {
   const expected = gitPlatformByCicdProvider(plan.cicd.provider);
@@ -88,6 +89,12 @@ export async function setupGitPlatform(
     );
   }
   const repo = await client.getRepo(remote);
+  await client.environmentCapability(remote);
+  if (client.ensurePipeline !== undefined) {
+    await client.secretExists(remote, deploySecretName(plan, DEPLOY_SECRETS.host), {
+      environment: gitlabEnvironmentName(plan),
+    });
+  }
   return {
     platform,
     remote,
@@ -101,11 +108,13 @@ export async function setupGitPlatform(
  * The registry login stored beside the deploy secrets, read before any change with its token
  * registered with the redactor: Azure Pipelines pushes to the user's registry, so it needs
  * `OPSCREW_REGISTRY_USER` and `OPSCREW_REGISTRY_TOKEN` (plan D4, D19); Forgejo and Gitea take an
- * optional `OPSCREW_REGISTRY_TOKEN`; the other platforms none.
+ * optional `OPSCREW_REGISTRY_TOKEN`; the other platforms none. A missing Azure login stops the
+ * run, or only warns with `planOnly` (a run that changes nothing).
  */
 export function registryLoginSecrets(
-  deps: Pick<PhaseDeps, "env" | "redactor">,
+  deps: Pick<PhaseDeps, "env" | "redactor" | "reporter">,
   plan: Pick<DeployPlan, "cicd">,
+  options: { planOnly?: boolean } = {},
 ): Record<string, string> {
   const { provider } = plan.cicd;
   const forge = provider === "forgejo-actions" || provider === "gitea-actions";
@@ -119,11 +128,20 @@ export function registryLoginSecrets(
     ...(token ? [] : [FORGE_REGISTRY_TOKEN_SECRET]),
   ];
   if (!user || !token) {
+    const unset = `${missing.join(" and ")} ${missing.length === 1 ? "is" : "are"} not set`;
+    const set = `Set ${REGISTRY_USER_SECRET} to the registry's user name and ${FORGE_REGISTRY_TOKEN_SECRET} to a token that can push and pull the app's image (one limited to that repository where the registry allows it)`;
+    const pushes = `Azure Pipelines pushes the image to your registry ${plan.cicd.registryHost}`;
+    if (options.planOnly === true) {
+      deps.reporter.warn(
+        `${pushes}, but ${unset}. ${set} before \`opscrew provision\` stores the deploy secrets.`,
+      );
+      return {};
+    }
     throw new OpsCrewError(
       "CREDENTIALS_MISSING",
-      `Azure Pipelines pushes the image to your registry ${plan.cicd.registryHost}, but ${missing.join(" and ")} ${missing.length === 1 ? "is" : "are"} not set, so nothing was changed.`,
+      `${pushes}, but ${unset}, so nothing was changed.`,
       {
-        hint: `Set ${REGISTRY_USER_SECRET} to the registry's user name and ${FORGE_REGISTRY_TOKEN_SECRET} to a token that can push and pull the app's image (one limited to that repository where the registry allows it), then run \`opscrew provision\` again.`,
+        hint: `${set}, then run \`opscrew provision\` again.`,
       },
     );
   }
@@ -162,10 +180,20 @@ export async function setPlatformDeploySecrets(
     ...(input.branch !== undefined ? { branch: input.branch } : {}),
   });
   const envScope = capability.available ? input.environment : undefined;
+  // Where pushing the file runs nothing (Azure DevOps): the pipeline and what only it may use.
+  const pipeline =
+    setup.client.ensurePipeline === undefined
+      ? undefined
+      : {
+          workflowFile: plan.cicd.workflowPath,
+          environment: envScope ?? gitlabEnvironmentName(plan),
+          branch: plan.cicd.branch,
+        };
   // Before each environment and app had its own (#126), an earlier OpsCrew stored prefixed
-  // secrets in the shared one: those copies go once the approval below lists them.
+  // secrets in GitLab's shared one: those copies go once the approval below lists them. A
+  // platform that registers its pipeline came after that, so it never had them.
   const leftovers: string[] = [];
-  if (envScope !== undefined && envScope !== SHARED_ENVIRONMENT) {
+  if (envScope !== undefined && envScope !== SHARED_ENVIRONMENT && pipeline === undefined) {
     for (const name of names) {
       const there = await setup.client.secretExists(setup.remote, name, {
         environment: SHARED_ENVIRONMENT,
@@ -174,15 +202,7 @@ export async function setPlatformDeploySecrets(
     }
   }
   const variableNames = input.variableNames ?? [];
-  // Where pushing the file runs nothing (Azure DevOps): the pipeline and what only it may use.
-  const pipeline =
-    setup.client.ensurePipeline === undefined
-      ? undefined
-      : {
-          workflowFile: plan.cicd.workflowPath,
-          environment: envScope ?? platformEnvironmentName(plan),
-          branch: plan.cicd.branch,
-        };
+  const pipelineAccess = gitPlatformWording(setup.platform).pipelineAccess;
   const registryUser = deploySecretName(plan, REGISTRY_USER_SECRET);
   const approval = await deps.approvals.request({
     kind: "github-secrets",
@@ -197,11 +217,7 @@ export async function setPlatformDeploySecrets(
             `The pipeline pushes the image to your registry ${plan.cicd.registry} (${plan.cicd.registryHost}), logging in with ${registryUser} and ${deploySecretName(plan, FORGE_REGISTRY_TOKEN_SECRET)}.`,
           ]
         : []),
-      ...(pipeline === undefined
-        ? []
-        : [
-            `Registers the pipeline ${pipeline.workflowFile} and lets only it, and only from the branch ${pipeline.branch}, use the variable group ${azureVariableGroupName(plan)}, the deploy key's secure file ${azureSecureFileName(plan)} and the environment ${pipeline.environment}; no other pipeline may use them. The environment runs one deploy or rollback at a time.`,
-          ]),
+      ...(pipeline === undefined || pipelineAccess === undefined ? [] : [pipelineAccess(pipeline)]),
       ...(setup.client.restrictPipelineVariables === undefined
         ? []
         : [
@@ -226,12 +242,12 @@ export async function setPlatformDeploySecrets(
   if (setup.client.restrictPipelineVariables !== undefined) {
     await setup.client.restrictPipelineVariables(setup.remote);
   }
-  if (envScope !== undefined) {
-    await setup.client.ensureEnvironment(setup.remote, envScope);
-  }
-  // Then the pipeline, and only it from the branch, may use the group, key and environment.
+  // Then the environment; where OpsCrew registers the pipeline, ensurePipeline creates it too,
+  // and lets only the pipeline, from the branch, use it and the secrets.
   if (pipeline !== undefined) {
     await setup.client.ensurePipeline?.(setup.remote, pipeline);
+  } else if (envScope !== undefined) {
+    await setup.client.ensureEnvironment(setup.remote, envScope);
   }
   const created: string[] = [];
   const updated: string[] = [];
@@ -444,13 +460,4 @@ export async function publishPlatformDeployment(
     result.prUrl = cr.changeRequest.url;
   }
   return { plan, published: result };
-}
-
-/**
- * The deployment environment of a plan on a git platform other than GitHub, which its deploy
- * secrets are scoped to where the platform has environments (GitLab): the one its pipeline deploys
- * in ({@link gitlabEnvironmentName}), its own for each environment and app.
- */
-export function platformEnvironmentName(plan: DeployPlan): string {
-  return gitlabEnvironmentName(plan);
 }

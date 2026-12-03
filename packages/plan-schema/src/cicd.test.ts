@@ -370,6 +370,78 @@ describe("Azure Pipelines (059)", () => {
     ]);
   });
 
+  it("refuses what GitLab's and Azure's pipelines don't deploy: a tunnel, extra servers, an edge's origin header", () => {
+    const gitlab = { provider: "gitlab-ci", branch: "main" };
+    const forgejo = { provider: "forgejo-actions", branch: "main" };
+    const tunnel = (cicd: Record<string, unknown>, runner = "github") =>
+      basePlan({
+        target: { provider: "own", mode: "vps-compose", arch: "amd64", access: "tunnel" },
+        dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true },
+        environment: { runner },
+        cicd,
+      });
+    const reach = "its pipeline reaches the server over SSH, which the tunnel doesn't open to it";
+    expect(issuesOf(tunnel(azure()))).toEqual([
+      {
+        path: "target.access",
+        message: `can't be "tunnel" with cicd.provider "azure-pipelines" yet: ${reach}; set target.access to "public"`,
+      },
+    ]);
+    expect(issuesOf(tunnel(gitlab))).toEqual([
+      {
+        path: "target.access",
+        message: `can't be "tunnel" with cicd.provider "gitlab-ci" unless the deploy runs on the server: ${reach}; set environment.runner to "server", or target.access to "public"`,
+      },
+    ]);
+    // A runner on the server deploys there, without SSH; Forgejo's workflow has the tunnel's SSH.
+    expect(DeployPlanSchema.safeParse(tunnel(gitlab, "server")).success).toBe(true);
+    expect(DeployPlanSchema.safeParse(tunnel(forgejo)).success).toBe(true);
+
+    const servers = (cicd: Record<string, unknown>) =>
+      basePlan({
+        servers: [
+          {
+            name: "data",
+            target: {
+              provider: "hetzner",
+              mode: "vps-compose",
+              location: "hel1",
+              serverType: "cpx32",
+              backups: true,
+            },
+          },
+        ],
+        cicd,
+      });
+    for (const cicd of [azure(), gitlab]) {
+      expect(issuesOf(servers(cicd))).toContainEqual({
+        path: "servers",
+        message: `can't be used with cicd.provider "${cicd.provider}" yet: its pipeline deploys to the app's server only; move the services to the app's server (remove their server) and remove servers`,
+      });
+    }
+    const serversIssue = DeployPlanSchema.safeParse(servers(forgejo)).error?.issues ?? [];
+    expect(serversIssue.map((i) => i.path.join("."))).not.toContain("servers");
+
+    const edge = (cicd: Record<string, unknown>, provider: string, httpAllowedFrom: string) =>
+      basePlan({
+        dns: { provider, domain: "shop.example.com", proxied: true },
+        security: { httpAllowedFrom },
+        cicd,
+      });
+    for (const cicd of [azure(), gitlab]) {
+      for (const provider of ["bunny", "gcore"]) {
+        expect(issuesOf(edge(cicd, provider, "edge"))).toEqual([
+          {
+            path: "security.httpAllowedFrom",
+            message: `can't be "edge" with ${provider} and cicd.provider "${cicd.provider}" yet: ${provider} reaches the server with OpsCrew's origin header, which this pipeline doesn't put on the server; use Cloudflare's proxy (dns.provider "cloudflare"), or set security.httpAllowedFrom to "any" (the server then also answers requests that don't come through ${provider})`,
+          },
+        ]);
+      }
+      expect(DeployPlanSchema.safeParse(edge(cicd, "bunny", "any")).success).toBe(true);
+    }
+    expect(DeployPlanSchema.safeParse(edge(forgejo, "bunny", "edge")).success).toBe(true);
+  });
+
   it("names a further app's and environment's file by key and environment", () => {
     expect(workflowPathFor(undefined, undefined, "azure-pipelines")).toBe(
       ".azure-pipelines/opscrew-deploy.yml",

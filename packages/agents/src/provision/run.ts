@@ -19,6 +19,7 @@ import {
   checkEnvironmentKey,
   edgeMemoryMb,
   edgeProxy,
+  gitlabEnvironmentName,
   homeMode,
   KAMAL_PROXY_MEMORY_MB,
   previewRecipeDir,
@@ -185,7 +186,6 @@ import {
 } from "./edge-origin-token";
 import { syncOriginMtls } from "./fastly-origin-mtls";
 import {
-  platformEnvironmentName,
   publishPlatformDeployment,
   registryLoginSecrets,
   setPlatformDeploySecrets,
@@ -743,8 +743,10 @@ async function provisionFlow(
     });
   }
   // The user's registry login (Azure Pipelines needs it, Forgejo and Gitea may take a token), read
-  // before any change.
-  const registryLogin = registryLoginSecrets(deps, plan);
+  // before any change; `--plan-only`, which changes nothing, only warns when it is missing.
+  const registryLogin = registryLoginSecrets(deps, plan, {
+    planOnly: options.planOnly === true && (options.approveHashes ?? []).length === 0,
+  });
   const gitPlatform =
     plan.cicd.provider === "github-actions"
       ? undefined
@@ -1917,7 +1919,7 @@ async function provisionFlow(
           await setPlatformDeploySecrets(deps, gitPlatform, plan, {
             secrets: previewSecrets,
             variableNames: build,
-            environment: platformEnvironmentName(plan),
+            environment: gitlabEnvironmentName(plan),
             branch: plan.cicd.branch,
             phase,
             about,
@@ -1990,7 +1992,7 @@ async function provisionFlow(
         await setPlatformDeploySecrets(deps, gitPlatform, plan, {
           secrets: { ...secretValues, ...registryLogin },
           variableNames: environment.names,
-          environment: platformEnvironmentName(plan),
+          environment: gitlabEnvironmentName(plan),
           branch: plan.cicd.branch,
           phase,
         });

@@ -132,7 +132,13 @@ export function fakeAzureDevOps(options: { base: string; project: string }) {
     if (o === "/connectionData" && method === "GET") {
       return { body: { authenticatedUser: state.user, authorizedUser: state.user } };
     }
+    // Azure DevOps refuses a variable group without variables.
+    const noVariables =
+      Object.keys((b?.variables ?? {}) as object).length === 0
+        ? { status: 400, body: { message: "A variable group needs at least one variable." } }
+        : undefined;
     if (o === "/distributedtask/variablegroups" && method === "POST") {
+      if (noVariables) return noVariables;
       const group = { ...(b as unknown as Group), id: nextId++ };
       state.groups.push(structuredClone(group));
       return { body: hide(group) };
@@ -141,6 +147,7 @@ export function fakeAzureDevOps(options: { base: string; project: string }) {
       const group = state.groups.find((g) => g.id === Number(m?.[1]));
       if (!group) return { status: 404, body: { message: "Variable group not found." } };
       if (method === "PUT") {
+        if (noVariables) return noVariables;
         const sent = (b.variables ?? {}) as Record<string, Variable>;
         const variables: Record<string, Variable> = {};
         for (const [name, v] of Object.entries(sent)) {
@@ -308,6 +315,12 @@ export function fakeAzureDevOps(options: { base: string; project: string }) {
         state.checks.push(check);
         return { body: check };
       }
+    }
+    if ((m = /^\/pipelines\/checks\/configurations\/(\d+)$/.exec(p)) && method === "DELETE") {
+      const at = state.checks.findIndex((c) => c.id === Number(m?.[1]));
+      if (at < 0) return { status: 404 };
+      state.checks.splice(at, 1);
+      return { status: 204 };
     }
     if (p === "/build/builds" && method === "GET") {
       const definitions = q.get("definitions");

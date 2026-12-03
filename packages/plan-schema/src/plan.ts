@@ -2836,8 +2836,11 @@ const DEFAULT_CICD_REGISTRY = {
   "azure-pipelines": "acr",
 } as const;
 
-/** One OCI repository path component: lower-case letters and digits, joined by `.`, `_` or `-`. */
-const OCI_PATH_COMPONENT = "[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*";
+/**
+ * One OCI repository path component: lower-case letters and digits, joined by `.`, `_` or `-`
+ * (a regular expression's source, without anchors).
+ */
+export const OCI_PATH_COMPONENT = "[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*";
 
 /**
  * The registries Azure Pipelines pushes to (Azure DevOps has none of its own), and the shape of
@@ -2894,6 +2897,54 @@ function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       code: "custom",
       path: ["cicd", "provider"],
       message: `is supported only for cloud server and own-server targets (not "${plan.target.provider}")`,
+    });
+  }
+  if (provider === "gitlab-ci" || provider === "azure-pipelines") checkSshPipeline(plan, ctx);
+}
+
+/**
+ * The edges that let a request through to the server only with OpsCrew's origin header: their
+ * definitions' `originAuth: "shared-header"` in `@opscrew/edge-providers`, which imports this
+ * package, so it can't be read here; a test in `@opscrew/agents` keeps the two the same.
+ */
+const SHARED_HEADER_EDGES: readonly EdgeProviderId[] = ["bunny", "gcore"];
+
+/**
+ * GitLab CI's and Azure Pipelines' rules: their pipelines deploy over SSH to the app's server alone
+ * (`pipeline-shell.ts`), so a tunnel (unless GitLab's runner deploys on the server), extra servers
+ * and an edge's origin header, which they don't deploy, are refused.
+ */
+function checkSshPipeline(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
+  const { provider } = plan.cicd;
+  const onServer = plan.environment?.runner === "server";
+  if (plan.target.provider === "own" && plan.target.access === "tunnel" && !onServer) {
+    const reach = "its pipeline reaches the server over SSH, which the tunnel doesn't open to it";
+    ctx.addIssue({
+      code: "custom",
+      path: ["target", "access"],
+      message:
+        provider === "gitlab-ci"
+          ? `can't be "tunnel" with cicd.provider "${provider}" unless the deploy runs on the server: ${reach}; set environment.runner to "server", or target.access to "public"`
+          : `can't be "tunnel" with cicd.provider "${provider}" yet: ${reach}; set target.access to "public"`,
+    });
+  }
+  if (plan.servers !== undefined && plan.servers.length > 0) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["servers"],
+      message: `can't be used with cicd.provider "${provider}" yet: its pipeline deploys to the app's server only; move the services to the app's server (remove their server) and remove servers`,
+    });
+  }
+  const edge = activeEdgeProvider(plan);
+  if (
+    edge !== undefined &&
+    SHARED_HEADER_EDGES.includes(edge) &&
+    plan.security.httpAllowedFrom === "edge"
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["security", "httpAllowedFrom"],
+      message: `can't be "edge" with ${edge} and cicd.provider "${provider}" yet: ${edge} reaches the server with OpsCrew's origin header, which this pipeline doesn't put on the server; use Cloudflare's proxy (dns.provider "cloudflare"), or set security.httpAllowedFrom to "any" (the server then also answers requests that don't come through ${edge})`,
     });
   }
 }

@@ -1750,17 +1750,18 @@ function environmentNames(
 
 /**
  * The git platform `plan` deploys from, which design never derives: `cicd.provider`, its
- * `registry`, and a self-managed platform's `host` and `registryHost`.
+ * `registry`, a self-managed platform's `host` and `registryHost`, and Azure Pipelines' `pool`.
  */
 function gitPlatformOf(
   plan: DeployPlan,
-): Pick<DeployPlan["cicd"], "provider" | "registry" | "host" | "registryHost"> {
-  const { provider, registry, host, registryHost } = plan.cicd;
+): Pick<DeployPlan["cicd"], "provider" | "registry" | "host" | "registryHost" | "pool"> {
+  const { provider, registry, host, registryHost, pool } = plan.cicd;
   return {
     provider,
     registry,
     ...(host === undefined ? {} : { host }),
     ...(registryHost === undefined ? {} : { registryHost }),
+    ...(pool === undefined ? {} : { pool }),
   };
 }
 

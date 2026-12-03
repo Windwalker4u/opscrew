@@ -33,7 +33,12 @@ import {
   lowerFirst,
   orText,
 } from "@opscrew/core";
-import { detectGitPlatform, GIT_PLATFORMS, gitPlatform } from "@opscrew/git-platforms";
+import {
+  detectGitPlatform,
+  GIT_PLATFORMS,
+  gitPlatform,
+  gitPlatformWording,
+} from "@opscrew/git-platforms";
 import { detectEngines, MIN_ENGINE_VERSION, versionAtLeast } from "@opscrew/iac-engine";
 import { addressUpdaterName, CHECK_PAUSED_VARIABLE, usesTunnel } from "@opscrew/iac-templates";
 import {
@@ -639,20 +644,8 @@ function checkRepository(info: RepoInfo): CheckResult {
   const { platform, remote } = info.detected;
   return {
     status: "pass",
-    message: `origin is ${remote.host}/${remote.fullPath}${platform.id === "azure-devops" ? azureDevOpsKind(platform, remote) : ""}.`,
+    message: `origin is ${remote.host}/${remote.fullPath}${gitPlatformWording(platform).remoteDetail?.(remote) ?? ""}.`,
   };
-}
-
-/**
- * Which Azure DevOps a remote is on, and its coordinates: Services (`dev.azure.com`, owner
- * `{organisation}/{project}`) or a Server (owner `{collection path}/{project}`), spec 059 US1.
- */
-function azureDevOpsKind(platform: GitPlatformDefinition, remote: GitPlatformRemote): string {
-  const project = remote.owner.split("/").at(-1) as string;
-  const above = remote.owner.slice(0, -project.length - 1);
-  return remote.host === platform.defaultHost
-    ? ` (Azure DevOps Services: organisation ${above}, project ${project}, repository ${remote.repo})`
-    : ` (Azure DevOps Server: collection ${above}, project ${project}, repository ${remote.repo})`;
 }
 
 async function checkEngine(

@@ -6,6 +6,7 @@ import {
   GIT_PLATFORMS,
   gitPlatform,
   gitPlatformByCicdProvider,
+  gitPlatformWording,
   validateGitPlatform,
 } from "./index";
 
@@ -108,6 +109,39 @@ describe("@opscrew/git-platforms registry conformance", () => {
       });
       expect(parsed.success, JSON.stringify(parsed.error?.issues)).toBe(true);
     }
+  });
+
+  it("words what ensurePipeline does for every platform whose client has it, and Azure DevOps's remotes", () => {
+    for (const platform of GIT_PLATFORMS) {
+      const { client } = platform.createConnector({
+        token: "x",
+        fetch: async () => new Response(),
+      });
+      expect(gitPlatformWording(platform).pipelineAccess !== undefined, platform.id).toBe(
+        client?.ensurePipeline !== undefined,
+      );
+    }
+    const azure = gitPlatformWording(gitPlatform("azure-devops"));
+    expect(
+      azure.pipelineAccess?.({
+        workflowFile: ".azure-pipelines/opscrew-deploy-staging.yml",
+        environment: "staging",
+        branch: "main",
+      }),
+    ).toContain(
+      "use the variable group opscrew-staging, the deploy key's secure file opscrew-staging-ssh-key and the environment staging",
+    );
+    const detail = (url: string) => {
+      const found = detectGitPlatform(url);
+      return found && gitPlatformWording(found.platform).remoteDetail?.(found.remote);
+    };
+    expect(detail("https://dev.azure.com/acme/Shop/_git/web")).toBe(
+      " (Azure DevOps Services: organisation acme, project Shop, repository web)",
+    );
+    expect(detail("https://tfs.corp.example/tfs/DefaultCollection/Shop/_git/web")).toBe(
+      " (Azure DevOps Server: collection tfs/DefaultCollection, project Shop, repository web)",
+    );
+    expect(gitPlatformWording(gitPlatform("gitlab"))).toEqual({});
   });
 
   it("throws INVALID_INPUT for unknown platform or CI/CD provider ids", () => {

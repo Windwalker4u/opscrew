@@ -69,6 +69,23 @@ const LOCK_TIMEOUT = 43_200;
 
 const groupName = (environment: string) => `opscrew-${environment}`;
 const secureFileName = (environment: string) => `opscrew-${environment}-ssh-key`;
+/**
+ * The one non-secret variable every OpsCrew group holds: Azure DevOps refuses a group without
+ * variables, and the group is created before its first secret (`ensurePipeline`).
+ */
+const MANAGED_VARIABLE = { OPSCREW_MANAGED: { value: "true", isSecret: false } };
+/**
+ * The secrets approval's line for {@link AzureDevOpsClient.ensurePipeline}: the pipeline it
+ * registers and what only that pipeline, from `branch`, may use (spec 059 FR-5919).
+ */
+export function azurePipelineAccess(input: {
+  workflowFile: string;
+  environment: string;
+  branch: string;
+}): string {
+  return `Registers the pipeline ${input.workflowFile} and lets only it, and only from the branch ${input.branch}, use the variable group ${groupName(input.environment)}, the deploy key's secure file ${secureFileName(input.environment)} and the environment ${input.environment}; no other pipeline may use them. The environment runs one deploy or rollback at a time.`;
+}
+
 /** OpsCrew's ownership marker, in the description of what it creates (D17). */
 const marker = (environment: string) => `Managed by OpsCrew (opscrew-${environment}); do not edit.`;
 
@@ -514,7 +531,7 @@ export class AzureDevOpsClient implements GitPlatformClient {
     if (status === 400 || status === 404) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
-        `The Azure DevOps Server of ${remote.owner} has no pipeline environments API (REST ${ENVIRONMENTS_API}), which OpsCrew's deploy needs for its branch check, so nothing was changed.`,
+        `The Azure DevOps Server of ${remote.owner} has no pipeline environments API (REST ${ENVIRONMENTS_API}), which OpsCrew's deploy needs for its branch check, so nothing was changed. OpsCrew needs Azure DevOps Server, the release in support since December 2025, or a later one.`,
         {
           hint: "Update to the current Azure DevOps Server, then run `opscrew provision` again.",
         },
@@ -568,11 +585,8 @@ export class AzureDevOpsClient implements GitPlatformClient {
   }
 
   async deleteEnvironment(remote: GitPlatformRemote, name: string): Promise<void> {
-    const existing = await this.#environment(remote, name);
+    const existing = await this.#ownEnvironment(remote, name);
     if (!existing) return;
-    if (!existing.description?.includes(marker(name))) {
-      throw this.#foreign("environment", name, remote, "Pipelines > Environments");
-    }
     await this.#request(
       "DELETE",
       this.#url(remote, `pipelines/environments/${existing.id}`, ENVIRONMENTS_API),
@@ -613,7 +627,7 @@ export class AzureDevOpsClient implements GitPlatformClient {
       name,
       description: marker(environment),
       type: "Vsts",
-      variables,
+      variables: { ...variables, ...MANAGED_VARIABLE },
       variableGroupProjectReferences: references,
     };
     const op = {
@@ -653,6 +667,18 @@ export class AzureDevOpsClient implements GitPlatformClient {
     return file;
   }
 
+  /**
+   * OpsCrew's variable group, environment and secure file of `environment` (each `undefined` when
+   * missing), refused when any of them lacks OpsCrew's marker (D17): read before any change.
+   */
+  async #owned(remote: GitPlatformRemote, environment: string) {
+    return {
+      group: await this.#group(remote, environment),
+      environment: await this.#ownEnvironment(remote, environment),
+      file: await this.#secureFile(remote, environment),
+    };
+  }
+
   async setSecret(
     remote: GitPlatformRemote,
     name: string,
@@ -687,23 +713,29 @@ export class AzureDevOpsClient implements GitPlatformClient {
     );
     const file = this.#parse(SecureFileSchema, json, upload.what);
     const mark = { what: `mark secure file ${fileName} as OpsCrew's`, scope: SCOPES.files };
-    await this.#request(
-      "PATCH",
-      this.#url(
-        remote,
-        `distributedtask/securefiles/${encodeURIComponent(file.id)}`,
-        SECURE_FILES_API,
-      ),
-      mark,
-      {
-        body: {
-          id: file.id,
-          name: fileName,
-          properties: { description: marker(env), secret: name },
+    try {
+      await this.#request(
+        "PATCH",
+        this.#url(
+          remote,
+          `distributedtask/securefiles/${encodeURIComponent(file.id)}`,
+          SECURE_FILES_API,
+        ),
+        mark,
+        {
+          body: {
+            id: file.id,
+            name: fileName,
+            properties: { description: marker(env), secret: name },
+          },
         },
-      },
-    );
-    // A new file has no permissions: it gets the group's pipeline and branch check.
+      );
+    } catch (error) {
+      // Unmarked, the next run would take it for the user's and stop: it goes again.
+      await this.#deleteFile(remote, file.id, fileName);
+      throw error;
+    }
+    // A new file has no permissions: it gets the group's pipeline and its branch check.
     const group = await this.#group(remote, env);
     if (!group) return;
     const resource: Resource = { type: "securefile", id: file.id, name: fileName };
@@ -716,9 +748,9 @@ export class AzureDevOpsClient implements GitPlatformClient {
       ?.filter((p) => p.authorized)
       .map((p) => p.id);
     if (pipelines && pipelines.length > 0) await this.#authorise(remote, resource, pipelines);
-    for (const branches of await this.#branchChecks(remote, groupResource)) {
-      await this.#ensureBranchCheck(remote, resource, branches);
-    }
+    // The newest is the current branch's: ensurePipeline adds it before deleting the others.
+    const current = (await this.#branchChecks(remote, groupResource)).at(-1);
+    if (current !== undefined) await this.#ensureBranchCheck(remote, resource, current.branches);
   }
 
   async #deleteFile(remote: GitPlatformRemote, id: string, name: string) {
@@ -735,11 +767,13 @@ export class AzureDevOpsClient implements GitPlatformClient {
     name: string,
     options?: Pick<GitPlatformSecretOptions, "environment">,
   ): Promise<boolean> {
-    const environment = this.#environmentOf(options, `check ${name}`);
-    const group = await this.#group(remote, environment);
-    if (group?.variables?.[name] !== undefined) return true;
-    const file = await this.#secureFile(remote, environment);
-    return file?.properties?.secret === name;
+    // Every read checks all three, so provision refuses a resource that isn't OpsCrew's before it
+    // changes anything (it reads before the infrastructure is applied).
+    const { group, file } = await this.#owned(
+      remote,
+      this.#environmentOf(options, `check ${name}`),
+    );
+    return group?.variables?.[name] !== undefined || file?.properties?.secret === name;
   }
 
   async deleteSecret(
@@ -878,21 +912,36 @@ export class AzureDevOpsClient implements GitPlatformClient {
     return (await this.#get(url, op, List(CheckSchema))).value;
   }
 
-  /** The allowed branches of each Branch control check on `resource`. */
-  async #branchChecks(remote: GitPlatformRemote, resource: Resource): Promise<string[]> {
+  /** Each Branch control check on `resource`, oldest first, with the branches it allows. */
+  async #branchChecks(remote: GitPlatformRemote, resource: Resource) {
     return (await this.#checks(remote, resource))
       .filter(
         (c) => c.type?.id === TASK_CHECK.id && c.settings?.definitionRef?.id === BRANCH_CONTROL.id,
       )
-      .map((c) => c.settings?.inputs?.allowedBranches ?? "");
+      .sort((a, b) => a.id - b.id)
+      .map((c) => ({ id: c.id, branches: c.settings?.inputs?.allowedBranches ?? "" }));
   }
 
   /**
-   * Adds a Branch control check allowing only `branches` on `resource`, unless one is there. A check
-   * for another branch stays: a run must then pass both, which fails closed.
+   * Leaves exactly one Branch control check on `resource`, allowing only `branches`: it adds that
+   * check unless it is there, then deletes the others, which an earlier deploy branch left (the
+   * resource is OpsCrew's, so they are too). Adding first, the resource is never without one.
    */
   async #ensureBranchCheck(remote: GitPlatformRemote, resource: Resource, branches: string) {
-    if ((await this.#branchChecks(remote, resource)).includes(branches)) return;
+    const checks = await this.#branchChecks(remote, resource);
+    if (!checks.some((c) => c.branches === branches))
+      await this.#addBranchCheck(remote, resource, branches);
+    for (const stale of checks.filter((c) => c.branches !== branches)) {
+      await this.#request(
+        "DELETE",
+        this.#url(remote, `pipelines/checks/configurations/${stale.id}`, CHECKS_API),
+        { what: `remove the old branch check from ${resource.name}`, scope: SCOPES.resources },
+        { ok: [404] },
+      );
+    }
+  }
+
+  async #addBranchCheck(remote: GitPlatformRemote, resource: Resource, branches: string) {
     const op = { what: `add a branch check to ${resource.name}`, scope: SCOPES.resources };
     const { json } = await this.#request(
       "POST",
@@ -956,10 +1005,11 @@ export class AzureDevOpsClient implements GitPlatformClient {
 
   /**
    * Registers `workflowFile` as the pipeline `\OpsCrew\<file's base name>` (Azure DevOps runs no
-   * file without one), creates the environment's variable group when it is missing, and lets only
-   * that pipeline, from `branch` only, use the group, the deployment environment and the deploy
-   * key's secure file: open access off, every other pipeline off, a Branch control check on each.
-   * The environment gets its Exclusive lock before any other change here, so the pipeline's
+   * file without one), creates the environment's variable group and environment when they are
+   * missing, and lets only that pipeline, from `branch` only, use the group and the deployment
+   * environment: open access off, every other pipeline off, one Branch control check on each, for
+   * `branch`. The deploy key's secure file gets the same when `setSecret` uploads it. The
+   * environment gets its Exclusive lock before any other change here, so the pipeline's
    * `lockBehavior: sequential` runs one deploy or rollback at a time.
    */
   async ensurePipeline(
@@ -969,10 +1019,8 @@ export class AzureDevOpsClient implements GitPlatformClient {
     const env = input.environment;
     // Every refusal (a group, environment or secure file that isn't OpsCrew's) comes before any
     // change.
-    const existingGroup = await this.#group(remote, env);
-    const existingEnvironment = await this.#ownEnvironment(remote, env);
-    const file = await this.#secureFile(remote, env);
-    const environment = existingEnvironment ?? (await this.#ensureEnvironment(remote, env));
+    const owned = await this.#owned(remote, env);
+    const environment = owned.environment ?? (await this.#ensureEnvironment(remote, env));
     const environmentResource: Resource = {
       type: "environment",
       id: String(environment.id),
@@ -997,11 +1045,12 @@ export class AzureDevOpsClient implements GitPlatformClient {
       });
       pipeline = this.#parse(DefinitionSchema, json, op.what).id;
     }
-    const group = existingGroup ?? (await this.#saveGroup(remote, env, undefined, {}));
+    const group = owned.group ?? (await this.#saveGroup(remote, env, undefined, {}));
+    // Not the deploy key's secure file: setSecret replaces it after this, and the new one gets the
+    // group's pipeline and branch check then.
     const resources: Resource[] = [
       { type: "variablegroup", id: String(group.id), name: group.name },
       environmentResource,
-      ...(file ? [{ type: "securefile" as const, id: file.id, name: file.name }] : []),
     ];
     for (const resource of resources) {
       await this.#authorise(remote, resource, [pipeline]);
