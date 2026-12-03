@@ -15,7 +15,7 @@
 
 ## Wave 1
 
-- [ ] T6601 The schema, the artefact and the path
+- [x] T6601 The schema, the artefact and the path
   - **Owns:** `packages/plan-schema/src/declared.ts` and its test, `packages/plan-schema/src/artifacts.ts`
     (or wherever `ARTIFACT_KINDS` and `ARTIFACT_HINTS` live), `packages/plan-schema/src/json-schema.ts`,
     `packages/plan-schema/src/index.ts`, `packages/plan-schema/schemas/declared.schema.json`
