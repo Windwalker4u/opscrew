@@ -272,10 +272,15 @@ describe("MCP multi-copy scaling verification (T3313)", () => {
       workerCopies: { jobs: ["app", "web2"] },
     });
 
-    // Managed provider load balancer reports its real kind and size (never hard-coded "edge").
+    // Managed provider load balancer reports its real kind, size, and cutover stage (never hard-coded "edge").
     const managedPlan = DeployPlanSchema.parse({
       ...multiCopy,
+      dns: { provider: "cloudflare", domain: "shop.example.com", proxied: false, www: false },
       scaling: { loadBalancer: { kind: "provider", policy: "least_conn", size: "lb21" } },
+      deployment: {
+        ...multiCopy.deployment,
+        loadBalancer: { id: "42", stage: "active", size: "lb21", policy: "least_conn" },
+      },
     });
     await writeArtifact("plan", paths.files.plan, managedPlan);
     const managedResult = (await client.callTool({
@@ -284,11 +289,11 @@ describe("MCP multi-copy scaling verification (T3313)", () => {
     })) as CallToolResult;
     expect(managedResult.isError, textOf(managedResult)).toBeFalsy();
     expect(textOf(managedResult)).toContain(
-      "Scaling: 2 web servers (app, web2; provider load balancer (lb21): least_conn).",
+      "Scaling: 2 web servers (app, web2; provider load balancer (lb21), active: least_conn).",
     );
     expect((managedResult.structuredContent as { scaling?: unknown }).scaling).toEqual({
       webServers: ["app", "web2"],
-      loadBalancer: { kind: "provider", policy: "least_conn", size: "lb21" },
+      loadBalancer: { kind: "provider", policy: "least_conn", size: "lb21", stage: "active" },
       workerCopies: { jobs: ["app", "web2"] },
     });
   });

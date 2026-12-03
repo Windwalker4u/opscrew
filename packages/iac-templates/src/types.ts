@@ -150,16 +150,16 @@ export interface RenderContext {
    */
   serverAgent?: "on" | "removed" | undefined;
   /**
-   * Ordered, reversible cutover stage for managed load balancers (`scaling.loadBalancer.kind`
-   * `"provider"` or `"cloudflare"`, Feature 058, Constitution I):
-   * - `"prepare"`: create the load balancer and verify health while DNS and front-server balancing
-   *   stay on the front server (`app`).
-   * - `"active"` (default): DNS points at the managed load balancer (or Cloudflare LB owns the
-   *   hostname while `module.dns` omits A/AAAA) and the front-server edge balancer retires.
-   * - `"rollback"`: restore DNS and front-server edge balancing back to the front server while
-   *   keeping the load balancer intact until the next approved plan removes it (`kind: "edge"`).
+   * Ordered, reversible cutover stage for managed provider load balancers (`scaling.loadBalancer.kind`
+   * `"provider"`, Feature 058, Constitution I):
+   * - `"prepare"` (default when no LB is recorded as active yet): create the load balancer and
+   *   private-network/firewall attachments while DNS and front-server balancing stay on `app`.
+   * - `"active"`: DNS points at the managed load balancer and the front-server edge balancer retires.
+   * - `"rollback"`: restore DNS and front-server edge balancing back to `app` while keeping the
+   *   load balancer alive until the next approved plan removes it (`"edge"`).
+   * - `"edge"`: omit the managed load balancer module (removing it if previously created).
    */
-  loadBalancerStage?: "prepare" | "active" | "rollback" | undefined;
+  loadBalancerStage?: "prepare" | "active" | "rollback" | "edge" | undefined;
 }
 
 /**

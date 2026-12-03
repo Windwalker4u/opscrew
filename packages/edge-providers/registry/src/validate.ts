@@ -14,19 +14,6 @@ const capabilities = z.object({
   originAuthHeader: headerName.optional(),
   originIpFiltering: z.enum(["compact-cidrs", "dynamic-ips"]),
   realIpHeader: headerName,
-  loadBalancing: z
-    .object({
-      baseMonthlyUsd: z.number().nonnegative(),
-      perAdditionalOriginUsd: z.number().nonnegative(),
-      pricesAsOf: z.string().datetime(),
-      pricingSource: PlainUrlSchema,
-      minHealthIntervalSeconds: z.number().int().positive(),
-      module: z.object({
-        name: z.string().regex(/^[a-z][a-z0-9-]*$/, "must be a lower-case folder name"),
-        files: z.record(z.string().min(1), z.string().min(1)),
-      }),
-    })
-    .optional(),
 });
 
 const credentials = z.object({

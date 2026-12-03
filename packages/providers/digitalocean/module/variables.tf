@@ -79,7 +79,7 @@ variable "ssh_key_id" {
 }
 
 variable "load_balancer_uids" {
-  description = "DigitalOcean Load Balancer UIDs allowed to reach ports 80 and 443 on this Droplet without opening them publicly."
+  description = "DigitalOcean Load Balancer UIDs allowed to reach app-proxy on TCP 18090 over the VPC without opening public ports."
   type        = list(string)
   default     = []
 }

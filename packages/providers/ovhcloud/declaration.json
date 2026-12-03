@@ -10,18 +10,5 @@
   "agentPolicy": {
     "commands": ["ovhcloud", "openstack"],
     "configDirs": []
-  },
-  "loadBalancer": {
-    "defaultSize": "small",
-    "priceKey": "ovhcloud-lb",
-    "currency": "EUR",
-    "pricesAsOf": "2026-12-03T00:00:00.000Z",
-    "pricingSource": "https://www.ovhcloud.com/en-ie/public-cloud/prices/",
-    "sizes": {
-      "small": 6.94,
-      "medium": 20.82,
-      "large": 41.64
-    },
-    "minHealthIntervalSeconds": 5
   }
 }

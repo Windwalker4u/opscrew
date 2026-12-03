@@ -12,6 +12,9 @@ import { LOAD_BALANCER_MODULE_FILES } from "./generated/load-balancer-module";
 import { MODULE_FILES } from "./generated/module";
 import {
   STATIC_BACKUP_PERCENT,
+  STATIC_LB_PRICES_AS_OF,
+  STATIC_LB_PRICES_EUR,
+  STATIC_LB_PRICING_SOURCE,
   STATIC_SNAPSHOT_PER_GB_HOUR_EUR,
   STATIC_SNAPSHOT_PER_GB_MONTH_EUR,
 } from "./static-prices";
@@ -133,6 +136,11 @@ export const definition: CloudProviderDefinition = {
     unavailable:
       /resource_unavailable|out of stock|unsupported location|error during placement|(?<!service )unavailable/i,
     serverLimit: /resource_limit_exceeded|server limit/i,
+    loadBalancer: {
+      pricesAsOf: STATIC_LB_PRICES_AS_OF,
+      pricingSource: STATIC_LB_PRICING_SOURCE,
+      monthly: STATIC_LB_PRICES_EUR,
+    },
   },
   terraform: {
     provider: { name: "hcloud", source: "hetznercloud/hcloud", version: "~> 1.70" },
@@ -149,18 +157,28 @@ export const definition: CloudProviderDefinition = {
       name: "hetzner-load-balancer",
       files: LOAD_BALANCER_MODULE_FILES,
       hasIpv6Output: true,
+      privateNetwork: {
+        loadBalancerIp: "10.10.1.2",
+        serverIp: (index) => `10.10.1.${10 + index}`,
+      },
       arguments: (call) => {
         const algo = call.policy === "least_conn" ? "least_connections" : "round_robin";
-        const serverMap = `{ ${call.webServerModules.map((s) => `${JSON.stringify(s.name)} = tonumber(module.${s.module}.server_id)`).join(", ")} }`;
+        const serverTargets = `{ ${call.webServerModules
+          .map(
+            (s, index) =>
+              `${JSON.stringify(s.name)} = { server_id = tonumber(module.${s.module}.server_id), private_ip = ${JSON.stringify(`10.10.1.${10 + index}`)} }`,
+          )
+          .join(", ")} }`;
+        const domains = `[${call.domains.map((d) => JSON.stringify(d)).join(", ")}]`;
         return [
           ["app_name", "var.app_name"],
           ["location", "var.location"],
           ["load_balancer_type", JSON.stringify(call.size)],
           ["algorithm", JSON.stringify(algo)],
-          ["server_ids", serverMap],
-          ...(call.domain === undefined
-            ? []
-            : ([["domain", JSON.stringify(call.domain)]] as const)),
+          ["server_targets", serverTargets],
+          ["load_balancer_private_ip", JSON.stringify("10.10.1.2")],
+          ["domains", domains],
+          ["target_port", String(call.targetPort)],
           ["health_path", JSON.stringify(call.healthPath)],
           ["health_interval_seconds", String(call.healthIntervalSeconds)],
         ];

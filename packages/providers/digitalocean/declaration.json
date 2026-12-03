@@ -22,18 +22,9 @@
   },
   "loadBalancer": {
     "defaultSize": "1",
+    "sizes": ["1", "2", "3", "4", "5", "6"],
     "priceKey": "digitalocean-lb",
     "currency": "USD",
-    "pricesAsOf": "2026-12-03T00:00:00.000Z",
-    "pricingSource": "https://docs.digitalocean.com/products/networking/load-balancers/details/pricing/",
-    "sizes": {
-      "1": 12,
-      "2": 24,
-      "3": 36,
-      "4": 48,
-      "5": 60,
-      "6": 72
-    },
     "minHealthIntervalSeconds": 3
   }
 }

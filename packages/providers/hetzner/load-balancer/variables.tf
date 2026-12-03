@@ -20,19 +20,33 @@ variable "algorithm" {
   default     = "round_robin"
 }
 
-variable "server_ids" {
-  description = "Map of server name to Hetzner Cloud server ID for backend web origins (including the front server)."
-  type        = map(number)
+variable "server_targets" {
+  description = "Map of web server name to Hetzner Cloud server ID and deterministic private IP on 10.10.1.0/24."
+  type = map(object({
+    server_id  = number
+    private_ip = string
+  }))
 }
 
-variable "domain" {
-  description = "Hostname sent in the HTTPS health check Host header and SNI."
+variable "load_balancer_private_ip" {
+  description = "Deterministic private IP for the load balancer inside 10.10.1.0/24."
   type        = string
-  default     = ""
+  default     = "10.10.1.2"
+}
+
+variable "domains" {
+  description = "Hostnames covered by the Hetzner-managed Let's Encrypt certificate."
+  type        = list(string)
+}
+
+variable "target_port" {
+  description = "Private HTTP port on each web server's app-proxy."
+  type        = number
+  default     = 18090
 }
 
 variable "health_path" {
-  description = "HTTPS path probed on port 443 for target health checks (expects 2xx)."
+  description = "HTTP path probed on target_port for target health checks (expects 2xx)."
   type        = string
   default     = "/health"
 }

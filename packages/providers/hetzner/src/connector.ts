@@ -3,6 +3,7 @@ import type {
   CredentialCheck,
   CredentialRequirement,
   FetchLike,
+  LoadBalancerApi,
   ProviderRedactor,
   ServerSnapshotApi,
   VpsConnector,
@@ -70,6 +71,7 @@ export function hetznerConnector(options: HetznerConnectorOptions): HetznerConne
     configured: client !== undefined,
     client,
     servers: client === undefined ? undefined : hetznerServerApi(client),
+    loadBalancers: client === undefined ? undefined : hetznerLoadBalancerApi(client),
     catalog: () => {
       catalog ??=
         client === undefined
@@ -88,6 +90,35 @@ export function hetznerConnector(options: HetznerConnectorOptions): HetznerConne
         const message = errorText(error, "Could not check the Hetzner Cloud API token.");
         return { ok: false, message: redactor.redact(message) };
       }
+    },
+  };
+}
+
+function hetznerLoadBalancerApi(client: HetznerClient): LoadBalancerApi {
+  return {
+    async health(loadBalancerId: string) {
+      const lb = await client.getLoadBalancer(loadBalancerId);
+      const targets = lb.targets
+        .filter((t) => t.server !== undefined)
+        .map((t) => {
+          const checks = t.health_status ?? [];
+          const healthy = checks.length > 0 && checks.every((c) => c.status === "healthy");
+          const status =
+            checks.length === 0
+              ? "unknown"
+              : (checks.find((c) => c.status !== "healthy")?.status ?? "healthy");
+          return {
+            targetId: t.server?.id ?? "",
+            healthy,
+            status,
+          };
+        });
+      return {
+        id: lb.id,
+        status: "running",
+        allHealthy: targets.length > 0 && targets.every((t) => t.healthy),
+        targets,
+      };
     },
   };
 }

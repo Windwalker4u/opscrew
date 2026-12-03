@@ -122,12 +122,11 @@ function scalingOf(plan: DeployPlan):
   const kind = plan.scaling?.loadBalancer?.kind ?? "edge";
   const size = plan.scaling?.loadBalancer?.size;
   const policy = plan.scaling?.loadBalancer?.policy ?? "round_robin";
+  const stage = plan.deployment.loadBalancer?.stage;
   const lbLabel =
-    kind === "cloudflare"
-      ? `Cloudflare load balancer: ${policy}`
-      : kind === "provider"
-        ? `provider load balancer${size ? ` (${size})` : ""}: ${policy}`
-        : `edge load balancer: ${policy}`;
+    kind === "provider"
+      ? `provider load balancer${size ? ` (${size})` : ""}${stage ? `, ${stage}` : ""}: ${policy}`
+      : `edge load balancer: ${policy}`;
   const workers = plan.processes.workers.filter(
     (worker) => worker.enabled && (worker.servers?.length ?? 0) > 0,
   );
@@ -148,7 +147,12 @@ function scalingOf(plan: DeployPlan):
     lines,
     data: {
       webServers: webs,
-      loadBalancer: { kind, policy, ...(size !== undefined ? { size } : {}) },
+      loadBalancer: {
+        kind,
+        policy,
+        ...(size !== undefined ? { size } : {}),
+        ...(stage !== undefined ? { stage } : {}),
+      },
       workerCopies,
     },
   };

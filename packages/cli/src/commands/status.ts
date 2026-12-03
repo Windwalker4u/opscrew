@@ -80,12 +80,11 @@ function scalingStatusLines(plan: DeployPlan): string[] {
   const kind = plan.scaling?.loadBalancer?.kind ?? "edge";
   const size = plan.scaling?.loadBalancer?.size;
   const policy = plan.scaling?.loadBalancer?.policy ?? "round_robin";
+  const stage = plan.deployment.loadBalancer?.stage;
   const lbLabel =
-    kind === "cloudflare"
-      ? `Cloudflare load balancer: ${policy}`
-      : kind === "provider"
-        ? `provider load balancer${size ? ` (${size})` : ""}: ${policy}`
-        : `edge load balancer: ${policy}`;
+    kind === "provider"
+      ? `provider load balancer${size ? ` (${size})` : ""}${stage ? `, ${stage}` : ""}: ${policy}`
+      : `edge load balancer: ${policy}`;
   const lines = [
     webs.length > 1
       ? `Scaling: ${webs.length} web servers (${webs.join(", ")}; ${lbLabel}).`

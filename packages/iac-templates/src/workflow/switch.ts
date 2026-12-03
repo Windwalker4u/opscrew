@@ -40,6 +40,7 @@ import {
   RELOAD_DIR,
 } from "../edge/nginx";
 import { OPENLITESPEED_SITE_FILES } from "../edge/openlitespeed";
+import { loadBalancerPrivateBind, usesManagedLoadBalancer } from "../load-balancer";
 import { hostSettingsServices, siteHosts } from "../runtime";
 import { servicesRunningOn } from "../runtime/move";
 import { privateAddress } from "../runtime/network";
@@ -490,6 +491,9 @@ export const EDGE_FUNCTION = `edge() { docker compose -p ${EDGE_PROJECT} -f ${ED
  * then gets every request). On this computer, the app's hostname there (`localhost`).
  */
 export function proxyHosts(plan: DeployPlan, localhost: LocalhostSite | undefined): string {
+  // Behind a managed provider load balancer, per-app app-proxy serves apex + www traffic and
+  // provider HTTP health checks (some providers send the server's private IP as Host).
+  if (usesManagedLoadBalancer(plan)) return "";
   const [domain] =
     plan.target.provider === "localhost" ? [localhostSite(localhost).hostname] : siteHosts(plan);
   return domain === undefined ? "" : ` --host ${domain}`;
@@ -513,13 +517,30 @@ function sharedKamalProxy(words: string): string {
 }
 
 /**
+ * Resolves the server's provider-private VPC IPv4 address (`OPSCREW_PRIVATE_IPV4`) when a managed
+ * load balancer binds `app-proxy` to a dynamically assigned VPC address (DigitalOcean).
+ */
+function ensureDynamicLbPrivateIp(plan: DeployPlan, server: string): string[] {
+  const bind = loadBalancerPrivateBind(plan, server);
+  if (bind === undefined || bind.deterministic) return [];
+  return [
+    'OPSCREW_PRIVATE_IPV4="${OPSCREW_PRIVATE_IPV4:-$(ip -4 -o addr show scope global 2>/dev/null | awk \'$2 !~ /^(lo|docker|br-|veth|wg-)/ && $4 ~ /^(10\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.|192\\.168\\.)/ {sub(/\\/.*/, "", $4); print $4; exit}\')}"',
+    'if [ -z "$OPSCREW_PRIVATE_IPV4" ]; then echo "::error::Could not determine the server\'s provider-private IPv4 address for the managed load balancer."; exit 1; fi',
+    "export OPSCREW_PRIVATE_IPV4",
+  ];
+}
+
+/**
  * Ensures `opscrew-edge` exists and this app's own `kamal-proxy` runs (`--no-deps` so normal app
  * operations never recreate it).
  */
-const ENSURE_APP_PROXY = [
-  `docker network inspect ${EDGE_PROJECT} > /dev/null 2>&1 || docker network create ${EDGE_PROJECT} > /dev/null`,
-  `docker compose up -d --no-deps ${APP_KAMAL_PROXY_SERVICE}`,
-];
+function ensureAppProxy(plan: DeployPlan): string[] {
+  return [
+    ...ensureDynamicLbPrivateIp(plan, APP_SERVER),
+    `docker network inspect ${EDGE_PROJECT} > /dev/null 2>&1 || docker network create ${EDGE_PROJECT} > /dev/null`,
+    `docker compose up -d --no-deps ${APP_KAMAL_PROXY_SERVICE}`,
+  ];
+}
 
 /**
  * The lock in the app's folder (fd 7) that the start script holds for its whole run and the
@@ -783,7 +804,7 @@ function switchLines(
       : [];
   if (strategy === "recreate") {
     return [
-      ...ENSURE_APP_PROXY,
+      ...ensureAppProxy(plan),
       // When per-app `app-proxy` already holds this app's route (0.2.13+ steady-state), install
       // the edge BEFORE pausing or replacing `app` so a failed edge reload leaves the live
       // container and `.env` untouched. On a first deploy or 0.2.12 -> 0.2.13 upgrade (no route
@@ -811,7 +832,7 @@ function switchLines(
     ];
   }
   return [
-    ...ENSURE_APP_PROXY,
+    ...ensureAppProxy(plan),
     "old=\"$(docker compose ps -aq app | tr '\\n' ' ')\"",
     'docker compose up -d --no-deps --no-recreate --remove-orphans --scale "app=$(( $(echo $old | wc -w) + 1 ))" app',
     'new=""',
@@ -1730,7 +1751,7 @@ export function switchCommands(
       ? []
       : moveWaiting(agent, [
           '_switch_mode=""; old=""; new=""',
-          ...ENSURE_APP_PROXY,
+          ...ensureAppProxy(plan),
           "install_edge",
         ])),
     ...(o.preview === true ? [] : snapshotScheduleLines(plan, APP_SERVER)),
@@ -2326,6 +2347,7 @@ function ensureCopyAppProxy(plan: DeployPlan, server: string): string[] {
   const recreated = `::warning::The ${APP_KAMAL_PROXY_SERVICE} service on the server ${server} was running without its port ${binding} on the private network (Docker starts it so when the network was not up yet), so OpsCrew recreated it.`;
   const failed = `::error::The ${APP_KAMAL_PROXY_SERVICE} service on the server ${server} is still not published on ${binding} after OpsCrew recreated it, so the deploy stopped. Check that the private network is up on that server (opscrew status), then deploy again.`;
   return [
+    ...ensureDynamicLbPrivateIp(plan, server),
     `docker compose up -d --no-deps ${APP_KAMAL_PROXY_SERVICE}`,
     `if [ "$(docker compose port ${APP_KAMAL_PROXY_SERVICE} 80 2> /dev/null)" != ${shellQuote(binding)} ]; then`,
     `  echo ${shellQuote(recreated)}`,

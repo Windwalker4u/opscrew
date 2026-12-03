@@ -471,14 +471,9 @@ function mainTf(
       shape.extras,
       shape.shared,
       checkKey,
-      lbRoot === undefined
+      lbRoot?.serverFirewallArg === undefined
         ? undefined
-        : {
-            openCopyWeb: lbRoot.openCopyWeb,
-            ...(lbRoot.serverFirewallArg !== undefined
-              ? { serverFirewallArg: lbRoot.serverFirewallArg }
-              : {}),
-          },
+        : { serverFirewallArg: lbRoot.serverFirewallArg },
     ),
   );
   lines.push(...sharedMoves(shape.extras, shape.shared));
@@ -501,8 +496,7 @@ function mainTf(
     const ipv4 = lbRoot?.dnsIpv4 ?? liveAddr.ipv4;
     const ipv6 = lbRoot?.dnsIpv6 ?? liveAddr.ipv6;
     const ipv6Rec = lbRoot?.dnsIpv6Record ?? ipv6Record(plan, shape.live);
-    const ipv4Rec = lbRoot?.dnsIpv4Record;
-    lines.push(...dnsModule(zone, ipv4, ipv6, ipv6Rec, ipv4Rec));
+    lines.push(...dnsModule(zone, ipv4, ipv6, ipv6Rec));
     lines.push(...adoptingImports(shape, ctx));
   }
   for (const entry of edgeRoots) {
@@ -685,9 +679,7 @@ function outputsTf(
 function cloudRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
   const shape = rootShape(plan, ctx);
   const pieces = tunnelPieces(plan, ctx);
-  const hasCloudflareAccountIdVar =
-    pieces?.variables.some((v) => v.name === "cloudflare_account_id") === true;
-  const lbRoot = managedLoadBalancerRoot(plan, ctx, { hasCloudflareAccountIdVar });
+  const lbRoot = managedLoadBalancerRoot(plan, ctx);
   const values: Record<string, unknown> = { app_name: plan.app.name };
   for (const { prefix, target } of [...shape.servers, ...shape.extras]) {
     Object.assign(values, serverTfvars(prefix, target));

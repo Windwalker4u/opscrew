@@ -16,6 +16,7 @@ import type {
   FetchLike,
   GitPlatformClient,
   IacEngine,
+  LoadBalancerApi,
   ObjectStorageApi,
   PolicyResult,
   RemoteExec,
@@ -125,6 +126,8 @@ export interface ProviderCheck {
    * earlier apply lost; without it none is looked up.
    */
   servers?: ServerSnapshotApi;
+  /** Read-only managed load balancer health API, when the provider supports managed LBs. */
+  loadBalancers?: LoadBalancerApi;
 }
 
 export interface ProvisionServices {
@@ -147,6 +150,11 @@ export interface ProvisionServices {
    * by provider (default: each provider connector's `backups`).
    */
   providerBackups?: ProviderBackupsApis;
+  /**
+   * Read-only managed load balancer health API override (tests; production uses the plan's cloud
+   * provider connector's `loadBalancers`).
+   */
+  loadBalancers?: LoadBalancerApi;
   /** Cloudflare API (default: client from `CLOUDFLARE_API_TOKEN`); `null` means no token. */
   cloudflare?: CloudflareApi | null;
   /** HTTP fetch override for non-Cloudflare edge/DNS providers (tests). */

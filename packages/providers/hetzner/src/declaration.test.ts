@@ -26,14 +26,18 @@ describe("Hetzner's declaration", () => {
       agentPolicy: { commands: ["hcloud"], configDirs: ["hcloud"] },
       loadBalancer: {
         defaultSize: "lb11",
+        sizes: ["lb11", "lb21", "lb31"],
         priceKey: "hetzner-lb",
         currency: "EUR",
-        pricesAsOf: STATIC_LB_PRICES_AS_OF,
-        pricingSource: STATIC_LB_PRICING_SOURCE,
-        sizes: STATIC_LB_PRICES_EUR,
         minHealthIntervalSeconds: 3,
       },
     });
+    expect(definition.offering.loadBalancer).toEqual({
+      pricesAsOf: STATIC_LB_PRICES_AS_OF,
+      pricingSource: STATIC_LB_PRICING_SOURCE,
+      monthly: STATIC_LB_PRICES_EUR,
+    });
+    expect(STATIC_LB_PRICES_EUR).toEqual({ lb11: 7.49, lb21: 21.49, lb31: 42.99 });
   });
 
   it("keeps generated load-balancer-module.ts in sync with load-balancer/", () => {

@@ -86,9 +86,9 @@ resource "digitalocean_firewall" "this" {
     }
   }
 
-  # Managed DigitalOcean Load Balancer traffic on TCP 80/443, restricted strictly by LB UID.
+  # Managed DigitalOcean Load Balancer HTTP traffic to app-proxy (:18090), restricted strictly by LB UID.
   dynamic "inbound_rule" {
-    for_each = length(var.load_balancer_uids) > 0 ? ["80", "443"] : []
+    for_each = length(var.load_balancer_uids) > 0 ? ["18090"] : []
     content {
       protocol                  = "tcp"
       port_range                = inbound_rule.value

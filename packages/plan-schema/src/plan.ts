@@ -2695,6 +2695,21 @@ const DeployPlanFieldsSchema = z.strictObject({
       /** When `opscrew destroy` removed the infrastructure. */
       destroyedAt: IsoDateTimeSchema.optional(),
       /**
+       * Managed cloud load balancer cutover state (058 Wave A), recorded by `opscrew provision`:
+       * - `"prepare"`: load balancer created alongside while DNS stays on the front server.
+       * - `"active"`: every target passed provider health checks and DNS points at the load balancer.
+       * - `"rollback"`: DNS moved back to the front server while the load balancer stays alive before removal.
+       */
+      loadBalancer: z
+        .strictObject({
+          id: z.string().min(1),
+          stage: z.enum(["prepare", "active", "rollback"]),
+          size: z.string().min(1).optional(),
+          policy: LoadBalancerPolicySchema.optional(),
+          healthCheckIntervalSeconds: z.number().int().min(5).max(300).optional(),
+        })
+        .optional(),
+      /**
        * Where each service ran after the last successful deploy: service name → `app` or an extra
        * server's name. Design compares it with `services[].server` to find a move.
        */

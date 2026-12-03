@@ -4,6 +4,7 @@ import type {
   CredentialCheck,
   CredentialRequirement,
   FetchLike,
+  LoadBalancerApi,
   ProviderRedactor,
   ServerSnapshot,
   ServerSnapshotApi,
@@ -99,6 +100,7 @@ export function digitaloceanConnector(
       client === undefined
         ? undefined
         : serverApi(client, options.sleep ?? realSleep, () => now().getTime()),
+    loadBalancers: client === undefined ? undefined : loadBalancerApi(client),
     catalog: () => {
       catalog ??=
         client === undefined
@@ -272,6 +274,26 @@ function serverApi(
       // DigitalOcean keeps the user data the Droplet was created with for its new first boot.
       const action = await client.rebuildDroplet(numericId(serverId, "Droplet"), request.image);
       await client.waitForAction(action.id, { timeoutMs: ACTION_TIMEOUT_MS });
+    },
+  };
+}
+
+function loadBalancerApi(client: DigitalOceanClient): LoadBalancerApi {
+  return {
+    async health(loadBalancerId: string) {
+      const lb = await client.getLoadBalancer(loadBalancerId);
+      const active = lb.status === "active";
+      const targets = lb.droplet_ids.map((id) => ({
+        targetId: id,
+        healthy: active,
+        status: lb.status,
+      }));
+      return {
+        id: lb.id,
+        status: lb.status,
+        allHealthy: active && targets.length > 0,
+        targets,
+      };
     },
   };
 }

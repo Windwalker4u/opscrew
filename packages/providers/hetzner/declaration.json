@@ -13,15 +13,9 @@
   },
   "loadBalancer": {
     "defaultSize": "lb11",
+    "sizes": ["lb11", "lb21", "lb31"],
     "priceKey": "hetzner-lb",
     "currency": "EUR",
-    "pricesAsOf": "2026-12-03T00:00:00.000Z",
-    "pricingSource": "https://www.hetzner.com/cloud/load-balancer",
-    "sizes": {
-      "lb11": 5.39,
-      "lb21": 16.39,
-      "lb31": 32.39
-    },
     "minHealthIntervalSeconds": 3
   }
 }

@@ -210,14 +210,30 @@ export function copyLatencyWarnings(
   return warnings;
 }
 
+/** True when a cost breakdown line represents a managed cloud load balancer added by {@link withLoadBalancerCost}. */
+function isLoadBalancerCostLine(item: string): boolean {
+  return / load balancer \(.+\)$/.test(item);
+}
+
 /**
- * Adds the managed load balancer line to `cost` when `plan.scaling.loadBalancer.kind` is
- * `"provider"` or `"cloudflare"` (Feature 058 Wave A), converting currency when needed and keeping
- * the dated static rate attribution. Returns `cost` unchanged for `"edge"` or plans without one.
+ * Adds (or updates idempotently) the managed load balancer line on `cost` when
+ * `plan.scaling.loadBalancer.kind` is `"provider"` (Feature 058 Wave A), converting currency when
+ * needed and attributing the dated published rate on the load balancer line itself without
+ * changing the whole estimate's `source` or `asOf`. Removes any prior managed load balancer line
+ * when `kind` is `"edge"` or absent.
  */
 export function withLoadBalancerCost(plan: DeployPlan, cost: CostEstimate): CostEstimate {
   const lb = managedLoadBalancerCost(plan);
-  if (lb === undefined) return cost;
+  const existing = cost.breakdown.filter((line) => !isLoadBalancerCostLine(line.item));
+  if (lb === undefined) {
+    if (existing.length === cost.breakdown.length) return cost;
+    const amount = roundCents(existing.reduce((sum, line) => sum + line.monthly.amount, 0));
+    return CostEstimateSchema.parse({
+      ...cost,
+      monthly: { amount, currency: cost.monthly.currency },
+      breakdown: existing,
+    });
+  }
   const currency = cost.monthly.currency;
   const nativeMoney = { amount: lb.monthlyAmount, currency: lb.currency };
   const monthly = convertMoney(nativeMoney, currency);
@@ -226,15 +242,12 @@ export function withLoadBalancerCost(plan: DeployPlan, cost: CostEstimate): Cost
     lb.currency === currency
       ? `${lb.providerName} published rate as of ${date}`
       : `${convertedNote(nativeMoney)}; ${lb.providerName} published rate as of ${date}`;
-  const item =
-    lb.kind === "cloudflare"
-      ? `Cloudflare Load Balancing (${lb.size})`
-      : `${lb.providerName} load balancer (${lb.size})`;
+  const item = `${lb.providerName} load balancer (${lb.size})`;
   const breakdown = [
-    ...cost.breakdown,
+    ...existing,
     {
       item,
-      provider: lb.kind === "cloudflare" ? "cloudflare" : plan.target.provider,
+      provider: plan.target.provider,
       monthly,
       priceSource,
     },
@@ -244,7 +257,5 @@ export function withLoadBalancerCost(plan: DeployPlan, cost: CostEstimate): Cost
     ...cost,
     monthly: { amount, currency },
     breakdown,
-    source: "static",
-    asOf: cost.source === "live" ? lb.pricesAsOf : cost.asOf,
   });
 }

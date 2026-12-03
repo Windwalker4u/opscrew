@@ -17,37 +17,27 @@ All vendored modules must stay within the Terraform >= 1.6 / OpenTofu >= 1.6 com
 
 ### 1. Hetzner Cloud Load Balancer (`kind: "provider"` on `hetzner`)
 - **Resources (`hetznercloud/hcloud`):**
-  - `hcloud_network`, `hcloud_network_subnet`, `hcloud_server_network`, `hcloud_load_balancer_network` — private Hetzner network (`10.10.0.0/16`, distinct from WireGuard `10.200.0.0/13`) so web copies keep `web = false` on their public firewall and receive LB traffic privately (`use_private_ip = true`).
+  - `hcloud_managed_certificate`: Hetzner-managed Let's Encrypt certificate covering `var.domains` (`[domain]` or `[domain, "www." + domain]`).
+  - `hcloud_network`, `hcloud_network_subnet`, `hcloud_server_network`, `hcloud_load_balancer_network` — private Hetzner network (`10.10.0.0/16`, subnet `10.10.1.0/24`, distinct from WireGuard `10.200.0.0/13`) with deterministic private IPs (`10.10.1.2` for LB, `10.10.1.10+` for web servers) so web copies keep `web = false` on their public firewall and receive LB traffic privately (`use_private_ip = true`).
   - `hcloud_load_balancer` (`name`, `load_balancer_type` = `"lb11"` | `"lb21"` | `"lb31"`, `location`, `algorithm { type = "round_robin" | "least_connections" }`, `labels`).
-  - `hcloud_load_balancer_service` (`protocol = "tcp"`, `listen_port = 80/443`, `destination_port = 80/443`, `health_check { protocol = "http", port = 443, http { domain = var.domain, path = var.health_path, status_codes = ["2??"], tls = true } }` — probes `plan.app.healthPath` over HTTPS expecting `2??` only, never `3??`).
+  - `hcloud_load_balancer_service` (`protocol = "https"`, `listen_port = 443`, `destination_port = 18090`, `http { certificates = [hcloud_managed_certificate.app.id], redirect_http = true }`, `health_check { protocol = "http", port = 18090, http { domain = var.domains[0], path = var.health_path, status_codes = ["2??"], tls = false } }` — probes `plan.app.healthPath` over plain HTTP to each web server's `app-proxy:18090`).
   - `hcloud_load_balancer_target` (`type = "server"`, `use_private_ip = true`).
-- **TLS & front server:** The front server (`app`) counts as an origin alongside `plan.app.servers`. TCP passthrough on 443 preserves end-to-end TLS: behind Cloudflare (`dns.proxied: true`), every web copy receives the same Cloudflare Origin CA certificate so every origin terminates TLS identically without ACME race conditions.
-- **Dated static fallback pricing (2026-12-03, EU net EUR excl. VAT, `packages/providers/hetzner/src/static-prices.ts`):** `lb11` €5.39/mo, `lb21` €16.39/mo, `lb31` €32.39/mo (hourly billed up to monthly cap; live API wins when available).
+- **TLS & front server:** TLS ends at the load balancer with Hetzner's managed Let's Encrypt certificate. Both the front server (`app`) and every copy in `plan.app.servers` publish `app-proxy` (`kamal-proxy`) on their private IP `:18090`, with zero public web ports on copies.
+- **Dated static published pricing (2026-12-03, EU net EUR excl. VAT, single copy in `packages/providers/hetzner/src/static-prices.ts`):** `lb11` €7.49/mo, `lb21` €21.49/mo, `lb31` €42.99/mo (hourly billed up to monthly cap).
 - **Citations:** https://docs.hetzner.com/cloud/load-balancers/overview/, https://www.hetzner.com/cloud/load-balancer, and https://registry.terraform.io/providers/hetznercloud/hcloud/latest/docs/resources/load_balancer (checked 2026-12-03).
 
 ### 2. DigitalOcean Load Balancer (`kind: "provider"` on `digitalocean`)
 - **Resources (`digitalocean/digitalocean`):**
-  - `digitalocean_loadbalancer` (`name`, `region`, `size_unit` `"1"`–`"6"`, `algorithm` = `"round_robin"` | `"least_connections"`, `droplet_ids = [...]` including the front server `app`, `forwarding_rule` TCP 80/443 passthrough, `healthcheck { protocol = "https", port = 443, path = var.health_path }`).
-  - `digitalocean_firewall`: web copies keep `web = false` (closed to public internet) and admit TCP 80/443 strictly via `source_load_balancer_uids = [module.load_balancer.load_balancer_id]`.
-- **Dated static fallback pricing (2026-12-03, USD excl. tax, `packages/providers/digitalocean/src/static-prices.ts`):** `"1"` $12/mo, `"2"` $24/mo, `"3"` $36/mo, `"4"` $48/mo, `"5"` $60/mo, `"6"` $72/mo.
+  - `digitalocean_certificate` (`type = "lets_encrypt"`, `domains = var.domains`, `create_before_destroy = true`).
+  - `digitalocean_loadbalancer` (`name`, `region`, `size_unit` `"1"`–`"6"`, `algorithm` = `"round_robin"` | `"least_connections"`, `droplet_ids = [...]` including the front server `app`, `redirect_http_to_https = true`, `forwarding_rule` HTTPS 443 -> HTTP `18090` with `certificate_name = digitalocean_certificate.app.name`, `healthcheck { protocol = "http", port = 18090, path = var.health_path }`).
+  - `digitalocean_firewall`: web copies keep `web = false` (closed to public internet) and admit TCP `18090` strictly via `source_load_balancer_uids = [module.load_balancer.load_balancer_id]`. Each web server publishes `app-proxy:18090` bound to its VPC private IP (`OPSCREW_PRIVATE_IPV4`).
+- **Dated static published pricing (2026-12-03, USD excl. tax, single copy in `packages/providers/digitalocean/src/static-prices.ts`):** `"1"` $12/mo, `"2"` $24/mo, `"3"` $36/mo, `"4"` $48/mo, `"5"` $60/mo, `"6"` $72/mo.
 - **Citations:** https://docs.digitalocean.com/products/networking/load-balancers/details/pricing/ and https://registry.terraform.io/providers/digitalocean/digitalocean/latest/docs/resources/loadbalancer (checked 2026-12-03).
 
-### 3. OVHcloud Octavia Load Balancer (`kind: "provider"` on `ovhcloud`)
-- **Resources (`ovh/ovh` `~> 2.25.0`, current `ovh_cloud_loadbalancer` family — NOT deprecated `ovh_cloud_project_loadbalancer`):**
-  - `data "ovh_cloud_project_loadbalancer_flavors"` resolves `flavor_name` (`small`, `medium`, `large`) dynamically to the region's `flavor_id`.
-  - `ovh_cloud_project_network_private` + `ovh_cloud_project_network_private_subnet` provide the dedicated private network and subnet.
-  - `ovh_cloud_loadbalancer`, `ovh_cloud_loadbalancer_listener`, `ovh_cloud_loadbalancer_pool` (documented Octavia algorithms `ROUND_ROBIN`, `LEAST_CONNECTIONS`, `SOURCE_IP`) with `health_monitor` (`type = "HTTPS"`, `url_path = var.health_path`, `expected_codes = "200"`), and `ovh_cloud_loadbalancer_pool_member`.
-- **Dated static fallback pricing (2026-12-03, IE EUR excl. VAT, `packages/providers/ovhcloud/src/static-prices.ts`):** `small` €6.94/mo, `medium` €20.82/mo, `large` €41.64/mo.
-- **Citations:** https://registry.terraform.io/providers/ovh/ovh/latest/docs/resources/cloud_loadbalancer and https://www.ovhcloud.com/en-ie/public-cloud/prices/ (checked 2026-12-03).
-
-### 4. Cloudflare Load Balancing (`kind: "cloudflare"`)
-- **Resources (`cloudflare/cloudflare` v5 syntax — verified for `~> 5.27`):**
-  - `cloudflare_load_balancer_monitor` (`account_id`, `type = "https"`, `method = "GET"`, `path = var.health_path`, `port = 443`, `interval >= 60`, `expected_codes = "2xx"`, `header = { Host = [var.domain] }`).
-  - `cloudflare_load_balancer_pool` (`account_id`, `name`, `monitor`, `origins` including the front server `app` and all `plan.app.servers`).
-  - `cloudflare_load_balancer` (`count = var.enable_load_balancer ? 1 : 0`, `zone_id`, `name = var.domain`, `fallback_pool`, `default_pools`, `proxied = true`, `steering_policy`). When active, `module.dns` omits `A`/`AAAA` records (`ipv4_record = false`, `ipv6_record = false`) so there is no hostname conflict with `cloudflare_load_balancer`, while keeping `www` and CAA records.
-- **Origin firewall & token scope:** Web copies open 80/443 strictly to Cloudflare's compact CIDRs (`http_allowed_cidrs`) with Authenticated Origin Pulls (`pull.pem`). Requires `dns.proxied: true`, `healthCheckIntervalSeconds >= 60`, and `Zone → Load Balancers → Edit` + `Account → Load Balancing: Monitors and Pools → Edit` on `CLOUDFLARE_API_TOKEN` (checked by `opscrew init` only when `kind: "cloudflare"`).
-- **Dated static fallback pricing (2026-12-03, USD):** $5/mo base for 2 origins + $5/mo per additional origin (front server counts as an origin; excludes usage add-ons).
-- **Citations:** https://developers.cloudflare.com/load-balancing/reference/billing/ and https://registry.terraform.io/providers/cloudflare/cloudflare/latest/docs/resources/load_balancer (checked 2026-12-03).
+### 3. Deferred to follow-up pull requests (Lead decision, 2026-12-03)
+- **OVHcloud Octavia Load Balancer:** Deferred to a later PR so its module can be built cleanly against current non-deprecated `ovh/ovh` networking resources with private member IPs and pass `tofu validate`.
+- **Cloudflare Load Balancing (`kind: "cloudflare"`):** Deferred to a later PR to design origin TLS certificates across copies and enforce `httpAllowedFrom: edge` without opening copies to `0.0.0.0/0`.
+- Until those PRs land, `DeployPlanSchema` refuses `kind: "provider"` on providers without a working module and refuses `kind: "cloudflare"` with plain-English messages.
 
 ---
 

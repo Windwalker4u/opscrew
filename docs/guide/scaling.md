@@ -185,49 +185,58 @@ sustained web process memory pressure, or hitting the largest single-server tier
 - If `storage.sqlite`, `storage.files`, or framework `statelessIssues` from `opscrew/architecture.json`
   are present, advise lists each concrete blocker and its fix before suggesting horizontal copies.
 
-## Managed cloud and Cloudflare load balancers (optional HA)
+## Managed cloud load balancers (optional HA)
 
 Phase 1's default `kind: edge` load balancer costs nothing extra and works across any mix of
 providers and own servers. When you want to remove the front server as a single point of failure,
-set `scaling.loadBalancer.kind` in `opscrew/plan.yaml` (paid add-ons on your account; `opscrew
-design` adds the dated monthly price line to `plan.cost` before you approve any plan):
+set `scaling.loadBalancer.kind: provider` in `opscrew/plan.yaml` (a paid add-on on your cloud
+account; `opscrew design`, `opscrew_placement_estimate`, and re-pricing include its dated monthly
+price line in `plan.cost` before you approve any plan):
 
-- **`kind: provider`** — uses your cloud server provider's own managed load balancer (declared in
-  the provider registry and shipped as a vendored Terraform/OpenTofu module in each supporting
-  provider package: Hetzner Cloud `lb11` €5.39/mo / `lb21` €16.39/mo / `lb31` €32.39/mo,
-  DigitalOcean Load Balancer $12/mo per node `"1"`–`"6"`, OVHcloud Octavia `small` €6.94/mo /
-  `medium` €20.82/mo / `large` €41.64/mo; static fallback rates as of 2026-12-03, excl. VAT/tax).
-  All web copies must be on the same provider; providers without a managed load balancer (such as
-  Contabo) and unknown sizes are refused with a clear list of alternatives.
-- **`kind: cloudflare`** — uses Cloudflare Load Balancing ($5/mo base for 2 origins + $5/mo per
-  additional origin as of 2026-12-03, excluding usage add-ons) through `@opscrew/edge-providers`.
-  Requires Cloudflare DNS with `dns.proxied: true`, a domain, `healthCheckIntervalSeconds >= 60`,
-  and the Cloudflare Load Balancing token scopes (`Zone → Load Balancers → Edit` and
-  `Account → Load Balancing: Monitors and Pools → Edit`; see
-  [Cloudflare token permissions](cloudflare.md#cloudflare-token-permissions)). Works across any mix
-  of cloud providers and servers you own.
+- **Supported cloud providers right now:**
+  - **Hetzner Cloud:** `lb11` €7.49/mo, `lb21` €21.49/mo, `lb31` €42.99/mo (published net rates as
+    of 2026-12-03, excl. VAT, from https://www.hetzner.com/cloud/load-balancer).
+  - **DigitalOcean:** `$12/mo` per node for sizes `"1"` through `"6"` (`$12`–`$72/mo`, published
+    rates as of 2026-12-03, excl. tax, from
+    https://docs.digitalocean.com/products/networking/load-balancers/details/pricing/).
+- **Refused clearly elsewhere:** All web copies must be on the same provider, and `dns.domain` must
+  be set so the provider can issue a managed TLS certificate. Providers without a working managed
+  load balancer module in OpsCrew (such as Contabo), unknown sizes, and `kind: cloudflare` are
+  refused by `opscrew/plan.yaml` validation with a plain-English message.
 
 **How traffic, TLS and cutover work:**
 
-- **The front server (`app`) counts as an origin** alongside every server in `app.servers`, and the
-  front server's own edge upstream pool retires once cutover completes.
-- **Private & firewall-restricted origins:** Hetzner routes LB traffic over a private
-  `hcloud_network` (`use_private_ip = true`) so copies keep public 80/443 closed; DigitalOcean
-  restricts copy firewalls to `source_load_balancer_uids`; OVHcloud uses a private Octavia subnet;
-  Cloudflare restricts copy firewalls to Cloudflare's IP ranges plus Authenticated Origin Pulls.
-- **TLS passthrough:** Behind Cloudflare (`dns.proxied: true`), every web origin receives the same
-  Cloudflare Origin CA certificate so TCP 443 passthrough terminates TLS identically on every copy
-  without ACME race conditions, and health checks probe `app.healthPath` over HTTPS expecting `2xx`
-  (never HTTP `3xx` redirects).
-- **Ordered, reversible cutover:** Moving to a managed LB runs in two approved steps (1. create LB
-  and verify origins healthy while DNS stays on the front server; 2. move DNS to the LB and retire
-  front-only balancing), and rolling back reverses the order (restore front-server balancing and DNS
-  first, then remove the LB).
+- **TLS ends at the load balancer with a provider-managed Let's Encrypt certificate:** Hetzner
+  provisions an `hcloud_managed_certificate` and DigitalOcean provisions a `lets_encrypt`
+  `digitalocean_certificate` for your domain (and `www.<domain>` when `dns.www` is true), with
+  automatic HTTP-to-HTTPS redirection on port 80.
+- **Plain HTTP over the provider's private network to every web server's `app-proxy:18090`:** The
+  front server (`app`) and every web copy in `app.servers` publish their per-app `app-proxy`
+  (`kamal-proxy`) on port `18090` bound to their provider-private address — never on public ports
+  80 or 443 on copies:
+  - **Hetzner:** creates a private `hcloud_network` (`10.10.0.0/16`, subnet `10.10.1.0/24`) with
+    `use_private_ip = true` (`10.10.1.2` for the load balancer, `10.10.1.10+` for web servers) and
+    HTTP health checks on `app.healthPath` over port `18090` expecting `2xx`.
+  - **DigitalOcean:** routes over the region's VPC to each Droplet's private IP (`OPSCREW_PRIVATE_IPV4`)
+    on port `18090`, with the cloud firewall admitting TCP `18090` strictly from
+    `source_load_balancer_uids` and HTTP health checks on `app.healthPath`.
+- **Ordered, reversible cutover in `opscrew provision`:**
+  1. **Moving to `kind: provider` (`prepare` → health gate → `active`):** `opscrew provision`
+     defaults to `prepare` when no load balancer is active yet. Step 1 (hash-approved plan) creates
+     the load balancer, certificate, and private-network/firewall attachments while DNS and
+     front-server edge balancing stay on `app`. OpsCrew then reads live target health from your
+     provider's API and stops before moving DNS if any target is unhealthy. Once every target is
+     healthy, Step 2 (a second hash-approved plan) moves DNS to the load balancer and retires the
+     front server's edge upstream pool.
+  2. **Moving back to `kind: edge` (`rollback` → `edge`):** Step 1 (hash-approved plan) restores
+     front-server edge balancing and points DNS back to `app` while keeping the load balancer alive
+     during DNS propagation. Step 2 (a second hash-approved plan with destroy confirmation) removes
+     the idle load balancer resources.
 
 ```yaml
 scaling:
   loadBalancer:
-    kind: provider    # "edge" ($0 default), "provider", or "cloudflare"
-    size: lb11        # optional provider size (refused for "edge" and "cloudflare")
+    kind: provider    # "edge" ($0 default) or "provider" (Hetzner, DigitalOcean)
+    size: lb11        # optional provider size (refused for "edge")
     policy: least_conn
 ```

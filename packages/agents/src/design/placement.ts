@@ -47,6 +47,7 @@ import {
   copyServerLimits,
   pgBouncerScaling,
   statelessReadinessWarnings,
+  withLoadBalancerCost,
 } from "./scaling";
 import {
   applied,
@@ -280,7 +281,7 @@ export async function designPlacement(
     ...(servers.length === 0 ? {} : { servers }),
     ...(allocated === undefined ? {} : { network: allocated.network }),
     ...(moved.move === undefined ? {} : { move: moved.move }),
-    cost: totalCost(base.cost, designed),
+    cost: withLoadBalancerCost(base, totalCost(base.cost, designed)),
   });
   if (servers.length > 0) {
     const over = overBudget(plan.cost, input.requirements.budgetMonthly, servers.length + 1);
@@ -537,7 +538,7 @@ export async function placementEstimate(input: PlacementEstimateInput): Promise<
   const app = placeOf(plan.target);
   if (server.provider === "own") {
     return {
-      total: plan.cost.monthly,
+      total: withLoadBalancerCost(plan, plan.cost).monthly,
       delay: hopDelay(app, "new", server, [service.name]),
     };
   }
@@ -562,7 +563,7 @@ export async function placementEstimate(input: PlacementEstimateInput): Promise<
       memoryGb: designed.memoryGb,
       cost: designed.cost,
     },
-    total: totalCost(plan.cost, [designed]).monthly,
+    total: withLoadBalancerCost(plan, totalCost(plan.cost, [designed])).monthly,
     delay: hopDelay(app, "new", server, [service.name]),
   };
 }

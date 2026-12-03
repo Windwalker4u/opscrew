@@ -1,298 +1,311 @@
-import { randomBytes } from "node:crypto";
-import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
-import { DeployPlanSchema } from "@opscrew/plan-schema";
+import { APP_SERVER, type CloudProvider, DeployPlanSchema } from "@opscrew/plan-schema";
+import { cloudProvider } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
-import { testPlan } from "../__fixtures__/plans";
+import { parse as parseYaml } from "yaml";
+import { testCloudflare, testContext, testPlan } from "../__fixtures__/plans";
+import { APP_COPY_PROXY_PORT, APP_KAMAL_PROXY_SERVICE } from "../edge";
 import { renderInfra } from "../infra";
-import { renderCaddyfile } from "../runtime";
-import type { RenderContext } from "../types";
+import { renderCaddyfile, renderCompose, renderServerCompose } from "../runtime";
+import { copyServerSwitchCommands, proxyHosts } from "../workflow/switch";
 import {
+  effectiveLoadBalancerStage,
   loadBalancerCutoverPlan,
+  loadBalancerPrivateBind,
   managedLoadBalancerActive,
   managedLoadBalancerCost,
   renderManagedLoadBalancerFiles,
 } from "./index";
 
-const key = () => randomBytes(32).toString("base64");
+const WG_KEY = (n: number) => `${String(n).repeat(42)}A=`;
 
-function renderCtx(extra: Partial<RenderContext> = {}): RenderContext {
-  return {
-    opscrewVersion: "0.0.0-test",
-    github: { owner: "acme", repo: "shop" },
-    deploySshPublicKey: "ssh-ed25519 AAAA test@opscrew",
-    cloudflare: { zoneId: "zone-123", accountId: "acct-123" },
-    ...extra,
-  };
-}
-
-function multiCopyPlan(
-  overrides: {
-    provider?: "hetzner" | "digitalocean" | "ovhcloud" | "contabo";
-    location?: string;
-    serverType?: string;
-    lbKind?: "edge" | "provider" | "cloudflare";
+function scaledPlan(
+  provider: CloudProvider,
+  lb: {
+    kind: "edge" | "provider";
+    policy?: "round_robin" | "least_conn" | "ip_hash";
     size?: string;
-    extraWebCopies?: number;
-  } = {},
+    healthCheckIntervalSeconds?: number;
+  },
+  deploymentLb?: {
+    id: string;
+    stage: "prepare" | "active" | "rollback";
+    size?: string;
+    policy?: "round_robin" | "least_conn" | "ip_hash";
+  },
 ) {
-  const provider = overrides.provider ?? "hetzner";
-  const location =
-    overrides.location ??
-    (provider === "digitalocean" ? "fra1" : provider === "ovhcloud" ? "GRA11" : "nbg1");
-  const serverType =
-    overrides.serverType ??
-    (provider === "digitalocean" ? "s-2vcpu-2gb" : provider === "ovhcloud" ? "b3-8" : "cpx22");
-  const extraCount = overrides.extraWebCopies ?? 1;
-  const copyNames = Array.from({ length: extraCount }, (_, i) => `web${i + 2}`);
   const base = testPlan({ domain: "shop.example.com" });
+  const sample = cloudProvider(provider).samples;
+  const target = {
+    provider,
+    mode: "vps-compose" as const,
+    location: sample.location,
+    serverType: sample.serverType,
+    backups: true,
+    edge: "caddy" as const,
+  };
+  const copyTarget = {
+    provider,
+    mode: "vps-compose" as const,
+    location: sample.location,
+    serverType: sample.serverType,
+    backups: false,
+  };
   return DeployPlanSchema.parse({
     ...base,
-    app: {
-      ...base.app,
-      servers: copyNames,
+    target,
+    app: { ...base.app, healthPath: "/api/health", servers: ["web2"] },
+    servers: [{ name: "web2", target: copyTarget }],
+    scaling: { loadBalancer: lb },
+    deployment: {
+      ...base.deployment,
+      ...(deploymentLb !== undefined ? { loadBalancer: deploymentLb } : {}),
     },
-    target: {
-      provider,
-      mode: "vps-compose",
-      location,
-      serverType,
-      backups: false,
-      edge: "caddy",
-    },
-    servers: copyNames.map((name) => ({
-      name,
-      target: { provider, mode: "vps-compose", location, serverType, backups: false },
-    })),
     network: {
       range: "10.200.4.0/24",
       members: [
-        { name: "app", address: "10.200.4.1", port: 51820, publicKey: key() },
-        ...copyNames.map((name, i) => ({
-          name,
-          address: `10.200.4.${i + 2}`,
-          port: 51820,
-          publicKey: key(),
-        })),
+        { name: APP_SERVER, address: "10.200.4.1", port: 51820, publicKey: WG_KEY(1) },
+        { name: "web2", address: "10.200.4.2", port: 51820, publicKey: WG_KEY(2) },
       ],
-    },
-    scaling: {
-      loadBalancer: {
-        kind: overrides.lbKind ?? "provider",
-        policy: "least_conn",
-        ...(overrides.size !== undefined ? { size: overrides.size } : {}),
-      },
     },
   });
 }
 
-describe("registry-driven managed load balancers (Feature 058 Wave A)", () => {
-  it("returns empty files and undefined cost for edge (Phase 1 unchanged)", () => {
-    const plan = multiCopyPlan({ lbKind: "edge" });
-    expect(renderManagedLoadBalancerFiles(plan)).toEqual([]);
-    expect(managedLoadBalancerCost(plan)).toBeUndefined();
-    expect(managedLoadBalancerActive(plan, "active")).toBe(false);
-  });
+describe("Feature 058 Wave A: managed cloud load balancers (Hetzner & DigitalOcean)", () => {
+  it("computes dated published per-size costs from static-prices.ts and refuses unknown sizes", () => {
+    expect(managedLoadBalancerCost(scaledPlan("hetzner", { kind: "edge" }))).toBeUndefined();
 
-  it("renders every provider's own vendored load balancer module from the registry with dated per-size pricing", () => {
-    const lbProviders = CLOUD_PROVIDER_DECLARATIONS.filter((d) => d.loadBalancer !== undefined);
-    expect(lbProviders.map((d) => d.id)).toEqual(["hetzner", "digitalocean", "ovhcloud"]);
-
-    for (const decl of lbProviders) {
-      const cap = decl.loadBalancer;
-      if (cap === undefined) throw new Error(`missing loadBalancer declaration for ${decl.id}`);
-      const plan = multiCopyPlan({
-        provider: decl.id as "hetzner" | "digitalocean" | "ovhcloud",
-        lbKind: "provider",
-      });
-      const files = renderManagedLoadBalancerFiles(plan);
-      expect(files.map((f) => f.path.split("/").at(-1))).toEqual([
-        "main.tf",
-        "outputs.tf",
-        "variables.tf",
-        "versions.tf",
-      ]);
-      const main = files.find((f) => f.path.endsWith("main.tf"))?.content ?? "";
-      expect(main).toContain("resource ");
-      const versions = files.find((f) => f.path.endsWith("versions.tf"))?.content ?? "";
-      expect(versions).toContain('required_version = ">= 1.6.0"');
-
-      const defaultCost = managedLoadBalancerCost(plan);
-      expect(defaultCost).toMatchObject({
-        kind: "provider",
-        size: cap.defaultSize,
-        priceKey: `${cap.priceKey}:${cap.defaultSize}`,
-        monthlyAmount: cap.sizes[cap.defaultSize],
-        currency: cap.currency,
-        pricesAsOf: cap.pricesAsOf,
-        pricingSource: cap.pricingSource,
-      });
-
-      // Every declared size prices from its explicit per-size table, never a generic multiplier.
-      for (const [size, expectedPrice] of Object.entries(cap.sizes)) {
-        const sizedPlan = multiCopyPlan({
-          provider: decl.id as "hetzner" | "digitalocean" | "ovhcloud",
-          lbKind: "provider",
-          size,
-        });
-        expect(managedLoadBalancerCost(sizedPlan)?.monthlyAmount).toBe(expectedPrice);
-      }
-    }
-  });
-
-  it("wires Hetzner managed LB into root infra over a private network with strict HTTPS 2xx health checks", () => {
-    const plan = multiCopyPlan({ provider: "hetzner", lbKind: "provider", size: "lb21" });
-    const files = renderInfra(plan, renderCtx());
-    const main = files.find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
-    const outputs = files.find((f) => f.path.endsWith("/outputs.tf"))?.content ?? "";
-    const lbMain =
-      files.find((f) => f.path.endsWith("modules/hetzner-load-balancer/main.tf"))?.content ?? "";
-
-    // Root wires both app (front server) AND web2 into module "load_balancer" and points DNS to the LB.
-    expect(main).toContain('module "load_balancer"');
-    expect(main).toContain('source = "../modules/hetzner-load-balancer"');
-    expect(main).toMatch(
-      /server_ids\s+=\s+\{ "app" = tonumber\(module\.server\.server_id\), "web2" = tonumber\(module\.server_web2\.server_id\) \}/,
-    );
-    expect(main).toMatch(/load_balancer_type\s+=\s+"lb21"/);
-    expect(main).toMatch(/ipv4\s+=\s+module\.load_balancer\.load_balancer_ipv4/);
-    expect(main).toMatch(/ipv6\s+=\s+module\.load_balancer\.load_balancer_ipv6/);
-    expect(outputs).toContain('output "load_balancer_ipv4"');
-    expect(outputs).toContain('output "load_balancer_ipv6"');
-
-    // Hetzner LB uses a private network so copy servers keep public 80/443 closed, and checks HTTPS 2xx.
-    expect(lbMain).toContain('resource "hcloud_network" "lb"');
-    expect(lbMain).toMatch(/use_private_ip\s+=\s+true/);
-    expect(lbMain).toContain('status_codes = ["2??"]');
-    expect(lbMain).toMatch(/tls\s+=\s+true/);
-    expect(lbMain).not.toContain("3??");
-  });
-
-  it("wires DigitalOcean managed LB via source_load_balancer_uids so copy servers stay closed to the public internet", () => {
-    const plan = multiCopyPlan({ provider: "digitalocean", lbKind: "provider", size: "2" });
-    const files = renderInfra(plan, renderCtx());
-    const main = files.find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
-    const lbMain =
-      files.find((f) => f.path.endsWith("modules/digitalocean-load-balancer/main.tf"))?.content ??
-      "";
-    const serverMain =
-      files.find((f) => f.path.endsWith("modules/digitalocean-droplet/main.tf"))?.content ?? "";
-
-    expect(main).toContain('module "load_balancer"');
-    expect(main).toMatch(
-      /droplet_ids\s+=\s+\[tonumber\(module\.server\.server_id\), tonumber\(module\.server_web2\.server_id\)\]/,
-    );
-    expect(main).toMatch(/size_unit\s+=\s+2/);
-    expect(main).toMatch(/load_balancer_uids\s+=\s+\[module\.load_balancer\.load_balancer_id\]/);
-    // Copy server stays closed to public internet (web = false), accepting 80/443 only from the LB UID.
-    const web2Block = main.slice(main.indexOf('module "server_web2"'));
-    expect(web2Block).toMatch(/web\s+=\s+false/);
-    expect(web2Block).toMatch(
-      /load_balancer_uids\s+=\s+\[module\.load_balancer\.load_balancer_id\]/,
-    );
-    expect(serverMain).toContain("source_load_balancer_uids = var.load_balancer_uids");
-    expect(lbMain).toMatch(/protocol\s+=\s+"https"/);
-    expect(lbMain).toMatch(/port\s+=\s+443/);
-  });
-
-  it("wires OVHcloud managed LB with current ovh_cloud_loadbalancer resources (never deprecated ovh_cloud_project_loadbalancer)", () => {
-    const plan = multiCopyPlan({ provider: "ovhcloud", lbKind: "provider", size: "medium" });
-    const files = renderInfra(plan, renderCtx());
-    const main = files.find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
-    const lbMain =
-      files.find((f) => f.path.endsWith("modules/ovhcloud-load-balancer/main.tf"))?.content ?? "";
-
-    expect(main).toContain('module "load_balancer"');
-    expect(main).toMatch(
-      /member_ips\s+=\s+\{ "app" = module\.server\.ipv4_address, "web2" = module\.server_web2\.ipv4_address \}/,
-    );
-    expect(main).toMatch(/flavor_name\s+=\s+"medium"/);
-    expect(lbMain).toContain('resource "ovh_cloud_loadbalancer" "app"');
-    expect(lbMain).toContain('resource "ovh_cloud_loadbalancer_listener" "https"');
-    expect(lbMain).toContain('resource "ovh_cloud_loadbalancer_pool" "https"');
-    expect(lbMain).toContain('resource "ovh_cloud_loadbalancer_pool_member" "https"');
-    expect(lbMain).toContain('data "ovh_cloud_project_loadbalancer_flavors" "this"');
-    expect(lbMain).toContain("health_monitor {");
-    expect(lbMain).not.toContain('ovh_cloud_project_loadbalancer"');
-  });
-
-  it("wires Cloudflare Load Balancing v5 module with Host header, account variable, origin firewall CIDRs, and suppresses colliding A/AAAA DNS records", () => {
-    const plan = multiCopyPlan({
-      provider: "contabo",
-      location: "EU",
-      serverType: "V45",
-      lbKind: "cloudflare",
-      extraWebCopies: 2,
+    const hetznerDefault = managedLoadBalancerCost(scaledPlan("hetzner", { kind: "provider" }));
+    expect(hetznerDefault).toMatchObject({
+      kind: "provider",
+      providerName: "Hetzner Cloud",
+      size: "lb11",
+      monthlyAmount: 7.49,
+      currency: "EUR",
+      pricesAsOf: "2026-12-03T00:00:00.000Z",
     });
-    const files = renderInfra(plan, renderCtx());
-    const main = files.find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
-    const vars = files.find((f) => f.path.endsWith("/variables.tf"))?.content ?? "";
-    const lbMain =
-      files.find((f) => f.path.endsWith("modules/cloudflare-load-balancer/main.tf"))?.content ?? "";
+    expect(hetznerDefault?.note).not.toContain("live provider pricing");
 
-    expect(main).toContain('module "load_balancer"');
-    expect(main).toMatch(/account_id\s+=\s+var\.cloudflare_account_id/);
-    expect(main).toMatch(
-      /origins\s+=\s+\{ "app" = module\.server\.ipv4_address, "web2" = module\.server_web2\.ipv4_address, "web3" = module\.server_web3\.ipv4_address \}/,
+    const hetzner21 = managedLoadBalancerCost(
+      scaledPlan("hetzner", { kind: "provider", size: "lb21" }),
     );
-    // Colliding apex A/AAAA records are suppressed while Cloudflare LB owns var.domain.
-    expect(main).toMatch(/ipv4_record\s+=\s+false/);
-    expect(main).toMatch(/ipv6_record\s+=\s+false/);
-    // Copy servers open web=true restricted to Cloudflare CIDRs.
-    const web2Block = main.slice(main.indexOf('module "server_web2"'));
-    expect(web2Block).toMatch(/web\s+=\s+true/);
-    expect(web2Block).toMatch(/http_allowed_cidrs\s+=\s+var\.http_allowed_cidrs/);
-    expect(vars).toContain('variable "cloudflare_account_id"');
+    expect(hetzner21?.monthlyAmount).toBe(21.49);
 
-    // Monitor sends Host header and uses v5 fallback_pool attribute.
-    expect(lbMain).toContain("Host = [var.domain]");
-    expect(lbMain).toContain("fallback_pool   = cloudflare_load_balancer_pool.app.id");
-    expect(lbMain).not.toContain("fallback_pool_id");
+    const hetzner31 = managedLoadBalancerCost(
+      scaledPlan("hetzner", { kind: "provider", size: "lb31" }),
+    );
+    expect(hetzner31?.monthlyAmount).toBe(42.99);
 
-    // 3 web servers (app + web2 + web3): 2 included ($5) + 1 extra ($5) = $10/mo.
-    const cost = managedLoadBalancerCost(plan);
-    expect(cost).toMatchObject({
-      kind: "cloudflare",
-      providerName: "Cloudflare",
-      monthlyAmount: 10,
+    const doCost = managedLoadBalancerCost(
+      scaledPlan("digitalocean", { kind: "provider", size: "2" }),
+    );
+    expect(doCost).toMatchObject({
+      kind: "provider",
+      providerName: "DigitalOcean",
+      size: "2",
+      monthlyAmount: 24,
       currency: "USD",
     });
+
+    const badSizePlan = {
+      ...scaledPlan("hetzner", { kind: "provider" }),
+      scaling: {
+        loadBalancer: { kind: "provider" as const, policy: "round_robin" as const, size: "lb99" },
+      },
+    };
+    expect(() => managedLoadBalancerCost(badSizePlan)).toThrow(
+      /does not offer managed load balancer size "lb99"/,
+    );
   });
 
-  it("supports ordered reversible cutover (prepare -> active -> rollback -> edge) and retires front-server edge balancing only when active", () => {
-    const cfPlan = multiCopyPlan({ provider: "hetzner", lbKind: "cloudflare" });
+  it("defaults to prepare when no load balancer exists yet, keeping DNS and edge balancing on the front server", () => {
+    const plan = scaledPlan("hetzner", { kind: "provider", policy: "least_conn" });
+    expect(effectiveLoadBalancerStage(plan)).toBe("prepare");
+    expect(managedLoadBalancerActive(plan)).toBe(false);
 
-    // Prepare stage: LB pool/monitor are provisioned, enable_load_balancer = false, DNS still owns A/AAAA, front Caddy still balances.
-    const prepareInfra = renderInfra(cfPlan, renderCtx({ loadBalancerStage: "prepare" }));
-    const prepareMain = prepareInfra.find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
-    expect(prepareMain).toMatch(/enable_load_balancer\s+=\s+false/);
-    expect(prepareMain).not.toMatch(/ipv4_record\s+=\s+false/);
-    const prepareCaddy = renderCaddyfile(cfPlan, { loadBalancerStage: "prepare" }).content;
-    expect(prepareCaddy).toContain("10.200.4.2");
+    const ctx = testContext({ cloudflare: testCloudflare() });
+    const infra = renderInfra(plan, ctx);
+    const main = infra.find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
+    expect(main).toContain('module "load_balancer"');
+    expect(main).toContain('source = "../modules/hetzner-load-balancer"');
+    // DNS stays on the front server during default prepare stage.
+    expect(main).toMatch(/ipv4\s+=\s+module\.server\.ipv4_address/);
+    expect(main).not.toContain("module.load_balancer.load_balancer_ipv4");
 
-    // Active stage: LB takes traffic, colliding A/AAAA suppressed, front Caddy retires remote copy balancing.
-    const activeInfra = renderInfra(cfPlan, renderCtx({ loadBalancerStage: "active" }));
-    const activeMain = activeInfra.find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
-    expect(activeMain).toMatch(/enable_load_balancer\s+=\s+true/);
-    expect(activeMain).toMatch(/ipv4_record\s+=\s+false/);
-    const activeCaddy = renderCaddyfile(cfPlan, { loadBalancerStage: "active" }).content;
-    expect(activeCaddy).not.toContain("10.200.4.2");
+    // Front server keeps balancing across web2 during prepare.
+    const caddy = renderCaddyfile(plan, ctx).content;
+    expect(caddy).toContain("10.200.4.2:18090");
+  });
 
-    // Rollback stage: front Caddy restores copy upstreams and DNS takes back A/AAAA before LB teardown.
-    const rollbackInfra = renderInfra(cfPlan, renderCtx({ loadBalancerStage: "rollback" }));
-    const rollbackMain = rollbackInfra.find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
-    expect(rollbackMain).toMatch(/enable_load_balancer\s+=\s+false/);
-    expect(rollbackMain).not.toMatch(/ipv4_record\s+=\s+false/);
-    const rollbackCaddy = renderCaddyfile(cfPlan, { loadBalancerStage: "rollback" }).content;
-    expect(rollbackCaddy).toContain("10.200.4.2");
+  it("cuts over DNS and retires front-server edge balancing in active stage, and reverses cleanly in rollback and edge", () => {
+    const activePlan = scaledPlan(
+      "hetzner",
+      { kind: "provider", policy: "least_conn", size: "lb21" },
+      { id: "77", stage: "active", size: "lb21", policy: "least_conn" },
+    );
+    expect(effectiveLoadBalancerStage(activePlan)).toBe("active");
+    expect(managedLoadBalancerActive(activePlan)).toBe(true);
 
-    // Cutover plan steps exist in both directions.
-    expect(loadBalancerCutoverPlan("to-managed", "provider").map((s) => s.stage)).toEqual([
+    const ctx = testContext({ cloudflare: testCloudflare() });
+    const activeMain =
+      renderInfra(activePlan, ctx).find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
+    expect(activeMain).toMatch(/ipv4\s+=\s+module\.load_balancer\.load_balancer_ipv4/);
+    expect(activeMain).toMatch(/ipv6\s+=\s+module\.load_balancer\.load_balancer_ipv6/);
+    expect(renderCaddyfile(activePlan, ctx).content).not.toContain("10.200.4.2:18090");
+
+    // Switching back to kind: "edge" while deployment.loadBalancer is active defaults to "rollback":
+    // keeps module.load_balancer alive while restoring DNS and front-server balancing.
+    const rollbackPlan = scaledPlan(
+      "hetzner",
+      { kind: "edge", policy: "least_conn" },
+      { id: "77", stage: "active", size: "lb21", policy: "least_conn" },
+    );
+    expect(effectiveLoadBalancerStage(rollbackPlan)).toBe("rollback");
+    const rollbackMain =
+      renderInfra(rollbackPlan, ctx).find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
+    expect(rollbackMain).toContain('module "load_balancer"');
+    expect(rollbackMain).toMatch(/load_balancer_type\s+=\s+"lb21"/);
+    expect(rollbackMain).toMatch(/ipv4\s+=\s+module\.server\.ipv4_address/);
+    expect(renderCaddyfile(rollbackPlan, ctx).content).toContain("10.200.4.2:18090");
+
+    // Step 2 ("edge"): omits module.load_balancer so Terraform deletes it.
+    const edgeMain =
+      renderInfra(rollbackPlan, { ...ctx, loadBalancerStage: "edge" }).find((f) =>
+        f.path.endsWith("/main.tf"),
+      )?.content ?? "";
+    expect(edgeMain).not.toContain('module "load_balancer"');
+    expect(edgeMain).toMatch(/ipv4\s+=\s+module\.server\.ipv4_address/);
+  });
+
+  it("terminates TLS at the Hetzner LB and publishes app-proxy:18090 on private IPs on every web server (app + copies)", () => {
+    const plan = scaledPlan("hetzner", { kind: "provider", policy: "least_conn", size: "lb11" });
+    const ctx = testContext({ cloudflare: testCloudflare() });
+    const infra = renderInfra(plan, ctx);
+    const main = infra.find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
+    const lbMain =
+      infra.find((f) => f.path.endsWith("/hetzner-load-balancer/main.tf"))?.content ?? "";
+
+    // Hetzner LB terminates TLS with hcloud_managed_certificate and probes HTTP on var.target_port (18090).
+    expect(lbMain).toContain('resource "hcloud_managed_certificate" "app"');
+    expect(lbMain).toContain('protocol         = "https"');
+    expect(lbMain).toContain("destination_port = var.target_port");
+    expect(lbMain).toContain("redirect_http = true");
+    expect(lbMain).toContain("use_private_ip   = true");
+    expect(lbMain).toContain('protocol = "http"');
+    expect(lbMain).toContain("port     = var.target_port");
+    expect(lbMain).toContain("path         = var.health_path");
+    expect(lbMain).toContain("tls          = false");
+
+    // Root passes target_port = 18090, health_path = "/api/health", domains, and deterministic private IPs for BOTH app and web2.
+    expect(main).toMatch(new RegExp(`target_port\\s+=\\s+${APP_COPY_PROXY_PORT}`));
+    expect(main).toMatch(/health_path\s+=\s+"\/api\/health"/);
+    expect(main).toMatch(/domains\s+=\s+\["shop\.example\.com"\]/);
+    expect(main).toContain(
+      '"app" = { server_id = tonumber(module.server.server_id), private_ip = "10.10.1.10" }',
+    );
+    expect(main).toContain(
+      '"web2" = { server_id = tonumber(module.server_web2.server_id), private_ip = "10.10.1.11" }',
+    );
+    // Copy server opens NO public web port.
+    expect(main).toMatch(/web\s+=\s+false/);
+
+    // Every web target (front server `app` AND copy `web2`) publishes app-proxy on port 18090 matching the LB target_port.
+    const appCompose = parseYaml(renderCompose(plan).content) as {
+      services: Record<string, { ports?: string[] }>;
+    };
+    expect(appCompose.services[APP_KAMAL_PROXY_SERVICE]?.ports).toEqual([
+      `10.10.1.10:${APP_COPY_PROXY_PORT}:80`,
+    ]);
+
+    const copyCompose = parseYaml(renderServerCompose(plan, "web2").content) as {
+      services: Record<string, { ports?: string[] }>;
+    };
+    expect(copyCompose.services[APP_KAMAL_PROXY_SERVICE]?.ports).toEqual([
+      `10.200.4.2:${APP_COPY_PROXY_PORT}:80`,
+      `10.10.1.11:${APP_COPY_PROXY_PORT}:80`,
+    ]);
+
+    // Copy deploy registers app-proxy with health path `/api/health` and without restrictive --host so LB health checks pass on the copy.
+    expect(proxyHosts(plan, undefined)).toBe("");
+    const copySwitch = copyServerSwitchCommands(plan, "web2").join("\n");
+    expect(copySwitch).toContain("--health-check-path '/api/health'");
+    expect(copySwitch).toContain(`10.200.4.2:${APP_COPY_PROXY_PORT}/api/health`);
+  });
+
+  it("terminates TLS at the DigitalOcean LB, restricts TCP 18090 by source_load_balancer_uids, and binds app-proxy on VPC private IP on every web server", () => {
+    const plan = scaledPlan("digitalocean", { kind: "provider", policy: "round_robin", size: "1" });
+    const ctx = testContext({ cloudflare: testCloudflare() });
+    const infra = renderInfra(plan, ctx);
+    const main = infra.find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
+    const lbMain =
+      infra.find((f) => f.path.endsWith("/digitalocean-load-balancer/main.tf"))?.content ?? "";
+    const dropletMain =
+      infra.find((f) => f.path.endsWith("/digitalocean-droplet/main.tf"))?.content ?? "";
+
+    // DigitalOcean LB uses managed Let's Encrypt cert and forwards HTTPS 443 -> HTTP 18090 with HTTP healthcheck on /api/health.
+    expect(lbMain).toContain('resource "digitalocean_certificate" "app"');
+    expect(lbMain).toContain('type    = "lets_encrypt"');
+    expect(lbMain).toContain("redirect_http_to_https = true");
+    expect(lbMain).toContain("target_port      = var.target_port");
+    expect(lbMain).toContain('target_protocol  = "http"');
+    expect(lbMain).toContain('protocol                 = "http"');
+    expect(lbMain).toContain("port                     = var.target_port");
+    expect(lbMain).toContain("path                     = var.health_path");
+
+    // Droplet firewall opens ONLY TCP 18090 to source_load_balancer_uids; copy stays web = false.
+    expect(dropletMain).toContain('for_each = length(var.load_balancer_uids) > 0 ? ["18090"] : []');
+    expect(dropletMain).toContain("source_load_balancer_uids = var.load_balancer_uids");
+    expect(main).toMatch(/load_balancer_uids\s+=\s+\[module\.load_balancer\.load_balancer_id\]/);
+    expect(main).toMatch(/web\s+=\s+false/);
+    expect(main).toMatch(new RegExp(`target_port\\s+=\\s+${APP_COPY_PROXY_PORT}`));
+    expect(main).toMatch(/health_path\s+=\s+"\/api\/health"/);
+    expect(main).toMatch(/domains\s+=\s+\["shop\.example\.com"\]/);
+
+    // Both `app` and `web2` bind app-proxy:18090 on the Droplet's private VPC IPv4 (never 0.0.0.0).
+    const appBind = loadBalancerPrivateBind(plan, APP_SERVER);
+    expect(appBind).toMatchObject({ port: APP_COPY_PROXY_PORT, deterministic: false });
+    const appCompose = parseYaml(renderCompose(plan).content) as {
+      services: Record<string, { ports?: string[] }>;
+    };
+    expect(appCompose.services[APP_KAMAL_PROXY_SERVICE]?.ports).toEqual([
+      `${appBind?.bindAddress}:${APP_COPY_PROXY_PORT}:80`,
+    ]);
+    const copyCompose = parseYaml(renderServerCompose(plan, "web2").content) as {
+      services: Record<string, { ports?: string[] }>;
+    };
+    expect(copyCompose.services[APP_KAMAL_PROXY_SERVICE]?.ports).toEqual([
+      `10.200.4.2:${APP_COPY_PROXY_PORT}:80`,
+      `${appBind?.bindAddress}:${APP_COPY_PROXY_PORT}:80`,
+    ]);
+
+    // Copy deploy resolves OPSCREW_PRIVATE_IPV4 on the host before starting app-proxy and omits --host for DO LB health checks.
+    const copySwitch = copyServerSwitchCommands(plan, "web2").join("\n");
+    expect(copySwitch).toContain("OPSCREW_PRIVATE_IPV4");
+    expect(copySwitch).toContain("--health-check-path '/api/health'");
+    expect(proxyHosts(plan, undefined)).toBe("");
+
+    // Active DigitalOcean LB disables AAAA (DO LB is IPv4-only).
+    const activeMain =
+      renderInfra(plan, { ...ctx, loadBalancerStage: "active" }).find((f) =>
+        f.path.endsWith("/main.tf"),
+      )?.content ?? "";
+    expect(activeMain).toMatch(/ipv4\s+=\s+module\.load_balancer\.load_balancer_ipv4/);
+    expect(activeMain).toMatch(/ipv6_record\s+=\s+false/);
+  });
+
+  it("renders vendored LB modules only when a managed LB is present and returns ordered cutover steps", () => {
+    expect(renderManagedLoadBalancerFiles(scaledPlan("hetzner", { kind: "edge" }))).toEqual([]);
+    const files = renderManagedLoadBalancerFiles(scaledPlan("hetzner", { kind: "provider" }));
+    expect(files.map((f) => f.path)).toEqual([
+      "opscrew/infra/modules/hetzner-load-balancer/main.tf",
+      "opscrew/infra/modules/hetzner-load-balancer/outputs.tf",
+      "opscrew/infra/modules/hetzner-load-balancer/variables.tf",
+      "opscrew/infra/modules/hetzner-load-balancer/versions.tf",
+    ]);
+
+    expect(loadBalancerCutoverPlan("to-managed").map((s) => s.stage)).toEqual([
       "prepare",
       "active",
     ]);
-    expect(loadBalancerCutoverPlan("to-edge", "cloudflare").map((s) => s.stage)).toEqual([
-      "rollback",
-      "edge",
-    ]);
+    expect(loadBalancerCutoverPlan("to-edge").map((s) => s.stage)).toEqual(["rollback", "edge"]);
   });
 });

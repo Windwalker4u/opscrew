@@ -95,6 +95,14 @@ const linksSchema = z
   .nullable()
   .optional();
 
+const loadBalancerSchema = z.looseObject({
+  id: z.string(),
+  name: z.string(),
+  status: z.string(),
+  droplet_ids: z.array(idSchema).default([]),
+});
+export type DigitalOceanLoadBalancer = z.infer<typeof loadBalancerSchema>;
+
 const accountSchema = z.looseObject({
   email: z.string().nullable().optional(),
   email_verified: z.boolean().nullable().optional(),
@@ -428,6 +436,18 @@ export class DigitalOceanClient {
       out.push(...items);
       if (items.length === 0 || !body.links?.pages?.next) return out;
     }
+  }
+
+  /** Reads one DigitalOcean Load Balancer's status and attached Droplet IDs. */
+  async getLoadBalancer(id: string): Promise<DigitalOceanLoadBalancer> {
+    if (!/^[a-z0-9-]+$/i.test(id)) {
+      throw new OpsCrewError("INVALID_INPUT", `Not a DigitalOcean load balancer id: ${id}.`);
+    }
+    const body = await this.#request(
+      `/v2/load_balancers/${id}`,
+      z.looseObject({ load_balancer: loadBalancerSchema }),
+    );
+    return body.load_balancer;
   }
 
   #request<S extends z.ZodType>(

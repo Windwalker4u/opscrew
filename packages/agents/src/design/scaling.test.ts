@@ -25,6 +25,7 @@ import {
   testKeyMaker,
   testPlan,
 } from "../testing";
+import { placementEstimate } from "./placement";
 import { runDesign } from "./run";
 import {
   copyLatencyWarnings,
@@ -497,31 +498,57 @@ describe("runDesign scaling integration", () => {
 });
 
 describe("withLoadBalancerCost (058 Wave A)", () => {
-  it("adds a dated managed load balancer line to cost.breakdown and monthly total, and leaves edge unchanged", () => {
+  it("adds a dated managed load balancer line without flipping live cost source/asOf, is idempotent, and flows through placementEstimate", async () => {
     const edgePlan = multiCopyPlan({
+      dns: { provider: "cloudflare", domain: "shop.example.com", proxied: false, www: false },
       scaling: { loadBalancer: { kind: "edge", policy: "round_robin" } },
     });
     expect(withLoadBalancerCost(edgePlan, edgePlan.cost)).toEqual(edgePlan.cost);
 
+    const liveCost = {
+      ...edgePlan.cost,
+      source: "live" as const,
+      asOf: "2026-12-03T10:15:00.000Z",
+    };
     const hetznerLbPlan = multiCopyPlan({
+      dns: { provider: "cloudflare", domain: "shop.example.com", proxied: false, www: false },
       scaling: { loadBalancer: { kind: "provider", policy: "least_conn", size: "lb21" } },
+      cost: liveCost,
     });
     const hetznerCost = withLoadBalancerCost(hetznerLbPlan, hetznerLbPlan.cost);
-    expect(hetznerCost.monthly.amount).toBeCloseTo(hetznerLbPlan.cost.monthly.amount + 16.39, 2);
+    expect(hetznerCost.monthly.amount).toBeCloseTo(liveCost.monthly.amount + 21.49, 2);
     expect(hetznerCost.breakdown.at(-1)).toMatchObject({
       item: "Hetzner Cloud load balancer (lb21)",
       provider: "hetzner",
-      monthly: { amount: 16.39, currency: "EUR" },
+      monthly: { amount: 21.49, currency: "EUR" },
+      priceSource: "Hetzner Cloud published rate as of 2026-12-03",
     });
-    expect(hetznerCost.breakdown.at(-1)?.priceSource).toContain("published rate as of");
+    // Keeps the estimate's live source and asOf intact (the LB line carries its own priceSource).
+    expect(hetznerCost.source).toBe("live");
+    expect(hetznerCost.asOf).toBe("2026-12-03T10:15:00.000Z");
 
-    const cfPlan = multiCopyPlan({
-      dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true, www: false },
-      scaling: { loadBalancer: { kind: "cloudflare", policy: "round_robin" } },
+    // Idempotent: calling again never double-counts the load balancer line.
+    expect(withLoadBalancerCost(hetznerLbPlan, hetznerCost)).toEqual(hetznerCost);
+
+    // Removing the managed load balancer removes the LB line and restores the server total.
+    expect(withLoadBalancerCost(edgePlan, hetznerCost).monthly.amount).toBeCloseTo(
+      liveCost.monthly.amount,
+      2,
+    );
+
+    // placementEstimate includes the managed load balancer cost in total without double-counting.
+    const estimateWithoutPriorLbLine = await placementEstimate({
+      plan: hetznerLbPlan,
+      service: "db",
+      server: { provider: "own" },
     });
-    const cfCost = withLoadBalancerCost(cfPlan, cfPlan.cost);
-    expect(cfCost.breakdown.at(-1)?.item).toContain("Cloudflare Load Balancing");
-    expect(cfCost.breakdown.at(-1)?.provider).toBe("cloudflare");
-    expect(cfCost.monthly.amount).toBeGreaterThan(cfPlan.cost.monthly.amount);
+    expect(estimateWithoutPriorLbLine.total.amount).toBeCloseTo(liveCost.monthly.amount + 21.49, 2);
+
+    const estimateWithPriorLbLine = await placementEstimate({
+      plan: { ...hetznerLbPlan, cost: hetznerCost },
+      service: "db",
+      server: { provider: "own" },
+    });
+    expect(estimateWithPriorLbLine.total.amount).toBeCloseTo(liveCost.monthly.amount + 21.49, 2);
   });
 });

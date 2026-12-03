@@ -4,7 +4,14 @@ import { DIGITALOCEAN_CREDENTIALS, digitaloceanConnector } from "./connector";
 import { LOAD_BALANCER_MODULE_FILES } from "./generated/load-balancer-module";
 import { MODULE_FILES } from "./generated/module";
 import { SECOPS } from "./secops";
-import { BACKUP_PERCENT, SNAPSHOT_PER_GB_HOUR, SNAPSHOT_PER_GB_MONTH } from "./static-prices";
+import {
+  BACKUP_PERCENT,
+  SNAPSHOT_PER_GB_HOUR,
+  SNAPSHOT_PER_GB_MONTH,
+  STATIC_LB_PRICES_AS_OF,
+  STATIC_LB_PRICES_USD,
+  STATIC_LB_PRICING_SOURCE,
+} from "./static-prices";
 
 const DISPLAY_NAME = "DigitalOcean";
 const TOKEN_VARS = ["DIGITALOCEAN_TOKEN", "DIGITALOCEAN_ACCESS_TOKEN"] as const;
@@ -129,6 +136,11 @@ export const definition: CloudProviderDefinition = {
     unavailable:
       /(size|image|region) is not available|not available in (this|the selected) region|(?<!service (temporarily )?)unavailable|out of stock/i,
     serverLimit: /droplet limit|droplet quota|exceed(s|ed)? (your|the) droplet/i,
+    loadBalancer: {
+      pricesAsOf: STATIC_LB_PRICES_AS_OF,
+      pricingSource: STATIC_LB_PRICING_SOURCE,
+      monthly: STATIC_LB_PRICES_USD,
+    },
   },
   terraform: {
     provider: {
@@ -153,12 +165,15 @@ export const definition: CloudProviderDefinition = {
       arguments: (call) => {
         const algo = call.policy === "least_conn" ? "least_connections" : "round_robin";
         const dropletIds = `[${call.webServerModules.map((s) => `tonumber(module.${s.module}.server_id)`).join(", ")}]`;
+        const domains = `[${call.domains.map((d) => JSON.stringify(d)).join(", ")}]`;
         return [
           ["app_name", "var.app_name"],
           ["region", "var.location"],
           ["size_unit", String(Number.parseInt(call.size, 10) || 1)],
           ["algorithm", JSON.stringify(algo)],
           ["droplet_ids", dropletIds],
+          ["domains", domains],
+          ["target_port", String(call.targetPort)],
           ["health_path", JSON.stringify(call.healthPath)],
           ["health_interval_seconds", String(call.healthIntervalSeconds)],
         ];

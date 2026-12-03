@@ -1,7 +1,6 @@
 import {
   CLOUDFLARE_DEPLOY_TOKEN_PERMISSIONS,
   CLOUDFLARE_HOSTING_PERMISSIONS,
-  CLOUDFLARE_LOAD_BALANCER_PERMISSIONS,
   CLOUDFLARE_OBSERVABILITY_PERMISSIONS,
   CLOUDFLARE_REGISTRAR_PERMISSIONS,
   CLOUDFLARE_TOKEN_PAGE,
@@ -224,8 +223,6 @@ interface CloudflareUsage {
   offsiteR2?: boolean;
   /** The plan hosts the site on Cloudflare: the redirect rules (plain HTTP to HTTPS, and `www`). */
   redirect?: boolean;
-  /** The plan uses Cloudflare Load Balancing (`scaling.loadBalancer.kind === "cloudflare"`). */
-  loadBalancer?: boolean;
 }
 
 /** The plan and the interview answers, each when there is a usable one. */
@@ -262,7 +259,6 @@ function cloudflareUsage({ plan, requirements }: ProjectArtifacts): CloudflareUs
           r2: plan.storage?.objectStorage?.provider === "r2",
           offsiteR2: snapshotOffsiteOf(plan)?.provider === "r2",
           redirect: plan.target.provider === "cloudflare-workers",
-          loadBalancer: plan.scaling?.loadBalancer?.kind === "cloudflare",
         }
       : { needed: false };
   }
@@ -961,30 +957,21 @@ const R2_PERMISSION = "Account → Workers R2 Storage → Edit";
  * How to create OpsCrew's Cloudflare token, with the permissions for the zone that holds `domain`
  * (any zone when absent), and with a Cloudflare Tunnel's when `tunnel` is set.
  */
-export function cloudflareFix(domain?: string, tunnel = false, loadBalancer = false): string {
+export function cloudflareFix(domain?: string, tunnel = false): string {
   const zone = domain ? ` for the zone that holds ${domain}` : "";
-  const basePermissions = tunnel
-    ? tunnelTokenPermissions()
-    : CLOUDFLARE_TOKEN_PERMISSIONS.join(", ");
-  const lbPart = loadBalancer ? `, ${CLOUDFLARE_LOAD_BALANCER_PERMISSIONS.join(", ")}` : "";
-  return `Create a token at ${CLOUDFLARE_TOKEN_PAGE} with ${basePermissions}${lbPart}${zone}, plus ${R2_PERMISSION} only when the app's uploads use Cloudflare R2, then set CLOUDFLARE_API_TOKEN.`;
+  const permissions = tunnel ? tunnelTokenPermissions() : CLOUDFLARE_TOKEN_PERMISSIONS.join(", ");
+  return `Create a token at ${CLOUDFLARE_TOKEN_PAGE} with ${permissions}${zone}, plus ${R2_PERMISSION} only when the app's uploads use Cloudflare R2, then set CLOUDFLARE_API_TOKEN.`;
 }
 
 /**
  * Said with a working token: what else the token needs when the plan has a Cloudflare Tunnel, or
- * keeps the app's files or its snapshots' off-server copies on Cloudflare R2, or uses Cloudflare
- * Load Balancing.
+ * keeps the app's files or its snapshots' off-server copies on Cloudflare R2.
  */
 function tunnelNote(usage: CloudflareUsage): string {
   return [
     ...(usage.tunnel === true
       ? [
           ` The Cloudflare Tunnel and Access also need ${CLOUDFLARE_TUNNEL_PERMISSIONS.join(", ")}; \`opscrew provision\` stops with the missing permission if one is not granted.`,
-        ]
-      : []),
-    ...(usage.loadBalancer === true
-      ? [
-          ` Cloudflare Load Balancing also needs ${CLOUDFLARE_LOAD_BALANCER_PERMISSIONS.join(" and ")}.`,
         ]
       : []),
     ...(usage.r2 === true
@@ -1026,14 +1013,13 @@ async function checkCloudflare(
 ): Promise<CheckResult> {
   const { needed, domain } = usage;
   const tunnel = usage.tunnel === true;
-  const loadBalancer = usage.loadBalancer === true;
   const problem = needed === true ? "fail" : "warn";
   if (access.state === "unset") {
     if (needed === true) {
       return {
         status: "fail",
         message: `CLOUDFLARE_API_TOKEN is not set, but the plan puts ${domain ?? "the domain"} on Cloudflare.`,
-        fix: cloudflareFix(domain, tunnel, loadBalancer),
+        fix: cloudflareFix(domain, tunnel),
       };
     }
     if (needed === false) {
@@ -1108,31 +1094,6 @@ async function checkCloudflare(
       message: `CLOUDFLARE_API_TOKEN can see the zone ${zone.name}, but OpsCrew cannot keep its shared rules there: ${denied.map((finding) => finding.message).join(" ")}`,
       fix: denied.map((finding) => finding.hint).join(" "),
     };
-  }
-  if (loadBalancer) {
-    if (!zone.accountId) {
-      return {
-        status: problem,
-        message: `CLOUDFLARE_API_TOKEN can see the zone ${zone.name}, but did not return the Cloudflare account ID required for Cloudflare Load Balancing.`,
-        fix: cloudflareFix(domain, tunnel, true),
-      };
-    }
-    try {
-      const lbPerms = await client.loadBalancerPermissions(zone.id, zone.accountId);
-      if (lbPerms.missing.length > 0) {
-        return {
-          status: problem,
-          message: `CLOUDFLARE_API_TOKEN lacks ${listText(lbPerms.missing)} for ${zone.name}, which Cloudflare Load Balancing requires.`,
-          fix: `Add ${listText(lbPerms.missing)} to CLOUDFLARE_API_TOKEN at ${CLOUDFLARE_TOKEN_PAGE}, then run \`opscrew init\` again.`,
-        };
-      }
-    } catch (error) {
-      return {
-        status: problem,
-        message: `CLOUDFLARE_API_TOKEN works, but OpsCrew could not check Cloudflare Load Balancing permissions for ${zone.name}: ${errorText(error)}`,
-        fix: cloudflareFix(domain, tunnel, true),
-      };
-    }
   }
   return {
     status: "pass",

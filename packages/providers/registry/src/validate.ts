@@ -136,6 +136,16 @@ const offering = z.object({
   ]),
   unavailable: regex,
   serverLimit: regex,
+  loadBalancer: z
+    .object({
+      pricesAsOf: z.string().datetime(),
+      pricingSource: z
+        .string()
+        .url()
+        .refine((u) => u.startsWith("https://"), "must use https://"),
+      monthly: z.record(z.string().min(1), z.number().finite().positive()),
+    })
+    .optional(),
 });
 
 const moduleFiles = z.record(z.string(), z.string()).superRefine((files, ctx) => {
@@ -205,6 +215,12 @@ const terraform = z.object({
           },
         ),
       hasIpv6Output: z.boolean().optional(),
+      privateNetwork: z
+        .object({
+          loadBalancerIp: z.string().min(1),
+          serverIp: fn<(index: number) => string>(),
+        })
+        .optional(),
       serverFirewallArg: z.tuple([z.string().min(1), z.string().min(1)]).optional(),
       arguments: fn<NonNullable<Definition["terraform"]["loadBalancerModule"]>["arguments"]>(),
     })
@@ -380,6 +396,7 @@ function checkDeclaration(definition: Definition, ctx: z.RefinementCtx): void {
   }
   const hasDeclaredLb = declared.loadBalancer !== undefined;
   const hasLbModule = definition.terraform.loadBalancerModule !== undefined;
+  const hasLbPricing = definition.offering.loadBalancer !== undefined;
   if (hasDeclaredLb !== hasLbModule) {
     ctx.addIssue({
       code: "custom",
@@ -388,6 +405,36 @@ function checkDeclaration(definition: Definition, ctx: z.RefinementCtx): void {
         ? "is required when declaration.json declares loadBalancer"
         : "requires declaration.json to declare loadBalancer",
     });
+  }
+  if (hasDeclaredLb !== hasLbPricing) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["offering", "loadBalancer"],
+      message: hasDeclaredLb
+        ? "is required when declaration.json declares loadBalancer"
+        : "requires declaration.json to declare loadBalancer",
+    });
+  }
+  if (declared.loadBalancer !== undefined && definition.offering.loadBalancer !== undefined) {
+    const monthly = definition.offering.loadBalancer.monthly;
+    for (const size of declared.loadBalancer.sizes) {
+      if (!Object.hasOwn(monthly, size)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["offering", "loadBalancer", "monthly", size],
+          message: `has no monthly price for declared load balancer size "${size}"`,
+        });
+      }
+    }
+    for (const size of Object.keys(monthly)) {
+      if (!declared.loadBalancer.sizes.includes(size)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["offering", "loadBalancer", "monthly", size],
+          message: `prices undeclared load balancer size "${size}"`,
+        });
+      }
+    }
   }
 }
 

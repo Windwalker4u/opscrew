@@ -655,12 +655,18 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
         const list = supported.length > 0 ? orText(supported) : "none";
         issue(
           ["scaling", "loadBalancer", "kind"],
-          `is "provider", but "${plan.target.provider}" has no managed cloud load balancer in OpsCrew; providers that support one are ${list}, or use kind "edge" (zero extra cost) or "cloudflare"`,
+          `is "provider", but "${plan.target.provider}" has no managed cloud load balancer in OpsCrew; providers that support one are ${list}, or use kind "edge" (zero extra cost)`,
         );
       } else {
         const cap = currentDecl.loadBalancer;
-        if (lb?.size !== undefined && !Object.hasOwn(cap.sizes, lb.size)) {
-          const valid = Object.keys(cap.sizes).join(", ");
+        if (!plan.dns?.domain) {
+          issue(
+            ["scaling", "loadBalancer", "kind"],
+            'is "provider", which terminates TLS with a provider-managed certificate and requires dns.domain; set a domain or use kind "edge"',
+          );
+        }
+        if (lb?.size !== undefined && !cap.sizes.includes(lb.size)) {
+          const valid = cap.sizes.join(", ");
           issue(
             ["scaling", "loadBalancer", "size"],
             `is "${lb.size}", which "${plan.target.provider}" does not offer; valid sizes are ${valid} (default "${cap.defaultSize}")`,
@@ -681,36 +687,20 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
           if (copyProvider !== undefined && copyProvider !== plan.target.provider) {
             issue(
               ["scaling", "loadBalancer", "kind"],
-              `is "provider", which only balances servers on "${plan.target.provider}", but web copy "${webCopy}" is on "${copyProvider}"; use kind "cloudflare" or "edge" for cross-provider load balancing`,
+              `is "provider", which only balances servers on "${plan.target.provider}", but web copy "${webCopy}" is on "${copyProvider}"; keep all web copies on "${plan.target.provider}" or use kind "edge" for cross-provider load balancing`,
             );
           }
         }
       }
     } else if (!nonVps && !isPreview && lbKind === "cloudflare") {
-      if (plan.dns?.provider !== "cloudflare" || !plan.dns.domain) {
-        issue(
-          ["scaling", "loadBalancer", "kind"],
-          'is "cloudflare", which requires Cloudflare DNS with a domain (dns.provider "cloudflare" and dns.domain); set those or use kind "edge" or "provider"',
-        );
-      }
-      if (plan.dns?.proxied === false) {
-        issue(
-          ["scaling", "loadBalancer", "kind"],
-          'is "cloudflare", which proxies traffic through Cloudflare and requires dns.proxied to be true; set dns.proxied: true or use kind "edge" or "provider"',
-        );
-      }
-      if (lb?.size !== undefined) {
-        issue(
-          ["scaling", "loadBalancer", "size"],
-          'is refused with kind "cloudflare": Cloudflare Load Balancing is priced by origin count, not size; remove size',
-        );
-      }
-      if (lb?.healthCheckIntervalSeconds !== undefined && lb.healthCheckIntervalSeconds < 60) {
-        issue(
-          ["scaling", "loadBalancer", "healthCheckIntervalSeconds"],
-          `is ${lb.healthCheckIntervalSeconds}, below Cloudflare Load Balancing's minimum of 60 seconds on Free/Pro plans`,
-        );
-      }
+      const supported = CLOUD_PROVIDER_DECLARATIONS.filter((d) => d.loadBalancer !== undefined).map(
+        (d) => d.id,
+      );
+      const list = supported.length > 0 ? orText(supported) : "none";
+      issue(
+        ["scaling", "loadBalancer", "kind"],
+        `is "cloudflare", which is not yet supported in OpsCrew; use kind "provider" (on ${list}) or kind "edge" (zero extra cost)`,
+      );
     }
   }
 

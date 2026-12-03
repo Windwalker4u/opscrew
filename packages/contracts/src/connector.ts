@@ -310,6 +310,30 @@ export interface ObjectStorageApi {
   key(storageId: string): Promise<ObjectStorageKey>;
 }
 
+/** Health of one backend target behind a managed cloud load balancer. */
+export interface LoadBalancerTargetHealth {
+  /** Provider server or Droplet id as a string. */
+  targetId: string;
+  healthy: boolean;
+  /** Raw provider status (for example `healthy`, `unhealthy`, `active`). */
+  status: string;
+}
+
+/** Live health snapshot of a managed cloud load balancer read from its provider's API. */
+export interface LoadBalancerHealth {
+  id: string;
+  /** Provider load balancer status (for example `active`, `running`). */
+  status: string;
+  /** True when the load balancer is ready and every target is healthy (with at least one target). */
+  allHealthy: boolean;
+  targets: readonly LoadBalancerTargetHealth[];
+}
+
+/** Read-only managed load balancer health API on a cloud provider connector. */
+export interface LoadBalancerApi {
+  health(loadBalancerId: string): Promise<LoadBalancerHealth>;
+}
+
 /** A VPS provider connector: credentials, price catalogue and server API. */
 export interface VpsConnector extends Connector {
   /** True when a token is set (it may still be invalid). */
@@ -317,6 +341,11 @@ export interface VpsConnector extends Connector {
   catalog(): ComputeCatalog;
   /** Undefined when no token is set. */
   readonly servers: ServerSnapshotApi | undefined;
+  /**
+   * Read-only managed load balancer health API, for providers that support `scaling.loadBalancer.kind: "provider"`;
+   * undefined when no token is set or the provider does not support managed load balancers.
+   */
+  readonly loadBalancers?: LoadBalancerApi | undefined;
   /**
    * The firewalls, for a provider with `terraform.connectorFirewall` (ADR 0029, D8); undefined
    * when no token is set and for every other provider.

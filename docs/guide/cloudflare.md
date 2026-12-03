@@ -165,8 +165,4 @@ Edit, plus the tunnel and Access permissions listed in
 [Deploy to a server you already have](own-server.md#cloudflare-token-permissions) and
 [Deploy to a Portainer you already run](portainer-target.md#the-tokens-and-what-they-may-do).
 
-Only when `scaling.loadBalancer.kind` is `"cloudflare"`, also add Zone → Load Balancers → Edit and
-Account → Load Balancing: Monitors and Pools → Edit (not needed for `"edge"` or `"provider"` load
-balancers).
-
 `npx opscrew init` reads the rule lists and names the permission that is missing.

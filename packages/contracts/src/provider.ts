@@ -174,6 +174,11 @@ export interface ProviderOffering {
   unavailable: RegExp;
   /** Provider error text meaning the account reached its server limit. */
   serverLimit: RegExp;
+  /**
+   * Optional managed load balancer published pricing (Feature 058 Wave A), sourced from
+   * `static-prices.ts` (single copy of prices; absent when the provider has no managed LB).
+   */
+  loadBalancer?: ProviderLoadBalancerPricing;
 }
 
 /** What the root module, the vendored server module and SecOps need. */
@@ -463,8 +468,10 @@ export interface ProviderLoadBalancerCall {
   healthPath: string;
   /** Health check interval in seconds. */
   healthIntervalSeconds: number;
-  /** App domain for HTTPS Host/SNI health checks, when configured. */
-  domain?: string;
+  /** App hostnames for the provider-managed TLS certificate (`[domain]` or `[domain, "www." + domain]`). */
+  domains: readonly string[];
+  /** Private HTTP port on each web server's `app-proxy` (18090). */
+  targetPort: number;
 }
 
 /** Vendored managed load balancer module and root wiring metadata for a cloud provider. */
@@ -474,27 +481,42 @@ export interface ProviderLoadBalancerModuleSpec {
   /** True when the LB module exports `load_balancer_ipv6` for AAAA records. */
   hasIpv6Output?: boolean;
   /**
+   * Deterministic provider-private IP addressing for web servers behind the LB (e.g. Hetzner's
+   * `hcloud_network` `10.10.1.0/24` where the LB is `10.10.1.2` and web server `i` is
+   * `10.10.1.<10 + i>`). Absent when the provider assigns VPC IPs dynamically (DigitalOcean).
+   */
+  privateNetwork?: {
+    loadBalancerIp: string;
+    serverIp(index: number): string;
+  };
+  /**
    * Optional HCL argument passed to each web server module so the server's cloud firewall admits
-   * web traffic ONLY from the managed load balancer (e.g. DigitalOcean's `load_balancer_uids`).
+   * HTTP traffic on `targetPort` ONLY from the managed load balancer (e.g. DigitalOcean's `load_balancer_uids`).
    */
   serverFirewallArg?: readonly [name: string, hclExpr: string];
   /** Renders the `module "load_balancer"` HCL arguments for this provider. */
   arguments(call: ProviderLoadBalancerCall): readonly (readonly [string, string])[];
 }
 
+/** Published monthly pricing for a provider's managed load balancer, sourced once in `static-prices.ts`. */
+export interface ProviderLoadBalancerPricing {
+  /** ISO 8601 date the static published prices were read from official provider docs. */
+  pricesAsOf: string;
+  /** Official provider pricing URL. */
+  pricingSource: string;
+  /** Monthly net price per declared size slug, in the provider's currency. */
+  monthly: Readonly<Record<string, number>>;
+}
+
 /** Optional managed cloud load balancer capability declared in `declaration.json` (Feature 058). */
 export interface ProviderLoadBalancerDeclaration {
-  /** Default managed load balancer size or tier (must be a key in {@link sizes}). */
+  /** Default managed load balancer size or tier (must be listed in {@link sizes}). */
   defaultSize: string;
+  /** Allowed size slugs (prices live once in each provider's `static-prices.ts`). */
+  sizes: readonly string[];
   /** Stable price key used by `design` and provider pricing lookups. */
   priceKey: string;
   currency: Currency;
-  /** ISO 8601 date the static fallback prices were read from official provider docs/API. */
-  pricesAsOf: string;
-  /** Official pricing URL for the static fallback table. */
-  pricingSource: string;
-  /** Allowed size slugs mapped to monthly net price in {@link currency}. */
-  sizes: Readonly<Record<string, number>>;
   /** Minimum allowed health check interval in seconds. */
   minHealthIntervalSeconds: number;
 }

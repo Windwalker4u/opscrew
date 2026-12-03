@@ -37,13 +37,16 @@ describe("DigitalOcean's declaration", () => {
       agentPolicy: { commands: ["doctl"], configDirs: ["doctl"] },
       loadBalancer: {
         defaultSize: "1",
+        sizes: ["1", "2", "3", "4", "5", "6"],
         priceKey: "digitalocean-lb",
         currency: "USD",
-        pricesAsOf: STATIC_LB_PRICES_AS_OF,
-        pricingSource: STATIC_LB_PRICING_SOURCE,
-        sizes: STATIC_LB_PRICES_USD,
         minHealthIntervalSeconds: 3,
       },
+    });
+    expect(definition.offering.loadBalancer).toEqual({
+      pricesAsOf: STATIC_LB_PRICES_AS_OF,
+      pricingSource: STATIC_LB_PRICING_SOURCE,
+      monthly: STATIC_LB_PRICES_USD,
     });
   });
 

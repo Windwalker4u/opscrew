@@ -345,7 +345,6 @@ export function extraServerModules(
   layout: SharedLayout,
   checkKey: boolean,
   loadBalancer?: {
-    openCopyWeb: boolean;
     serverFirewallArg?: readonly [string, string];
   },
 ): string[] {
@@ -361,16 +360,13 @@ export function extraServerModules(
       const source = sharedSource(layout, call.target.provider);
       const shared = source === "root" ? call.provider.terraform.extraShared : moduleShared(source);
       const isWebCopy = webCopies.has(call.name);
-      const openWeb = isWebCopy && loadBalancer?.openCopyWeb === true;
       const lbFirewallArg =
         isWebCopy && loadBalancer?.serverFirewallArg !== undefined
           ? [loadBalancer.serverFirewallArg]
           : [];
       return moduleBlock({
         comment: [
-          openWeb
-            ? `# The ${call.name} ${call.provider.serverNoun}: web copy origin behind Cloudflare Load Balancing (restricted to Cloudflare CIDRs).`
-            : `# The ${call.name} ${call.provider.serverNoun}: no public web traffic, only its services on the private network.`,
+          `# The ${call.name} ${call.provider.serverNoun}: no web traffic, only its services on the private network.`,
         ],
         name: call.module,
         source: call.provider.terraform.module.name,
@@ -380,8 +376,7 @@ export function extraServerModules(
             extra: call.name,
             ...(shared.appTag === undefined ? {} : { appTag: shared.appTag }),
           }),
-          ["web", openWeb ? "true" : "false"],
-          ...(openWeb ? ([["http_allowed_cidrs", "var.http_allowed_cidrs"]] as const) : []),
+          ["web", "false"],
           ...lbFirewallArg,
           ...wireguardArgument(plan, call.name),
           ...meshSshArgument(plan, call.provider),

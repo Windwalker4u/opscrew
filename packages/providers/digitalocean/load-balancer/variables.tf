@@ -25,8 +25,19 @@ variable "droplet_ids" {
   type        = list(number)
 }
 
+variable "domains" {
+  description = "Hostnames covered by the DigitalOcean-managed Let's Encrypt certificate."
+  type        = list(string)
+}
+
+variable "target_port" {
+  description = "Private HTTP port on each web server's app-proxy."
+  type        = number
+  default     = 18090
+}
+
 variable "health_path" {
-  description = "HTTP health-check path probed on port 80."
+  description = "HTTP health-check path probed on target_port."
   type        = string
   default     = "/health"
 }

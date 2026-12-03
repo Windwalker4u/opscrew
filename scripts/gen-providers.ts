@@ -177,24 +177,19 @@ const DeclarationSchema = z.strictObject({
   loadBalancer: z
     .strictObject({
       defaultSize: z.string().min(1, "must name the default load balancer size"),
+      sizes: z
+        .array(z.string().min(1, "must be a non-empty load balancer size"))
+        .min(1, "must declare at least one load balancer size"),
       priceKey: z.string().min(1, "must name a price key"),
       currency: z.enum(["EUR", "USD"]),
-      pricesAsOf: z.string().datetime({ message: "must be an ISO 8601 timestamp" }),
-      pricingSource: z
-        .string()
-        .url("must be a valid HTTPS pricing URL")
-        .refine((u) => u.startsWith("https://"), "must use https://"),
-      sizes: z
-        .record(z.string().min(1), z.number().nonnegative("must be a non-negative monthly price"))
-        .refine((s) => Object.keys(s).length > 0, "must declare at least one load balancer size"),
       minHealthIntervalSeconds: z
         .number()
         .int("must be a whole number of seconds")
         .positive("must be at least 1 second"),
     })
-    .refine((lb) => Object.hasOwn(lb.sizes, lb.defaultSize), {
+    .refine((lb) => lb.sizes.includes(lb.defaultSize), {
       path: ["defaultSize"],
-      message: "must be one of the keys in sizes",
+      message: "must be one of sizes",
     })
     .optional(),
 });

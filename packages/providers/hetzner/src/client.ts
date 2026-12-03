@@ -108,6 +108,32 @@ const pricingSchema = z.looseObject({
 });
 export type HetznerPricing = z.infer<typeof pricingSchema>;
 
+const loadBalancerSchema = z.looseObject({
+  id: z.union([z.number(), z.string()]).transform((v) => String(v)),
+  name: z.string(),
+  targets: z
+    .array(
+      z.looseObject({
+        type: z.string(),
+        server: z
+          .looseObject({
+            id: z.union([z.number(), z.string()]).transform((v) => String(v)),
+          })
+          .optional(),
+        health_status: z
+          .array(
+            z.looseObject({
+              listen_port: z.number().optional(),
+              status: z.string(),
+            }),
+          )
+          .optional(),
+      }),
+    )
+    .default([]),
+});
+export type HetznerLoadBalancer = z.infer<typeof loadBalancerSchema>;
+
 const serverSchema = z.looseObject({
   id: z.number(),
   name: z.string(),
@@ -477,6 +503,18 @@ export class HetznerClient {
       page = body.meta?.pagination?.next_page;
     }
     return out;
+  }
+
+  /** Reads one Hetzner Cloud Load Balancer and its per-target health status. */
+  async getLoadBalancer(id: string): Promise<HetznerLoadBalancer> {
+    if (!/^\d+$/.test(id)) {
+      throw new OpsCrewError("INVALID_INPUT", `Not a Hetzner load balancer id: ${id}.`);
+    }
+    const body = await this.#request(
+      `/load_balancers/${id}`,
+      z.looseObject({ load_balancer: loadBalancerSchema }),
+    );
+    return body.load_balancer;
   }
 
   #request<S extends z.ZodType>(

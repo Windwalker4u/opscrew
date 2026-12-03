@@ -237,10 +237,16 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
     expect(hasRemoteAppCopies(plan)).toBe(false);
   });
 
-  it("validates scaling.loadBalancer.kind provider and cloudflare against the provider registry (058 Wave A)", async () => {
+  it("validates scaling.loadBalancer.kind provider and refuses unsupported providers and cloudflare (058 Wave A)", async () => {
     const plan = await basePlan();
     const withCopy = {
       ...plan,
+      dns: {
+        provider: "cloudflare" as const,
+        domain: "shop.example.com",
+        proxied: false,
+        www: false,
+      },
       app: { ...plan.app, servers: ["web-2"] },
       servers: [
         {
@@ -257,7 +263,7 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
       network: networkFor(["web-2"]),
     };
 
-    // 1. Supported provider ("hetzner") accepts kind: "provider" with optional size & health interval.
+    // 1. Supported provider ("hetzner") accepts kind: "provider" with domain, optional size, health interval & deployment.loadBalancer.
     const hetznerLb = DeployPlanSchema.parse({
       ...withCopy,
       scaling: {
@@ -268,6 +274,10 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
           healthCheckIntervalSeconds: 15,
         },
       },
+      deployment: {
+        ...withCopy.deployment,
+        loadBalancer: { id: "42", stage: "prepare", size: "lb11", policy: "least_conn" },
+      },
     });
     expect(hetznerLb.scaling?.loadBalancer).toEqual({
       kind: "provider",
@@ -275,46 +285,56 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
       size: "lb11",
       healthCheckIntervalSeconds: 15,
     });
-
-    // 2. Provider without managed LB ("contabo") is refused with a plain message naming supported providers.
-    const contaboLb = DeployPlanSchema.safeParse({
-      ...withCopy,
-      target: {
-        provider: "contabo",
-        mode: "vps-compose",
-        location: "EU",
-        serverType: "V45",
-        backups: false,
-        edge: "caddy",
-      },
-      servers: [
-        {
-          name: "web-2",
-          target: {
-            provider: "contabo",
-            mode: "vps-compose",
-            location: "EU",
-            serverType: "V45",
-            backups: false,
-          },
-        },
-      ],
-      scaling: { loadBalancer: { kind: "provider" } },
+    expect(hetznerLb.deployment.loadBalancer).toEqual({
+      id: "42",
+      stage: "prepare",
+      size: "lb11",
+      policy: "least_conn",
     });
-    expect(contaboLb.success).toBe(false);
-    if (!contaboLb.success) {
-      expect(
-        contaboLb.error.issues.some(
-          (i) =>
-            i.message.includes("has no managed cloud load balancer") &&
-            i.message.includes("hetzner") &&
-            i.message.includes("digitalocean") &&
-            i.message.includes("ovhcloud"),
-        ),
-      ).toBe(true);
+
+    // 2. Providers without a working managed LB module ("contabo", "ovhcloud") are refused naming hetzner and digitalocean.
+    for (const [provider, location, serverType] of [
+      ["contabo", "EU", "V45"],
+      ["ovhcloud", "GRA11", "d2-4"],
+    ] as const) {
+      const unsupported = DeployPlanSchema.safeParse({
+        ...withCopy,
+        target: {
+          provider,
+          mode: "vps-compose",
+          location,
+          serverType,
+          backups: false,
+          edge: "caddy",
+        },
+        servers: [
+          {
+            name: "web-2",
+            target: {
+              provider,
+              mode: "vps-compose",
+              location,
+              serverType,
+              backups: false,
+            },
+          },
+        ],
+        scaling: { loadBalancer: { kind: "provider" } },
+      });
+      expect(unsupported.success, provider).toBe(false);
+      if (!unsupported.success) {
+        expect(
+          unsupported.error.issues.some(
+            (i) =>
+              i.message.includes("has no managed cloud load balancer") &&
+              i.message.includes("hetzner") &&
+              i.message.includes("digitalocean"),
+          ),
+        ).toBe(true);
+      }
     }
 
-    // 3. Cross-provider web copies refuse kind: "provider" and recommend "cloudflare" or "edge".
+    // 3. Cross-provider web copies refuse kind: "provider".
     const mixedProviders = DeployPlanSchema.safeParse({
       ...withCopy,
       servers: [
@@ -335,34 +355,43 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
     if (!mixedProviders.success) {
       expect(
         mixedProviders.error.issues.some((i) =>
-          i.message.includes('use kind "cloudflare" or "edge" for cross-provider load balancing'),
+          i.message.includes('use kind "edge" for cross-provider load balancing'),
         ),
       ).toBe(true);
     }
 
-    // 4. kind: "cloudflare" works across mixed providers with Cloudflare DNS + domain, and refuses without them.
-    const cfOk = DeployPlanSchema.safeParse({
+    // 4. kind: "provider" requires dns.domain so the provider can issue a managed TLS certificate.
+    const noDomain = DeployPlanSchema.safeParse({
       ...withCopy,
-      dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true },
+      dns: { provider: "none", proxied: false, www: false },
+      scaling: { loadBalancer: { kind: "provider" } },
+    });
+    expect(noDomain.success).toBe(false);
+    if (!noDomain.success) {
+      expect(noDomain.error.issues.some((i) => i.message.includes("requires dns.domain"))).toBe(
+        true,
+      );
+    }
+
+    // 5. kind: "cloudflare" is refused cleanly for now.
+    const cfRefused = DeployPlanSchema.safeParse({
+      ...withCopy,
+      dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true, www: false },
       scaling: { loadBalancer: { kind: "cloudflare", policy: "least_conn" } },
     });
-    expect(cfOk.success).toBe(true);
-
-    const cfNoDns = DeployPlanSchema.safeParse({
-      ...withCopy,
-      dns: { provider: "none", proxied: false },
-      scaling: { loadBalancer: { kind: "cloudflare" } },
-    });
-    expect(cfNoDns.success).toBe(false);
-    if (!cfNoDns.success) {
+    expect(cfRefused.success).toBe(false);
+    if (!cfRefused.success) {
       expect(
-        cfNoDns.error.issues.some((i) =>
-          i.message.includes("requires Cloudflare DNS with a domain"),
+        cfRefused.error.issues.some(
+          (i) =>
+            i.message.includes('is "cloudflare", which is not yet supported') &&
+            i.message.includes("hetzner") &&
+            i.message.includes("digitalocean"),
         ),
       ).toBe(true);
     }
 
-    // 5. Unknown provider LB size is refused with the supported sizes named.
+    // 6. Unknown provider LB size is refused with the supported sizes named.
     const badSize = DeployPlanSchema.safeParse({
       ...withCopy,
       scaling: { loadBalancer: { kind: "provider", size: "lb99" } },
@@ -377,44 +406,15 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
       ).toBe(true);
     }
 
-    // 6. size is refused on kind: "edge" and kind: "cloudflare".
-    for (const kind of ["edge", "cloudflare"] as const) {
-      const sized = DeployPlanSchema.safeParse({
-        ...withCopy,
-        dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true },
-        scaling: { loadBalancer: { kind, size: "lb11" } },
-      });
-      expect(sized.success).toBe(false);
-      if (!sized.success) {
-        expect(
-          sized.error.issues.some((i) => i.message.includes(`is refused with kind "${kind}"`)),
-        ).toBe(true);
-      }
-    }
-
-    // 7. healthCheckIntervalSeconds below provider / Cloudflare floor is refused.
-    const tooFastCf = DeployPlanSchema.safeParse({
+    // 7. size is refused on kind: "edge".
+    const sizedEdge = DeployPlanSchema.safeParse({
       ...withCopy,
-      dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true },
-      scaling: { loadBalancer: { kind: "cloudflare", healthCheckIntervalSeconds: 30 } },
+      scaling: { loadBalancer: { kind: "edge", size: "lb11" } },
     });
-    expect(tooFastCf.success).toBe(false);
-    if (!tooFastCf.success) {
-      expect(tooFastCf.error.issues.some((i) => i.message.includes("minimum of 60 seconds"))).toBe(
-        true,
-      );
-    }
-
-    // 8. kind: "cloudflare" requires dns.proxied: true.
-    const unproxiedCf = DeployPlanSchema.safeParse({
-      ...withCopy,
-      dns: { provider: "cloudflare", domain: "shop.example.com", proxied: false },
-      scaling: { loadBalancer: { kind: "cloudflare" } },
-    });
-    expect(unproxiedCf.success).toBe(false);
-    if (!unproxiedCf.success) {
+    expect(sizedEdge.success).toBe(false);
+    if (!sizedEdge.success) {
       expect(
-        unproxiedCf.error.issues.some((i) => i.message.includes("requires dns.proxied to be true")),
+        sizedEdge.error.issues.some((i) => i.message.includes('is refused with kind "edge"')),
       ).toBe(true);
     }
   });
