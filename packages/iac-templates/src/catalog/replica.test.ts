@@ -397,6 +397,8 @@ describe.skipIf(spawnSync("sh", ["-c", "exit 0"]).status !== 0)(
           'echo "docker $*" >> "$WORK/docker.log"',
           'if [ "$1 $2" = "compose run" ]; then [ -f "$WORK/signal" ]; exit $?; fi',
           'if [ "$1 $2 $3" = "compose ps -aq" ]; then cat "$WORK/ids" 2> /dev/null; exit 0; fi',
+          // `compose port` fails when $WORK/noport exists: the standby came up without its port.
+          'if [ "$1 $2" = "compose port" ]; then [ ! -f "$WORK/noport" ]; exit $?; fi',
           "exit 0",
         ].join("\n"),
         { mode: 0o755 },
@@ -404,8 +406,9 @@ describe.skipIf(spawnSync("sh", ["-c", "exit 0"]).status !== 0)(
     });
     afterEach(() => rmSync(work, { recursive: true, force: true }));
 
-    function start(o: { signal: boolean; ids?: string }) {
+    function start(o: { signal: boolean; ids?: string; noPort?: boolean }) {
       if (o.signal) writeFileSync(join(work, "signal"), "");
+      if (o.noPort) writeFileSync(join(work, "noport"), "");
       if (o.ids !== undefined) writeFileSync(join(work, "ids"), `${o.ids}\n`);
       const plan = replicaPlan({ options: { logins: "separate", pooler: "pgbouncer" } });
       const script = join(work, "start.sh");
@@ -438,6 +441,16 @@ describe.skipIf(spawnSync("sh", ["-c", "exit 0"]).status !== 0)(
         "docker compose run --rm --no-deps -T --entrypoint test db -f /var/lib/postgresql/data/standby.signal",
         "docker update --restart=unless-stopped c1 c2",
         "docker compose up -d --no-deps --wait db db-pooler",
+        "docker compose port db 5432",
+      ]);
+    });
+
+    it("recreates a standby that came up without its published port", () => {
+      const { status, log } = start({ signal: true, ids: "c1 c2", noPort: true });
+      expect(status).toBe(0);
+      expect(log.slice(-2)).toEqual([
+        "docker compose port db 5432",
+        "docker compose up -d --no-deps --force-recreate --wait db db-pooler",
       ]);
     });
 

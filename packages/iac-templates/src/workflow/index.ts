@@ -154,7 +154,7 @@ export {
   PORTAINER_DEPLOY_SECRETS_NEW,
   portainerHealthUrl,
 } from "./portainer";
-export { copyServerEnvSecrets, serverDeploySecrets } from "./servers";
+export { copyServerEnvSecrets, serverDeploySecrets, standbysPublished } from "./servers";
 export {
   buildRunner,
   DEPLOY_SECRETS,

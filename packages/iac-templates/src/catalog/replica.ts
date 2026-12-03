@@ -148,6 +148,8 @@ export function standbyStart(plan: DeployPlan, server: string): string[] {
       `if docker compose run --rm --no-deps -T --entrypoint test ${service.name} -f ${DATA_DIR}/standby.signal < /dev/null > /dev/null 2>&1; then`,
       '  if [ -n "$ids" ]; then docker update --restart=unless-stopped $ids > /dev/null; fi',
       `  docker compose up -d --no-deps --wait ${names}`,
+      // A standby that came up without its published port (the port repair never recreates one).
+      `  if ! docker compose port ${service.name} 5432 > /dev/null 2>&1; then docker compose up -d --no-deps --force-recreate --wait ${names}; fi`,
       "else",
       `  echo ${shellQuote(stopped)}`,
       '  if [ -n "$ids" ]; then docker update --restart=no $ids > /dev/null; fi',

@@ -396,7 +396,9 @@ function poolerService(
     image: IMAGES.pgbouncer.ref,
     ...(standby === undefined ? {} : { profiles: [STANDBY_PROFILE] }),
     restart: "unless-stopped",
-    entrypoint: poolerStart(service).map(composeLiteral),
+    entrypoint: poolerStart(service, placedReplica(plan, service) !== undefined).map(
+      composeLiteral,
+    ),
     ...(target.kind === "server"
       ? { env_file: [`${service.name}.env`] }
       : {
