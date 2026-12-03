@@ -432,16 +432,18 @@ describe.skipIf(spawnSync("sh", ["-c", "exit 0"]).status !== 0)(
     beforeEach(() => {
       work = mkdtempSync(join(tmpdir(), "opscrew-standby-")).replaceAll("\\", "/");
       mkdirSync(join(work, "bin"));
-      // `compose run … test -f <signal>` passes when $WORK/signal exists, and fails with the code
-      // in $WORK/run-exit when there is one (Compose's own failure); `compose ps -aq` prints the
-      // containers in $WORK/ids.
+      // `compose run` prints `copy` when $WORK/signal exists and `none` otherwise; it fails with
+      // the code in $WORK/run-exit when there is one (Compose's own failure), and prints the text
+      // in $WORK/answer instead when there is one; `compose ps -aq` prints the containers in
+      // $WORK/ids.
       writeFileSync(
         join(work, "bin", "docker"),
         [
           "#!/bin/sh",
           'echo "docker $*" >> "$WORK/docker.log"',
           'if [ "$1 $2" = "compose run" ] && [ -f "$WORK/run-exit" ]; then echo "Error response from daemon: no space left on device" >&2; exit "$(cat "$WORK/run-exit")"; fi',
-          'if [ "$1 $2" = "compose run" ]; then [ -f "$WORK/signal" ]; exit $?; fi',
+          'if [ "$1 $2" = "compose run" ] && [ -f "$WORK/answer" ]; then cat "$WORK/answer"; exit 0; fi',
+          'if [ "$1 $2" = "compose run" ]; then if [ -f "$WORK/signal" ]; then echo copy; else echo none; fi; exit 0; fi',
           'if [ "$1 $2 $3" = "compose ps -aq" ]; then cat "$WORK/ids" 2> /dev/null; exit 0; fi',
           // `compose port` fails when $WORK/noport exists: the standby came up without its port.
           'if [ "$1 $2" = "compose port" ]; then [ ! -f "$WORK/noport" ]; exit $?; fi',
@@ -452,8 +454,19 @@ describe.skipIf(spawnSync("sh", ["-c", "exit 0"]).status !== 0)(
     });
     afterEach(() => rmSync(work, { recursive: true, force: true }));
 
-    function start(o: { signal: boolean; ids?: string; noPort?: boolean; runExit?: number }) {
+    /** The one-off that reads the standby's folder, as the docker stub logs it. */
+    const RUN =
+      "docker compose run --rm --no-deps -T --entrypoint sh db -c if [ -f /var/lib/postgresql/data/standby.signal ]; then echo copy; else echo none; fi";
+
+    function start(o: {
+      signal: boolean;
+      ids?: string;
+      noPort?: boolean;
+      runExit?: number;
+      answer?: string;
+    }) {
       if (o.signal) writeFileSync(join(work, "signal"), "");
+      if (o.answer !== undefined) writeFileSync(join(work, "answer"), o.answer);
       if (o.runExit !== undefined) writeFileSync(join(work, "run-exit"), String(o.runExit));
       if (o.noPort) writeFileSync(join(work, "noport"), "");
       if (o.ids !== undefined) writeFileSync(join(work, "ids"), `${o.ids}\n`);
@@ -485,7 +498,7 @@ describe.skipIf(spawnSync("sh", ["-c", "exit 0"]).status !== 0)(
       expect(output.trim()).toBe("done");
       expect(log).toEqual([
         "docker compose ps -aq db db-pooler",
-        "docker compose run --rm --no-deps -T --entrypoint test db -f /var/lib/postgresql/data/standby.signal",
+        RUN,
         "docker update --restart=unless-stopped c1 c2",
         "docker compose up -d --no-deps --wait db db-pooler",
         "docker compose port db 5432",
@@ -515,20 +528,36 @@ describe.skipIf(spawnSync("sh", ["-c", "exit 0"]).status !== 0)(
     });
 
     it("fails the step and leaves the standby as it was when Compose itself fails", () => {
-      for (const signal of [true, false]) {
+      // Compose exits 1 for its own failures too (a pull, an address in use), as `test` did for a
+      // missing file: neither code is read as the folder's answer.
+      for (const [signal, runExit] of [
+        [true, 1],
+        [false, 1],
+        [false, 125],
+      ] as const) {
         rmSync(join(work, "docker.log"), { force: true });
-        const { status, output, log } = start({ signal, ids: "c1 c2", runExit: 125 });
-        expect(status).toBe(125);
+        rmSync(join(work, "signal"), { force: true });
+        const { status, output, log } = start({ signal, ids: "c1 c2", runExit });
+        expect(status).toBe(runExit);
         expect(output).not.toContain("done");
         expect(output).toContain("Error response from daemon: no space left on device");
         expect(output).toContain(
           "OpsCrew could not check whether the standby db on the server standby holds a copy of its primary",
         );
-        expect(log).toEqual([
-          "docker compose ps -aq db db-pooler",
-          "docker compose run --rm --no-deps -T --entrypoint test db -f /var/lib/postgresql/data/standby.signal",
-        ]);
+        expect(log).toEqual(["docker compose ps -aq db db-pooler", RUN]);
       }
+    });
+
+    it("fails the step when the one-off answers neither copy nor none", () => {
+      // What an entrypoint or a shell profile printed before the answer, say.
+      const answer = "starting\ncopy\n";
+      const { status, output, log } = start({ signal: true, ids: "c1 c2", answer });
+      expect(status).toBe(1);
+      expect(output).not.toContain("done");
+      expect(output).toContain(
+        "OpsCrew could not check whether the standby db on the server standby holds a copy of its primary",
+      );
+      expect(log).toEqual(["docker compose ps -aq db db-pooler", RUN]);
     });
 
     it("starts nothing on a new server, where no container exists yet", () => {

@@ -27,7 +27,7 @@ export {
   sqlDatabases,
   workerVariables,
 } from "./catalog";
-export { POOLER_MEMORY_MB } from "./catalog/pooler";
+export { POOLER_MEMORY_MB, POOLER_PORT } from "./catalog/pooler";
 export * from "./catalog/postgres-extensions";
 export * from "./catalog/postgres-logins";
 export * from "./catalog/replica";

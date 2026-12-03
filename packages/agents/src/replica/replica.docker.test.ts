@@ -16,7 +16,9 @@
  * - the readings show `streaming`, a byte lag and the slot `reserved`;
  * - a copied standby, stopped with its restart off, has no port (`docker compose port` on its
  *   profiled service fails); `standbyStart` starts it and its pooler with restart
- *   `unless-stopped`, it streams and its port answers; run again, it recreates nothing;
+ *   `unless-stopped`, it streams and its port answers; run again while it runs, its one-off can't
+ *   take the standby's fixed address and Compose exits 1, so the step fails and the standby keeps
+ *   running and streaming as it was;
  * - `fence` stops the primary and its pooler with restart `no`, then `promote` and `proveWrite`
  *   succeed on the standby;
  * - the promotion's pooler step, its command as `promoteReplica` sends it, creates the standby's
@@ -39,6 +41,7 @@ import {
   HBA_FILE,
   IMAGES,
   initStepsFor,
+  POOLER_PORT,
   POSTGRES_RUNTIME,
   REPLICATOR,
   RUNTIME_PASSWORD_ENV,
@@ -96,8 +99,6 @@ if (reason) console.warn(`[agents] skipping the PostgreSQL standby on Docker: ${
 const RUN = `opscrew-replica-${randomBytes(3).toString("hex")}`;
 /** The Docker network the two servers' private addresses are on. */
 const NETWORK = `${RUN}-wg`;
-/** PgBouncer's port, which the rendered pooler listens and is published on. */
-const POOLER_PORT = 6432;
 /** How long pulling, starting, the copy or removing everything may take. */
 const HOOK_MS = 600_000;
 
@@ -597,7 +598,7 @@ describe.skipIf(reason !== undefined)("a PostgreSQL standby on Docker (057)", ()
     measured.reading = { lagBytes: primary.standby.lagBytes, slot: primary.slot };
   });
 
-  it("starts a copied standby and its pooler by the deploy's start rule, then recreates nothing", {
+  it("starts a copied standby and its pooler by the deploy's start rule; a failed check leaves them", {
     timeout: HOOK_MS,
   }, async () => {
     const port = () => standby.attempt(["compose", "port", db.name, "5432"]);
@@ -625,14 +626,26 @@ describe.skipIf(reason !== undefined)("a PostgreSQL standby on Docker (057)", ()
     expect(wrote.status, wrote.output).toBe(0);
     measured.replicatedAfterStartMs = await seenOnStandby(3, "written after the start rule");
 
+    // Run again while the standby runs: here its one-off can't take the standby's fixed address
+    // (a server publishes the port instead), so Compose fails with exit 1. The step fails and
+    // leaves the standby as it was: running, its restart on, streaming.
     const before = [standby.container, standby.pooler].map((c) => standby.identity(c));
     const again = await sh(rule, standby);
-    expect(again.exitCode, `${again.stdout}${again.stderr}`).toBe(0);
-    expect(again.stdout, again.stderr).not.toContain("holds no copy");
+    expect(again.exitCode, `${again.stdout}${again.stderr}`).not.toBe(0);
+    expect(again.stderr).toContain("Address already in use");
+    expect(again.stderr).toContain(
+      `OpsCrew could not check whether the standby ${db.name} on the server ${standby.name} holds a copy of its primary`,
+    );
+    expect(again.stdout).not.toContain("holds no copy");
     expect([standby.container, standby.pooler].map((c) => standby.identity(c))).toEqual(before);
+    expect(standby.state()).toBe("unless-stopped true");
+    expect(standby.state(standby.pooler)).toBe("unless-stopped true");
     const still = port();
     expect(still.status, still.output).toBe(0);
     expect(still.stdout.trim()).toBe(published.stdout.trim());
+    const later = data.psql("INSERT INTO notes VALUES (4, 'written after the failed step');");
+    expect(later.status, later.output).toBe(0);
+    measured.replicatedAfterFailedStepMs = await seenOnStandby(4, "written after the failed step");
   });
 
   it("fences the primary with restart no, then promotes the standby, which takes a write", {
