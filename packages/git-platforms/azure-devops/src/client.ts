@@ -147,8 +147,25 @@ export function azurePipelineAccess(input: {
   return `Registers the pipeline ${input.workflowFile} in the folder ${pipelineFolder(input.remote)} and lets only it, and only from the branch ${input.branch}, use the variable group ${groupName(input.remote, input.environment)}, the deploy key's secure file ${secureFileName(input.remote, input.environment)} and the environment ${groupName(input.remote, input.environment)}; no other pipeline may use them. The environment runs one deploy or rollback at a time.`;
 }
 
-/** OpsCrew's ownership marker, in the description of each resource it creates, by name (D17). */
-const marker = (name: string) => `Managed by OpsCrew (${name}); do not edit.`;
+/**
+ * OpsCrew's ownership marker, in the description of each resource it creates (D17): the resource's
+ * name and the id of the repository it belongs to, since two repositories' names can give the
+ * same slug.
+ */
+const marker = (name: string, repoId: string) =>
+  `Managed by OpsCrew (${name}, repository ${repoId}); do not edit.`;
+
+/** The repository id in `description`'s marker for `name`, or `undefined` when it has none. */
+function markedRepo(description: string | null | undefined, name: string): string | undefined {
+  const start = `Managed by OpsCrew (${name}, repository `;
+  const end = "); do not edit.";
+  const text = description ?? "";
+  const at = text.indexOf(start);
+  if (at < 0) return undefined;
+  const rest = text.slice(at + start.length);
+  const id = rest.slice(0, rest.indexOf(end));
+  return rest.includes(end) && /^[^\s()]+$/.test(id) ? id : undefined;
+}
 
 const List = <T extends z.ZodType>(item: T) => z.looseObject({ value: z.array(item) });
 const ConnectionSchema = z.looseObject({
@@ -351,6 +368,8 @@ export class AzureDevOpsClient implements GitPlatformClient {
   readonly #userAgent: string;
   /** Secret values this client stored, per group, re-sent with every later update (D16). */
   readonly #written = new Map<string, Map<string, string>>();
+  /** Each remote's repository id, read once: every marker names it. */
+  readonly #repoIds = new Map<string, Promise<string>>();
 
   constructor(options: AzureDevOpsClientOptions) {
     this.#authorization = `Basic ${Buffer.from(`:${options.token}`).toString("base64")}`;
@@ -467,6 +486,47 @@ export class AzureDevOpsClient implements GitPlatformClient {
     throw new OpsCrewError(
       "INTERNAL",
       `Azure DevOps keeps OpsCrew's secrets per environment, so OpsCrew needs the environment to ${what}.`,
+    );
+  }
+
+  #repoId(remote: GitPlatformRemote): Promise<string> {
+    const key = `${remote.host}/${remote.fullPath}`;
+    let id = this.#repoIds.get(key);
+    if (!id) {
+      id = this.#repo(remote).then((repo) => repo.id);
+      this.#repoIds.set(key, id);
+    }
+    return id;
+  }
+
+  /**
+   * Whether `description` marks the resource `name` as this repository's: `false` without
+   * OpsCrew's marker (the user's), and refused when the marker names another repository, whose
+   * name gives the same slug.
+   */
+  async #isOurs(
+    remote: GitPlatformRemote,
+    kind: string,
+    name: string,
+    description: string | null | undefined,
+  ): Promise<boolean> {
+    const owner = markedRepo(description, name);
+    if (owner === undefined) return false;
+    if (owner.toLowerCase() === (await this.#repoId(remote)).toLowerCase()) return true;
+    const { status, json } = await this.#request(
+      "GET",
+      this.#url(remote, `git/repositories/${encodeURIComponent(owner)}`, API),
+      { what: `read the repository of ${kind} ${name}`, scope: SCOPES.code },
+      { ok: [404] },
+    );
+    const other = status === 404 ? undefined : RepoSchema.safeParse(json).data?.name;
+    const theirs = other === undefined ? `another repository (id ${owner})` : JSON.stringify(other);
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The ${kind} ${name} in ${remote.owner} belongs to ${theirs}, whose name gives the same slug, ${azureRepoSlug(remote.repo)}, as ${JSON.stringify(remote.repo)}: OpsCrew's resources of both would share names, so nothing was changed.`,
+      {
+        hint: "Rename one of them in Azure DevOps (Project settings > Repositories) so their names differ in a letter or digit, point origin at the new address, then run `opscrew provision` again.",
+      },
     );
   }
 
@@ -618,7 +678,7 @@ export class AzureDevOpsClient implements GitPlatformClient {
    */
   async #ownEnvironment(remote: GitPlatformRemote, name: string) {
     const existing = await this.#environment(remote, name);
-    if (existing && !existing.description?.includes(marker(name))) {
+    if (existing && !(await this.#isOurs(remote, "environment", name, existing.description))) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         `Azure DevOps already has an environment named "${name}" in ${remote.owner} that OpsCrew didn't create. OpsCrew limits its environment to its own pipeline, which would stop your other pipelines from using it, so nothing was changed.`,
@@ -640,7 +700,7 @@ export class AzureDevOpsClient implements GitPlatformClient {
       "POST",
       this.#url(remote, "pipelines/environments", ENVIRONMENTS_API),
       op,
-      { body: { name, description: marker(name) } },
+      { body: { name, description: marker(name, await this.#repoId(remote)) } },
     );
     return this.#parse(EnvironmentSchema, json, op.what);
   }
@@ -668,7 +728,7 @@ export class AzureDevOpsClient implements GitPlatformClient {
     const url = this.#url(remote, "distributedtask/variablegroups", API, { groupName: name });
     const op = { what: `find variable group ${name}`, scope: SCOPES.groups };
     const group = (await this.#get(url, op, List(GroupSchema))).value.find((g) => g.name === name);
-    if (group && !group.description?.includes(marker(name))) {
+    if (group && !(await this.#isOurs(remote, "variable group", name, group.description))) {
       throw this.#foreign("variable group", name, remote, "Pipelines > Library");
     }
     return group;
@@ -681,18 +741,19 @@ export class AzureDevOpsClient implements GitPlatformClient {
     variables: Record<string, Variable>,
   ): Promise<Group> {
     const name = groupName(remote, environment);
+    const description = marker(name, await this.#repoId(remote));
     const references =
       group?.variableGroupProjectReferences ??
       (await this.#repo(remote).then((repo) => [
         {
           name,
-          description: marker(name),
+          description,
           projectReference: { id: repo.project.id, name: repo.project.name },
         },
       ]));
     const body = {
       name,
-      description: marker(name),
+      description,
       type: "Vsts",
       variables: { ...variables, ...MANAGED_VARIABLE },
       variableGroupProjectReferences: references,
@@ -728,7 +789,8 @@ export class AzureDevOpsClient implements GitPlatformClient {
     const file = (await this.#get(url, op, List(SecureFileSchema))).value.find(
       (f) => f.name === name,
     );
-    if (file && !file.properties?.description?.includes(marker(name))) {
+    const description = file?.properties?.description;
+    if (file && !(await this.#isOurs(remote, "secure file", name, description))) {
       throw this.#foreign("secure file", name, remote, "Pipelines > Library > Secure files");
     }
     return file;
@@ -793,7 +855,7 @@ export class AzureDevOpsClient implements GitPlatformClient {
           body: {
             id: file.id,
             name: fileName,
-            properties: { description: marker(fileName), secret: name },
+            properties: { description: marker(fileName, await this.#repoId(remote)), secret: name },
           },
         },
       );

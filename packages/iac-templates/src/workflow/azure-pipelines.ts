@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell and Azure Pipelines syntax, not JavaScript templates.
 import { OpsCrewError } from "@opscrew/core";
-import { type DeployPlan, isCloudTarget, OCI_PATH_COMPONENT } from "@opscrew/plan-schema";
+import { type DeployPlan, isCloudTarget } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
 import type { RuntimeContext } from "../runtime";
 import { shellQuote } from "../runtime/services";
@@ -66,24 +66,14 @@ export function azureSecureFileName(plan: DeployPlan, repo: string): string {
   return `${azureVariableGroupName(plan, repo)}-ssh-key`;
 }
 
-const IMAGE_NAME = new RegExp(`^${OCI_PATH_COMPONENT}$`);
-
 /**
- * The app's image: `<registryHost>/<repository>`, `-<key>` for a further app, in lower case
- * (FR-5915). Refuses a repository name no image name can hold.
+ * The app's image: `<registryHost>/<repository slug>`, `-<key>` for a further app, in lower case
+ * (FR-5915): the slug of the resource names ({@link azureRepoSlug}), which an image name always
+ * holds. The Azure DevOps definition's `containerImage` names it the same way.
  */
 function imageBase(plan: DeployPlan, repo: string): string {
-  const name = `${repo}${plan.app.key === undefined ? "" : `-${plan.app.key}`}`.toLowerCase();
-  if (plan.cicd.registryHost === undefined || !IMAGE_NAME.test(name)) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `The repository name "${repo}" can't be part of a container image name (lower-case letters and digits, with . _ or - between them), so OpsCrew can't name the app's image.`,
-      {
-        hint: "Rename the repository in Azure DevOps (Repos > Files > the repository's menu > Rename), then run `opscrew provision` again.",
-      },
-    );
-  }
-  return `${plan.cicd.registryHost}/${name}`;
+  const key = plan.app.key === undefined ? "" : `-${plan.app.key}`;
+  return `${plan.cicd.registryHost}/${azureRepoSlug(repo)}${key}`.toLowerCase();
 }
 
 /** The mode a run's `mode` parameter picks, and the stages it inserts. */

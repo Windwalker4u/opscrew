@@ -448,15 +448,18 @@ describe("Azure Pipelines rendering (059)", () => {
     const docsStaging = inEnvironment(ofApp(azurePlan(), "docs"), "staging");
     expect(azureVariableGroupName(docsStaging, "My Web")).toBe("opscrew-my-web-docs-staging");
     expect(azureSecureFileName(docsStaging, "My Web")).toBe("opscrew-my-web-docs-staging-ssh-key");
-    // A repository an image name can hold, whose resource names still need the slug.
-    const context = testContext({ github: { owner: "acme/Shop", repo: "Shop.API_v2" } });
+    // A pipeline renders for it, its image named with the same slug.
+    const context = testContext({ github: { owner: "acme/Shop", repo: "My Web" } });
     const pipeline = pipelineOf(renderWorkflow(docsStaging, context).content);
-    expect(pipeline.variables).toContainEqual({ group: "opscrew-shop-api-v2-docs-staging" });
+    expect(pipeline.variables).toEqual([
+      { group: "opscrew-my-web-docs-staging" },
+      { name: "OPSCREW_IMAGE_BASE", value: "acmeshop.azurecr.io/my-web-docs", readonly: true },
+    ]);
     const jobs = jobsOf(pipeline);
     for (const id of ["deploy", "rollback"]) {
-      expect(jobs.get(id)?.environment, id).toBe("opscrew-shop-api-v2-docs-staging");
+      expect(jobs.get(id)?.environment, id).toBe("opscrew-my-web-docs-staging");
       expect(stepsOf(jobs.get(id))[1]?.inputs, id).toEqual({
-        secureFile: "opscrew-shop-api-v2-docs-staging-ssh-key",
+        secureFile: "opscrew-my-web-docs-staging-ssh-key",
       });
     }
     expect(azureVariableGroupName(azurePlan(), "web")).toBe("opscrew-web-production");
@@ -484,10 +487,10 @@ describe("Azure Pipelines rendering (059)", () => {
     expect(stepNamed(ghcr.get("build"), "build").script).toContain("REGISTRY_HOST='ghcr.io'");
   });
 
-  it("refuses a repository whose name can't be part of an image name, and targets other than servers", () => {
+  it("refuses a repository whose name has no slug, and targets other than servers", () => {
     expect(() =>
-      renderWorkflow(azurePlan(), testContext({ github: { owner: "acme/Shop", repo: "My Web" } })),
-    ).toThrow(/repository name "My Web"/);
+      renderWorkflow(azurePlan(), testContext({ github: { owner: "acme/Shop", repo: "___" } })),
+    ).toThrow(/repository name "___" has no letter a-z or digit/);
     const portainer = {
       ...azurePlan(),
       target: {

@@ -168,7 +168,8 @@ export function fakeAzureDevOps(options: { base: string; project: string }) {
 
     if ((m = /^\/git\/repositories\/([^/]+)$/.exec(p)) && method === "GET") {
       const name = decodeURIComponent(m[1] as string);
-      const repo = [state.repo, ...state.otherRepos].find((r) => r.name === name);
+      // By name or by id, as Azure DevOps reads either.
+      const repo = [state.repo, ...state.otherRepos].find((r) => r.name === name || r.id === name);
       return repo ? { body: repo } : { status: 404 };
     }
     if ((m = /^\/git\/repositories\/([^/]+)\/pullrequests$/.exec(p))) {
