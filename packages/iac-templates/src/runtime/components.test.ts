@@ -15,6 +15,7 @@ import {
   hostSettingsServices,
   renderCompose,
   renderRuntimeFiles,
+  serverDataFolder,
   sqliteVolumeOwner,
 } from "./index";
 
@@ -196,6 +197,9 @@ describe("the services on a server", () => {
     expect(services(withServices([db])).db?.volumes).toEqual([
       "/srv/data/shop/db:/var/lib/postgresql/data",
     ]);
+    // The folder the data is in on a server, which the agents' commands name.
+    expect(serverDataFolder(plan, "db")).toBe(folder);
+    expect(serverDataFolder(withServices([db]), "db")).toBe("/srv/data/shop/db");
     expect(() => withServices([{ kind: "postgres" }], { deployment })).toThrow();
     expect(() =>
       withServices([db], { deployment: { postgresDataGenerations: { db: "../../other" } } }),

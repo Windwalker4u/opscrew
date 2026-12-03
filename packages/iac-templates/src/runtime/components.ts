@@ -72,6 +72,22 @@ export interface RenderedServices {
 }
 
 /**
+ * The folder on a server that holds the data of the service named `service` (a catalog service
+ * kept in a folder, not a Docker volume): `/srv/data/<app>/<service>`, or the folder of the
+ * PostgreSQL generation `deployment.postgresDataGenerations` records for it. With several data
+ * folders, their parent.
+ */
+export function serverDataFolder(
+  plan: Pick<DeployPlan, "app" | "deployment">,
+  service: string,
+): string {
+  const generation = plan.deployment.postgresDataGenerations?.[service];
+  return generation === undefined
+    ? `/srv/data/${plan.app.name}/${service}`
+    : postgresGenerationFolder(plan.app.name, service, generation);
+}
+
+/**
  * The service's data mounts: on a server the folder `/srv/data/<app>/<service>`, with a subfolder
  * per data folder when there are several; in Portainer, on this computer (the localhost target),
  * and on a server for an image that runs as its own user, the volume `<service>_data`
@@ -101,7 +117,6 @@ function dataMounts(
     const volumes = dirs.map(([name]) => `${service.name}_${name}`);
     return { mounts: dirs.map(([, dir], i) => `${volumes[i]}:${dir}`), volumes };
   }
-  const base = `/srv/data/${plan.app.name}/${service.name}`;
   const generation = plan.deployment.postgresDataGenerations?.[service.name];
   if (generation !== undefined) {
     return {
@@ -109,6 +124,7 @@ function dataMounts(
       volumes: [],
     };
   }
+  const base = serverDataFolder(plan, service.name);
   return {
     mounts: dirs.map(([name, dir]) => `${single ? base : `${base}/${name}`}:${dir}`),
     volumes: [],
