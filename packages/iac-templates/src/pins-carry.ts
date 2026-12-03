@@ -5,7 +5,7 @@
 import { EXTENSION_NO_MAJOR_UPDATES, NO_MAJOR_UPDATES, NO_MINOR_UPDATES } from "./dependabot";
 
 /** `repo:tag@sha256:<hex>`, on any registry. */
-const IMAGE_PIN =
+export const IMAGE_PIN =
   /(?<![\w./:@-])([a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)*):(\w[\w.-]*)@(sha256:[0-9a-f]{64})/g;
 /** `owner/name[/path]@<commit> # <tag>`, the form OpsCrew and Dependabot write. */
 const ACTION_PIN = /(?<![\w./-])([\w.-]+\/[\w.-]+(?:\/[\w.-]+)*)@([0-9a-f]{40}) # (\S+)/g;

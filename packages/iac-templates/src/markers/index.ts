@@ -1,0 +1,151 @@
+/**
+ * The one-line marker on each file OpsCrew generates for a pipeline (feature 061, plan design 1):
+ * which OpsCrew wrote it, from which template revision, and the digest of what it wrote, so a later
+ * write can tell its own untouched copy from one edited by hand.
+ */
+import { sha256Hex } from "@opscrew/core";
+import { IMAGE_PIN } from "../pins-carry";
+
+/**
+ * Each template's revision. Bump a template's number whenever its output changes (other than a pin
+ * refresh); the deploy steps and the check script render with their workflow and share one id each.
+ */
+export const TEMPLATE_REVISIONS = {
+  "gha-deploy": 1,
+  "gha-preview": 1,
+  "gha-check": 1,
+  "gha-outside-check": 1,
+  "gha-portainer": 1,
+  "gha-cloudflare-workers": 1,
+  "gha-pages": 1,
+  "gha-hosting": 1,
+  "gha-sftp": 1,
+  "gitlab-deploy": 1,
+  "forgejo-gitea-deploy": 1,
+  "azure-pipelines-deploy": 1,
+  "deploy-steps": 1,
+  "check-script": 1,
+} as const satisfies Record<string, number>;
+
+/** A template id of {@link TEMPLATE_REVISIONS}. */
+export type TemplateId = keyof typeof TEMPLATE_REVISIONS;
+
+/** What a marker says. `digest` is `sha256:<hex>` of {@link contentDigest}. */
+export interface Marker {
+  generator: string;
+  template: string;
+  revision: number;
+  digest: string;
+}
+
+/** The comment a marker is written with: `#` for YAML and shell, `//` for JavaScript. */
+export type MarkerSyntax = "#" | "//";
+
+/** How an existing copy relates to what OpsCrew would write (see {@link classifyCopy}). */
+export type CopyState = "recognized" | "edited" | "unknown" | "newer";
+
+/** A marker line, parsed strictly. */
+const MARKER =
+  /^(?:#|\/\/) opscrew: generator=(\S+) template=(\S+)@(\d+) digest=(sha256:[0-9a-f]{64})$/;
+/** Any line that is meant as a marker, even one edited out of shape. */
+const MARKER_LIKE = /^(?:#|\/\/) opscrew:/;
+/** `owner/name[/path]@<commit>`, with or without the ` # <tag>` comment Dependabot keeps. */
+const ACTION_COMMIT = /(?<![\w./-])([\w.-]+\/[\w.-]+(?:\/[\w.-]+)*)@[0-9a-f]{40}(?: # \S+)?/g;
+
+/** `text`'s lines with LF endings, and the index of the marker's place (after a shebang). */
+function lines(text: string): { lines: string[]; at: number } {
+  const all = text.replace(/\r\n/g, "\n").split("\n");
+  return { lines: all, at: all[0]?.startsWith("#!") ? 1 : 0 };
+}
+
+/** The marker's line for `marker`. */
+export function markerLine(marker: Marker, syntax: MarkerSyntax): string {
+  return `${syntax} opscrew: generator=${marker.generator} template=${marker.template}@${marker.revision} digest=${marker.digest}`;
+}
+
+/** The marker on `text`'s first line (its second after a shebang), or undefined. */
+export function parseMarker(text: string): Marker | undefined {
+  const { lines: all, at } = lines(text);
+  const match = MARKER.exec(all[at] ?? "");
+  if (!match) return undefined;
+  const [, generator, template, revision, digest] = match as unknown as string[];
+  return {
+    generator: generator as string,
+    template: template as string,
+    revision: Number(revision),
+    digest: digest as string,
+  };
+}
+
+/** `text` without its marker line, with LF endings. */
+function body(text: string): string {
+  const { lines: all, at } = lines(text);
+  if (MARKER_LIKE.test(all[at] ?? "")) all.splice(at, 1);
+  return all.join("\n");
+}
+
+/**
+ * `sha256:<hex>` of `text` without its marker line, with LF endings, and with every action pin
+ * written `owner/name@<pin>` and every image pin `image@<pin>`, so a pin bump leaves it unchanged.
+ */
+export function contentDigest(text: string): string {
+  const normalized = body(text)
+    .replace(ACTION_COMMIT, (_text, action: string) => `${action}@<pin>`)
+    .replace(IMAGE_PIN, (_text, repo: string) => `${repo}@<pin>`);
+  return `sha256:${sha256Hex(normalized)}`;
+}
+
+/**
+ * `file` with its marker added on the first line (the second after a shebang), or its existing
+ * marker replaced, for OpsCrew version `generator`. JavaScript files take `//`, the rest `#`.
+ */
+export function stampMarker<F extends { path: string; content: string }>(
+  file: F & { template: { id: string; revision: number } },
+  generator: string,
+): F {
+  const syntax: MarkerSyntax = /\.m?js$/.test(file.path) ? "//" : "#";
+  const line = markerLine(
+    {
+      generator,
+      template: file.template.id,
+      revision: file.template.revision,
+      digest: contentDigest(file.content),
+    },
+    syntax,
+  );
+  const { lines: all, at } = lines(body(file.content));
+  all.splice(at, 0, line);
+  return { ...file, content: all.join("\n") };
+}
+
+/** `[major, minor, patch]` of a version such as `0.2.14` or `0.2.14-dev.<sha>`. */
+function release(version: string): number[] | undefined {
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
+  return match ? match.slice(1).map(Number) : undefined;
+}
+
+/** Whether version `a` is a higher release than `b`, by major.minor.patch only. */
+function isHigher(a: string, b: string): boolean {
+  const [ra, rb] = [release(a), release(b)];
+  if (ra === undefined || rb === undefined) return false;
+  const diff = ra.findIndex((n, i) => n !== rb[i]);
+  return diff !== -1 && (ra[diff] as number) > (rb[diff] as number);
+}
+
+/**
+ * How the `existing` copy relates to `rendered`, the stamped file OpsCrew would write now:
+ * - with a marker whose digest matches its content, `recognized`, or `newer` when a higher OpsCrew
+ *   version than `rendered`'s wrote it;
+ * - with a marker whose digest does not match, `edited`;
+ * - without a marker, `recognized` when its content equals `rendered`'s apart from pins, else
+ *   `unknown`.
+ */
+export function classifyCopy(existing: string, rendered: string): CopyState {
+  const marker = parseMarker(existing);
+  if (marker === undefined) {
+    return contentDigest(existing) === contentDigest(rendered) ? "recognized" : "unknown";
+  }
+  if (marker.digest !== contentDigest(existing)) return "edited";
+  const running = parseMarker(rendered)?.generator;
+  return running !== undefined && isHigher(marker.generator, running) ? "newer" : "recognized";
+}
