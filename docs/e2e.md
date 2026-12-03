@@ -4833,9 +4833,9 @@ The steps:
    the group, the environment, the secure file and the pipeline, and say that the queue-time
    setting applies to every pipeline in the project. Afterwards, in Azure DevOps:
    - **Limit variables that can be set at queue time** is on in the project's settings;
-   - the environment, the variable group `opscrew-production` (its secrets hidden), the secure file
-     `opscrew-production-ssh-key` and the pipeline `opscrew-deploy` in `\OpsCrew` exist, each
-     with OpsCrew's description;
+   - the environment and the variable group `opscrew-<repo>-production` (its secrets hidden), the
+     secure file `opscrew-<repo>-production-ssh-key` and the pipeline `opscrew-deploy` in
+     `\OpsCrew\<repository>` exist, each with OpsCrew's description naming the repository's id;
    - each of the three resources is open to that pipeline alone and has a **Branch control** check
      allowing only `refs/heads/main`, and the environment an **Exclusive lock** check.
 
@@ -4870,6 +4870,57 @@ hand cleanup in Azure DevOps, the images in the registry, the branch `e2e-leak`,
 itself (revoke it under **User settings > Personal access tokens**). Turn **Limit variables that
 can be set at queue time** off again only if the project is the pass's alone and you want it as it
 was. Then list the Hetzner project: no server, SSH key or firewall of the app may be left.
+
+## PostgreSQL standby
+
+Feature 057's pass, run by hand: no test file runs it. It adds a standby to a deployed app's
+PostgreSQL on a second throwaway server, checks the copy, the readings and the read variables, then
+switches to the standby and copies the old primary back as the new standby, as a user does with
+[the guide](guide/databases.md#read-replicas-and-a-standby). Its results go into
+[the coverage page](e2e-coverage.md#live-results). The Docker test covers the same commands on one
+machine; this pass adds two real servers, their private network and the deploy workflow.
+
+**What it needs:** a Hetzner token (three throwaway servers: the app's, the primary's and the
+standby's, for an hour or two, a few cents), a GitHub repository with GitHub Actions, and a
+Cloudflare token for the app's domain if the app has one. The cross-provider run needs a second
+provider's token too and is the pass's last part.
+
+The steps:
+
+1. **Deploy with the database on its own server.** `examples/django-postgres` (or another app with PostgreSQL)
+   on a Hetzner server with `db` placed on a server of its own, as
+   [the guide](guide/split-placement.md) shows. Provision, merge, deploy: the site check passes.
+2. **Add the standby.** Add a `standby` server and `replica: { server: standby }` on `db`. Run
+   provision: the plan names the cap (the smaller of 10 GB and 20 % of the primary's disk), the
+   one restart and the first copy's size. Merge and deploy: `db` restarts once, and the standby's
+   server runs its `db` stopped (no copy yet).
+3. **The copy.** Run provision again: one approval for the copy, then OpsCrew waits for
+   `streaming` and records `deployment.replicas.db`. `opscrew status` shows the standby streaming
+   with its lag; `opscrew advise` proposes nothing. Publish (provision, merge): the app's
+   `DATABASE_REPLICA_URL` names the standby, and a row written on the primary is read through it
+   within seconds.
+4. **The network.** From the app's server the standby's 5432 answers; from a server outside the
+   private network neither database answers.
+5. **The cap.** Stop the standby's `db` and write enough on the primary to pass `unreserved` (or set
+   a 1 GB cap first): `opscrew advise` warns with the safe size; once `lost`, status says so and
+   advise names `npx opscrew db replica rebuild`. Start the standby again and rebuild it.
+6. **The switch.** `npx opscrew db promote --plan-only`, then approve it with `--confirm standby`.
+   The old primary stops with its restart off, the standby takes a write, the app answers from the
+   new primary, and the deploys pause. A deploy started now skips its job, saying why. Provision
+   opens the pull request; until it is merged the deploys stay paused. After the merge, provision
+   resumes them and starts a deploy, which keeps the old primary stopped.
+7. **The rebuild.** `npx opscrew db replica rebuild` (typed name: the old primary's server) copies
+   the new primary onto it; it streams and status shows it as the standby.
+8. **An unreachable old primary.** Turn off the primary's server in the provider's console and
+   promote again: the plan says the server can't be reached, the second typed confirmation names
+   it, and the switch completes. Turn the server back on: the next deploy keeps its `db` stopped.
+9. **Removal.** Remove `replica` and the standby's server: provision drops the slot after the
+   deploy (one approval) and clears the record.
+10. **Cross-provider (last).** Repeat steps 2 and 3 with the standby at a second provider: the plan
+    gives the traffic note (size and daily changes, no price), and the copy streams over the private
+    network.
+
+Cleanup: `opscrew destroy` removes every server; list the provider's servers afterwards to prove it.
 
 ## Price tables
 

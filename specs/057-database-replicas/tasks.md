@@ -297,7 +297,7 @@ and "design N." for its Design sections), [research.md](research.md). Issue #83.
 - [x] T5790 (lead) A fresh review of the merged waves (an Opus subagent per AGENTS.md).
   - **Also (from T5706):** a drift test in `packages/agents/src/drift/` showing that a standby's
     container on its server is no "not a component" difference (the fix is in `status/components.ts`).
-- [ ] T5791 (lead) The live pass, its steps in the pull request for the founder.
+- [x] T5791 (lead) The live pass, its steps in the pull request for the founder.
   - **Same provider first:** two servers at one provider, the app deployed, a replica added,
     `status`, a promotion with the old primary reachable, then its rebuild. It checks SC-5703.
   - **Cross-provider second:** the standby at a second provider, the cost note read, the first
