@@ -1062,7 +1062,7 @@ Read 2026-11-28 from: https://developers.upcloud.com/1.3/ ; /1.3/1-introduction/
 ### 1. API and sign-in
 - Base URL `https://api.upcloud.com/`, version in path, e.g. `/1.3/server`; current API version is 1.3 (/1.3/2-architecture/, /1.3/1-introduction/).
 - Bearer API token is the primary method: `Authorization: Bearer <token>` (/2-architecture/). HTTP Basic "is also accepted but is discouraged and will be deprecated and disabled later"; docs recommend a sub-account for Basic (/2-architecture/). To use Basic you must first enable API access in the control panel (/2-architecture/).
-- Token format: prefix `ucat_` + id, e.g. `ucat_01DQE3AJDEBFEKECFM558TGH2F` (/24-api-tokens/). Created in control panel (Account > API tokens), via API or `upctl` (getting-started-upcloud-api, /2-architecture/). Shown once.
+- Token format: `ucat_` + 26 Crockford base32 characters (/24-api-tokens/). Created in control panel (Account > API tokens), via API or `upctl` (getting-started-upcloud-api, /2-architecture/). Shown once.
 - Create: `POST /1.3/account/tokens` fields `name` (1-1024 chars, required), `expires_at` (RFC 3339) or `expires_in` (e.g. `1h30min`), max 8760h (365 days), `can_create_tokens` (bool, default false), `allowed_ip_ranges` (0-100 CIDR/IP; empty list = denied everywhere; unset = account IP filters, else 0.0.0.0/0). Also `GET /1.3/account/tokens`, `GET/DELETE /1.3/account/tokens/{id}` (/24-api-tokens/). Tokens are NOT scoped by resource/permission in the docs read; scoping is by IP range and expiry only. The getting-started guide says "creating a token under a dedicated subaccount allows stricter permission scoping" (getting-started-upcloud-api; whether a token inherits a sub-account's permissions: unverified).
 - Sub-account: `POST /1.3/account/sub` with `allow_api` (yes/no; "no effect on API tokens"), `allow_gui`, `roles` (billing, aux_billing, technical), `server_access` (list of {uuid or `*`, storage yes/no}), `storage_access` (UUIDs or `*`), `tag_access` (list of {name, storage}), `network_access` (default `*`), `ip_filters` (CIDR/range/IP; API only from those) (/3-accounts/). Sub-accounts can only access servers and storages and their own details (/3-accounts/). Username 4-64 chars; currency EUR/GBP/USD/SGD (/3-accounts/).
 - Terraform provider env vars: `UPCLOUD_USERNAME`, `UPCLOUD_PASSWORD`, `UPCLOUD_TOKEN` (token marked "experimental"; also read from system keyring populated by `upctl account login`). Provider args `request_timeout_sec` (default 120), `retry_max`, `retry_wait_min_sec`, `retry_wait_max_sec` (docs/index.md).
@@ -1282,11 +1282,10 @@ What the port changed:
 - **The module** takes `mesh_ssh_port`, which the shared server firewall's step has read since the mesh feature.
 - **The live test** reaches UpCloud through the registry (`cloudProvider("upcloud")`) and its own small fetch,
   since the CLI doesn't depend on the provider package.
-- **Still needed in shared code, not in the port:** the server firewall's step as a cloud-init boothook needs
-  `server-firewall.sh.tftpl` beside every `firewallCheck: "server"` module whatever its first boot (iac-templates'
-  `serverModuleFiles` ships it only with `firstBoot: "script"` today), and the never-restart guard and the console
-  hint of `agents`' `shared/wait.ts` keyed on `firewallCheck` rather than on `firstBoot`. Those are the
-  contributor's commit 490486845, which #69 approved; the port leaves them to the lead. Kamatera's shared first-boot
+- **The shared code the boothook needs,** in this branch (6e05eaedc, the contributor's 490486845 that #69 approved,
+  and a957b7b23; see plan 16.): iac-templates ships `server-firewall.sh.tftpl` beside every
+  `firewallCheck: "server"` module whatever its first boot, and `agents`' `shared/wait.ts` keys its never-restart
+  guard and its console hint on `firewallCheck` rather than on `firstBoot`. Kamatera's shared first-boot
   script can't carry UpCloud's first boot instead: UpCloud's Ubuntu template runs cloud-init with UpCloud's own
   datasource, so the script's `cloud-init clean` and NoCloud seed would run nested inside cloud-init and run the
   user data again.

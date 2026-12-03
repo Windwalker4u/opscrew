@@ -513,9 +513,11 @@ function ownFirewall(profile: ReadyProfile): boolean {
 
 /**
  * What to check about a new server that doesn't answer, then `again`: the server in the provider's
- * console, or, where the first boot runs as its startup script (`firstBoot` `script`, Kamatera) or
- * sets up the server's own firewall (`firewallCheck` `server`, Kamatera and UpCloud), the first
- * boot's log there, saying that it powers the server off when it can't set up that firewall.
+ * console, or, where the first boot runs as its startup script (`firstBoot` `script`, Kamatera),
+ * the first boot's log there. Where the server sets up its own firewall (`firewallCheck` `server`),
+ * it says that the server powers itself off when it can't; with a cloud-init first boot (UpCloud),
+ * whose server has no password to log in to the console with, the log is read over SSH once the
+ * server answers.
  */
 function consoleHint(profile: ReadyProfile, again: string): string {
   const noun = profile.serverNoun;
@@ -530,6 +532,9 @@ function consoleHint(profile: ReadyProfile, again: string): string {
   const off = own
     ? ", which powers it off rather than leave it reachable without its own firewall"
     : "";
+  if (!script) {
+    return `The ${noun} ${runs}${off}. Check in the ${where} whether it is off; once it answers SSH, read that step's log, ${FIRST_BOOT_LOG}, over SSH, then ${again}`;
+  }
   return `The ${noun} ${runs}${off}. Read its log, ${FIRST_BOOT_LOG}, from the ${noun}'s console in the ${where}, then ${again}`;
 }
 
@@ -677,14 +682,13 @@ export async function readyNewServer(
     }
     if (outcome === "unreachable") {
       // Without the deploy user's login nothing shows what the server holds: no install. A first
-      // boot run as a startup script, or one that sets up the server's own firewall first, has its
-      // log in the console instead.
-      const inConsole =
-        cloudDefinition(profile)?.terraform.firstBoot === "script" || ownFirewall(profile);
+      // boot run as a startup script has its log in the console instead; a cloud-init one, own
+      // firewall or not, is read over SSH (its SSH answered, so a firewall step is done).
+      const script = cloudDefinition(profile)?.terraform.firstBoot === "script";
       throw new OpsCrewError(
         "PROVIDER_ERROR",
         `${subject} did not let the deploy user in to check its first-boot setup within ${durationText(CLOUD_INIT_WAIT_MS)}.`,
-        { hint: inConsole ? consoleHint(profile, input.again) : checkHint },
+        { hint: script ? consoleHint(profile, input.again) : checkHint },
       );
     }
     const failure = setupFailure(subject, outcome, await failedSetupSteps(remote));

@@ -122,8 +122,9 @@ won't, so it leaves UpCloud's firewall off and installs the server's own statefu
   reachable. OpsCrew doesn't offer to restart it. If anything starts it again (UpCloud's
   Terraform provider starts a server after changing it), the step runs again at that boot, and
   powers the server off again if it still fails: the step stops running only once it has
-  succeeded. Read why in its first boot's log, `/var/log/opscrew-first-boot.log`, from
-  the server's console in UpCloud's control panel.
+  succeeded. The server has no password, so its console in UpCloud's control panel has no login:
+  once the server answers SSH, read the step's log, `/var/log/opscrew-first-boot.log`, and
+  cloud-init's (`cloud-init status --long`) over SSH as `deploy`.
 - **Kept across reboots:** the rules are in `/etc/opscrew/firewall.nft`, which OpsCrew's own unit,
   `opscrew-firewall.service`, loads at every boot before the network and Docker. It replaces only
   OpsCrew's table, never the rules Docker and ufw keep.
@@ -141,9 +142,10 @@ won't, so it leaves UpCloud's firewall off and installs the server's own statefu
   (mode `0600`, root-owned) under a dead-man rollback: if a fresh SSH login fails afterwards, the
   server puts both files back and reloads the old rules. The first boot's step never runs again
   once it has succeeded, so a reboot keeps the updated rules. If `npx opscrew secure` finds the live
-  rules differ from the plan, run `npx opscrew provision` when the plan's networks changed, or as
-  root from the server's console run `systemctl restart opscrew-firewall.service` when the live
-  rules were altered outside OpsCrew.
+  rules differ from the plan, run `npx opscrew provision` when the plan's networks changed, or
+  restart the server in UpCloud's control panel when the live rules were altered outside OpsCrew:
+  `opscrew-firewall.service` loads `/etc/opscrew/firewall.nft` again at the boot (the server has
+  no password, so there is no console login to restart the unit from).
 - **UpCloud's firewall stays off.** Don't turn it on in the control panel with only the ports your
   app serves: being stateless, it would then drop the answers to the server's own connections, so
   the server could no longer download updates or images.
