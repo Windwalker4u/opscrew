@@ -143,7 +143,7 @@ describe("opscrew_bug_report_publish", () => {
     expect(tool?.description).toContain(BUG_REPORT_REPO);
     expect(tool?.annotations).toMatchObject({
       readOnlyHint: false,
-      destructiveHint: false,
+      destructiveHint: true,
       openWorldHint: true,
     });
 
