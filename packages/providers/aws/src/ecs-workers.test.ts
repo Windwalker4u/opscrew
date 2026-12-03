@@ -249,10 +249,25 @@ describe("034 the deploy rolls the release out to every worker (#87)", () => {
     expect(workflow).toContain('--task-definition "$WORKER_TD_ARN"');
     // Every service is updated before the job waits, so the rollouts run side by side.
     const update = workflow.indexOf('--service "$SERVICE_NAME-$WORKER"');
-    const waitWeb = workflow.indexOf("aws ecs wait services-stable");
+    const wait = workflow.indexOf("aws ecs wait services-stable");
     expect(update).toBeGreaterThan(0);
-    expect(waitWeb).toBeGreaterThan(update);
-    expect(workflow).toContain('--services "$SERVICE_NAME-$WORKER"');
+    expect(wait).toBeGreaterThan(update);
+    // One wait for the web service and every worker, 10 services a call (the CLI's limit).
+    expect(workflow.split("aws ecs wait services-stable")).toHaveLength(2);
+    expect(workflow).toContain('SERVICES=("$SERVICE_NAME")');
+    expect(workflow).toContain('SERVICES+=("$SERVICE_NAME-$WORKER")');
+    expect(workflow).toContain("for ((i = 0; i < ${#SERVICES[@]}; i += 10)); do");
+    expect(workflow).toContain('--services "${SERVICES[@]:i:10}"');
+  });
+
+  it("a worker named as an HCL keyword is a quoted key", () => {
+    const { compute } = rendered(target(), [
+      { name: "for", command: "run", count: 1, single: false },
+      { name: "queue", command: "run", count: 1, single: false },
+    ]);
+    const workers = block(compute, "locals {\n  workers = {");
+    expect(workers).toContain('"for" = {');
+    expect(workers).toContain("queue = {");
   });
 
   it("a worker's secrets get the account's ARN start, as the web task's", () => {
@@ -321,7 +336,7 @@ describe("034 a worker runs at its own memory and stop grace (#87)", () => {
       horizon: ["256", "1024", 90],
       // 0.25 vCPU takes 2 GB at most, so 0.5 vCPU with 3 GB.
       export: ["512", "3072", 30],
-      // ECS waits at most 120 seconds before it kills a container.
+      // On Fargate ECS waits at most 120 seconds before it kills a container.
       drain: ["256", "512", 120],
     });
     // The HCL's task definitions have the same sizes.
@@ -343,7 +358,8 @@ describe("034 a worker runs at its own memory and stop grace (#87)", () => {
       queue: ["256", "256", 30],
       horizon: ["256", "768", 90],
       export: ["256", "3000", 30],
-      drain: ["256", "512", 120],
+      // On EC2 AWS documents no such limit: the plan's 600 seconds.
+      drain: ["256", "512", 600],
     });
   });
 
@@ -380,18 +396,54 @@ describe("034 a worker starts as on OpsCrew's servers (#87)", () => {
     expect(ecsWorkerCommand("./bin/server jobs")).toEqual(["./bin/server", "jobs"]);
   });
 
-  it("anything a shell must read goes through sh -c, with exec so the worker gets SIGTERM", () => {
-    for (const command of [
-      "node worker.js 2>&1",
-      "node worker.js --queue=$QUEUE",
-      "NODE_ENV=production node worker.js",
-      "exec node worker.js",
-      'node worker.js "a b"',
-    ]) {
-      expect(ecsWorkerCommand(command), command).toEqual(["sh", "-c", `exec ${command}`]);
+  it("anything a shell must read goes through sh -c, with exec where exec can run it", () => {
+    for (const [command, script] of SHELL_STARTS) {
+      expect(ecsWorkerCommand(command), command).toEqual(["sh", "-c", script]);
     }
   });
 });
+
+/**
+ * How a worker's command that a shell must read starts: its script, with `exec` where exec can
+ * run it. The same table as iac-templates' worker tests (OpsCrew's servers), which must give the
+ * same results (#87).
+ */
+const SHELL_STARTS: ReadonlyArray<readonly [command: string, script: string]> = [
+  ["node a.js > out", "exec node a.js > out"],
+  ["node a.js < in", "exec node a.js < in"],
+  ["node `which a`", "exec node `which a`"],
+  ["node 'a b.js'", "exec node 'a b.js'"],
+  ['node "a b.js"', 'exec node "a b.js"'],
+  ["node *.js", "exec node *.js"],
+  ["node ~/a.js", "exec node ~/a.js"],
+  ["rq worker $QUEUES", "exec rq worker $QUEUES"],
+  // Leading assignments go before exec, which passes them to the command.
+  ["NODE_ENV=production node a.js", "NODE_ENV=production exec node a.js"],
+  ["FOO=1 BAR=x celery -A shop worker", "FOO=1 BAR=x exec celery -A shop worker"],
+  // A chain or a pipeline: exec would end it at its first command.
+  ["node a.js && node b.js", "node a.js && node b.js"],
+  ["cd app && node worker.js", "cd app && node worker.js"],
+  ["node a.js || true", "node a.js || true"],
+  ["node a.js; node b.js", "node a.js; node b.js"],
+  ["node a.js | tee out", "node a.js | tee out"],
+  // A shell's own builtins and keywords, which exec can't run.
+  ["exec node a.js", "exec node a.js"],
+  ["cd app", "cd app"],
+  [". ./env.sh", ". ./env.sh"],
+  ["source env.sh", "source env.sh"],
+  ["export A=1", "export A=1"],
+  ["ulimit -n 4096", "ulimit -n 4096"],
+  ["set -e", "set -e"],
+  ["trap exit TERM", "trap exit TERM"],
+  ["eval node", "eval node"],
+  ["if", "if"],
+  ["for", "for"],
+  ["while", "while"],
+  ["case", "case"],
+  ["A=1 cd app", "A=1 cd app"],
+  // An assignment whose value a shell must read: left as it is.
+  ['A="x y" node a.js', 'A="x y" node a.js'],
+];
 
 describe("034 workers are checked before anything renders (#87)", () => {
   it("refuses workers on a compute that runs only the web process", () => {

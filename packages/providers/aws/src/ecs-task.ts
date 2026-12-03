@@ -287,14 +287,21 @@ export function ecsWorkerTaskSettings(
 }
 
 /**
- * ECS waits at most 120 seconds for a container to stop after SIGTERM before it kills it, 30 by
- * default (`stopTimeout`, task_definition_parameters.html), so a longer stop grace is cut to 120.
+ * On Fargate ECS waits at most 120 seconds for a container to stop after SIGTERM before it kills
+ * it, 30 by default (`stopTimeout`, task_definition_parameters.html for Fargate), so a longer
+ * stop grace is cut to 120 there. AWS documents no such maximum on EC2.
  */
-const ECS_MAX_STOP_TIMEOUT_SECONDS = 120;
+const FARGATE_MAX_STOP_TIMEOUT_SECONDS = 120;
 
-/** The seconds ECS gives a stopping worker copy to finish its job (`stopTimeout`) (#87). */
-export function ecsWorkerStopTimeout(worker: ManagedCloudWorker): number {
-  return Math.min(worker.stopGraceSeconds ?? 30, ECS_MAX_STOP_TIMEOUT_SECONDS);
+/**
+ * The seconds ECS gives a stopping worker copy to finish its job (`stopTimeout`) (#87): its stop
+ * grace, 30 without one, at most 120 on Fargate.
+ */
+export function ecsWorkerStopTimeout(task: AwsEcsTaskSettings, worker: ManagedCloudWorker): number {
+  const seconds = worker.stopGraceSeconds ?? 30;
+  return task.launchType === "FARGATE"
+    ? Math.min(seconds, FARGATE_MAX_STOP_TIMEOUT_SECONDS)
+    : seconds;
 }
 
 /** A worker's name: an ECS service and task definition family suffix, and an HCL map key. */
@@ -361,18 +368,41 @@ const SHELL_WORDS: ReadonlySet<string> = new Set([
   ...["while", "until", "do", "done", "case", "esac", "in"],
 ]);
 
+/** Leading `VAR=value` assignments whose values need no shell to read, each with its space. */
+const PLAIN_ASSIGNMENTS = /^(?:[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_@%+=:,./-]*[ \t]+)*/;
+
+/**
+ * `script` started with `exec`, so the command it runs is PID 1 and gets SIGTERM: after its leading
+ * plain `VAR=value` assignments, which exec passes to the command. As it is when exec can't run
+ * it: a chain or a pipeline (`&&`, `||`, `;`, `|`), whose later commands exec would never reach,
+ * or a shell builtin, keyword or other assignment first (`cd`, `if`, `A="x y"`). The same rule as
+ * iac-templates' `execScript` (OpsCrew's servers), with the same cases tested.
+ */
+function execScript(script: string): string {
+  const trimmed = script.trim();
+  if (/&&|[;|]/.test(trimmed)) return trimmed;
+  const assignments = PLAIN_ASSIGNMENTS.exec(trimmed)?.[0] ?? "";
+  const rest = trimmed.slice(assignments.length);
+  const first = rest.split(/[ \t]/, 1)[0] ?? "";
+  if (first === "" || /^[A-Za-z_][A-Za-z0-9_]*=/.test(first) || SHELL_WORDS.has(first)) {
+    return trimmed;
+  }
+  return `${assignments}exec ${rest}`;
+}
+
 /**
  * How ECS starts a worker's command (#87), as OpsCrew's servers start one (iac-templates'
  * `oneOffStart`): plain words in exec form, so the image's own ENTRYPOINT gets them (in an image
  * with no shell too); anything a shell must read (`&&`, `$VAR`, quotes, a leading `VAR=value`, a
- * builtin) through `sh -c` with `exec`, so the worker is PID 1 and gets ECS's SIGTERM.
+ * builtin) through `sh -c`, with `exec` where exec can run it (`execScript`), so the worker is
+ * PID 1 and gets ECS's SIGTERM.
  */
 export function ecsWorkerCommand(command: string): string[] {
   const words = command.trim().split(/[ \t]+/);
   const first = words[0] ?? "";
   const plain =
     words.every((word) => PLAIN_WORD.test(word)) && !first.includes("=") && !SHELL_WORDS.has(first);
-  return plain ? words : ["sh", "-c", `exec ${command}`];
+  return plain ? words : ["sh", "-c", execScript(command)];
 }
 
 /** How a rendering names the values the container takes from elsewhere. */

@@ -86,7 +86,7 @@ const VARIANTS: ReadonlyArray<{
   {
     name: "ecs-ec2 with workers, one instance",
     preset: "balanced",
-    sets: ["compute.service=ecs-ec2", "compute.desiredCount=1", "compute.instanceType=t4g.large"],
+    sets: ["compute.service=ecs-ec2", "compute.desiredCount=1", "compute.instanceType=t4g.xlarge"],
     workers: true,
   },
   {
@@ -163,6 +163,8 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
                   stopGraceSeconds: 300,
                 },
                 { name: "beat", command: "celery -A shop beat", count: 1, single: true },
+                // An HCL keyword as a map key must be quoted, or the file doesn't parse.
+                { name: "for", command: "node for.js", count: 1, single: false },
               ],
             }
           : {}),

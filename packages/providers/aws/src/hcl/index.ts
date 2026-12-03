@@ -62,6 +62,22 @@ export function hclString(value: string): string {
     .replace(/%\{/g, () => "%%{");
 }
 
+/**
+ * HCL's keywords, quoted when they are an object's key: a bare `for` there starts a `for`
+ * expression, so `{ for = 1 }` doesn't parse (a worker can be named `for`, #87).
+ */
+const HCL_KEYWORDS: ReadonlySet<string> = new Set([
+  "for",
+  "in",
+  "if",
+  "else",
+  "endfor",
+  "endif",
+  "true",
+  "false",
+  "null",
+]);
+
 /** An HCL expression, written as is (a reference such as `var.app_image`). */
 class HclExpr {
   constructor(readonly hcl: string) {}
@@ -78,7 +94,8 @@ function hclValue(value: EcsContainerValue<HclExpr>, indent: string): string {
   }
   // As `tofu fmt`: the `=` of consecutive one-line attributes lines up.
   const entries = Object.entries(value).map(([key, item]) => ({
-    key: /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) ? key : `"${hclString(key)}"`,
+    key:
+      /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && !HCL_KEYWORDS.has(key) ? key : `"${hclString(key)}"`,
     text: hclValue(item, inner),
   }));
   const lines: string[] = [];
@@ -1121,7 +1138,7 @@ function renderEcsWorkers(
           single: worker.single,
           cpu: String(size.cpu),
           memory: String(size.memoryMb),
-          stop_timeout: ecsWorkerStopTimeout(worker),
+          stop_timeout: ecsWorkerStopTimeout(task, worker),
         },
       ];
     }),

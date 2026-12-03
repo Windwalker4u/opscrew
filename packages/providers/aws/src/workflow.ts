@@ -255,7 +255,7 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): string {
           ecsAppContainer(settings, refs, secrets.names, {
             command: ecsWorkerCommand(worker.command),
             name: worker.name,
-            stopTimeout: ecsWorkerStopTimeout(worker),
+            stopTimeout: ecsWorkerStopTimeout(task, worker),
           }),
         ),
       ];
@@ -281,6 +281,7 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): string {
     workers.length === 0
       ? ""
       : `
+          SERVICES=("$SERVICE_NAME")
           for WORKER in $(jq -r 'keys[]' <<< "$WORKER_TASK_DEFINITIONS"); do
             jq -c --arg w "$WORKER" '.[$w]' <<< "$WORKER_TASK_DEFINITIONS" | ${fill.replaceAll("\n            ", "\n              ")}
             WORKER_TD_ARN=$(aws ecs register-task-definition --cli-input-json file://task-definition.json --query 'taskDefinition.taskDefinitionArn' --output text)
@@ -288,15 +289,18 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): string {
               --cluster "$SERVICE_NAME" \\
               --service "$SERVICE_NAME-$WORKER" \\
               --task-definition "$WORKER_TD_ARN"
+            SERVICES+=("$SERVICE_NAME-$WORKER")
           done`;
-  const workersWait =
+  // One wait for them all; the AWS CLI takes at most 10 services a call.
+  const wait =
     workers.length === 0
-      ? ""
-      : `
-          for WORKER in $(jq -r 'keys[]' <<< "$WORKER_TASK_DEFINITIONS"); do
+      ? `aws ecs wait services-stable \\
+            --cluster "$SERVICE_NAME" \\
+            --services "$SERVICE_NAME"`
+      : `for ((i = 0; i < \${#SERVICES[@]}; i += 10)); do
             aws ecs wait services-stable \\
               --cluster "$SERVICE_NAME" \\
-              --services "$SERVICE_NAME-$WORKER"
+              --services "\${SERVICES[@]:i:10}"
           done`;
   return `      - name: Register the release's ECS task definition${workers.length === 0 ? "" : "s"} and roll ${workers.length === 0 ? "it" : "them"} out
         env:
@@ -322,9 +326,7 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): string {
             --cluster "$SERVICE_NAME" \\
             --service "$SERVICE_NAME" \\
             --task-definition "$NEW_TD_ARN"${workersRollout}
-          aws ecs wait services-stable \\
-            --cluster "$SERVICE_NAME" \\
-            --services "$SERVICE_NAME"${workersWait}`;
+          ${wait}`;
 }
 
 /** Renders the keyless OIDC GitHub Actions deploy workflow for an AWS managed target. */

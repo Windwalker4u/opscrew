@@ -1754,6 +1754,34 @@ describe("AWS runs the app's workers on ECS (#87)", () => {
     ).toBeCloseTo(halfGbMonth, 1);
   });
 
+  it("a worker the user added steers lean away from Lambda and Lightsail, as a detected one does", async () => {
+    const { deps } = await createTestDeps();
+    const first = await runAwsDesign(deps, { optionId: "aws-lean", allowWorkspaceFallback: true });
+    expect(["lambda-web", "lightsail-containers"]).toContain(first.target.compute);
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...first.plan,
+      processes: {
+        ...first.plan.processes,
+        workers: [
+          {
+            name: "mailer",
+            command: "node dist/mail.js",
+            source: "user",
+            count: 1,
+            single: false,
+            stopGraceSeconds: 30,
+            memoryMb: 256,
+            enabled: true,
+          },
+        ],
+      },
+      updatedAt: "2026-11-27T13:00:00.000Z",
+    });
+    const again = await runAwsDesign(deps, { optionId: "aws-lean", allowWorkspaceFallback: true });
+    expect(again.target.compute).toBe("ec2-compose");
+    expect(again.plan.processes.workers.map((w) => w.name)).toEqual(["mailer"]);
+  });
+
   it("steers an app with workers away from Lambda, and refuses a compute that runs only the web process", async () => {
     const { deps } = await createTestDeps();
     await withWorkers(deps);

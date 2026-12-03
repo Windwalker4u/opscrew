@@ -122,7 +122,8 @@ Each of your app's workers (`processes.workers` in `opscrew/plan.yaml`) runs on 
 service: your app's image with the worker's command and the web task's secrets, no load balancer
 and no port, as many copies as its `count`. It gets its own `memoryMb` (on Fargate, the smallest
 size AWS allows that holds it, at the web task's CPU or more) and waits `stopGraceSeconds` for a
-stopping copy, at most 120 seconds, ECS's limit. Design adds the workers it finds with their
+stopping copy: on Fargate at most 120 seconds, ECS's limit there; on EC2 the full time. Design
+adds the workers it finds with their
 command, keeps your edits on a re-design, and prices a task for each copy that runs, at its own
 size. A worker marked `single` (a scheduler) stops its old copy before the new one starts,
 so it never runs twice. Lambda and Lightsail run only the web process, so design refuses them for

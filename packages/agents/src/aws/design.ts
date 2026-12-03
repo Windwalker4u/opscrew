@@ -201,8 +201,22 @@ export async function runAwsDesign(
     }
   >();
 
+  // The plugin reads the app's workers from facts.workers, to pick a compute that runs them and a
+  // cache that keeps queued jobs: the detected ones, and the enabled ones the user added to the
+  // plan, so lean steers away from Lambda and Lightsail for those too.
+  const userWorkers = running.filter((worker) => worker.source === "user");
+  const designFacts =
+    userWorkers.length === 0
+      ? facts
+      : {
+          ...facts,
+          workers: [
+            ...(facts.workers ?? []),
+            ...userWorkers.map((worker) => ({ name: worker.name, source: "user" })),
+          ],
+        };
   for (const preset of PRESETS) {
-    const raw = plugin.designTarget({ facts, requirements, preset });
+    const raw = plugin.designTarget({ facts: designFacts, requirements, preset });
     const { target, afterMonthlyUsd } = withWorkerTasks(
       plugin,
       AwsTargetSchema.parse(raw.target),

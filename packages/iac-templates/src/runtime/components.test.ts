@@ -29,6 +29,48 @@ type Service = Record<string, unknown> & {
   command?: string[];
 };
 
+/**
+ * How a worker's command that a shell must read starts: its script, with `exec` where exec can
+ * run it. The same table as `@opscrew/provider-aws`'s ECS worker tests, which must give the same
+ * results (#87).
+ */
+const SHELL_STARTS: ReadonlyArray<readonly [command: string, script: string]> = [
+  ["node a.js > out", "exec node a.js > out"],
+  ["node a.js < in", "exec node a.js < in"],
+  ["node `which a`", "exec node `which a`"],
+  ["node 'a b.js'", "exec node 'a b.js'"],
+  ['node "a b.js"', 'exec node "a b.js"'],
+  ["node *.js", "exec node *.js"],
+  ["node ~/a.js", "exec node ~/a.js"],
+  ["rq worker $QUEUES", "exec rq worker $QUEUES"],
+  // Leading assignments go before exec, which passes them to the command.
+  ["NODE_ENV=production node a.js", "NODE_ENV=production exec node a.js"],
+  ["FOO=1 BAR=x celery -A shop worker", "FOO=1 BAR=x exec celery -A shop worker"],
+  // A chain or a pipeline: exec would end it at its first command.
+  ["node a.js && node b.js", "node a.js && node b.js"],
+  ["cd app && node worker.js", "cd app && node worker.js"],
+  ["node a.js || true", "node a.js || true"],
+  ["node a.js; node b.js", "node a.js; node b.js"],
+  ["node a.js | tee out", "node a.js | tee out"],
+  // A shell's own builtins and keywords, which exec can't run.
+  ["exec node a.js", "exec node a.js"],
+  ["cd app", "cd app"],
+  [". ./env.sh", ". ./env.sh"],
+  ["source env.sh", "source env.sh"],
+  ["export A=1", "export A=1"],
+  ["ulimit -n 4096", "ulimit -n 4096"],
+  ["set -e", "set -e"],
+  ["trap exit TERM", "trap exit TERM"],
+  ["eval node", "eval node"],
+  ["if", "if"],
+  ["for", "for"],
+  ["while", "while"],
+  ["case", "case"],
+  ["A=1 cd app", "A=1 cd app"],
+  // An assignment whose value a shell must read: left as it is.
+  ['A="x y" node a.js', 'A="x y" node a.js'],
+];
+
 /** `plan` with `app.build` for `builder`, `probe` and `memoryMb`, and these processes. */
 function withApp(
   plan: DeployPlan,
@@ -534,42 +576,32 @@ describe("the workers", () => {
       }),
     );
     expect(plain.queue?.command).toEqual(["php", "artisan", "queue:work", "--tries=3"]);
-    const shells = [
-      "node a.js && node b.js",
-      "node a.js || true",
-      "node a.js; node b.js",
-      "node a.js | tee out",
-      "node a.js > out",
-      "node a.js < in",
-      "node `which a`",
-      "node 'a b.js'",
-      'node "a b.js"',
-      "node *.js",
-      "node ~/a.js",
-      "NODE_ENV=production node a.js",
-      // A shell's own builtins and keywords, which no image has as a program.
-      "exec node a.js",
-      "cd app",
-      ". ./env.sh",
-      "source env.sh",
-      "export A=1",
-      "ulimit -n 4096",
-      "set -e",
-      "trap exit TERM",
-      "eval node",
-      "if",
-      "for",
-      "while",
-      "case",
-    ];
-    for (const command of shells) {
+    for (const [command, script] of SHELL_STARTS) {
       const rendered = services(
         withApp(withServices([]), {
           builder: "own-dockerfile",
           workers: [{ name: "worker", command, source: "user" }],
         }),
       );
-      expect(rendered.worker?.command).toEqual(["sh", "-c", `exec ${command}`]);
+      // Compose reads `$` itself, so the file doubles it for the shell.
+      const literal = script.replace(/\$/g, () => "$$");
+      expect(rendered.worker?.command, command).toEqual(["sh", "-c", literal]);
+    }
+  });
+
+  it("start a chain, a builtin or a shell assignment without exec under every builder", () => {
+    for (const builder of ["railpack", "buildpacks"] as const) {
+      for (const [command, script] of SHELL_STARTS) {
+        const rendered = services(
+          withApp(withServices([]), {
+            builder,
+            workers: [{ name: "worker", command, source: "user" }],
+          }),
+        );
+        expect(rendered.worker?.command, `${builder}: ${command}`).toEqual([
+          script.replace(/\$/g, () => "$$"),
+        ]);
+      }
     }
   });
 
