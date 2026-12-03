@@ -252,7 +252,15 @@ ${run.tail(lastStatus, 40)}`);
     /** Provision, merge the deploy-setup pull request and wait for its deploy (or dispatch one). */
     const provisionAndDeploy = async (what: string) => {
       const output = await envs.provision("prod", what);
-      await run.deployAny(what);
+      // A merge that changes only what the deploy doesn't read (opscrew/plan.yaml) starts no run:
+      // as provision's hint says, the stored values then reach the app by a deploy started by hand.
+      const sha = await run.mergeDeploySetup(what);
+      if (sha !== undefined && (await run.startsRun(sha, DEPLOY_WORKFLOW))) {
+        await run.expectRuns(sha, [DEPLOY_WORKFLOW], what);
+      } else {
+        log(`observed (${what}): the merge starts no deploy; running it on main`);
+        await run.deployMain(what);
+      }
       return output;
     };
     /** Waits for a workflow_dispatch deploy of `main` started at or after `since`. */
@@ -376,7 +384,13 @@ ${run.tail(lastStatus, 40)}`);
         log(`observed: status: ${line}`);
         const advise = (await run.opscrew("advise")).output;
         if (/standby|replica|slot/i.test(advise)) {
-          run.findings.push("step 3: advise mentions the standby while it streams");
+          const said = advise
+            .split(/\r?\n/)
+            .filter((line) => /standby|replica|slot/i.test(line))
+            .map((line) => run.scrub(line.trim()));
+          run.findings.push(
+            `step 3: advise mentions the standby while it streams: ${said.join(" | ")}`,
+          );
         }
         await provisionAndDeploy("the read variables");
         const shell = await envs.shell();
