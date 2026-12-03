@@ -67,6 +67,7 @@ export {
   MAX_SOURCE_FILES,
   pathDepth,
   SAFE_TRUSTED_PROXY_CIDRS,
+  stripComments,
   TEST_FILE,
   type TrustedProxyFinding,
   type TrustedProxyFramework,

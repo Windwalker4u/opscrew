@@ -235,6 +235,48 @@ describe("trusted-proxy inspectors (already configured vs missing vs unsafe wild
         'uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8000")), forwarded_allow_ips="*")\n',
       ),
     ).toMatchObject({ state: "unsafe-wildcard" });
+    // Escaped quotes inside JSON `sh -c` CMD (`\"*\"`) and non-literal `uvicorn.run` args are unsafe-wildcard.
+    expect(
+      inspectUvicornTrustedProxy(
+        "Dockerfile",
+        'FROM python:3.12\nCMD ["sh","-c","uvicorn app:app --forwarded-allow-ips=\\"*\\""]\n',
+      ),
+    ).toMatchObject({ state: "unsafe-wildcard" });
+    expect(
+      inspectUvicornTrustedProxy(
+        "main.py",
+        'uvicorn.run(app, forwarded_allow_ips=os.getenv("F", "*"))\n',
+      ),
+    ).toMatchObject({ state: "unsafe-wildcard" });
+    // Laravel `'**'` is treated as wildcard in both bootstrap/app.php and TrustProxies.php.
+    expect(
+      inspectLaravelTrustedProxy(
+        "bootstrap/app.php",
+        "<?php\nreturn Application::configure()->withMiddleware(function (Middleware $middleware) {\n  $middleware->trustProxies(at: '**');\n})->create();\n",
+      ),
+    ).toMatchObject({ state: "unsafe-wildcard" });
+    expect(
+      inspectLaravelTrustedProxy(
+        "app/Http/Middleware/TrustProxies.php",
+        "<?php\nclass TrustProxies extends Middleware {\n  protected $proxies = '**';\n}\n",
+      ),
+    ).toMatchObject({ state: "unsafe-wildcard" });
+    // Multi-line `/* ... */` block comments are ignored in Express and Laravel.
+    expect(
+      inspectExpressTrustedProxy('const app = express();\n/*\napp.enable("trust proxy");\n*/\n'),
+    ).toMatchObject({ state: "missing" });
+    expect(
+      inspectLaravelTrustedProxy(
+        "bootstrap/app.php",
+        "<?php\nreturn Application::configure()->withMiddleware(function (Middleware $middleware) {\n  /*\n  $middleware->trustProxies(at: '*');\n  */\n})->create();\n",
+      ),
+    ).toMatchObject({ state: "missing" });
+    // Multi-line Express literal array is parsed cleanly as safe (never misleading "dynamic expression ([)").
+    expect(
+      inspectExpressTrustedProxy(
+        'const app = express();\napp.set("trust proxy", [\n  "loopback",\n]);\n',
+      ),
+    ).toMatchObject({ state: "safe" });
   });
 });
 

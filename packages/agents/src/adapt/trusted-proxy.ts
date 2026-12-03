@@ -16,6 +16,7 @@ import {
   inspectUvicornTrustedProxy,
   isDockerfilePath,
   SAFE_TRUSTED_PROXY_CIDRS,
+  stripComments,
   UVICORN_SAFE_FORWARDED_ALLOW_IPS,
 } from "@opscrew/detect";
 import type { ProjectFacts } from "@opscrew/plan-schema";
@@ -32,53 +33,36 @@ const DJANGO_SETTINGS_PACKAGE = /(?:^|\/)settings\/[^/]+\.py$/;
 
 const manual = (reason: string): TrustedProxyEdit => ({ action: "manual", reason });
 
-/** Returns true when `line` starts with a single-line or block-comment prefix. */
-function isCommentLine(line: string, style: "js" | "php" | "hash"): boolean {
-  const trimmed = line.trimStart();
-  if (style === "js") {
-    return trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*");
-  }
-  if (style === "php") {
-    return (
-      trimmed.startsWith("//") ||
-      trimmed.startsWith("#") ||
-      trimmed.startsWith("/*") ||
-      trimmed.startsWith("*")
-    );
-  }
-  return trimmed.startsWith("#");
-}
-
-/** Replaces the first match on a non-comment line only; returns `undefined` if no active line matched. */
+/**
+ * Replaces the first match on a non-comment portion of a line (ignoring both single-line and
+ * multi-line block comments via `stripComments`). Returns `undefined` if no active line matched.
+ */
 function replaceOnActiveLine(
   text: string,
   style: "js" | "php" | "hash",
   pattern: RegExp,
-  replacer: string | ((...args: string[]) => string),
+  replacer: (...args: string[]) => string,
 ): string | undefined {
   const lines = text.split("\n");
+  const activeLines = stripComments(text, style).split("\n");
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i] ?? "";
-    if (isCommentLine(line, style)) continue;
-    if (pattern.test(line)) {
-      lines[i] =
-        typeof replacer === "string"
-          ? line.replace(pattern, replacer)
-          : line.replace(pattern, replacer);
-      return lines.join("\n");
-    }
+    const activeLine = activeLines[i] ?? "";
+    const activeMatch = pattern.exec(activeLine);
+    if (!activeMatch) continue;
+    // Apply the replacement at the exact offset matched in the comment-stripped line (1:1 lengths).
+    const before = line.slice(0, activeMatch.index);
+    const after = line.slice(activeMatch.index + activeMatch[0].length);
+    const replacement = activeMatch[0].replace(pattern, replacer);
+    lines[i] = `${before}${replacement}${after}`;
+    return lines.join("\n");
   }
   return undefined;
 }
 
-/** Counts matches of `pattern` across non-comment lines only. */
+/** Counts matches of `pattern` across non-comment code (ignoring single- and multi-line comments). */
 function countOnActiveLines(text: string, style: "js" | "php" | "hash", pattern: RegExp): number {
-  let count = 0;
-  for (const line of text.split("\n")) {
-    if (isCommentLine(line, style)) continue;
-    count += [...line.matchAll(pattern)].length;
-  }
-  return count;
+  return [...stripComments(text, style).matchAll(pattern)].length;
 }
 
 /** Deterministic Express `trust proxy` edit using `["loopback", "uniquelocal"]` (never `true` or `"*"`). */
@@ -123,7 +107,13 @@ export function editExpressTrustedProxy(filePath: string, source: string): Trust
   // 2. Replace unsafe `app.set("trust proxy", true | "*" | false)` on an active line.
   const setPattern =
     /(\b[A-Za-z_$][\w$]*\.set\(\s*(["'`])trust proxy\2\s*,\s*)(true|false|["'`]\s*\*\s*["'`])(\s*\))/;
-  const setEdited = replaceOnActiveLine(text, "js", setPattern, `$1${EXPRESS_SAFE_TRUST_PROXY}$4`);
+  const setEdited = replaceOnActiveLine(
+    text,
+    "js",
+    setPattern,
+    (_m, prefix = "", _q = "", _val = "", suffix = "") =>
+      `${prefix}${EXPRESS_SAFE_TRUST_PROXY}${suffix}`,
+  );
   if (setEdited !== undefined) {
     return {
       action: "write",
@@ -185,10 +175,15 @@ export function editLaravelTrustedProxy(filePath: string, source: string): Trust
       );
     }
 
-    // Replace simple wildcard or null/empty `trustProxies(at: ...)` call on an active line.
+    // Replace simple wildcard (`'*'` / `'**'`) or null/empty `trustProxies(at: ...)` call on an active line.
     const existingCall =
-      /(->trustProxies\(\s*(?:at\s*:\s*)?)(?:['"]\*['"]|\[\s*['"]\*['"]\s*\]|null|\[\s*\])(\s*\))/i;
-    const replaced = replaceOnActiveLine(text, "php", existingCall, `$1${LARAVEL_CIDR_ARRAY}$2`);
+      /(->trustProxies\(\s*(?:at\s*:\s*)?)(?:['"]\*{1,2}['"]|\[\s*['"]\*{1,2}['"]\s*\]|null|\[\s*\])(\s*\))/i;
+    const replaced = replaceOnActiveLine(
+      text,
+      "php",
+      existingCall,
+      (_m, prefix = "", suffix = "") => `${prefix}${LARAVEL_CIDR_ARRAY}${suffix}`,
+    );
     if (replaced !== undefined) {
       return {
         action: "write",
@@ -227,8 +222,13 @@ export function editLaravelTrustedProxy(filePath: string, source: string): Trust
 
   // Legacy app/Http/Middleware/TrustProxies.php (Laravel 10 and earlier)
   const propPattern =
-    /(protected\s+\$proxies)(?:\s*=\s*(?:null|\[\s*\]|['"]\*['"]|\[\s*['"]\*['"]\s*\]))?\s*;/i;
-  const edited = replaceOnActiveLine(text, "php", propPattern, `$1 = ${LARAVEL_CIDR_ARRAY};`);
+    /(protected\s+\$proxies)(?:\s*=\s*(?:null|\[\s*\]|['"]\*{1,2}['"]|\[\s*['"]\*{1,2}['"]\s*\]))?\s*;/i;
+  const edited = replaceOnActiveLine(
+    text,
+    "php",
+    propPattern,
+    (_m, decl = "") => `${decl} = ${LARAVEL_CIDR_ARRAY};`,
+  );
   if (edited === undefined) {
     return manual(
       `${filePath} declares $proxies in a custom shape; set protected $proxies = ${LARAVEL_CIDR_ARRAY}; manually.`,
@@ -396,9 +396,8 @@ export function editUvicornTrustedProxy(filePath: string, source: string): Trust
     );
   }
   const lines = text.split("\n");
-  const lineIdx = lines.findIndex(
-    (line) => !isCommentLine(line, "hash") && /\buvicorn\.run\s*\(/.test(line),
-  );
+  const activeLines = stripComments(text, "hash").split("\n");
+  const lineIdx = activeLines.findIndex((line) => /\buvicorn\.run\s*\(/.test(line));
   const targetLine = lineIdx >= 0 ? (lines[lineIdx] ?? "") : "";
   const match = /\buvicorn\.run\s*\(/.exec(targetLine);
   const openIdx = match ? match.index + match[0].length - 1 : -1;

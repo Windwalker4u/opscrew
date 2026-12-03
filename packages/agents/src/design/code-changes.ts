@@ -394,15 +394,15 @@ export function deriveCodeChanges(
     usesOpsCrewEdge(targetProvider)
   ) {
     // OpsCrew's generated FastAPI/uvicorn Dockerfile always runs uvicorn via CLI with
-    // `ENV FORWARDED_ALLOW_IPS=...`, so skip `.py` `uvicorn.run(...)` edits under
-    // `generated-dockerfile` (keep them for Railpack/Buildpacks when the app runs Python directly).
+    // `ENV FORWARDED_ALLOW_IPS=...` (stripping any wildcard flag from CMD), so skip `.py` and
+    // `Procfile` uvicorn findings under `generated-dockerfile` (keep them for Railpack/Buildpacks).
     const proxyChanges = (signals.trustedProxy ?? []).filter(
       (f) =>
         f.state !== "safe" &&
         !(
           builder === "generated-dockerfile" &&
           f.framework === "uvicorn" &&
-          f.path.endsWith(".py")
+          (f.path.endsWith(".py") || f.path === "Procfile" || f.path.endsWith("/Procfile"))
         ),
     );
     proxyChanges.forEach((finding, i) => {

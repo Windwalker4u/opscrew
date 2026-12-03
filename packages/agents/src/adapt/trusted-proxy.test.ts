@@ -321,6 +321,68 @@ describe("trusted-proxy deterministic editors (never wildcard '*')", () => {
         'FROM python:3.12\nENTRYPOINT ["uvicorn"]\nCMD ["app:app", "--forwarded-allow-ips", "10.0.0.1,*"]\n',
       ).action,
     ).toBe("manual");
+
+    // 8. Escaped quotes in JSON `sh -c` CMD (`\"*\"`) and non-literal `uvicorn.run` return `manual`.
+    expect(
+      editUvicornTrustedProxy(
+        "Dockerfile",
+        'FROM python:3.12\nCMD ["sh","-c","uvicorn app:app --forwarded-allow-ips=\\"*\\""]\n',
+      ).action,
+    ).toBe("manual");
+    expect(
+      editUvicornTrustedProxy(
+        "main.py",
+        'uvicorn.run(app, forwarded_allow_ips=os.getenv("F", "*"))\n',
+      ).action,
+    ).toBe("manual");
+    expect(
+      editUvicornTrustedProxy("main.py", "uvicorn.run(app, forwarded_allow_ips=ALLOWED_IPS)\n")
+        .action,
+    ).toBe("manual");
+
+    // 9. Laravel `'**'` is replaced in place in both bootstrap/app.php and TrustProxies.php.
+    const laravelAppDoubleStar = editLaravelTrustedProxy(
+      "bootstrap/app.php",
+      "<?php\nreturn Application::configure()->withMiddleware(function (Middleware $middleware) {\n    $middleware->trustProxies(at: '**');\n})->create();\n",
+    );
+    expect(laravelAppDoubleStar.action).toBe("write");
+    if (laravelAppDoubleStar.action === "write") {
+      expect(laravelAppDoubleStar.content).toContain("'127.0.0.0/8'");
+      expect(laravelAppDoubleStar.content).not.toContain("'**'");
+    }
+    const laravelLegacyDoubleStar = editLaravelTrustedProxy(
+      "app/Http/Middleware/TrustProxies.php",
+      "<?php\nclass TrustProxies extends Middleware {\n    protected $proxies = '**';\n}\n",
+    );
+    expect(laravelLegacyDoubleStar.action).toBe("write");
+    if (laravelLegacyDoubleStar.action === "write") {
+      expect(laravelLegacyDoubleStar.content).toContain("'127.0.0.0/8'");
+      expect(laravelLegacyDoubleStar.content).not.toContain("'**'");
+    }
+
+    // 10. Multi-line `/* ... */` commented-out calls are never rewritten in Express or Laravel.
+    const expressBlockComment = editExpressTrustedProxy(
+      "src/server.ts",
+      'const app = express();\n/*\napp.enable("trust proxy");\n*/\n',
+    );
+    expect(expressBlockComment.action).toBe("write");
+    if (expressBlockComment.action === "write") {
+      expect(expressBlockComment.content).toContain(
+        'const app = express();\napp.set("trust proxy", ["loopback", "uniquelocal"]);',
+      );
+      expect(expressBlockComment.content).toContain('/*\napp.enable("trust proxy");\n*/');
+    }
+    const laravelBlockComment = editLaravelTrustedProxy(
+      "bootstrap/app.php",
+      "<?php\nreturn Application::configure()->withMiddleware(function (Middleware $middleware) {\n    /*\n    $middleware->trustProxies(at: '*');\n    */\n})->create();\n",
+    );
+    expect(laravelBlockComment.action).toBe("write");
+    if (laravelBlockComment.action === "write") {
+      expect(laravelBlockComment.content).toContain(
+        "/*\n    $middleware->trustProxies(at: '*');\n    */",
+      );
+      expect(laravelBlockComment.content).toContain("trustProxies(at: ['127.0.0.0/8'");
+    }
   });
 });
 
@@ -440,6 +502,34 @@ describe("design + adapt trusted-proxy target gating and runAdapt integration", 
         (c) => c.kind === "trusted-proxy",
       ),
     ).toMatchObject({ kind: "trusted-proxy", path: "main.py" });
+
+    // 1b. FastAPI with uvicorn wildcard in startCommand (Procfile finding): filtered out under
+    // generated-dockerfile (which strips wildcard flags in CMD) and kept under railpack.
+    const procfileSignals = {
+      ...fastapiSignals,
+      trustedProxy: [
+        {
+          framework: "uvicorn" as const,
+          path: "Procfile",
+          state: "unsafe-wildcard" as const,
+          detail: 'start command passes wildcard "*" to --forwarded-allow-ips',
+        },
+      ],
+    };
+    expect(
+      deriveCodeChanges(
+        fastapiFacts,
+        "generated-dockerfile",
+        undefined,
+        procfileSignals,
+        "hetzner",
+      ).find((c) => c.kind === "trusted-proxy"),
+    ).toBeUndefined();
+    expect(
+      deriveCodeChanges(fastapiFacts, "railpack", undefined, procfileSignals, "hetzner").find(
+        (c) => c.kind === "trusted-proxy",
+      ),
+    ).toMatchObject({ kind: "trusted-proxy", path: "Procfile" });
 
     // 2. Django settings/ package layout tested end-to-end through collectCodeChangeSignals:
     // __init__.py is not edited silently because DJANGO_SETTINGS_MODULE points at production.py.
