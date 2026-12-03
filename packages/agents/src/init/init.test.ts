@@ -990,6 +990,7 @@ describe("runInitChecks", () => {
           ...gha,
           OPENAI_IDENTITY_PROVIDER_ID: "idp_1",
           OPENAI_SERVICE_ACCOUNT_ID: "sa_1",
+          OPENAI_WIF_AUDIENCE: "https://api.openai.com/v1",
         },
       });
       expect(openai.status).toBe("pass");

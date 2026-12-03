@@ -25,7 +25,7 @@ With `OPSCREW_RUNTIME` unset, OpsCrew uses the first one that is configured, in 
    (`ANTHROPIC_ORGANIZATION_ID` and `ANTHROPIC_FEDERATION_RULE_ID`), or
    `CLAUDE_CODE_USE_BEDROCK=1`, `CLAUDE_CODE_USE_VERTEX=1` or `CLAUDE_CODE_USE_FOUNDRY=1`.
 2. **OpenAI:** `OPENAI_API_KEY`, or GitHub Actions OIDC federation
-   (`OPENAI_IDENTITY_PROVIDER_ID` and `OPENAI_SERVICE_ACCOUNT_ID`).
+   (`OPENAI_IDENTITY_PROVIDER_ID`, `OPENAI_SERVICE_ACCOUNT_ID` and `OPENAI_WIF_AUDIENCE`).
 3. **Gemini:** `GEMINI_API_KEY` or `GOOGLE_API_KEY`, or `GOOGLE_GENAI_USE_VERTEXAI=true` (or
    `GOOGLE_GENAI_USE_ENTERPRISE=true`) for Vertex AI.
 4. **An OpenAI-compatible server:** `OPSCREW_COMPATIBLE_BASE_URL`.
@@ -234,21 +234,22 @@ env:
   ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
   ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}   # optional
   ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}               # optional
-  OPSCREW_OIDC_ENVIRONMENT: production                                     # optional stricter check
 ```
 
-OpsCrew requests a GitHub OIDC token for `https://api.anthropic.com` (override with
-`ANTHROPIC_OIDC_AUDIENCE`), verifies the JWT's issuer, audience, expiry, repository and
-environment or workflow/ref before exchanging it at `/v1/oauth/token`, redacts both the GitHub
-OIDC token and the short-lived Anthropic bearer token, and strips `ACTIONS_ID_TOKEN_REQUEST_URL`
-and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` from the agent subprocess.
+Scope your Anthropic federation rule to the repository plus an environment or ref so only
+authorized workflows can exchange tokens. OpsCrew requests a GitHub OIDC token for
+`https://api.anthropic.com`, writes it to a `0600` file in `$RUNNER_TEMP` (outside your checkout,
+denied to agent tools) at `ANTHROPIC_IDENTITY_TOKEN_FILE`, refreshes the file every two minutes
+while the phase runs so Claude Code's native federation can renew its own short-lived token past
+10 minutes, removes the file when the phase ends or fails, redacts the OIDC tokens, and strips
+`ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` from the agent subprocess.
 
 ### OpenAI API Workload Identity Federation
 
 1. In OpenAI Platform (**Organization Settings -> Security -> Workload Identity Provider**),
-   register issuer `https://token.actions.githubusercontent.com` with audience
-   `https://api.openai.com/v1` (or your custom audience) and map your repository and environment
-   or workflow/ref to a least-privilege project service account.
+   register issuer `https://token.actions.githubusercontent.com` with your configured audience
+   and scope the service-account mapping to your repository plus an environment or ref, attached
+   to a least-privilege project service account.
 2. In your GitHub Actions job, omit `OPENAI_API_KEY` and set:
 
 ```yaml
@@ -259,21 +260,15 @@ permissions:
 env:
   OPENAI_IDENTITY_PROVIDER_ID: ${{ vars.OPENAI_IDENTITY_PROVIDER_ID }}
   OPENAI_SERVICE_ACCOUNT_ID: ${{ vars.OPENAI_SERVICE_ACCOUNT_ID }}
-  OPENAI_OIDC_AUDIENCE: https://api.openai.com/v1   # optional (this is the default)
-  OPSCREW_OIDC_ENVIRONMENT: production              # optional stricter check
+  OPENAI_WIF_AUDIENCE: ${{ vars.OPENAI_WIF_AUDIENCE }}
 ```
 
-OpsCrew verifies the GitHub OIDC claims fail-closed, exchanges the JWT through the OpenAI SDK's
-built-in workload-identity client (`https://auth.openai.com/oauth/token`) so returned token
-expiries and refreshes are honoured automatically, and registers both tokens with the redactor.
-
-### Fail-closed identity scope checks
-
-Before sending any GitHub OIDC JWT to Anthropic or OpenAI, OpsCrew checks that the token belongs
-to the expected repository (`OPSCREW_OIDC_REPOSITORY` or `GITHUB_REPOSITORY`) and to an explicit
-scope: `OPSCREW_OIDC_ENVIRONMENT`, `OPSCREW_OIDC_REF`, or `OPSCREW_OIDC_WORKFLOW_REF` (falling
-back to `GITHUB_REF` / `GITHUB_WORKFLOW_REF` when none of the `OPSCREW_OIDC_*` overrides is set).
-Any mismatched claim or incomplete OIDC configuration stops the run before calling the provider.
+`OPENAI_WIF_AUDIENCE` is required and must match the audience configured on your OpenAI Workload
+Identity Provider. OpsCrew exchanges the JWT through the OpenAI SDK's built-in workload-identity
+client (`https://auth.openai.com/oauth/token`) so returned token expiries and refreshes are
+honoured automatically, registers both tokens with the redactor, and refuses OpenAI federation if
+`OPENAI_BASE_URL` points anywhere other than `https://api.openai.com` so federated tokens are
+never sent to a third-party gateway.
 
 ### Federated cloud identities (Bedrock, Vertex AI, Foundry)
 

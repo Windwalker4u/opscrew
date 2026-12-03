@@ -403,6 +403,9 @@ describe("executeBuiltinTool", () => {
       OPENAI_API_KEY: fakeSecret("openai-key"),
       ANTHROPIC_API_KEY: fakeSecret("anthropic-key"),
       ANTHROPIC_AUTH_TOKEN: fakeSecret("anthropic-key"),
+      ANTHROPIC_IDENTITY_TOKEN_FILE: "/tmp/runner/opscrew-anthropic-oidc-1234.jwt",
+      ANTHROPIC_FEDERATION_RULE_ID: "fdrl_1",
+      ANTHROPIC_ORGANIZATION_ID: "org_1",
       CLAUDE_CODE_USE_BEDROCK: "1",
       AWS_SECRET_ACCESS_KEY: fakeSecret("aws-secret-access-key"),
       AWS_WEB_IDENTITY_TOKEN_FILE: "/tmp/aws-oidc-token",
@@ -441,6 +444,57 @@ describe("executeBuiltinTool", () => {
     expect(runner.calls[0]?.options?.cwd).toBe(root);
     // As runtime-openai's former sanitizeOpenAiBashEnv: no model or provider credentials.
     expect(runner.calls[0]?.options?.env).toEqual({ PATH: "/usr/bin", NODE_ENV: "test" });
+
+    // Agent file tools must never read, edit, write, glob, or grep ANTHROPIC_IDENTITY_TOKEN_FILE
+    // or any opscrew-anthropic-oidc-* file even if it lives inside the project root.
+    const tokenFile = path.join(root, "runtime-id-token.txt");
+    const prefixedTokenFile = path.join(root, "opscrew-anthropic-oidc-deadbeef.jwt");
+    await writeFile(tokenFile, "secret-oidc-jwt-body\n");
+    await writeFile(prefixedTokenFile, "secret-prefixed-jwt-body\n");
+    await writeFile(path.join(root, "safe.txt"), "hello\n");
+    const oidcCtx: ToolExecutionContext = {
+      projectRoot: root,
+      env: { ANTHROPIC_IDENTITY_TOKEN_FILE: tokenFile },
+      runner,
+    };
+    expect(
+      (await executeBuiltinTool("Read", { file_path: "runtime-id-token.txt" }, oidcCtx)).ok,
+    ).toBe(false);
+    expect(
+      (
+        await executeBuiltinTool(
+          "Read",
+          { file_path: "opscrew-anthropic-oidc-deadbeef.jwt" },
+          oidcCtx,
+        )
+      ).ok,
+    ).toBe(false);
+    expect(
+      (
+        await executeBuiltinTool(
+          "Edit",
+          { file_path: "runtime-id-token.txt", old_string: "secret", new_string: "x" },
+          oidcCtx,
+        )
+      ).ok,
+    ).toBe(false);
+    expect(
+      (
+        await executeBuiltinTool(
+          "Write",
+          { file_path: "runtime-id-token.txt", content: "x" },
+          oidcCtx,
+        )
+      ).ok,
+    ).toBe(false);
+    const globRes = await executeBuiltinTool("Glob", { pattern: "*" }, oidcCtx);
+    expect(globRes.ok).toBe(true);
+    expect(globRes.output).toContain("safe.txt");
+    expect(globRes.output).not.toContain("runtime-id-token.txt");
+    expect(globRes.output).not.toContain("opscrew-anthropic-oidc-deadbeef.jwt");
+    const grepRes = await executeBuiltinTool("Grep", { pattern: "secret-" }, oidcCtx);
+    expect(grepRes.ok).toBe(true);
+    expect(grepRes.output).toBe("(no matches)");
 
     const noGitBash = await executeBuiltinTool(
       "Bash",

@@ -77,7 +77,11 @@ const PROVIDER_PREFIXES = CLOUD_PROVIDER_DECLARATIONS.flatMap((declaration) =>
 );
 
 /** Model credentials the agent SDK needs; never removed. */
-const MODEL_CREDENTIALS = new Set(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]);
+const MODEL_CREDENTIALS = new Set([
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_IDENTITY_TOKEN_FILE",
+]);
 
 interface CloudFamily {
   /** Opt-in flag that routes the model through this cloud; its credentials are then kept. */

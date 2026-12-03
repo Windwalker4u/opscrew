@@ -15,7 +15,6 @@ import {
   isRecord,
   NodeCommandRunner,
   redactDeep,
-  resolveExpectedGitHubOidcScope,
   resolveOpenAIOidcConfig,
   type SecretRegistrar,
 } from "@opscrew/core";
@@ -43,7 +42,7 @@ export const DEFAULT_OPENAI_MODEL = "gpt-6.2-sol";
 export const DEFAULT_OPENAI_ANALYST_MODEL = "gpt-6-luna";
 
 const CREDENTIAL_HINT =
-  "Set OPENAI_API_KEY (and optionally OPENAI_BASE_URL for an OpenAI-compatible gateway such as OpenRouter), configure GitHub Actions OIDC federation (OPENAI_IDENTITY_PROVIDER_ID and OPENAI_SERVICE_ACCOUNT_ID with `id-token: write`), or set ANTHROPIC_API_KEY to use Claude.";
+  "Set OPENAI_API_KEY (and optionally OPENAI_BASE_URL for an OpenAI-compatible gateway such as OpenRouter), configure GitHub Actions OIDC federation (OPENAI_IDENTITY_PROVIDER_ID, OPENAI_SERVICE_ACCOUNT_ID and OPENAI_WIF_AUDIENCE with `id-token: write`), or set ANTHROPIC_API_KEY to use Claude.";
 
 /**
  * Subset of `client.responses.create` used by the runtime. Injected in unit tests so no network
@@ -85,8 +84,6 @@ export interface OpenAIAgentRuntimeOptions {
   findBin?: (name: string, env: Record<string, string | undefined>) => string | undefined;
   /** Registers freshly minted OIDC/access tokens with the caller's redactor. */
   onSecret?: SecretRegistrar;
-  /** Clock override for OIDC token expiry validation (defaults to current time). */
-  now?: () => Date;
 }
 
 // =============================================================================================
@@ -207,8 +204,14 @@ export class OpenAIAgentRuntime implements AgentRuntime {
       return { ok: false, reason: oidc.reason, hint: oidc.hint };
     }
     if (oidc.status === "ready") {
-      const scope = resolveExpectedGitHubOidcScope(env);
-      if (!scope.ok) return { ok: false, reason: scope.reason, hint: scope.hint };
+      const baseUrlError = validateOpenAIOidcBaseUrl(env.OPENAI_BASE_URL?.trim());
+      if (baseUrlError !== undefined) {
+        return {
+          ok: false,
+          reason: baseUrlError,
+          hint: "Unset OPENAI_BASE_URL (or point it at https://api.openai.com/v1) to use OpenAI OIDC federation, or set OPENAI_API_KEY for a third-party gateway.",
+        };
+      }
       return { ok: true };
     }
     return {
@@ -453,15 +456,11 @@ class OpenAIPhaseRun<T> extends PhaseRun<T> {
     if (this.options.responsesCreate !== undefined) return this.options.responsesCreate;
     const apiKey = (this.env.OPENAI_API_KEY ?? "").trim();
     const baseURL = this.env.OPENAI_BASE_URL?.trim();
-    const organization = this.env.OPENAI_ORG_ID?.trim() || null;
-    const project = this.env.OPENAI_PROJECT_ID?.trim() || null;
 
     if (apiKey !== "") {
       this.#usesOidc = false;
       const client = new OpenAI({
         apiKey,
-        organization,
-        project,
         ...(baseURL ? { baseURL } : {}),
         ...(this.options.fetch === undefined
           ? {}
@@ -480,20 +479,19 @@ class OpenAIPhaseRun<T> extends PhaseRun<T> {
       return `${oidc.reason} ${oidc.hint}`;
     }
     if (oidc.status === "ready") {
-      const scope = resolveExpectedGitHubOidcScope(this.env);
-      if (!scope.ok) return `${scope.reason} ${scope.hint}`;
+      const baseUrlError = validateOpenAIOidcBaseUrl(baseURL);
+      if (baseUrlError !== undefined) {
+        return `${baseUrlError} Unset OPENAI_BASE_URL (or point it at https://api.openai.com/v1), or set OPENAI_API_KEY for a third-party gateway.`;
+      }
       this.#usesOidc = true;
       const oidcClient = createOpenAIOidcClientOptions({
         env: this.env,
         config: oidc.config,
         ...(this.options.fetch === undefined ? {} : { fetch: this.options.fetch }),
         ...(this.options.onSecret === undefined ? {} : { onSecret: this.options.onSecret }),
-        ...(this.options.now === undefined ? {} : { now: this.options.now }),
       });
       const client = new OpenAI({
         apiKey: null,
-        organization,
-        project,
         workloadIdentity: oidcClient.workloadIdentity,
         ...(baseURL ? { baseURL } : {}),
         fetch: oidcClient.fetch,
@@ -600,6 +598,30 @@ function extractText(
   }
   if (parts.length > 0) return parts.join("\n");
   return typeof fallbackOutputText === "string" ? fallbackOutputText : "";
+}
+
+/**
+ * OpenAI Workload Identity tokens are minted for OpenAI itself and must never be sent to a
+ * third-party gateway via `OPENAI_BASE_URL`. Returns a plain-English refusal message unless
+ * `baseURL` is unset or points at `https://api.openai.com`.
+ */
+function validateOpenAIOidcBaseUrl(baseURL: string | undefined): string | undefined {
+  if (baseURL === undefined || baseURL === "") return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(baseURL);
+  } catch {
+    return `Refusing to use OpenAI OIDC federation with invalid OPENAI_BASE_URL="${baseURL}".`;
+  }
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.hostname.toLowerCase() !== "api.openai.com" ||
+    parsed.username !== "" ||
+    parsed.password !== ""
+  ) {
+    return `Refusing to use OpenAI OIDC federation with OPENAI_BASE_URL="${baseURL}": federated OpenAI tokens may only be sent to https://api.openai.com.`;
+  }
+  return undefined;
 }
 
 function getHttpStatus(error: unknown): number | undefined {

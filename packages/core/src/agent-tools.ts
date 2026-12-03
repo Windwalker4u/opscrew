@@ -35,7 +35,15 @@ const MAX_BASH_TIMEOUT_MS = 300_000;
 const SKIP_DIRS = new Set([".git", "node_modules", ".opscrew"]);
 
 /** Anthropic credentials that `sanitizeAgentEnv` keeps for Claude, never needed by these tools. */
-const ANTHROPIC_CREDENTIAL_NAMES = new Set(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]);
+const ANTHROPIC_CREDENTIAL_NAMES = new Set([
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_IDENTITY_TOKEN_FILE",
+  "ANTHROPIC_FEDERATION_RULE_ID",
+  "ANTHROPIC_ORGANIZATION_ID",
+  "ANTHROPIC_SERVICE_ACCOUNT_ID",
+  "ANTHROPIC_WORKSPACE_ID",
+]);
 
 /** Claude cloud-routing flags; without them `sanitizeAgentEnv` drops the clouds' credentials. */
 const CLAUDE_ROUTING_FLAGS = new Set([
@@ -215,18 +223,19 @@ export async function executeBuiltinTool(
   input: Record<string, unknown>,
   ctx: ToolExecutionContext,
 ): Promise<ToolExecResult> {
+  const deniedPaths = deniedPathsFromEnv(ctx.env);
   try {
     switch (tool) {
       case "Read":
-        return await runRead(input, ctx.projectRoot);
+        return await runRead(input, ctx.projectRoot, deniedPaths);
       case "Write":
-        return await runWrite(input, ctx.projectRoot);
+        return await runWrite(input, ctx.projectRoot, deniedPaths);
       case "Edit":
-        return await runEdit(input, ctx.projectRoot);
+        return await runEdit(input, ctx.projectRoot, deniedPaths);
       case "Glob":
-        return await runGlob(input, ctx.projectRoot);
+        return await runGlob(input, ctx.projectRoot, deniedPaths);
       case "Grep":
-        return await runGrep(input, ctx.projectRoot);
+        return await runGrep(input, ctx.projectRoot, deniedPaths);
       case "Bash":
         return await runBash(input, ctx);
     }
@@ -430,10 +439,39 @@ function isWithin(root: string, candidate: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
+function normalizeDeniedPath(filePath: string): string {
+  const resolved = path.resolve(filePath);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+/**
+ * Runtime credential files referenced by the environment (such as Claude Code's
+ * `ANTHROPIC_IDENTITY_TOKEN_FILE`) that agent file tools may never read, write or search.
+ */
+function deniedPathsFromEnv(env: Record<string, string | undefined>): ReadonlySet<string> {
+  const out = new Set<string>();
+  const tokenFile = env.ANTHROPIC_IDENTITY_TOKEN_FILE?.trim();
+  if (tokenFile !== undefined && tokenFile !== "") {
+    out.add(normalizeDeniedPath(tokenFile));
+    try {
+      const real = nodeRealpath(tokenFile);
+      if (real !== undefined) out.add(normalizeDeniedPath(real));
+    } catch {
+      // File may not exist yet or be a broken link; the resolved path above is still denied.
+    }
+  }
+  return out;
+}
+
+function isDeniedPath(candidate: string, deniedPaths: ReadonlySet<string>): boolean {
+  return deniedPaths.size > 0 && deniedPaths.has(normalizeDeniedPath(candidate));
+}
+
 function resolveInsideRoot(
   projectRoot: string,
   rawPath: unknown,
   mode: "read" | "write",
+  deniedPaths: ReadonlySet<string> = new Set(),
 ): PathCheck {
   if (typeof rawPath !== "string" || rawPath.trim() === "") {
     return { ok: false, error: "Path argument is missing or empty." };
@@ -448,6 +486,9 @@ function resolveInsideRoot(
     return { ok: false, error: "Project root does not exist." };
   }
   const candidate = path.resolve(projectRoot, rawPath);
+  if (isDeniedPath(candidate, deniedPaths)) {
+    return { ok: false, error: `\`${rawPath}\` may contain secrets and cannot be accessed.` };
+  }
   const relInitial = path.relative(projectRoot, candidate);
   if (relInitial.startsWith("..") || path.isAbsolute(relInitial)) {
     return { ok: false, error: `\`${rawPath}\` is outside the project root.` };
@@ -488,6 +529,9 @@ function resolveInsideRoot(
     return { ok: false, error: `\`${rawPath}\` cannot be resolved safely (broken symlink).` };
   }
 
+  if (isDeniedPath(resolvedReal, deniedPaths)) {
+    return { ok: false, error: `\`${rawPath}\` leads to a file that may contain secrets.` };
+  }
   if (!isWithin(rootReal, resolvedReal)) {
     return { ok: false, error: `\`${rawPath}\` resolves outside the project root.` };
   }
@@ -507,8 +551,9 @@ function capOutput(text: string): string {
 async function runRead(
   input: Record<string, unknown>,
   projectRoot: string,
+  deniedPaths: ReadonlySet<string>,
 ): Promise<ToolExecResult> {
-  const checked = resolveInsideRoot(projectRoot, input.file_path, "read");
+  const checked = resolveInsideRoot(projectRoot, input.file_path, "read", deniedPaths);
   if (!checked.ok) return { ok: false, output: checked.error };
   const info = await stat(checked.absolute);
   if (!info.isFile()) return { ok: false, output: `${checked.rel} is not a regular file.` };
@@ -543,8 +588,9 @@ async function runRead(
 async function runWrite(
   input: Record<string, unknown>,
   projectRoot: string,
+  deniedPaths: ReadonlySet<string>,
 ): Promise<ToolExecResult> {
-  const checked = resolveInsideRoot(projectRoot, input.file_path, "write");
+  const checked = resolveInsideRoot(projectRoot, input.file_path, "write", deniedPaths);
   if (!checked.ok) return { ok: false, output: checked.error };
   if (typeof input.content !== "string") {
     return { ok: false, output: "The `content` argument must be a string." };
@@ -557,8 +603,9 @@ async function runWrite(
 async function runEdit(
   input: Record<string, unknown>,
   projectRoot: string,
+  deniedPaths: ReadonlySet<string>,
 ): Promise<ToolExecResult> {
-  const checked = resolveInsideRoot(projectRoot, input.file_path, "read");
+  const checked = resolveInsideRoot(projectRoot, input.file_path, "read", deniedPaths);
   if (!checked.ok) return { ok: false, output: checked.error };
   const oldStr = input.old_string;
   const newStr = input.new_string;
@@ -637,6 +684,7 @@ async function walkFiles(
   dir: string,
   out: string[],
   limit: number,
+  deniedPaths: ReadonlySet<string>,
 ): Promise<void> {
   if (out.length >= limit) return;
   const entries = await readdir(dir, { withFileTypes: true });
@@ -645,11 +693,12 @@ async function walkFiles(
     if (out.length >= limit) return;
     if (entry.isSymbolicLink()) continue;
     const full = path.join(dir, entry.name);
+    if (isDeniedPath(full, deniedPaths)) continue;
     const rel = path.relative(rootReal, full).split(path.sep).join("/");
     if (isSecretPath(rel)) continue;
     if (entry.isDirectory()) {
       if (SKIP_DIRS.has(entry.name)) continue;
-      await walkFiles(rootReal, full, out, limit);
+      await walkFiles(rootReal, full, out, limit, deniedPaths);
     } else if (entry.isFile()) {
       out.push(rel);
     }
@@ -659,18 +708,19 @@ async function walkFiles(
 async function runGlob(
   input: Record<string, unknown>,
   projectRoot: string,
+  deniedPaths: ReadonlySet<string>,
 ): Promise<ToolExecResult> {
   if (typeof input.pattern !== "string" || input.pattern === "") {
     return { ok: false, output: "The `pattern` argument is missing or not a string." };
   }
   const baseCheck =
     input.path === undefined
-      ? resolveInsideRoot(projectRoot, ".", "read")
-      : resolveInsideRoot(projectRoot, input.path, "read");
+      ? resolveInsideRoot(projectRoot, ".", "read", deniedPaths)
+      : resolveInsideRoot(projectRoot, input.path, "read", deniedPaths);
   if (!baseCheck.ok) return { ok: false, output: baseCheck.error };
 
   const files: string[] = [];
-  await walkFiles(baseCheck.rootReal, baseCheck.absolute, files, 10_000);
+  await walkFiles(baseCheck.rootReal, baseCheck.absolute, files, 10_000, deniedPaths);
   const matcher = globToRegExp(input.pattern);
   const basePrefix = baseCheck.rel === "" ? "" : `${baseCheck.rel}/`;
   const matches: string[] = [];
@@ -694,6 +744,7 @@ async function runGlob(
 async function runGrep(
   input: Record<string, unknown>,
   projectRoot: string,
+  deniedPaths: ReadonlySet<string>,
 ): Promise<ToolExecResult> {
   if (typeof input.pattern !== "string" || input.pattern === "") {
     return { ok: false, output: "The `pattern` argument is missing or not a string." };
@@ -709,8 +760,8 @@ async function runGrep(
   }
   const baseCheck =
     input.path === undefined
-      ? resolveInsideRoot(projectRoot, ".", "read")
-      : resolveInsideRoot(projectRoot, input.path, "read");
+      ? resolveInsideRoot(projectRoot, ".", "read", deniedPaths)
+      : resolveInsideRoot(projectRoot, input.path, "read", deniedPaths);
   if (!baseCheck.ok) return { ok: false, output: baseCheck.error };
 
   const globStr = typeof input.glob === "string" && input.glob !== "" ? input.glob : undefined;
@@ -722,7 +773,7 @@ async function runGrep(
   if (info.isFile()) {
     candidates.push(baseCheck.rel);
   } else if (info.isDirectory()) {
-    await walkFiles(baseCheck.rootReal, baseCheck.absolute, candidates, 10_000);
+    await walkFiles(baseCheck.rootReal, baseCheck.absolute, candidates, 10_000, deniedPaths);
   }
 
   const hits: string[] = [];

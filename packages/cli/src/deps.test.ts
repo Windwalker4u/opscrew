@@ -102,11 +102,23 @@ describe("createPhaseDeps", () => {
         ...gha,
         OPENAI_IDENTITY_PROVIDER_ID: "idp_1",
         OPENAI_SERVICE_ACCOUNT_ID: "sa_1",
+        OPENAI_WIF_AUDIENCE: "https://api.openai.com/v1",
       },
     });
     const openaiRuntime = createPhaseDeps(openaiOidc).runtime;
     expect(openaiRuntime).toBeInstanceOf(OpenAIAgentRuntime);
     expect(await openaiRuntime?.isConfigured()).toEqual({ ok: true });
+
+    // A stray ANTHROPIC_ORGANIZATION_ID without ANTHROPIC_FEDERATION_RULE_ID must not shadow OPENAI_API_KEY.
+    const strayAnthropicOrg = createTestContext({
+      cwd: root,
+      env: {
+        OPSCREW_HOME: home,
+        ANTHROPIC_ORGANIZATION_ID: "org_stray",
+        OPENAI_API_KEY: fakeSecret("openai-key"),
+      },
+    });
+    expect(createPhaseDeps(strayAnthropicOrg).runtime).toBeInstanceOf(OpenAIAgentRuntime);
   });
 
   it("selects OpenAI when OPENAI_API_KEY is set without Anthropic, or when OPSCREW_RUNTIME=openai", async () => {

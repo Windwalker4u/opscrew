@@ -1,188 +1,173 @@
 /**
- * Anthropic Workload Identity Federation (RFC 7523 jwt-bearer) token exchange for GitHub Actions
- * OIDC runs (Feature 053 / Issue #79).
+ * Anthropic Workload Identity Federation via Claude Code's native `ANTHROPIC_IDENTITY_TOKEN_FILE`
+ * (Feature 053 / Issue #79).
+ *
+ * OpsCrew writes a fresh GitHub Actions OIDC JWT (audience `https://api.anthropic.com`) to a
+ * `0600` file under `$RUNNER_TEMP` (never inside the project checkout), refreshes it every two
+ * minutes while the phase runs so Claude Code can mint and renew its own short-lived Anthropic
+ * access tokens past the 10-minute mark, and removes the file when the phase ends or fails.
  */
+import { randomBytes } from "node:crypto";
+import { chmod, mkdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import type { FetchLike } from "@opscrew/contracts";
 import {
+  ANTHROPIC_OIDC_AUDIENCE,
   type AnthropicOidcConfig,
-  errorMessage,
   fetchGitHubOidcToken,
   OpsCrewError,
-  requireSecureEndpointUrl,
   type SecretRegistrar,
 } from "@opscrew/core";
-import { z } from "zod";
 
-/** Official RFC 7523 grant type used by `@anthropic-ai/sdk` `oidcFederationProvider`. */
-export const ANTHROPIC_JWT_BEARER_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:jwt-bearer";
+/** Interval between background GitHub OIDC JWT refreshes (2 minutes). */
+export const ANTHROPIC_TOKEN_REFRESH_INTERVAL_MS = 2 * 60 * 1000;
 
-/** Token exchange path under the Anthropic API base URL. */
-export const ANTHROPIC_OAUTH_TOKEN_PATH = "/v1/oauth/token";
+/** Basename prefix used for Anthropic identity token files (also denied by `isSecretPath`). */
+export const ANTHROPIC_IDENTITY_TOKEN_FILE_PREFIX = "opscrew-anthropic-oidc-";
 
-/** Required `anthropic-beta` header for Anthropic OIDC federation jwt-bearer exchanges. */
-export const ANTHROPIC_FEDERATION_BETA_HEADER = "oauth-2025-04-20,oidc-federation-2026-04-01";
-
-/** Maximum assertion size accepted by Anthropic's token endpoint (16 KiB). */
-const MAX_ASSERTION_BYTES = 16 * 1024;
-
-const AnthropicTokenResponseSchema = z.looseObject({
-  access_token: z.string().min(1),
-  token_type: z.string().optional(),
-  expires_in: z.number().finite().positive(),
-});
-
-export interface ExchangeAnthropicOidcOptions {
+export interface AnthropicOidcTokenFileOptions {
   readonly env: Record<string, string | undefined>;
   readonly config: AnthropicOidcConfig;
+  /** Project checkout root; the token file is never written inside this directory. */
+  readonly projectRoot: string;
   readonly fetch?: FetchLike;
-  readonly redact?: (text: string) => string;
   readonly onSecret?: SecretRegistrar;
-  readonly now?: () => Date;
+  /** Timeout (ms) per GitHub Actions OIDC token request. */
+  readonly timeoutMs?: number;
+  /** Refresh cadence in ms (defaults to {@link ANTHROPIC_TOKEN_REFRESH_INTERVAL_MS}). */
+  readonly refreshIntervalMs?: number;
 }
 
-export interface ExchangedAnthropicToken {
-  readonly accessToken: string;
-  readonly expiresAt: number;
+export interface AnthropicOidcTokenFileHandle {
+  /** Absolute path to the `0600` identity token file passed via `ANTHROPIC_IDENTITY_TOKEN_FILE`. */
+  readonly filePath: string;
+  /** Stops background refreshes and deletes the token file (safe to call multiple times). */
+  stop(): Promise<void>;
 }
 
-function summarizeErrorBody(rawText: string, redact?: (text: string) => string): string {
-  const safe = (text: string) => (redact ? redact(text) : text);
-  const trimmed = rawText.trim();
-  if (trimmed === "") return "";
+function normalizePathForCompare(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function isInsideOrEqual(parent: string, candidate: string): boolean {
+  const rel = path.relative(normalizePathForCompare(parent), normalizePathForCompare(candidate));
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+async function resolveRealOrAbsolute(dir: string): Promise<string> {
+  const abs = path.resolve(dir);
   try {
-    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-      const parts: string[] = [];
-      if (typeof parsed.error === "string" && parsed.error !== "") parts.push(parsed.error);
-      if (typeof parsed.error_description === "string" && parsed.error_description !== "") {
-        parts.push(parsed.error_description);
-      }
-      if (parts.length > 0) return safe(parts.join(": "));
-    }
+    return await realpath(abs);
   } catch {
-    // Non-JSON response body; fall through to clipped redacted summary.
+    return abs;
   }
-  const clipped = trimmed.length > 300 ? `${trimmed.slice(0, 300)}…` : trimmed;
-  return safe(clipped);
+}
+
+async function pickTokenDirectory(
+  env: Record<string, string | undefined>,
+  projectRoot: string,
+): Promise<string> {
+  const rootReal = await resolveRealOrAbsolute(projectRoot);
+  const candidates = [env.RUNNER_TEMP?.trim(), tmpdir()].filter(
+    (entry): entry is string => entry !== undefined && entry !== "",
+  );
+  for (const candidate of candidates) {
+    const dir = path.resolve(candidate);
+    if (isInsideOrEqual(projectRoot, dir)) continue;
+    await mkdir(dir, { recursive: true });
+    const dirReal = await resolveRealOrAbsolute(dir);
+    if (isInsideOrEqual(rootReal, dirReal)) continue;
+    return dirReal;
+  }
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    "Could not find a temporary directory outside the project checkout for ANTHROPIC_IDENTITY_TOKEN_FILE.",
+    {
+      hint: "Set RUNNER_TEMP to a directory outside your repository checkout.",
+    },
+  );
+}
+
+async function writeTokenAtomically(filePath: string, token: string, seq: number): Promise<void> {
+  const tmpPath = `${filePath}.tmp.${process.pid}.${seq}`;
+  try {
+    await writeFile(tmpPath, token, { encoding: "utf8", mode: 0o600 });
+    await chmod(tmpPath, 0o600).catch(() => {
+      // Windows does not support POSIX chmod bits.
+    });
+    await rename(tmpPath, filePath);
+    await chmod(filePath, 0o600).catch(() => {
+      // Windows does not support POSIX chmod bits.
+    });
+  } catch (error) {
+    await rm(tmpPath, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 /**
- * Fetches and verifies the GitHub Actions OIDC JWT (fail closed) and exchanges it at
- * `<baseUrl>/v1/oauth/token` for a short-lived Anthropic OAuth bearer token. Both the GitHub OIDC
- * JWT and the minted Anthropic access token are registered via `onSecret`.
+ * Fetches an initial GitHub Actions OIDC JWT for `https://api.anthropic.com`, writes it with
+ * `0600` permissions outside `projectRoot` (preferring `$RUNNER_TEMP`), and refreshes it every
+ * two minutes until {@link AnthropicOidcTokenFileHandle.stop} is called.
  */
-export async function exchangeAnthropicOidcToken(
-  options: ExchangeAnthropicOidcOptions,
-): Promise<ExchangedAnthropicToken> {
-  const { config } = options;
-  const baseUrl = requireSecureEndpointUrl(config.baseUrl, "ANTHROPIC_BASE_URL");
-  const endpoint = new URL(
-    ANTHROPIC_OAUTH_TOKEN_PATH,
-    `${baseUrl.origin}${baseUrl.pathname.replace(/\/+$/, "")}/`,
-  ).toString();
-
-  const { token: assertion } = await fetchGitHubOidcToken({
-    env: options.env,
-    audience: config.audience,
-    ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-    ...(options.onSecret === undefined ? {} : { onSecret: options.onSecret }),
-    ...(options.now === undefined ? {} : { now: options.now }),
-  });
-
-  if (Buffer.byteLength(assertion, "utf8") > MAX_ASSERTION_BYTES) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      "The GitHub OIDC identity token exceeds Anthropic's 16 KiB assertion limit.",
-    );
-  }
-
-  const payload: Record<string, string> = {
-    grant_type: ANTHROPIC_JWT_BEARER_GRANT_TYPE,
-    assertion,
-    federation_rule_id: config.federationRuleId,
-    organization_id: config.organizationId,
-  };
-  if (config.serviceAccountId !== undefined) {
-    payload.service_account_id = config.serviceAccountId;
-  }
-  if (config.workspaceId !== undefined) {
-    payload.workspace_id = config.workspaceId;
-  }
-
-  const fetchImpl: FetchLike = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
-  let response: Response;
-  try {
-    response = await fetchImpl(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "anthropic-beta": ANTHROPIC_FEDERATION_BETA_HEADER,
-      },
-      body: JSON.stringify(payload),
-      redirect: "manual",
+export async function startAnthropicOidcTokenFile(
+  options: AnthropicOidcTokenFileOptions,
+): Promise<AnthropicOidcTokenFileHandle> {
+  const dir = await pickTokenDirectory(options.env, options.projectRoot);
+  const audience = options.config.audience || ANTHROPIC_OIDC_AUDIENCE;
+  const fetchOnce = () =>
+    fetchGitHubOidcToken({
+      env: options.env,
+      audience,
+      ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+      ...(options.onSecret === undefined ? {} : { onSecret: options.onSecret }),
+      ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
     });
-  } catch (error) {
-    throw new OpsCrewError(
-      "PROVIDER_ERROR",
-      `Could not reach Anthropic's OIDC token endpoint: ${options.redact ? options.redact(errorMessage(error)) : errorMessage(error)}`,
-    );
-  }
 
-  if (response.status >= 300 && response.status < 400) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `Refused redirect (HTTP ${response.status}) from Anthropic's OIDC token endpoint.`,
-    );
-  }
+  const initial = await fetchOnce();
+  const filePath = path.join(
+    dir,
+    `${ANTHROPIC_IDENTITY_TOKEN_FILE_PREFIX}${randomBytes(12).toString("hex")}.jwt`,
+  );
+  let seq = 0;
+  await writeTokenAtomically(filePath, initial.token, ++seq);
 
-  if (!response.ok) {
-    const rawBody = await response.text().catch(() => "");
-    const detail = summarizeErrorBody(rawBody, options.redact);
-    const workspaceHint =
-      response.status === 401 && config.workspaceId === undefined
-        ? " If your federation rule spans multiple workspaces, set ANTHROPIC_WORKSPACE_ID."
-        : "";
-    const hint =
-      response.status === 401 || response.status === 403
-        ? `Check that your Anthropic federation rule (${config.federationRuleId}) matches this repository and environment/ref in Claude Console -> Settings -> Workload identity.${workspaceHint}`
-        : undefined;
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `Anthropic OIDC token exchange failed (HTTP ${response.status})${detail === "" ? "." : `: ${detail}`}`,
-      hint === undefined ? undefined : { hint },
-    );
-  }
+  let stopped = false;
+  let inFlight: Promise<void> | undefined;
+  const refresh = () => {
+    if (stopped || inFlight !== undefined) return;
+    inFlight = (async () => {
+      try {
+        const next = await fetchOnce();
+        if (stopped) return;
+        await writeTokenAtomically(filePath, next.token, ++seq);
+        if (stopped) {
+          await rm(filePath, { force: true }).catch(() => {});
+        }
+      } catch {
+        // Keep the last valid token on transient refresh errors; next tick retries.
+      } finally {
+        inFlight = undefined;
+      }
+    })();
+  };
 
-  let json: unknown;
-  try {
-    json = await response.json();
-  } catch {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      "Anthropic's OIDC token endpoint returned a non-JSON response.",
-    );
-  }
+  const intervalMs = options.refreshIntervalMs ?? ANTHROPIC_TOKEN_REFRESH_INTERVAL_MS;
+  const timer = setInterval(refresh, intervalMs);
+  timer.unref?.();
 
-  const parsed = AnthropicTokenResponseSchema.safeParse(json);
-  if (!parsed.success) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      "Anthropic's OIDC token endpoint returned an invalid token payload.",
-    );
-  }
-  const { access_token: accessToken, token_type: tokenType, expires_in: expiresIn } = parsed.data;
-  if (tokenType !== undefined && tokenType.toLowerCase() !== "bearer") {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `Anthropic's OIDC token endpoint returned unsupported token_type "${tokenType}" (expected Bearer).`,
-    );
-  }
-
-  options.onSecret?.(accessToken, "anthropic-oidc-access-token");
-
-  const nowSeconds = Math.floor((options.now?.().getTime() ?? Date.now()) / 1000);
   return {
-    accessToken,
-    expiresAt: nowSeconds + expiresIn,
+    filePath,
+    async stop(): Promise<void> {
+      if (stopped) return;
+      stopped = true;
+      clearInterval(timer);
+      if (inFlight !== undefined) {
+        await inFlight.catch(() => {});
+      }
+      await rm(filePath, { force: true }).catch(() => {});
+    },
   };
 }

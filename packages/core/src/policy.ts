@@ -83,7 +83,13 @@ const SECRET_NAMES = new Set([
   ".envrc",
   "credentials.tfrc.json",
 ]);
-const SECRET_NAME_PREFIXES = ["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"];
+const SECRET_NAME_PREFIXES = [
+  "id_rsa",
+  "id_ed25519",
+  "id_ecdsa",
+  "id_dsa",
+  "opscrew-anthropic-oidc-",
+];
 const SECRET_EXTENSIONS = [
   ".pem",
   ".key",

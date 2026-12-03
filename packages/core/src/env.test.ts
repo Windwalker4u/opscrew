@@ -1,6 +1,7 @@
 import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
 import { isSecretEnvName, sanitizeAgentEnv } from "./env";
+import { fakeSecret } from "./testing";
 
 const FAKE = "fake-value-for-tests";
 
@@ -245,7 +246,7 @@ describe("sanitizeAgentEnv", () => {
       AWS_REGION: "us-east-1",
       AWS_ROLE_ARN: "arn:aws:iam::123456789012:role/opscrew-bedrock",
       AWS_WEB_IDENTITY_TOKEN_FILE: "/tmp/aws-oidc-token",
-      AWS_ACCESS_KEY_ID: "ASIAFAKEFAKEFAKEFAKE",
+      AWS_ACCESS_KEY_ID: fakeSecret("aws-access-key-id"),
       AWS_SECRET_ACCESS_KEY: FAKE,
       AWS_SESSION_TOKEN: FAKE,
     };
@@ -254,6 +255,21 @@ describe("sanitizeAgentEnv", () => {
       CLAUDE_CODE_USE_BEDROCK: "1",
     });
     expect(sanitizeAgentEnv(env)).toEqual({});
+  });
+
+  it("keeps ANTHROPIC_IDENTITY_TOKEN_FILE and federation IDs for the Claude subprocess", () => {
+    const env = {
+      ANTHROPIC_IDENTITY_TOKEN_FILE: "/tmp/runner/opscrew-anthropic-oidc-1234.jwt",
+      ANTHROPIC_FEDERATION_RULE_ID: "fed_123",
+      ANTHROPIC_ORGANIZATION_ID: "org_123",
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://pipelines.actions.githubusercontent.com/tok",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: FAKE,
+    };
+    expect(sanitizeAgentEnv(env)).toEqual({
+      ANTHROPIC_IDENTITY_TOKEN_FILE: "/tmp/runner/opscrew-anthropic-oidc-1234.jwt",
+      ANTHROPIC_FEDERATION_RULE_ID: "fed_123",
+      ANTHROPIC_ORGANIZATION_ID: "org_123",
+    });
   });
 
   it("never keeps provider secrets, TF_VAR_* or ARM_* even with a cloud model provider enabled", () => {

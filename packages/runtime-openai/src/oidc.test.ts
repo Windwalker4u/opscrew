@@ -1,94 +1,97 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import {
-  DEFAULT_OPENAI_OIDC_AUDIENCE,
-  DefaultToolPolicy,
-  GITHUB_OIDC_ISSUER,
-  MemoryAuditLog,
-  nodeRealpath,
-  Redactor,
-} from "@opscrew/core";
-import { fakeSecret } from "@opscrew/core/testing";
-import { afterEach, describe, expect, it } from "vitest";
-import { OPENAI_OIDC_TOKEN_EXCHANGE_URL } from "./oidc";
+import type { AuditLog, CommandRunner, PhaseRequest } from "@opscrew/contracts";
+import { DefaultToolPolicy, Redactor } from "@opscrew/core";
+import { describe, expect, it } from "vitest";
+import { OPENAI_OIDC_TOKEN_EXCHANGE_URL, wrapOpenAIOidcFetch } from "./oidc";
 import { OpenAIAgentRuntime } from "./runtime";
 
-const NOW_SECONDS = 1_800_000_000;
-const NOW = () => new Date(NOW_SECONDS * 1000);
+const AUDIT: AuditLog = {
+  append: async () => {},
+};
 
-const tempDirs: string[] = [];
+const RUNNER: CommandRunner = {
+  run: async () => ({ exitCode: 0, stdout: "", stderr: "", timedOut: false }),
+};
 
-async function makeTempProject(): Promise<string> {
-  const dir = await mkdtemp(path.join(tmpdir(), "opscrew-openai-oidc-"));
-  tempDirs.push(dir);
-  return dir;
+const BASE_OPENAI_OIDC_ENV = {
+  ACTIONS_ID_TOKEN_REQUEST_URL: "https://pipelines.actions.githubusercontent.com/tok",
+  ACTIONS_ID_TOKEN_REQUEST_TOKEN: "gha-request-secret-value",
+  OPENAI_IDENTITY_PROVIDER_ID: "idp_test_123",
+  OPENAI_SERVICE_ACCOUNT_ID: "sa_test_456",
+  OPENAI_WIF_AUDIENCE: "https://api.openai.com/v1",
+};
+
+function request(): PhaseRequest<undefined> {
+  return {
+    phase: "analyze",
+    profile: "read-only",
+    projectRoot: process.cwd(),
+    systemPrompt: "Inspect the repository.",
+    prompt: "Summarize this app.",
+  };
 }
 
-afterEach(async () => {
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop();
-    if (dir !== undefined) await rm(dir, { recursive: true, force: true });
-  }
+describe("wrapOpenAIOidcFetch", () => {
+  it("preserves Request method, headers, and body and registers access_token from OpenAI's token endpoint", async () => {
+    const secrets: string[] = [];
+    let capturedMethod = "";
+    let capturedHeader = "";
+    let capturedBody = "";
+    let capturedSignal: AbortSignal | null | undefined;
+
+    const wrapped = wrapOpenAIOidcFetch(
+      async (_input, init) => {
+        capturedMethod = init?.method ?? "";
+        capturedHeader = new Headers(init?.headers).get("x-custom-test") ?? "";
+        capturedBody =
+          init?.body instanceof ArrayBuffer
+            ? new TextDecoder().decode(init.body)
+            : String(init?.body ?? "");
+        capturedSignal = init?.signal;
+        return new Response(
+          JSON.stringify({ access_token: "oa-minted-access-token-secret", expires_in: 600 }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+      (val) => secrets.push(val),
+    );
+
+    const req = new Request(OPENAI_OIDC_TOKEN_EXCHANGE_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-custom-test": "preserved" },
+      body: JSON.stringify({ grant_type: "urn:ietf:params:oauth:grant-type:token-exchange" }),
+    });
+    const res = await wrapped(req);
+    const json = (await res.json()) as { access_token: string };
+
+    expect(capturedMethod).toBe("POST");
+    expect(capturedHeader).toBe("preserved");
+    expect(capturedBody).toContain("token-exchange");
+    expect(capturedSignal).toBeDefined();
+    expect(json.access_token).toBe("oa-minted-access-token-secret");
+    expect(secrets).toEqual(["oa-minted-access-token-secret"]);
+  });
 });
 
-function makeJwt(payload: Record<string, unknown>): string {
-  const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
-  const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
-  const sig = Buffer.from("fake-signature-material-for-openai-oidc").toString("base64url");
-  return `${header}.${body}.${sig}`;
-}
-
-function validClaims(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    iss: GITHUB_OIDC_ISSUER,
-    sub: "repo:acme/shop:environment:production",
-    aud: DEFAULT_OPENAI_OIDC_AUDIENCE,
-    exp: NOW_SECONDS + 300,
-    repository: "acme/shop",
-    environment: "production",
-    ref: "refs/heads/main",
-    ...overrides,
-  };
-}
-
-function oidcEnv(overrides: Record<string, string | undefined> = {}) {
-  return {
-    OPENAI_IDENTITY_PROVIDER_ID: "idp_test_123",
-    OPENAI_SERVICE_ACCOUNT_ID: "sa_test_456",
-    OPENAI_OIDC_CLIENT_ID: "client_test_789",
-    ACTIONS_ID_TOKEN_REQUEST_URL: "https://pipelines.actions.githubusercontent.com/tok",
-    ACTIONS_ID_TOKEN_REQUEST_TOKEN: "gha-req-token-openai-123456",
-    GITHUB_REPOSITORY: "acme/shop",
-    OPSCREW_OIDC_ENVIRONMENT: "production",
-    ...overrides,
-  };
-}
-
-describe("OpenAI Workload Identity Federation (Feature 053)", () => {
-  it("exchanges a verified GitHub OIDC JWT through openai SDK WorkloadIdentity and redacts both tokens", async () => {
-    const root = await makeTempProject();
-    const jwt = makeJwt(validClaims());
-    // Deliberately non-JWT opaque access token to prove explicit onSecret registration masks it.
-    const mintedAccessToken = `oa_wif_opaque_${fakeSecret("hcloud-token", "openai-wif").slice(0, 32)}`;
+describe("OpenAIAgentRuntime OIDC federation", () => {
+  it("exchanges a GitHub OIDC JWT through OpenAI WorkloadIdentityAuth, redacts both tokens, and calls Responses API", async () => {
     const redactor = new Redactor();
-    const seenRequests: Array<{ url: string; auth: string | null; body?: string }> = [];
+    const ghaJwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJvcGVuYWkifQ.sig-openai-jwt";
+    const mintedToken = "oa-federated-bearer-secret-999";
+    let exchangedAudience = "";
+    let responsesAuth = "";
 
     const runtime = new OpenAIAgentRuntime({
-      policy: new DefaultToolPolicy({ realpath: nodeRealpath }),
-      audit: new MemoryAuditLog({ redact: redactor.redact }),
+      policy: new DefaultToolPolicy(),
+      audit: AUDIT,
       redact: redactor.redact,
+      runner: RUNNER,
+      env: BASE_OPENAI_OIDC_ENV,
       onSecret: (value, label) => redactor.addLiteral(value, label),
-      now: NOW,
-      env: oidcEnv(),
       fetch: async (input, init) => {
         const url = String(input);
-        const auth = new Headers(init?.headers).get("authorization");
-        const body = typeof init?.body === "string" ? init.body : undefined;
-        seenRequests.push({ url, auth, ...(body === undefined ? {} : { body }) });
-
         if (url.startsWith("https://pipelines.actions.githubusercontent.com/tok")) {
-          return new Response(JSON.stringify({ value: jwt }), {
+          exchangedAudience = new URL(url).searchParams.get("audience") ?? "";
+          return new Response(JSON.stringify({ value: ghaJwt }), {
             status: 200,
             headers: { "content-type": "application/json" },
           });
@@ -96,220 +99,147 @@ describe("OpenAI Workload Identity Federation (Feature 053)", () => {
         if (url === OPENAI_OIDC_TOKEN_EXCHANGE_URL) {
           return new Response(
             JSON.stringify({
-              access_token: mintedAccessToken,
-              issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+              access_token: mintedToken,
               token_type: "Bearer",
               expires_in: 3600,
             }),
             { status: 200, headers: { "content-type": "application/json" } },
           );
         }
-        return new Response(
-          JSON.stringify({
-            id: "resp_wif_1",
-            object: "response",
-            model: "gpt-6-luna",
-            status: "completed",
-            output: [
-              {
-                type: "message",
-                id: "msg_1",
-                role: "assistant",
-                status: "completed",
-                content: [
-                  {
-                    type: "output_text",
-                    text: `WIF worked (never leak ${mintedAccessToken} or ${jwt})`,
-                    annotations: [],
-                  },
-                ],
-              },
-            ],
-            usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120 },
-          }),
-          { status: 200, headers: { "content-type": "application/json" } },
-        );
+        if (url === "https://api.openai.com/v1/responses") {
+          responsesAuth = new Headers(init?.headers).get("authorization") ?? "";
+          return new Response(
+            JSON.stringify({
+              id: "resp_1",
+              status: "completed",
+              model: "gpt-6-luna",
+              output: [
+                {
+                  type: "message",
+                  content: [{ type: "output_text", text: "Analysis complete." }],
+                },
+              ],
+              usage: { input_tokens: 10, output_tokens: 5 },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        throw new Error(`Unexpected URL: ${url}`);
       },
     });
 
     expect(await runtime.isConfigured()).toEqual({ ok: true });
-
-    const res = await runtime.runPhase({
-      phase: "analyze",
-      systemPrompt: "Inspect the repo.",
-      prompt: "Summarize this app.",
-      projectRoot: root,
-      profile: "none",
-    });
-
-    expect(res.ok).toBe(true);
-    expect(res.text).toContain("WIF worked");
-    expect(res.text).not.toContain(mintedAccessToken);
-    expect(res.text).not.toContain(jwt);
-
-    expect(seenRequests).toHaveLength(3);
-    expect(seenRequests[0]?.url).toContain("audience=https%3A%2F%2Fapi.openai.com%2Fv1");
-    expect(seenRequests[1]?.url).toBe(OPENAI_OIDC_TOKEN_EXCHANGE_URL);
-    expect(JSON.parse(seenRequests[1]?.body ?? "{}")).toEqual({
-      grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
-      subject_token: jwt,
-      subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
-      identity_provider_id: "idp_test_123",
-      service_account_id: "sa_test_456",
-      client_id: "client_test_789",
-    });
-    expect(seenRequests[2]?.url).toBe("https://api.openai.com/v1/responses");
-    expect(seenRequests[2]?.auth).toBe(`Bearer ${mintedAccessToken}`);
+    const result = await runtime.runPhase(request());
+    expect(result.stopReason).toBe("completed");
+    expect(result.text).toBe("Analysis complete.");
+    expect(exchangedAudience).toBe("https://api.openai.com/v1");
+    expect(responsesAuth).toBe(`Bearer ${mintedToken}`);
+    expect(redactor.redact(`jwt=${ghaJwt} tok=${mintedToken}`)).not.toContain(ghaJwt);
+    expect(redactor.redact(`jwt=${ghaJwt} tok=${mintedToken}`)).not.toContain(mintedToken);
   });
 
-  it("fails closed on mismatched OIDC identity without calling OpenAI", async () => {
-    const root = await makeTempProject();
-    const wrongEnvJwt = makeJwt(
-      validClaims({ environment: "staging", sub: "repo:acme/shop:environment:staging" }),
-    );
+  it("refuses OpenAI OIDC federation when OPENAI_BASE_URL points to a third-party gateway", async () => {
     const redactor = new Redactor();
-    const seenUrls: string[] = [];
-
+    let fetchCalled = false;
     const runtime = new OpenAIAgentRuntime({
-      policy: new DefaultToolPolicy({ realpath: nodeRealpath }),
-      audit: new MemoryAuditLog({ redact: redactor.redact }),
+      policy: new DefaultToolPolicy(),
+      audit: AUDIT,
       redact: redactor.redact,
-      onSecret: (value, label) => redactor.addLiteral(value, label),
-      now: NOW,
-      env: oidcEnv(),
-      fetch: async (input) => {
-        seenUrls.push(String(input));
-        return new Response(JSON.stringify({ value: wrongEnvJwt }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
+      runner: RUNNER,
+      env: {
+        ...BASE_OPENAI_OIDC_ENV,
+        OPENAI_BASE_URL: "https://openrouter.ai/api/v1",
+      },
+      fetch: async () => {
+        fetchCalled = true;
+        return new Response("unexpected", { status: 500 });
       },
     });
 
-    const res = await runtime.runPhase({
-      phase: "analyze",
-      systemPrompt: "sys",
-      prompt: "p",
-      projectRoot: root,
-      profile: "none",
-    });
+    const configured = await runtime.isConfigured();
+    expect(configured.ok).toBe(false);
+    expect(configured.reason).toContain("https://api.openai.com");
+    expect(configured.reason).toContain("openrouter.ai");
 
-    expect(res.ok).toBe(false);
-    expect(res.error).toMatch(/environment/i);
-    expect(res.error).not.toContain(wrongEnvJwt);
-    expect(seenUrls).toHaveLength(1);
-    expect(redactor.redact(wrongEnvJwt)).not.toContain(wrongEnvJwt);
+    const phase = await runtime.runPhase(request());
+    expect(phase.stopReason).toBe("error");
+    expect(phase.error).toContain("https://api.openai.com");
+    expect(fetchCalled).toBe(false);
   });
 
-  it("formats OAuthError from OpenAI token exchange cleanly", async () => {
-    const root = await makeTempProject();
-    const jwt = makeJwt(validClaims());
+  it("allows OPENAI_BASE_URL when set to https://api.openai.com/v1 and requires OPENAI_WIF_AUDIENCE", async () => {
     const redactor = new Redactor();
-
-    const runtime = new OpenAIAgentRuntime({
-      policy: new DefaultToolPolicy({ realpath: nodeRealpath }),
-      audit: new MemoryAuditLog({ redact: redactor.redact }),
+    const validBase = new OpenAIAgentRuntime({
+      policy: new DefaultToolPolicy(),
+      audit: AUDIT,
       redact: redactor.redact,
-      onSecret: (value, label) => redactor.addLiteral(value, label),
-      now: NOW,
-      env: oidcEnv(),
+      runner: RUNNER,
+      env: { ...BASE_OPENAI_OIDC_ENV, OPENAI_BASE_URL: "https://api.openai.com/v1" },
+    });
+    expect(await validBase.isConfigured()).toEqual({ ok: true });
+
+    const { OPENAI_WIF_AUDIENCE: _omit, ...withoutAudience } = BASE_OPENAI_OIDC_ENV;
+    const missingAud = new OpenAIAgentRuntime({
+      policy: new DefaultToolPolicy(),
+      audit: AUDIT,
+      redact: redactor.redact,
+      runner: RUNNER,
+      env: withoutAudience,
+    });
+    const avail = await missingAud.isConfigured();
+    expect(avail.ok).toBe(false);
+    expect(avail.reason).toContain("OPENAI_WIF_AUDIENCE");
+  });
+
+  it("surfaces OAuthError cleanly without blaming OPENAI_API_KEY and prefers static OPENAI_API_KEY", async () => {
+    const redactor = new Redactor();
+    const failingOidc = new OpenAIAgentRuntime({
+      policy: new DefaultToolPolicy(),
+      audit: AUDIT,
+      redact: redactor.redact,
+      runner: RUNNER,
+      env: BASE_OPENAI_OIDC_ENV,
+      fetch: async (input) => {
+        if (String(input).startsWith("https://pipelines.actions.githubusercontent.com/tok")) {
+          return new Response(JSON.stringify({ value: "jwt-123" }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ error: "access_denied" }), { status: 401 });
+      },
+    });
+    const failed = await failingOidc.runPhase(request());
+    expect(failed.stopReason).toBe("error");
+    expect(failed.error).toContain("workload identity token exchange");
+    expect(failed.error).not.toContain("OPENAI_API_KEY");
+
+    let oidcCalled = false;
+    const staticKey = new OpenAIAgentRuntime({
+      policy: new DefaultToolPolicy(),
+      audit: AUDIT,
+      redact: redactor.redact,
+      runner: RUNNER,
+      env: { ...BASE_OPENAI_OIDC_ENV, OPENAI_API_KEY: "sk-static-key-test" },
       fetch: async (input) => {
         const url = String(input);
-        if (url.startsWith("https://pipelines.actions.githubusercontent.com/tok")) {
-          return new Response(JSON.stringify({ value: jwt }), {
-            status: 200,
-            headers: { "content-type": "application/json" },
-          });
+        if (
+          url.includes("actions.githubusercontent.com") ||
+          url === OPENAI_OIDC_TOKEN_EXCHANGE_URL
+        ) {
+          oidcCalled = true;
         }
-        return new Response(
-          JSON.stringify({ error: "access_denied", error_description: "mapping not matched" }),
-          { status: 403, headers: { "content-type": "application/json" } },
-        );
-      },
-    });
-
-    const res = await runtime.runPhase({
-      phase: "analyze",
-      systemPrompt: "sys",
-      prompt: "p",
-      projectRoot: root,
-      profile: "none",
-    });
-
-    expect(res.ok).toBe(false);
-    expect(res.error).toMatch(/workload identity token exchange/i);
-    expect(res.error).not.toContain("OPENAI_API_KEY");
-  });
-
-  it("keeps static OPENAI_API_KEY working as a separate choice taking precedence over OIDC", async () => {
-    const root = await makeTempProject();
-    const staticKey = fakeSecret("openai-key");
-    const seenUrls: string[] = [];
-    const seenAuth: Array<string | null> = [];
-
-    const runtime = new OpenAIAgentRuntime({
-      policy: new DefaultToolPolicy({ realpath: nodeRealpath }),
-      audit: new MemoryAuditLog(),
-      redact: (t) => t,
-      env: oidcEnv({ OPENAI_API_KEY: staticKey }),
-      fetch: async (input, init) => {
-        seenUrls.push(String(input));
-        seenAuth.push(new Headers(init?.headers).get("authorization"));
         return new Response(
           JSON.stringify({
             id: "resp_static",
-            object: "response",
-            model: "gpt-6-luna",
             status: "completed",
-            output: [
-              {
-                type: "message",
-                id: "m1",
-                role: "assistant",
-                status: "completed",
-                content: [{ type: "output_text", text: "ok", annotations: [] }],
-              },
-            ],
-            usage: { input_tokens: 10, output_tokens: 5 },
+            model: "gpt-6-luna",
+            output: [{ type: "message", content: [{ type: "output_text", text: "Static ok." }] }],
+            usage: { input_tokens: 5, output_tokens: 3 },
           }),
           { status: 200, headers: { "content-type": "application/json" } },
         );
       },
     });
-
-    const res = await runtime.runPhase({
-      phase: "analyze",
-      systemPrompt: "sys",
-      prompt: "p",
-      projectRoot: root,
-      profile: "none",
-    });
-
-    expect(res.ok).toBe(true);
-    expect(seenUrls).toEqual(["https://api.openai.com/v1/responses"]);
-    expect(seenAuth).toEqual([`Bearer ${staticKey}`]);
-  });
-
-  it("reports incomplete OpenAI OIDC config and missing scope clearly in isConfigured()", async () => {
-    const partial = new OpenAIAgentRuntime({
-      policy: new DefaultToolPolicy({ realpath: nodeRealpath }),
-      audit: new MemoryAuditLog(),
-      redact: (t) => t,
-      env: { OPENAI_IDENTITY_PROVIDER_ID: "idp_only" },
-    });
-    const status = await partial.isConfigured();
-    expect(status.ok).toBe(false);
-    expect(status.reason).toContain("OPENAI_SERVICE_ACCOUNT_ID");
-    expect(status.hint).toContain("id-token: write");
-
-    const unscoped = new OpenAIAgentRuntime({
-      policy: new DefaultToolPolicy({ realpath: nodeRealpath }),
-      audit: new MemoryAuditLog(),
-      redact: (t) => t,
-      env: oidcEnv({ OPSCREW_OIDC_ENVIRONMENT: undefined }),
-    });
-    const unscopedStatus = await unscoped.isConfigured();
-    expect(unscopedStatus.ok).toBe(false);
-    expect(unscopedStatus.reason).toMatch(/environment, ref, or workflow/i);
+    const ok = await staticKey.runPhase(request());
+    expect(ok.stopReason).toBe("completed");
+    expect(oidcCalled).toBe(false);
   });
 });

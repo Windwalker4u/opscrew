@@ -33,7 +33,6 @@ import {
   lowerFirst,
   orText,
   resolveAnthropicOidcConfig,
-  resolveExpectedGitHubOidcScope,
   resolveOpenAIOidcConfig,
 } from "@opscrew/core";
 import { detectGitPlatform, GIT_PLATFORMS, gitPlatform } from "@opscrew/git-platforms";
@@ -1760,9 +1759,7 @@ async function checkModel(deps: PhaseDeps): Promise<CheckResult> {
   const env = deps.env;
   const anthropicOidc = resolveAnthropicOidcConfig(env);
   const openaiOidc = resolveOpenAIOidcConfig(env);
-  const oidcReady =
-    (anthropicOidc.status === "ready" || openaiOidc.status === "ready") &&
-    resolveExpectedGitHubOidcScope(env).ok;
+  const oidcReady = anthropicOidc.status === "ready" || openaiOidc.status === "ready";
   const fromEnv =
     hasEnv(env, "ANTHROPIC_API_KEY") ||
     hasEnv(env, "ANTHROPIC_AUTH_TOKEN") ||
@@ -1787,18 +1784,10 @@ async function checkModel(deps: PhaseDeps): Promise<CheckResult> {
         ? anthropicOidc
         : openaiOidc.status === "incomplete"
           ? openaiOidc
-          : anthropicOidc.status === "ready" || openaiOidc.status === "ready"
-            ? resolveExpectedGitHubOidcScope(env)
-            : undefined
+          : undefined
       : undefined;
-  const reason =
-    availability?.reason ??
-    (oidcProblem !== undefined && "reason" in oidcProblem ? oidcProblem.reason : undefined) ??
-    "No model credentials were found.";
-  const fix =
-    availability?.hint ??
-    (oidcProblem !== undefined && "hint" in oidcProblem ? oidcProblem.hint : undefined) ??
-    MODEL_HINT;
+  const reason = availability?.reason ?? oidcProblem?.reason ?? "No model credentials were found.";
+  const fix = availability?.hint ?? oidcProblem?.hint ?? MODEL_HINT;
   return {
     status: "warn",
     message: `${reason} OpsCrew still runs its deterministic steps; AI summaries, suggestions and code changes are skipped.`,
