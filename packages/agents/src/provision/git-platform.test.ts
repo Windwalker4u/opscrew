@@ -1953,7 +1953,7 @@ describe("git-platform agents integration (Bitbucket Cloud, 062)", () => {
       // Bitbucket provision MUST filter OPSCREW_HOST and OPSCREW_KNOWN_HOSTS out of stored variables.
       expect(storedSecrets).not.toHaveProperty("OPSCREW_HOST");
       expect(storedSecrets).not.toHaveProperty("OPSCREW_KNOWN_HOSTS");
-      expect(storedSecrets).toHaveProperty("OPSCREW_SSH_KEY");
+      expect(storedSecrets).toHaveProperty("OPSCREW_SSH_PRIVATE_KEY");
       expect(storedSecrets).toHaveProperty("OPSCREW_APP_ENV");
 
       // Committed bitbucket-pipelines.yml on the pushed branch holds the pinned host and host key.
@@ -1964,7 +1964,7 @@ describe("git-platform agents integration (Bitbucket Cloud, 062)", () => {
       );
       const workspace = await readFile(join(project.root, "bitbucket-pipelines.yml"), "utf8");
       expect(committed).toBe(workspace);
-      expect(committed).toContain("OPSCREW_PINNED_HOST='");
+      expect(committed).toMatch(/DEPLOY_HOST='[0-9.]+'/);
       expect(committed).toContain("ssh-ed25519 ");
       expect(committed).not.toContain("$OPSCREW_HOST");
       expect(committed).not.toContain("$OPSCREW_KNOWN_HOSTS");
