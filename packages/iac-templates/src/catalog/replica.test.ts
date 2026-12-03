@@ -260,6 +260,50 @@ describe("pg_hba.conf", () => {
       "",
     ]);
   });
+
+  it("stays the same through a promotion's rewrite of the plan, its lines by address", () => {
+    const hba = (plan: DeployPlan) =>
+      renderRuntimeFiles(plan).find((f) => f.path.endsWith("pg_hba.conf"))?.content;
+    for (const plan of [replicaPlan(), replicaPlan({ primary: "app" })]) {
+      const primary = db(plan).server ?? "app";
+      const standby = db(plan).replica?.server ?? "";
+      // The promotion swaps the two servers and records the old primary, fenced.
+      const promoted = DeployPlanSchema.parse({
+        ...plan,
+        services: plan.services.map((s) =>
+          s.name === "db" ? { ...s, server: standby, replica: { server: primary } } : s,
+        ),
+        deployment: {
+          ...plan.deployment,
+          replicas: { db: { server: primary, major: 17, fencedAt: "2026-12-02T10:00:00.000Z" } },
+        },
+      });
+      expect(hba(promoted)).toBe(hba(plan));
+    }
+    // By number, not by text: 10.200.4.9 before 10.200.4.10.
+    const wide = replicaPlan({
+      fields: {
+        network: {
+          range: "10.200.4.0/24",
+          members: [
+            ["app", 1],
+            ["data", 10],
+            ["standby", 9],
+          ].map(([name, last]) => ({
+            name,
+            address: `10.200.4.${last}`,
+            port: 51820,
+            publicKey: wgKey(String(name)),
+          })),
+        },
+      },
+    });
+    expect(hba(wide)?.split("\n").slice(-3)).toEqual([
+      "host replication replicator 10.200.4.9/32 scram-sha-256",
+      "host replication replicator 10.200.4.10/32 scram-sha-256",
+      "",
+    ]);
+  });
 });
 
 describe("the replication login", () => {
