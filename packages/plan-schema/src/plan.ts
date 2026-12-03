@@ -726,7 +726,7 @@ export const EnvironmentSchema = z.strictObject({
       z.strictObject({
         from: z.literal("promote"),
         source: EnvironmentNameSchema,
-        /** Git-platform check-run names that must succeed on the promoted commit before deploy. */
+        /** GitHub check-run names that must succeed on the promoted commit before deploy. */
         requiredChecks: z
           .array(
             z

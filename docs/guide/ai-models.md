@@ -305,6 +305,8 @@ permissions:
   id-token: write
 
 steps:
+  # Check out first: a checkout after the auth step would delete its credentials file.
+  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
   - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
     with:
       workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}

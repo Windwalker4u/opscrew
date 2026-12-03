@@ -246,8 +246,8 @@ required check name) on the promoted build commit:
 
 - Only check runs created by `github-actions` count, so other GitHub Apps with `checks: write`
   cannot satisfy the gate. Any workflow in the same repository whose `GITHUB_TOKEN` has
-  `checks: write` can still create runs that count as `github-actions` (pinning the workflow's path,
-  which is out of scope here, would close that).
+  `checks: write` can still create runs that count as `github-actions`: OpsCrew doesn't pin the
+  workflow's path.
 - When several check suites report the same check name on the commit, the latest run in each suite
   must have `status: completed` and `conclusion: success`.
 - If any required check is missing, still running (`queued` or `in_progress`), or did not succeed
