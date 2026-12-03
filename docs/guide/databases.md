@@ -459,8 +459,11 @@ can't be on the primary's own server, since it would fail with it.
    `npx opscrew provision` while the standby's data folder is still empty. When it left files
    there, provision says so and copies nothing: `npx opscrew db replica rebuild` empties the
    folder and copies again (see [Copying the standby again](#copying-the-standby-again)).
-5. From the next `npx opscrew provision`, which publishes the files, your app's read variables
-   name the standby (see [What your app reads from](#what-your-app-reads-from)).
+5. Run `npx opscrew provision` once more. It stores your app's read variables naming the standby
+   (see [What your app reads from](#what-your-app-reads-from)), and the app gets them at the next
+   deploy. Merging the pull request this provision opens starts no deploy when it changes only
+   `opscrew/plan.yaml`: run `opscrew-deploy.yml` on `main` in GitHub Actions, or wait for your
+   next push.
 
 The standby logs in to the primary as `replicator`, a login that can only copy the database. Its
 password is generated and kept like the database's other passwords, never in your repository or on

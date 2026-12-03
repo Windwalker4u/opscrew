@@ -8,6 +8,7 @@
  *
  * A plan without `replica` and without `deployment.replicas` makes no call and changes nothing.
  */
+import { posix } from "node:path";
 import type { ComputeCatalog, RemoteExec } from "@opscrew/contracts";
 import { canonicalJson, realSleep, sha256Hex } from "@opscrew/core";
 import { DEFAULT_MAX_SLOT_WAL_KEEP_GB } from "@opscrew/iac-templates";
@@ -22,6 +23,7 @@ import {
   replicaSlot,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { workflowBranch } from "../environments/branches";
 import { type MoveShell, moveShell, runningServices } from "../move/shells";
 import { providerProfile } from "../providers";
 import {
@@ -410,7 +412,7 @@ async function standbyStep(
   });
   deps.reporter.success(`The standby of ${db} on ${standbyWords} streams from ${primaryWords}.`);
   deps.reporter.info(
-    `From the next \`${PROVISION_COMMAND}\`, which publishes the files, DATABASE_REPLICA_URL (and DB_READ_HOST and DB_READ_PORT where the app reads them) name the standby; until then they name ${db} on ${primaryWords}.`,
+    `The next \`${PROVISION_COMMAND}\` stores DATABASE_REPLICA_URL (and DB_READ_HOST and DB_READ_PORT where the app reads them) naming the standby, and the app gets them at the deploy after it. Merging that provision's pull request starts one only when it changes the deployment files, not opscrew/plan.yaml alone: otherwise run ${posix.basename(plan.cicd.workflowPath)} on ${workflowBranch(plan, "your default branch")} in GitHub Actions, or wait for the next push. Until then they name ${db} on ${primaryWords}.`,
   );
   return next;
 }
