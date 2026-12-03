@@ -374,7 +374,7 @@ export async function promoteReplica(
     promote: promote(target),
     proveWrite: proveWrite(target),
     pooler: postgresPooler(service)
-      ? `cd ${appDir(plan)} && docker compose restart ${poolerName(service)}`
+      ? `cd ${appDir(plan)} && docker compose up -d --no-deps --force-recreate ${poolerName(service)}`
       : undefined,
   };
   const binding = {
@@ -426,7 +426,7 @@ export async function promoteReplica(
     ...(commands.pooler === undefined
       ? []
       : [
-          `On ${newWords}, as deploy (restarts ${db}'s pooler, so it opens fresh connections):`,
+          `On ${newWords}, as deploy (creates ${db}'s pooler again, so it reads its env file as it is now and opens fresh connections):`,
           `  ${commands.pooler}`,
         ]),
     ...reached.flatMap(({ server, files, restart }) => [

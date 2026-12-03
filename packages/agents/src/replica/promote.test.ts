@@ -192,7 +192,11 @@ describe("opscrew db promote with the old primary reachable", () => {
     expect(w.state.app.files.get("worker.db.env")).toBe(appEnvText(workerVariables(plan, secret)));
     expect(w.state.app.files.get("worker.db.env")).toContain(`@${w.standbyAddress}:5432/app`);
     const details = w.handler.requests[0]?.details ?? "";
-    expect(details).toContain("cd /srv/apps/shop && docker compose restart db-pooler");
+    // Created again, so it reads the env file it has now (rotated values included).
+    expect(details).toContain(
+      "cd /srv/apps/shop && docker compose up -d --no-deps --force-recreate db-pooler",
+    );
+    expect(details).not.toContain("compose restart");
     expect(details).toContain("stops db and its pooler with the restart off");
     expect(details).not.toContain(services.db["owner-password"]);
   });
