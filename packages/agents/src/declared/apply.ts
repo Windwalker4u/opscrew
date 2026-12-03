@@ -1,0 +1,429 @@
+import { OpsCrewError, resolveProjectPaths, toPosixRelative } from "@opscrew/core";
+import { isSecretLikely } from "@opscrew/detect";
+import { serviceSpec } from "@opscrew/iac-templates";
+import {
+  CronJobSchema,
+  type DeclaredApp,
+  type DeployPlan,
+  DeployPlanSchema,
+  type PlanService,
+  PlanServiceSchema,
+  type ProjectFacts,
+  REDIS_PROTOCOL_KINDS,
+  WorkerSchema,
+} from "@opscrew/plan-schema";
+import type { z } from "zod";
+import { BUILDER_NAMES, runtimeLanguageOf } from "../design/builder";
+import { workerName } from "../design/components";
+import { newPostgresOptions } from "../design/postgres-logins";
+import { SQLITE_RECREATE_NOTE } from "../design/strategy";
+import { declaredKinds, detectedKind } from "./facts";
+
+type Worker = DeployPlan["processes"]["workers"][number];
+type CronJob = DeployPlan["processes"]["cron"][number];
+type Variable = DeployPlan["app"]["env"][number];
+type CodeChange = DeployPlan["codeChanges"][number];
+type DeclaredWeb = NonNullable<DeclaredApp["app"]>;
+type DeclaredService = NonNullable<DeclaredApp["services"]>[number];
+type DeclaredProcesses = NonNullable<DeclaredApp["processes"]>;
+
+/**
+ * The parts of a plan, or of what design plans next to the web process (`Components`), that the
+ * fragment's components merge into.
+ */
+export interface DeclaredParts {
+  app: { memoryMb: number };
+  processes: DeployPlan["processes"];
+  services: PlanService[];
+  storage?: DeployPlan["storage"];
+}
+
+/** The fragment's file in the repository: `opscrew/declared.yaml`, or a further app's. */
+function declaredFile(key: string | undefined): string {
+  // Only the layout is needed, so any root does: the path is shown relative to it.
+  const paths = resolveProjectPaths(".", { env: {}, app: key });
+  return toPosixRelative(paths.root, paths.files.declared);
+}
+
+/** `value` with its undefined fields left out. */
+function defined<T extends object>(value: T): Partial<T> {
+  return Object.fromEntries(
+    Object.entries(value).filter(([, field]) => field !== undefined),
+  ) as Partial<T>;
+}
+
+/** `value` checked with the plan's `schema`, or the plain error that names `where` and `file`. */
+function checked<S extends z.ZodType>(
+  schema: S,
+  value: unknown,
+  where: string,
+  file: string,
+): z.output<S> {
+  const result = schema.safeParse(value);
+  if (result.success) return result.data;
+  const issues = result.error.issues.map((issue) => {
+    const path = [where, ...issue.path.map(String)].filter((part) => part !== "").join(".");
+    return `  - ${path || "(root)"}: ${issue.message}`;
+  });
+  throw new OpsCrewError(
+    "INVALID_INPUT",
+    [`${file} declares what the plan cannot take:`, ...issues, "plan.yaml was not changed."].join(
+      "\n",
+    ),
+    { hint: `Change it in ${file}, then run \`opscrew design\` again.` },
+  );
+}
+
+/** The workers with the declared ones merged in by name; a new one is the user's. */
+function workersWith(
+  planned: readonly Worker[],
+  declared: DeclaredProcesses["workers"],
+  file: string,
+): Worker[] {
+  if (declared === undefined) return [...planned];
+  const where = (name: string) => `processes.workers.${name}`;
+  const workers = planned.map((worker) => {
+    const own = declared.find((entry) => entry.name === worker.name);
+    return own === undefined
+      ? worker
+      : checked(WorkerSchema, { ...worker, ...defined(own) }, where(worker.name), file);
+  });
+  for (const own of declared) {
+    if (planned.some((worker) => worker.name === own.name)) continue;
+    workers.push(checked(WorkerSchema, { ...defined(own), source: "user" }, where(own.name), file));
+  }
+  return workers;
+}
+
+/** The cron jobs with the declared ones merged in by name, each with its own command or route. */
+function cronWith(
+  planned: readonly CronJob[],
+  declared: DeclaredProcesses["cron"],
+  file: string,
+): CronJob[] {
+  if (declared === undefined) return [...planned];
+  const job = (own: NonNullable<typeof declared>[number], was: CronJob | undefined) =>
+    checked(
+      CronJobSchema,
+      { ...defined(own), enabled: own.enabled ?? was?.enabled ?? true },
+      `processes.cron.${own.name}`,
+      file,
+    );
+  const jobs = planned.map((was) => {
+    const own = declared.find((entry) => entry.name === was.name);
+    return own === undefined ? was : job(own, was);
+  });
+  for (const own of declared) {
+    if (!planned.some((was) => was.name === own.name)) jobs.push(job(own, undefined));
+  }
+  return jobs;
+}
+
+/** A service's name when none is given, as the plan names it: `db` for Postgres, else mode or kind. */
+function defaultName(service: { kind: string; options?: object | undefined }): string {
+  if (service.kind === "postgres") return "db";
+  const mode = (service.options as { mode?: string } | undefined)?.mode;
+  return mode ?? service.kind;
+}
+
+const onRedisProtocol = (kind: string) =>
+  (REDIS_PROTOCOL_KINDS as readonly string[]).includes(kind);
+
+/**
+ * The declared service `own` named `name`, over the planned service of that name when it has the
+ * same kind; otherwise from the catalog, with a new Postgres's logins (`newPostgresOptions`) and,
+ * between engines on Redis's protocol, the planned mode.
+ */
+function serviceWith(
+  own: DeclaredService,
+  name: string,
+  was: PlanService | undefined,
+  facts: ProjectFacts,
+  file: string,
+): PlanService {
+  const spec = serviceSpec(own.kind);
+  const base =
+    was?.kind === own.kind
+      ? was
+      : {
+          kind: own.kind,
+          version: spec.defaultVersion,
+          memoryMb: spec.memory.defaultMb,
+          enabled: true,
+          options:
+            own.kind === "postgres"
+              ? newPostgresOptions(spec.defaultVersion, runtimeLanguageOf(facts))
+              : was !== undefined && onRedisProtocol(own.kind) && "mode" in was.options
+                ? { mode: was.options.mode }
+                : {},
+          reason: `${file} declares it.`,
+          licence: spec.licence.id,
+        };
+  return checked(
+    PlanServiceSchema,
+    {
+      ...base,
+      name,
+      options: { ...base.options, ...own.options },
+      ...defined({ enabled: own.enabled, memoryMb: own.memoryMb, server: own.server }),
+    },
+    `services.${name}`,
+    file,
+  );
+}
+
+/**
+ * The services with the declared ones merged in by name (a declared service without one takes the
+ * plan's default for its kind). A planned service of a kind detection does not find, under its
+ * default name the fragment does not take, was planned only because the fragment declares its
+ * kind (`withDeclaredFacts`): it is left out, so the fragment's own entries of that kind stand.
+ */
+function servicesWith(
+  planned: readonly PlanService[],
+  declared: DeclaredApp,
+  facts: ProjectFacts,
+  file: string,
+): PlanService[] {
+  const own = declared.services;
+  if (own === undefined) return [...planned];
+  const names = own.map((service) => service.name ?? defaultName(service));
+  const detected = new Set(facts.services.map((service) => service.kind));
+  const introduced = new Set(declaredKinds(declared).filter((kind) => !detected.has(kind)));
+  const kept = planned.filter((service) => {
+    const kind = detectedKind(service.kind);
+    const echo =
+      kind !== undefined &&
+      introduced.has(kind) &&
+      service.name === defaultName(service) &&
+      !names.includes(service.name);
+    return !echo;
+  });
+  const services = kept.map((service) => {
+    const i = names.indexOf(service.name);
+    const entry = own[i];
+    return entry === undefined ? service : serviceWith(entry, service.name, service, facts, file);
+  });
+  own.forEach((entry, i) => {
+    const name = names[i] as string;
+    if (!kept.some((service) => service.name === name)) {
+      services.push(serviceWith(entry, name, undefined, facts, file));
+    }
+  });
+  return services;
+}
+
+/**
+ * `parts` with the fragment's components merged in (FR-6604): the web process's memory, and the
+ * workers, cron jobs and services by name, a declared entry replacing the planned one of its name
+ * field by field (`enabled: false` turns it off) and an undeclared one staying; and the SQLite and
+ * kept folders. For design to call on what it plans next to the web process before it sizes the
+ * server, and {@link applyDeclared} calls it on the plan. `facts` are what analyze detected, not
+ * `withDeclaredFacts`'. `key` is a further app's key, whose own file a new service names.
+ * Undefined `declared` returns `parts` itself.
+ * @throws OpsCrewError when a merged entry is not one the plan takes.
+ */
+export function withDeclaredComponents<T extends DeclaredParts>(
+  parts: T,
+  declared: DeclaredApp | undefined,
+  facts: ProjectFacts,
+  key?: string,
+): T {
+  if (declared === undefined) return parts;
+  const file = declaredFile(key);
+  const storage = declared.storage;
+  const stored = {
+    ...parts.storage,
+    ...defined({ sqlite: storage?.sqlite, files: storage?.files }),
+  };
+  return {
+    ...parts,
+    app: { ...parts.app, memoryMb: declared.app?.memoryMb ?? parts.app.memoryMb },
+    processes: {
+      workers: workersWith(parts.processes.workers, declared.processes?.workers, file),
+      cron: cronWith(parts.processes.cron, declared.processes?.cron, file),
+    },
+    services: servicesWith(parts.services, declared, facts, file),
+    ...(Object.keys(stored).length === 0 ? {} : { storage: stored }),
+  } as T;
+}
+
+/** Name order, as design sorts the variables. */
+const byName = (a: Variable, b: Variable) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+
+/**
+ * The plan's variables with the declared ones merged in by name: `optional` and `buildArg` as
+ * declared, and secret when the plan or the fragment says so (for a variable the plan lacks,
+ * detection or a name that looks secret count as the plan), so a declaration never unmarks a
+ * secret. A new one is the user's; `PORT` is left out, as design leaves it: it comes from
+ * `app.port`.
+ */
+function envWith(
+  env: readonly Variable[],
+  declared: DeclaredWeb["env"],
+  facts: ProjectFacts,
+): Variable[] {
+  if (declared === undefined) return [...env];
+  const vars = new Map(env.map((variable) => [variable.name, variable]));
+  let added = false;
+  for (const own of declared) {
+    const was = vars.get(own.name);
+    if (was === undefined && own.name === "PORT") continue;
+    const found = facts.envVars.find((variable) => variable.name === own.name);
+    const secret =
+      (was?.secret ?? found?.secretLikely ?? isSecretLikely(own.name)) || own.secret === true;
+    const base: Variable = was ?? { name: own.name, secret, source: "user" };
+    const { optional: _optional, buildArg: _buildArg, ...rest } = base;
+    const optional = own.optional ?? was?.optional ?? (found?.hasDefault === true && !secret);
+    const buildArg = own.buildArg ?? was?.buildArg;
+    vars.set(own.name, {
+      ...rest,
+      secret,
+      ...(optional === true ? { optional } : {}),
+      ...(buildArg === true ? { buildArg } : {}),
+    });
+    added ||= was === undefined;
+  }
+  const merged = [...vars.values()];
+  return added ? merged.sort(byName) : merged;
+}
+
+/**
+ * The plan's build with the declared builder, the user's choice that names `file`, and the
+ * declared runtime and probe.
+ */
+function buildWith(
+  build: DeployPlan["app"]["build"],
+  declared: DeclaredWeb["build"],
+  file: string,
+): DeployPlan["app"]["build"] {
+  if (build === undefined || declared === undefined) return build;
+  const { builder, runtime, probe } = declared;
+  return {
+    ...build,
+    ...(builder === undefined
+      ? {}
+      : {
+          builder,
+          chosen: "user",
+          reason: `You chose ${BUILDER_NAMES[builder]} in ${file} (app.build.builder).`,
+        }),
+    ...defined({ runtime, probe }),
+  };
+}
+
+/**
+ * One line per declared value that differs from what analyze's facts give that field, in the
+ * fragment's order: the port, health route, Dockerfile and release command; a variable's secret
+ * (only raised) and optional; a detected worker's command, `single` and `enabled: false`; and the
+ * SQLite and kept folders. Services and cron jobs have no line: analyze names neither.
+ */
+function overrideLines(declared: DeclaredApp, facts: ProjectFacts, file: string): string[] {
+  const lines: string[] = [];
+  const used = (field: string, value: unknown, found: unknown) => {
+    if (found !== undefined && value !== undefined && value !== found) {
+      lines.push(`Used ${field} ${value} from ${file}; analyze found ${found}.`);
+    }
+  };
+  const command = (text: string | undefined) => (text === undefined ? undefined : `\`${text}\``);
+  const app = declared.app;
+  used("app.port", app?.port, facts.port);
+  used("app.healthPath", app?.healthPath, facts.healthEndpoint);
+  used("app.dockerfile", app?.dockerfile, facts.docker.dockerfile);
+  used("app.releaseCommand", command(app?.releaseCommand), command(facts.build.releaseCommand));
+  for (const own of app?.env ?? []) {
+    const found = facts.envVars.find((variable) => variable.name === own.name);
+    if (found === undefined) continue;
+    if (own.secret === true) used(`app.env.${own.name}.secret`, true, found.secretLikely);
+    used(
+      `app.env.${own.name}.optional`,
+      own.optional,
+      found.hasDefault === true && !found.secretLikely,
+    );
+  }
+  for (const own of declared.processes?.workers ?? []) {
+    const found = facts.workers?.find((worker) => workerName(worker.name) === own.name);
+    if (found === undefined) continue;
+    const field = `processes.workers.${own.name}`;
+    used(`${field}.command`, command(own.command), command(found.command));
+    used(`${field}.single`, own.single, found.single);
+    used(`${field}.enabled`, own.enabled === false ? false : undefined, true);
+  }
+  used("storage.sqlite.dir", declared.storage?.sqlite?.dir, facts.sqlite?.dir);
+  used("storage.files.dir", declared.storage?.files?.dir, facts.files?.dir);
+  return lines;
+}
+
+/**
+ * `plan` with `declared` applied over it (FR-6604, FR-6605): run after design's keep rules, so a
+ * declared value wins over detection and over a value kept from the previous plan. It sets the
+ * web process's port, health route, build folder, Dockerfile, release command, memory and body
+ * size; merges the variables by name ({@link envWith}); makes a declared builder the user's choice
+ * (`app.build.chosen: user`; design passes it to `chooseBuilder` first, so its refusal applies) with
+ * the declared runtime and probe; and merges the components ({@link withDeclaredComponents}). As
+ * design does, an enabled route job gets the generated `CRON_SECRET` and SQLite a `recreate`
+ * deploy. Nothing records the fragment in the plan: each design applies it again. `lines` say
+ * each declared value that overrode what analyze found ("Used app.port 8080 from
+ * opscrew/declared.yaml; analyze found 3000."). `facts` are what analyze detected, not
+ * `withDeclaredFacts`'. Undefined `declared` returns `plan` itself.
+ * @throws OpsCrewError when the result is not a valid plan, naming the file and each field.
+ */
+export function applyDeclared(
+  plan: DeployPlan,
+  declared: DeclaredApp | undefined,
+  facts: ProjectFacts,
+): { plan: DeployPlan; lines: string[] } {
+  if (declared === undefined) return { plan, lines: [] };
+  const file = declaredFile(plan.app.key);
+  const merged = withDeclaredComponents(plan, declared, facts, plan.app.key);
+  const own = declared.app ?? {};
+  const env = envWith(merged.app.env, own.env, facts);
+  const routeJob = merged.processes.cron.some((job) => job.enabled && job.route !== undefined);
+  if (routeJob && !env.some((variable) => variable.name === "CRON_SECRET")) {
+    env.push({ name: "CRON_SECRET", secret: true, source: "generated" });
+    env.sort(byName);
+  }
+  const sqlite = merged.storage?.sqlite !== undefined && merged.deploy.strategy !== "recreate";
+  const applied = checked(
+    DeployPlanSchema,
+    {
+      ...merged,
+      app: {
+        ...merged.app,
+        ...defined({
+          port: own.port,
+          healthPath: own.healthPath,
+          buildContext: own.buildContext,
+          dockerfile: own.dockerfile,
+          releaseCommand: own.releaseCommand,
+          maxBodyMb: own.maxBodyMb,
+        }),
+        env,
+        ...defined({ build: buildWith(merged.app.build, own.build, file) }),
+      },
+      ...(sqlite
+        ? { deploy: { ...merged.deploy, strategy: "recreate", reason: SQLITE_RECREATE_NOTE } }
+        : {}),
+    },
+    "",
+    file,
+  );
+  return { plan: applied, lines: overrideLines(declared, facts, file) };
+}
+
+/**
+ * `changes` without the code changes a declaration makes unneeded: the `health-endpoint` change
+ * when the fragment declares the health route, and the `port-config` changes when it declares the
+ * port. Design calls it on `deriveCodeChanges`' result. `changes` itself without either.
+ */
+export function withoutDeclaredChanges<C extends Pick<CodeChange, "kind">>(
+  changes: C[],
+  declared: DeclaredApp | undefined,
+): C[] {
+  const health = declared?.app?.healthPath !== undefined;
+  const port = declared?.app?.port !== undefined;
+  if (!health && !port) return changes;
+  return changes.filter(
+    (change) =>
+      !(health && change.kind === "health-endpoint") && !(port && change.kind === "port-config"),
+  );
+}
