@@ -372,6 +372,40 @@ describe("GitHubClient", () => {
       .catch((e: unknown) => e)) as OpsCrewError;
     expect(err.code).toBe("CREDENTIALS_INVALID");
     expect(err.hint).toContain("Checks: Read");
+
+    // Fails closed if GitHub reports more runs than the 10-page cap (1,000 runs) or omits total_count.
+    const capRoutes: Record<string, { status: number; body: unknown }> = {};
+    for (let p = 1; p <= 10; p++) {
+      capRoutes[
+        `GET /repos/acme/shop/commits/many/check-runs?filter=latest&per_page=100&page=${p}&check_name=e2e`
+      ] = {
+        status: 200,
+        body: {
+          total_count: 1005,
+          check_runs: Array.from({ length: 100 }, (_, i) => ({
+            id: (p - 1) * 100 + i + 1,
+            name: "e2e",
+            status: "completed",
+            conclusion: "success",
+            app: { slug: "github-actions" },
+            check_suite: { id: p },
+          })),
+        },
+      };
+    }
+    capRoutes[
+      "GET /repos/acme/shop/commits/no-count/check-runs?filter=latest&per_page=100&page=1"
+    ] = {
+      status: 200,
+      body: { check_runs: [] },
+    };
+    const capClient = new GitHubClient({ token: TOKEN, fetch: fakeFetch(capRoutes).fetch });
+    await expect(capClient.listCheckRuns("acme", "shop", "many", "e2e")).rejects.toThrow(
+      /reported 1005 check runs/,
+    );
+    await expect(capClient.listCheckRuns("acme", "shop", "no-count")).rejects.toThrow(
+      /total_count/,
+    );
   });
 
   it("deletes an Actions secret (204)", async () => {

@@ -2,7 +2,7 @@
 
 ## Goal
 
-Enable automated end-to-end (E2E) verification against pull request previews and gate `opscrew promote` on named git-platform check runs for the commit being promoted, with an explicit, hash-bound, audit-logged override path.
+Enable automated end-to-end (E2E) verification against pull request previews and gate `opscrew promote` on named GitHub Actions check runs for the commit being promoted, with an explicit, hash-bound, audit-logged override path.
 
 ## Requirements
 

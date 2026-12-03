@@ -465,7 +465,7 @@ const JobsSchema = z.looseObject({
   jobs: z.array(z.looseObject({ name: z.string(), conclusion: z.string().nullable() })),
 });
 const CheckRunsSchema = z.looseObject({
-  total_count: z.number().int().nonnegative().optional(),
+  total_count: z.number().int().nonnegative(),
   check_runs: z.array(
     z.looseObject({
       id: z.number(),
@@ -2371,7 +2371,7 @@ export class GitHubClient {
     const MAX_PAGES = 10;
     const what = `list check runs for ${ref.slice(0, 12)}`;
     const collected: CheckRun[] = [];
-    let totalCount: number | undefined;
+    let totalCount = 0;
 
     for (let page = 1; page <= MAX_PAGES; page++) {
       const query = new URLSearchParams({
@@ -2389,7 +2389,7 @@ export class GitHubClient {
         { permission: CHECKS_READ },
       );
       const parsed = this.#parse(CheckRunsSchema, json, what);
-      if (parsed.total_count !== undefined) totalCount = parsed.total_count;
+      totalCount = parsed.total_count;
       for (const run of parsed.check_runs) {
         collected.push({
           id: run.id,
@@ -2403,15 +2403,15 @@ export class GitHubClient {
         });
       }
       if (parsed.check_runs.length < PER_PAGE) break;
-      if (totalCount !== undefined && collected.length >= totalCount) break;
+      if (collected.length >= totalCount) break;
     }
 
-    if (totalCount !== undefined && collected.length < totalCount) {
+    if (collected.length < totalCount) {
       throw new OpsCrewError(
         "PROVIDER_ERROR",
         `GitHub reported ${totalCount} check runs for ${ref.slice(0, 12)}, more than OpsCrew read (${collected.length}); refusing to guess whether all required checks passed.`,
         {
-          hint: "Pass a narrower check name with --require-check, or reduce duplicate check runs on the commit.",
+          hint: "Reduce the number of duplicate check runs with this name on the commit, or use a distinct check name for the promotion gate.",
         },
       );
     }

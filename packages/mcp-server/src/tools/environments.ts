@@ -11,6 +11,7 @@ import {
   promotedText,
   removeEnvironment,
   setEnvironment,
+  shellWord,
   WORKER_SECRET_NAME,
 } from "@opscrew/agents";
 import type { ApprovalHandler, ComputeCatalog } from "@opscrew/contracts";
@@ -354,10 +355,8 @@ export function registerEnvironmentTools(
       runTool(deps, "opscrew_promote", projectDir, async (call) => {
         const appKey = await toolApp(call.projectDir, app);
         const flag = await appFlag(call.projectDir, appKey);
-        const quoteArg = (value: string) =>
-          /^[A-Za-z0-9._/@:+-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
         const checkFlags = [
-          ...(requireChecks ?? []).map((name) => ` --require-check ${quoteArg(name)}`),
+          ...(requireChecks ?? []).map((name) => ` --require-check ${shellWord(name)}`),
           ...(overrideCheck === true ? [" --override-check"] : []),
         ].join("");
         requireDialogs(

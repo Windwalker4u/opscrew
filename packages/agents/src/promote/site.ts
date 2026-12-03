@@ -40,6 +40,7 @@ import { committedTfvars } from "../provision/render";
 import { sharedCloudflareClient } from "../provision/shared-cloudflare";
 import { PAGES_ENVIRONMENT } from "../serverless/pages/plan";
 import { hasDeployment, PlanRefusedError, serverlessName } from "../shared";
+import { shellWord } from "../shared/apply-command";
 import { readableDeployPause } from "../shared/deploy-pause";
 import { auditFinishedRun } from "../shared/deploy-run";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
@@ -427,7 +428,7 @@ async function promoteBuild(run: SiteRun): Promise<PromoteResult> {
     guardText(await reviewedEnvironment(run.plan, github)),
   ].join("\n");
   const checkFlags = [
-    ...(run.requireChecks ?? []).map((name) => ` --require-check ${JSON.stringify(name.trim())}`),
+    ...(run.requireChecks ?? []).map((name) => ` --require-check ${shellWord(name.trim())}`),
     ...(overriddenChecks.length > 0 ? [" --override-check"] : []),
   ].join("");
   await approve(run, {

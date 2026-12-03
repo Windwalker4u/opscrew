@@ -2,6 +2,7 @@ import type { CheckRun } from "@opscrew/connector-github";
 import { listText, OpsCrewError } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { shellWord } from "../shared/apply-command";
 import { NOTHING, type PromoteRepository } from "./shared";
 
 /** Only check runs created by GitHub Actions itself satisfy the promotion check gate. */
@@ -24,12 +25,6 @@ export interface CheckGateResult {
   passed: CheckEvaluation[];
   /** Missing, pending, or failed checks bypassed because the user passed `--override-check`. */
   overridden: CheckEvaluation[];
-}
-
-/** POSIX shell-safe quoting for check-run names in CLI hints (never expands `$` or backticks). */
-function shellQuoteArg(value: string): string {
-  if (/^[A-Za-z0-9._/@:+-]+$/.test(value)) return value;
-  return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 /**
@@ -186,7 +181,7 @@ export async function enforceRequiredChecks(
   const summary = formatBlockingChecks(blocking);
   if (input.overrideCheck !== true) {
     const checkFlags = (input.requireChecks ?? [])
-      .map((name) => ` --require-check ${shellQuoteArg(name.trim())}`)
+      .map((name) => ` --require-check ${shellWord(name.trim())}`)
       .join("");
     const rerun = `${input.command}${checkFlags}`;
     throw new OpsCrewError(

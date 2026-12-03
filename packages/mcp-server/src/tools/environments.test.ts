@@ -120,13 +120,7 @@ class FakePromoteGitHub implements PromoteGitHubApi {
   async runArtifacts() {
     return [];
   }
-  checkRuns: Array<{
-    id: number;
-    name: string;
-    status: string;
-    conclusion: string | null;
-    htmlUrl?: string;
-  }> = [];
+  checkRuns: Awaited<ReturnType<PromoteGitHubApi["listCheckRuns"]>> = [];
   async listCheckRuns() {
     return this.checkRuns;
   }

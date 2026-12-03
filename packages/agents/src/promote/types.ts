@@ -66,7 +66,7 @@ export interface PromoteOptions {
    */
   allowOldSecrets?: string[];
   /**
-   * `--require-check <name>`: additional git-platform check-run names (merged with
+   * `--require-check <name>`: additional GitHub Actions check-run names (merged with
    * `environment.deploySource.requiredChecks` in `plan.yaml`) that must succeed on the promoted
    * commit before deploying. Ignored for rollbacks.
    */

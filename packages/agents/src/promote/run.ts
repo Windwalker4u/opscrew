@@ -18,6 +18,7 @@ import type { PhaseDeps } from "../context";
 import { environmentPaths, sharedPartsDiffer } from "../environments";
 import { builderBranch, followsBranch } from "../environments/branches";
 import { hasDeployment, PlanRefusedError } from "../shared";
+import { shellWord } from "../shared/apply-command";
 import { auditFinishedRun, dispatchAndFollow, NOT_RECORDED } from "../shared/deploy-run";
 import {
   auditCheckGateOverride,
@@ -416,9 +417,7 @@ export async function promote(deps: PhaseDeps, options: PromoteOptions): Promise
   });
   deps.reporter.info(details);
   const checkFlags = [
-    ...(options.requireChecks ?? []).map(
-      (name) => ` --require-check ${JSON.stringify(name.trim())}`,
-    ),
+    ...(options.requireChecks ?? []).map((name) => ` --require-check ${shellWord(name.trim())}`),
     ...(overriddenChecks.length > 0 ? [" --override-check"] : []),
   ].join("");
   const later = `${command} --digest ${digest}${checkFlags} --approve ${hash}`;

@@ -718,7 +718,7 @@ export const EnvironmentSchema = z.strictObject({
   /**
    * `main`: built and deployed on each push to `cicd.branch`. `promote`: deployed only by
    * `opscrew promote`, with the image the `source` environment runs (optionally gated on
-   * `requiredChecks`, git-platform check-run names that must succeed on the promoted commit).
+   * `requiredChecks`, GitHub Actions check-run names that must succeed on the promoted commit).
    */
   deploySource: z
     .discriminatedUnion("from", [
