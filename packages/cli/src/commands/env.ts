@@ -20,6 +20,7 @@ import { ON_HOSTING_INSTEAD, requireServer } from "../ui/hosting";
 import { chooseOption } from "../ui/options";
 import { printNextSteps, textTable } from "../ui/output";
 import { portainerInterviewOptions } from "../ui/portainer";
+import { cancelled } from "../ui/prompts";
 import { askQuestions } from "../ui/questions";
 import { confirmRemoval } from "../ui/removal";
 import { addHostKeyOption } from "./provision";
@@ -360,11 +361,26 @@ async function set(ctx: CliContext, name: string, flags: SetFlags) {
     if (flags.basicAuthStdin === true) {
       password = await readStdinPassword();
     } else if (ctx.isInteractive) {
-      const answer = await promptsOf(ctx).password({
-        message: `HTTP Basic Auth password for ${username} on ${name} (hashed locally with bcrypt; never committed)`,
+      const prompts = promptsOf(ctx);
+      const rerun = `opscrew env set ${name}${given} --basic-auth ${username}`;
+      const answer = await prompts.password({
+        message: `HTTP Basic Auth password for ${username} on ${name} (min 12 chars; hashed locally with bcrypt, never committed)`,
       });
-      if (typeof answer !== "string") {
-        throw new OpsCrewError("CANCELLED", "Cancelled. Nothing was changed.");
+      if (prompts.isCancel(answer)) {
+        throw cancelled(`setting HTTP Basic Auth on ${name}`, rerun);
+      }
+      const confirm = await prompts.password({
+        message: `Confirm HTTP Basic Auth password for ${username} on ${name}`,
+      });
+      if (prompts.isCancel(confirm)) {
+        throw cancelled(`setting HTTP Basic Auth on ${name}`, rerun);
+      }
+      if (answer !== confirm) {
+        throw new OpsCrewError(
+          "INVALID_INPUT",
+          "The two HTTP Basic Auth passwords did not match. Nothing was changed.",
+          { hint: `Run \`${rerun}\` again.` },
+        );
       }
       password = answer;
     } else {
@@ -378,6 +394,7 @@ async function set(ctx: CliContext, name: string, flags: SetFlags) {
     }
     if (password.length > 0) deps.redactor.addLiteral(password, "basic-auth-password");
     const passwordHash = hashBasicAuthPassword(password);
+    deps.redactor.addLiteral(passwordHash, "basic-auth-hash");
     basicAuthSetting = {
       username,
       passwordHash,
@@ -413,7 +430,7 @@ async function set(ctx: CliContext, name: string, flags: SetFlags) {
     ...(flags.from === undefined ? [] : [settingLine(name, plan, "from", app.flag)]),
     ...(hasBasicAuthUser
       ? [
-          `HTTP Basic Auth is enabled on ${name} for "${plan.security.basicAuth?.username}" (bcrypt hash stored in plan.yaml; ${plan.app.healthPath} stays open for health probes).`,
+          `HTTP Basic Auth is enabled on ${name} for "${plan.security.basicAuth?.username}" (username and realm stored in plan.yaml; bcrypt hash saved in OpsCrew's private secrets for OPSCREW_BASIC_AUTH, never committed to git; ${plan.app.healthPath} stays open for health probes).`,
           PROTECTION_CALLBACK_WARNING,
         ]
       : []),

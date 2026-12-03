@@ -13,7 +13,7 @@ import { escapeRegExp } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
 import type { EdgeProviderId } from "@opscrew/plan-schema";
 import { BASELINE_HEADERS, HSTS, shellQuote, splitByOrigin } from "../runtime/services";
-import { type BasicAuthSite, htpasswdContainerPath } from "./basic-auth";
+import type { BasicAuthSite } from "./basic-auth";
 import { appProxyAlias, appProxyUpstream } from "./index";
 import { httpsPortSuffix, LOCALHOST_TLS } from "./localhost";
 import { ACME_WEBROOT, certbotLive, MOZILLA_CIPHERS, RELOAD_DIR } from "./nginx";
@@ -527,7 +527,7 @@ export function openlitespeedSite(
       ? []
       : block("realm opscrew_basic_auth", [
           "  userDB {",
-          `    location              ${htpasswdContainerPath("openlitespeed", app)}`,
+          `    location              ${basicAuth.file}`,
           "    maxCacheSize          200",
           "    cacheTimeout          60",
           "  }",
@@ -576,6 +576,12 @@ export function openlitespeedSite(
         ]
       : []),
     "# WebSockets: an Upgrade request reaches the app as one.",
+    ...(basicAuth === undefined
+      ? []
+      : [
+          "# OpenLiteSpeed's websocket block does not take realm/authName directives; initial HTTP",
+          "# Upgrade handshakes are authenticated by the matching `context /` realm above.",
+        ]),
     ...block("websocket /", [set("address", primaryAddress)]),
     ...rewrite(rewriteRules(site, how)),
     ...(how.tls.length > 0 ? block("vhssl", [...how.tls, ...TLS_LINES]) : []),

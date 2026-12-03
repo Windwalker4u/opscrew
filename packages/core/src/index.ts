@@ -18,16 +18,14 @@ export {
   isAgeRecipient,
 } from "./crypto/age";
 export {
-  BASIC_AUTH_USERNAME_PATTERN,
-  BCRYPT_HASH_PATTERN,
-  DEFAULT_BCRYPT_COST,
+  BCRYPT_DEFAULT_COST,
+  BCRYPT_MAX_COST,
+  BCRYPT_MAX_PASSWORD_BYTES,
+  BCRYPT_MIN_COST,
+  BCRYPT_MIN_PASSWORD_LENGTH,
   formatHtpasswdLine,
   hashBasicAuthPassword,
   isBcryptHash,
-  MAX_BCRYPT_PASSWORD_BYTES,
-  MAX_LOCAL_BCRYPT_COST,
-  MIN_BCRYPT_COST,
-  verifyBcryptHash,
 } from "./crypto/bcrypt";
 export * from "./crypto/x509";
 export * from "./env";

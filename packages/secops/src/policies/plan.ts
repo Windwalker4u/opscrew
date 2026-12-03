@@ -5,7 +5,7 @@ import type {
   ProviderSecOps,
   Severity,
 } from "@opscrew/contracts";
-import { isBcryptHash, isRecord, listText } from "@opscrew/core";
+import { isRecord, listText } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
 import { activeEdgeProvider, type DeployPlan } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
@@ -884,7 +884,6 @@ export function evaluatePlanPolicies(
 /**
  * Policy checks for opt-in environment password protection (`security.basicAuth` and
  * `security.cloudflareAccess`, feature 055):
- * - verifies HTTP Basic Auth carries a bcrypt hash (cost >= 10), never plaintext;
  * - warns when HTTP Basic Auth is paired with `app.healthPath: "/"` (which leaves the root open);
  * - warns that Basic Auth / Cloudflare Access blocks webhooks, OAuth callbacks and unauthenticated
  *   API or mobile clients unless exempted or disabled;
@@ -899,18 +898,6 @@ function environmentProtectionPolicies(
   const { basicAuth, cloudflareAccess } = deployPlan.security;
 
   if (basicAuth !== undefined) {
-    const validHash = isBcryptHash(basicAuth.passwordHash);
-    results.push(
-      result(
-        "basic-auth-hash-format",
-        "HTTP Basic Auth uses a bcrypt password hash",
-        "high",
-        validHash,
-        validHash
-          ? `HTTP Basic Auth for "${basicAuth.username}" uses a bcrypt hash (cost >= 10); no plaintext password is stored.`
-          : `security.basicAuth.passwordHash for "${basicAuth.username}" is not a valid bcrypt hash ($2a$/$2b$/$2y$, cost >= 10). Generate a hash locally with \`opscrew env set <env> --basic-auth ${basicAuth.username}\`.`,
-      ),
-    );
     const rootHealth = deployPlan.app.healthPath === "/";
     results.push(
       result(

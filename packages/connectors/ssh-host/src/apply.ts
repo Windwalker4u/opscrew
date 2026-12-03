@@ -173,6 +173,17 @@ const SECRET_CHECKS: { [K in SecretName]: SecretCheck<K> } = {
     invalid: "The previews' certificate must be a PEM certificate and its key a PEM private key.",
     hint: "Set up the preview environment again with OpsCrew to make a new certificate.",
   },
+  previewBasicAuth: {
+    label: "preview-basic-auth",
+    needs: "the previews' HTTP Basic Auth snippet",
+    valid: (value) =>
+      value.length > 0 &&
+      value.length <= 4096 &&
+      !value.includes("\0") &&
+      value.includes("basic_auth @opscrew_basic_auth bcrypt"),
+    invalid: "The previews' HTTP Basic Auth snippet is missing or invalid.",
+    hint: "Run `opscrew env set <env> --basic-auth <username>` and then `opscrew provision` again.",
+  },
   dnsUpdaterToken: {
     label: "dns-updater-token",
     needs: "the address updater's Cloudflare token",
@@ -289,6 +300,7 @@ function stdinOf(names: readonly SecretName[], secrets: ApplySecrets): string | 
     const value = secrets[name] ?? "";
     return name === "beszelHubKey" ||
       name === "previewValues" ||
+      name === "previewBasicAuth" ||
       name === "giteaEnv" ||
       name === "giteaPostgresEnv" ||
       name === "giteaBootstrapEnv"

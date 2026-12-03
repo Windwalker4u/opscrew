@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DeployPlanSchema } from "./plan";
 
-const VALID_BCRYPT_HASH = "$2b$10$.TtQJ4Jr6isd4Hp.mVfZeuh6Gws4rOQ/vdBczhDx.19NFK0Y84Dle";
-
 function basePlan(overrides: Record<string, unknown> = {}) {
   return {
     schemaVersion: 1,
@@ -40,40 +38,54 @@ function basePlan(overrides: Record<string, unknown> = {}) {
 }
 
 describe("environment protection schema (055)", () => {
-  it("accepts security.basicAuth with a bcrypt hash on server targets and fills default realm", () => {
+  it("accepts security.basicAuth with username + default realm only (no hash in plan.yaml)", () => {
     const plan = DeployPlanSchema.parse(
       basePlan({
         security: {
-          basicAuth: { username: "preview", passwordHash: VALID_BCRYPT_HASH },
+          basicAuth: { username: "preview" },
         },
       }),
     );
     expect(plan.security.basicAuth).toEqual({
       username: "preview",
-      passwordHash: VALID_BCRYPT_HASH,
       realm: "Restricted",
     });
-  });
 
-  it("refuses plaintext passwords and weak bcrypt costs (< 10) in security.basicAuth", () => {
-    const plain = DeployPlanSchema.safeParse(
-      basePlan({
-        security: { basicAuth: { username: "preview", passwordHash: "my-secret-password" } },
-      }),
-    );
-    expect(plain.success).toBe(false);
-
-    const weak = DeployPlanSchema.safeParse(
+    // Rejects unknown fields such as passwordHash so hashes never land in plan.yaml.
+    const withHash = DeployPlanSchema.safeParse(
       basePlan({
         security: {
           basicAuth: {
             username: "preview",
-            passwordHash: "$2a$06$DCq7YPn5Rq63x1Lad4cll.TV4S6ytwfsfvkgY8jIucDrjc8deX1s.",
+            passwordHash: "$2b$10$.TtQJ4Jr6isd4Hp.mVfZeuh6Gws4rOQ/vdBczhDx.19NFK0Y84Dle",
           },
         },
       }),
     );
-    expect(weak.success).toBe(false);
+    expect(withHash.success).toBe(false);
+  });
+
+  it("refuses unsafe app.healthPath characters when Basic Auth or Cloudflare Access is enabled", () => {
+    for (const badPath of ["/health*", "/health;auth_basic", "/health{x}", "/health?ok=1"]) {
+      const basic = DeployPlanSchema.safeParse(
+        basePlan({
+          app: { name: "shop", port: 3000, healthPath: badPath, env: [] },
+          security: { basicAuth: { username: "preview" } },
+        }),
+      );
+      expect(basic.success, `basicAuth should reject ${badPath}`).toBe(false);
+
+      const access = DeployPlanSchema.safeParse(
+        basePlan({
+          app: { name: "shop", port: 3000, healthPath: badPath, env: [] },
+          security: {
+            httpAllowedFrom: "edge",
+            cloudflareAccess: { allowedEmails: ["alice@example.com"] },
+          },
+        }),
+      );
+      expect(access.success, `cloudflareAccess should reject ${badPath}`).toBe(false);
+    }
   });
 
   it("refuses security.basicAuth on Cloudflare Workers and points to security.cloudflareAccess", () => {
@@ -87,7 +99,7 @@ describe("environment protection schema (055)", () => {
           notFound: "single-page-application",
           site: { tool: "none", outputDir: "public" },
         },
-        security: { basicAuth: { username: "preview", passwordHash: VALID_BCRYPT_HASH } },
+        security: { basicAuth: { username: "preview" } },
       }),
     );
     expect(result.success).toBe(false);
@@ -96,7 +108,7 @@ describe("environment protection schema (055)", () => {
     }
   });
 
-  it("accepts security.cloudflareAccess on Cloudflare Workers and Cloudflare-proxied servers", () => {
+  it("accepts security.cloudflareAccess on Workers (workersDev/previewUrls off) and proxied servers with httpAllowedFrom: edge", () => {
     const workersPlan = DeployPlanSchema.parse(
       basePlan({
         target: {
@@ -105,6 +117,8 @@ describe("environment protection schema (055)", () => {
           worker: "shop",
           render: "static",
           notFound: "single-page-application",
+          workersDev: false,
+          previewUrls: false,
           site: { tool: "none", outputDir: "public" },
         },
         security: { cloudflareAccess: { allowedEmails: ["alice@example.com"] } },
@@ -116,13 +130,77 @@ describe("environment protection schema (055)", () => {
 
     const serverPlan = DeployPlanSchema.parse(
       basePlan({
-        security: { cloudflareAccess: { allowedEmails: ["alice@example.com", "bob@example.com"] } },
+        security: {
+          httpAllowedFrom: "edge",
+          cloudflareAccess: { allowedEmails: ["alice@example.com", "bob@example.com"] },
+        },
       }),
     );
     expect(serverPlan.security.cloudflareAccess?.allowedEmails).toEqual([
       "alice@example.com",
       "bob@example.com",
     ]);
+  });
+
+  it("refuses security.cloudflareAccess with httpAllowedFrom: any on proxied servers and workersDev/previewUrls on Workers", () => {
+    const bypassServer = DeployPlanSchema.safeParse(
+      basePlan({
+        security: {
+          httpAllowedFrom: "any",
+          cloudflareAccess: { allowedEmails: ["alice@example.com"] },
+        },
+      }),
+    );
+    expect(bypassServer.success).toBe(false);
+    if (!bypassServer.success) {
+      expect(
+        bypassServer.error.issues.some((i) => i.path.join(".") === "security.httpAllowedFrom"),
+      ).toBe(true);
+    }
+
+    const workersDev = DeployPlanSchema.safeParse(
+      basePlan({
+        target: {
+          provider: "cloudflare-workers",
+          mode: "workers-assets",
+          worker: "shop",
+          render: "static",
+          notFound: "single-page-application",
+          workersDev: true,
+          previewUrls: false,
+          site: { tool: "none", outputDir: "public" },
+        },
+        security: { cloudflareAccess: { allowedEmails: ["alice@example.com"] } },
+      }),
+    );
+    expect(workersDev.success).toBe(false);
+    if (!workersDev.success) {
+      expect(workersDev.error.issues.some((i) => i.path.join(".") === "target.workersDev")).toBe(
+        true,
+      );
+    }
+
+    const previewUrls = DeployPlanSchema.safeParse(
+      basePlan({
+        target: {
+          provider: "cloudflare-workers",
+          mode: "workers-assets",
+          worker: "shop",
+          render: "static",
+          notFound: "single-page-application",
+          workersDev: false,
+          previewUrls: true,
+          site: { tool: "none", outputDir: "public" },
+        },
+        security: { cloudflareAccess: { allowedEmails: ["alice@example.com"] } },
+      }),
+    );
+    expect(previewUrls.success).toBe(false);
+    if (!previewUrls.success) {
+      expect(previewUrls.error.issues.some((i) => i.path.join(".") === "target.previewUrls")).toBe(
+        true,
+      );
+    }
   });
 
   it("refuses security.cloudflareAccess on GitHub Pages, DNS-only servers, or empty emails", () => {
@@ -152,14 +230,20 @@ describe("environment protection schema (055)", () => {
           zone: "example.com",
           proxied: false,
         },
-        security: { cloudflareAccess: { allowedEmails: ["a@example.com"] } },
+        security: {
+          httpAllowedFrom: "edge",
+          cloudflareAccess: { allowedEmails: ["a@example.com"] },
+        },
       }),
     );
     expect(dnsOnly.success).toBe(false);
 
     const empty = DeployPlanSchema.safeParse(
       basePlan({
-        security: { cloudflareAccess: { allowedEmails: [] } },
+        security: {
+          httpAllowedFrom: "edge",
+          cloudflareAccess: { allowedEmails: [] },
+        },
       }),
     );
     expect(empty.success).toBe(false);

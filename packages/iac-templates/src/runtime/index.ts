@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are Compose syntax, not JavaScript templates.
 
-import { formatHtpasswdLine, OpsCrewError } from "@opscrew/core";
+import { OpsCrewError } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
 import {
   APP_SERVER,
@@ -22,7 +22,6 @@ import {
   EDGE_PROJECT,
   type EdgeProxy,
   edgeProxy,
-  htpasswdFileName,
   KAMAL_PROXY_MEMORY_MB,
   type LocalhostSite,
   loadBalancerPolicy,
@@ -508,7 +507,7 @@ export function renderCaddyfile(plan: DeployPlan, ctx: SiteContext): RenderedFil
           healthPath: plan.app.healthPath,
         }
       : undefined;
-  const basicAuth = basicAuthSiteFor(plan);
+  const basicAuth = basicAuthSiteFor(plan, "caddy", ctx.preview?.app);
   const site: Parameters<typeof caddySite>[0] =
     plan.target.provider === "localhost"
       ? {
@@ -574,7 +573,7 @@ function nginxSiteFile(plan: DeployPlan, ctx: SiteContext, before: boolean): Ren
     remoteUpstreams.length > 0
       ? { upstreams: remoteUpstreams, policy: loadBalancerPolicy(plan) }
       : undefined;
-  const basicAuth = basicAuthSiteFor(plan);
+  const basicAuth = basicAuthSiteFor(plan, "nginx");
   const site: NginxSite =
     plan.target.provider === "localhost"
       ? {
@@ -636,7 +635,7 @@ function openlitespeedSiteFiles(
     : undefined;
   const remoteUpstreams = copyProxyUpstreams(plan);
   const loadBalance = remoteUpstreams.length > 0 ? { upstreams: remoteUpstreams } : undefined;
-  const basicAuth = basicAuthSiteFor(plan);
+  const basicAuth = basicAuthSiteFor(plan, "openlitespeed");
   const site: OpenLiteSpeedSite =
     plan.target.provider === "localhost"
       ? {
@@ -686,34 +685,16 @@ function openlitespeedSiteFiles(
  * ({@link openlitespeedSiteFiles}). The file `EDGE_PROXIES` names the site comes first. Throws for
  * a Portainer target.
  */
-/** `<runtimeDir>/edge/sites/<app>.htpasswd` for nginx and OpenLiteSpeed when Basic Auth is on. */
-function htpasswdFile(plan: DeployPlan): RenderedFile | undefined {
-  const auth = basicAuthSiteFor(plan);
-  if (auth === undefined) return undefined;
-  return {
-    path: `${runtimeDir(plan)}/edge/sites/${htpasswdFileName(plan.app.name)}`,
-    content: formatHtpasswdLine(auth.username, auth.passwordHash),
-    kind: "runtime",
-  };
-}
-
 export function renderEdgeSite(plan: DeployPlan, ctx: SiteContext): RenderedFile[] {
   const proxy = edgeProxy(plan);
   if (proxy === "caddy") return [renderCaddyfile(plan, ctx)];
   const certbot = certbotHosts(plan, ctx).length > 0;
-  const htpasswd = htpasswdFile(plan);
-  const extra = htpasswd === undefined ? [] : [htpasswd];
   if (proxy === "nginx") {
-    return [
-      nginxSiteFile(plan, ctx, false),
-      ...(certbot ? [nginxSiteFile(plan, ctx, true)] : []),
-      ...extra,
-    ];
+    return [nginxSiteFile(plan, ctx, false), ...(certbot ? [nginxSiteFile(plan, ctx, true)] : [])];
   }
   return [
     ...openlitespeedSiteFiles(plan, ctx, false),
     ...(certbot ? openlitespeedSiteFiles(plan, ctx, true) : []),
-    ...extra,
   ];
 }
 

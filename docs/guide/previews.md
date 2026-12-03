@@ -304,7 +304,8 @@ If you want a login in front of previews (or any non-production or private envir
 opt in to either **HTTP Basic Auth** or **Cloudflare Access** per environment:
 
 ```bash
-# HTTP Basic Auth (prompts for the password and stores only a local bcrypt hash in plan.yaml):
+# HTTP Basic Auth (prompts twice for the password; hashes locally with bcrypt and keeps the hash
+# only in OpsCrew's private secrets for OPSCREW_BASIC_AUTH, never in git):
 npx opscrew env set preview --basic-auth reviewer
 
 # Or Cloudflare Access (one-time PIN sent by email):
@@ -314,15 +315,29 @@ npx opscrew env set preview --access-email alice@example.com --access-email bob@
 npx opscrew provision --env preview
 ```
 
-- **No plaintext password in git or logs:** OpsCrew hashes the password locally on your computer
-  with bcrypt (`$2b$`, cost 10) and writes only the hash to `security.basicAuth` in the
-  environment's `plan.yaml`. For scripts, pass the password on stdin (`--basic-auth-stdin`), never
-  as a command-line flag.
-- **Health probes keep working:** HTTP Basic Auth leaves the app's health check route
-  (`app.healthPath`) unauthenticated so deploy and uptime probes pass.
+- **No password or hash in git:** OpsCrew hashes the password locally on your computer with bcrypt
+  (`$2b$`, cost 10) and writes only the username and optional realm to `security.basicAuth` in
+  `plan.yaml`. The `<username>:<bcrypt-hash>` entry stays in OpsCrew's private local secrets and
+  is sent to the server as the deploy secret `OPSCREW_BASIC_AUTH` (or the Portainer stack variable
+  `OPSCREW_BASIC_AUTH`, or the preview server's host plan). For scripts, pipe the password on stdin
+  (`--basic-auth-stdin`), never as a command-line flag.
+- **Health probes keep working:** HTTP Basic Auth leaves the app's exact health check route
+  (`app.healthPath`) unauthenticated so deploy and uptime probes pass. Cloudflare Access adds a
+  bypass application for `app.healthPath` whenever it is not `/`.
 - **Cloudflare-hosted sites (Workers):** HTTP Basic Auth runs on server proxies, not on Cloudflare
   Workers; use `--access-email` (`security.cloudflareAccess`) to put a Cloudflare Access one-time
   PIN policy in front of a Cloudflare-hosted site through the hash-approved Cloudflare plan.
+  `workers.dev` and version preview URLs must stay off so nobody can bypass Access around your
+  custom domain.
+- **Cloudflare Access on servers and token permissions:** on a Cloudflare-proxied server,
+  Cloudflare Access requires `security.httpAllowedFrom: edge` or a Cloudflare Tunnel so visitors
+  cannot bypass Access by connecting to the server's IP directly (`httpAllowedFrom: edge` restricts
+  the firewall to Cloudflare's published IP ranges; use a Cloudflare Tunnel or origin TLS with
+  authenticated origin pulls when you want stronger origin isolation). Your `CLOUDFLARE_API_TOKEN`
+  also needs **Account → Access: Apps and Policies → Edit** and **Account → Access: Organizations,
+  Identity Providers, and Groups → Edit**. Allowed email addresses are written to the environment's
+  `plan.yaml` and `terraform.tfvars.json` in the repository, so use addresses you are comfortable
+  keeping in git (for example team or role addresses in a public repository).
 - **Webhooks and OAuth callbacks:** both HTTP Basic Auth and Cloudflare Access block
   unauthenticated automated callers — payment webhooks, GitHub webhooks, OAuth callbacks, and API
   or mobile clients. Turn protection off (`--no-basic-auth` or `--no-access`) on environments that

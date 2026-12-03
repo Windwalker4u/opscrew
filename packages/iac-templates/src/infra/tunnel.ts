@@ -69,6 +69,13 @@ function appAccessHostnamesExpr(plan: DeployPlan): string {
   return plan.dns.www ? '[var.domain, "www.${var.domain}"]' : "[var.domain]";
 }
 
+/** Exact health path to bypass in Cloudflare Access, or undefined when previews or root `/`. */
+function appAccessHealthPath(plan: DeployPlan): string | undefined {
+  if (plan.environment?.previews !== undefined) return undefined;
+  const path = plan.app.healthPath;
+  return path.startsWith("/") && path !== "/" ? path : undefined;
+}
+
 /**
  * Standalone `module "access"` for a Cloudflare-proxied server or preview environment that opts
  * into `security.cloudflareAccess` without a Cloudflare Tunnel.
@@ -85,6 +92,7 @@ function standaloneAppAccessPieces(plan: DeployPlan, ctx: RenderContext): Tunnel
       },
     );
   }
+  const healthPath = appAccessHealthPath(plan);
   return {
     main: moduleBlock({
       comment: [
@@ -95,6 +103,9 @@ function standaloneAppAccessPieces(plan: DeployPlan, ctx: RenderContext): Tunnel
       args: accessArguments([
         ["app_hostnames", appAccessHostnamesExpr(plan)],
         ["app_allowed_emails", "var.app_allowed_emails"],
+        ...(healthPath === undefined
+          ? []
+          : ([["app_health_path", "var.app_health_path"]] as [string, string][])),
         ["one_time_pin_identity_provider_id", "var.one_time_pin_identity_provider_id"],
       ]),
     }),
@@ -109,19 +120,30 @@ function standaloneAppAccessPieces(plan: DeployPlan, ctx: RenderContext): Tunnel
         type: "list(string)",
         description: "Email addresses Cloudflare Access lets through to this environment.",
       },
+      ...(healthPath === undefined
+        ? []
+        : [
+            {
+              name: "app_health_path",
+              type: "string",
+              description:
+                "Exact health-check path bypassed in Cloudflare Access for uptime checks.",
+            },
+          ]),
       {
         name: "one_time_pin_identity_provider_id",
         type: "string",
         description: "Id of the account's one-time PIN login method for Cloudflare Access.",
       },
-      ACCESS_HOLD_VARIABLES[0] as VariableSpec,
+      ...ACCESS_HOLD_VARIABLES,
     ],
     outputs: [],
     tfvars: {
       cloudflare_account_id: account,
       app_allowed_emails: plan.security.cloudflareAccess?.allowedEmails ?? [],
+      ...(healthPath === undefined ? {} : { app_health_path: healthPath }),
       one_time_pin_identity_provider_id: pin,
-      access_applications: true,
+      ...ACCESS_HOLD_TFVARS,
     },
     modules: ["cloudflare-access"],
   };
@@ -144,9 +166,10 @@ export function tunnelPieces(plan: DeployPlan, ctx: RenderContext): TunnelPieces
   const app = `"http://localhost:${TUNNEL_ORIGIN_PORT}"`;
   const routes: string[] = [];
   if (tunnel && domain) {
-    routes.push(`    { hostname = var.domain, service = ${app} },`);
+    const protect = appAccess !== undefined ? ", protected = true" : "";
+    routes.push(`    { hostname = var.domain, service = ${app}${protect} },`);
     if (plan.dns.www) {
-      routes.push(`    { hostname = "www.\${var.domain}", service = ${app} },`);
+      routes.push(`    { hostname = "www.\${var.domain}", service = ${app}${protect} },`);
     }
   }
   if (ssh !== undefined) {
@@ -179,11 +202,15 @@ export function tunnelPieces(plan: DeployPlan, ctx: RenderContext): TunnelPieces
       ["beszel_allowed_emails", "var.beszel_allowed_emails"],
     );
   }
+  const healthPath = appAccess !== undefined ? appAccessHealthPath(plan) : undefined;
   if (appAccess !== undefined) {
     accessHostnames.push(
       ["app_hostnames", appAccessHostnamesExpr(plan)],
       ["app_allowed_emails", "var.app_allowed_emails"],
     );
+    if (healthPath !== undefined) {
+      accessHostnames.push(["app_health_path", "var.app_health_path"]);
+    }
   }
   if (pinLogin) {
     accessHostnames.push([
@@ -247,9 +274,15 @@ export function tunnelPieces(plan: DeployPlan, ctx: RenderContext): TunnelPieces
   }
   const pin = ctx.cloudflare?.oneTimePinIdentityProviderId;
   if (pinLogin && pin === undefined) {
+    const owner =
+      portainer !== undefined
+        ? "Portainer's"
+        : beszel !== undefined
+          ? "Beszel's"
+          : "This environment's";
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `${portainer !== undefined ? "Portainer's" : "Beszel's"} Cloudflare Access needs the account's one-time PIN login method, and OpsCrew does not know its id yet.`,
+      `${owner} Cloudflare Access needs the account's one-time PIN login method, and OpsCrew does not know its id yet.`,
       {
         hint: "Run `opscrew provision` again: it sets up the Cloudflare Zero Trust login (the account's organization and its one-time PIN login) before the infrastructure.",
       },
@@ -294,6 +327,14 @@ export function tunnelPieces(plan: DeployPlan, ctx: RenderContext): TunnelPieces
       description: "Email addresses Cloudflare Access lets through to this environment.",
     });
     tfvars.app_allowed_emails = appAccess.allowedEmails;
+    if (healthPath !== undefined) {
+      variables.push({
+        name: "app_health_path",
+        type: "string",
+        description: "Exact health-check path bypassed in Cloudflare Access for uptime checks.",
+      });
+      tfvars.app_health_path = healthPath;
+    }
   }
   if (pinLogin) {
     const logins = [

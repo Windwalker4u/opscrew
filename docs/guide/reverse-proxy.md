@@ -246,21 +246,25 @@ npx opscrew provision --env staging
 ```
 
 In scripts, pipe the password over stdin (`--basic-auth-stdin`) instead of passing it as a flag.
-OpsCrew generates a `$2b$` bcrypt hash locally on your computer and writes only `security.basicAuth`
-(username, bcrypt hash, and optional `realm`) to the environment's `plan.yaml` — plaintext
-passwords never enter git, logs, or audit entries.
+OpsCrew generates a `$2b$` bcrypt hash locally on your computer and writes only the username and
+optional `realm` to `security.basicAuth` in the environment's `plan.yaml`. Neither the plaintext
+password nor the bcrypt hash enters git, logs, or audit entries — the `<username>:<bcrypt-hash>`
+entry stays in OpsCrew's private local secrets and is uploaded as the deploy secret
+`OPSCREW_BASIC_AUTH` (or set as the Portainer stack variable `OPSCREW_BASIC_AUTH`).
 
 How each proxy enforces it:
 
-- **Caddy:** renders a `basic_auth` directive with a named `not path` matcher that leaves
-  `app.healthPath` (and `/.well-known/opscrew-version` on Portainer) open.
-- **nginx:** writes `<app>.htpasswd` beside the site file in `/srv/edge/sites/`, enables
-  `auth_basic` and `auth_basic_user_file` at the `server` block level (so your `additions.nginx`
-  locations inherit it too), and turns `auth_basic off` only for exact `location = <healthPath>`
-  and certbot's `/.well-known/acme-challenge/`.
-- **OpenLiteSpeed:** writes `<app>.htpasswd` beside the virtual host files, binds a `realm` and
-  `userDB` to `context /`, and adds an unauthenticated exact-match regex context for
-  `app.healthPath`.
+- **Caddy:** imports a `0600` snippet at `/etc/caddy/tls/<app>/basic-auth.caddy` (written on the
+  server from `OPSCREW_BASIC_AUTH`, or into Caddy's tmpfs on Portainer) containing a `basic_auth`
+  directive with a named `not path` matcher that leaves `app.healthPath` (and
+  `/.well-known/opscrew-version` on Portainer) open.
+- **nginx:** writes a `0600` htpasswd file at `/srv/edge/tls/<app>/basic-auth.htpasswd` from
+  `OPSCREW_BASIC_AUTH`, enables `auth_basic` and `auth_basic_user_file` at the `server` block level
+  (so your `additions.nginx` locations inherit it too), and turns `auth_basic off` only for exact
+  `location = <healthPath>` and certbot's `/.well-known/acme-challenge/`.
+- **OpenLiteSpeed:** writes a `0600` htpasswd file at `/srv/edge/tls/<app>/basic-auth.htpasswd` from
+  `OPSCREW_BASIC_AUTH`, binds a `realm` and `userDB` to `context /`, and adds an unauthenticated
+  exact-match regex context for `app.healthPath`.
 
 > **Webhooks and OAuth callbacks:** HTTP Basic Auth intercepts every unauthenticated request except
 > the health check route, which breaks payment/GitHub webhooks, OAuth callbacks, and unauthenticated

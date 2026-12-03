@@ -408,17 +408,7 @@ function siteBlock(site: CaddySite, hosts: readonly string[], first: readonly st
       ? []
       : ["\t\tlb_try_duration 30s", "\t\tlb_try_interval 250ms"]),
   ];
-  const basicAuthLines =
-    site.basicAuth === undefined
-      ? []
-      : [
-          "\t@opscrew_basic_auth {",
-          `\t\tnot path ${site.basicAuth.healthPath}${site.versionDir === undefined ? "" : ` ${PORTAINER_VERSION_PATH}`}`,
-          "\t}",
-          `\tbasic_auth @opscrew_basic_auth bcrypt "${site.basicAuth.realm}" {`,
-          `\t\t${site.basicAuth.username} ${site.basicAuth.passwordHash}`,
-          "\t}",
-        ];
+  const basicAuthLines = site.basicAuth === undefined ? [] : [`\timport ${site.basicAuth.file}`];
   lines.push(
     ...(sharedHeader === undefined ? [] : [`\timport ${sharedHeader.file}`]),
     ...basicAuthLines,

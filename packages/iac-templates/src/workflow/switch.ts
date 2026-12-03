@@ -16,6 +16,7 @@ import {
   APPS_DIR,
   additionsPath,
   appDir,
+  BASIC_AUTH_FILE,
   EDGE_DIR,
   EDGE_PROJECT,
   EDGE_PROXIES,
@@ -23,7 +24,6 @@ import {
   EDGE_VERSION_KEY,
   type EdgeProxy,
   edgeProxy,
-  htpasswdFileName,
   type LocalhostSite,
   OPENLITESPEED_COMMAND,
   ORIGIN_TOKEN_FILE,
@@ -1021,14 +1021,12 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
    */
   const shared = proxy === "openlitespeed" ? OPENLITESPEED_SITE_FILES.join(" ") : undefined;
   const additions = `${EDGE}/sites/${app}.additions`;
-  const htpasswdName = htpasswdFileName(app);
-  const htpasswd = `${EDGE}/sites/${htpasswdName}`;
-  const previousHtpasswd = ".htpasswd.previous";
-  const hasHtpasswd = proxy !== "caddy" && o.basicAuth === true;
   const tls = `${EDGE}/tls/${app}`;
   const local = plan.target.provider === "localhost";
   const tlsFiles = local ? LOCAL_TLS_FILES : TLS_FILES;
   const originTokenFile = o.originToken === true && !local ? ORIGIN_TOKEN_FILE[proxy] : undefined;
+  const basicAuthFile = BASIC_AUTH_FILE[proxy];
+  const hasBasicAuth = o.basicAuth === true;
   /** The upload left new TLS files as `<file>.new`. */
   const newTls = local || o.originTls;
   const stamp = (key: string, file: string) => `sed -n 's/^${key}: //p' ${file}`;
@@ -1067,7 +1065,6 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
             "done",
           ]),
       restore(PREVIOUS_ADDITIONS, additions),
-      ...(hasHtpasswd ? [restore(previousHtpasswd, htpasswd)] : []),
       `for f in ${tlsFiles}; do`,
       `  if [ -f ${tls}/$f.previous ]; then mv -f ${tls}/$f.previous ${tls}/$f; else rm -f ${tls}/$f; fi`,
       "done",
@@ -1076,6 +1073,7 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
         : [
             `if [ -f ${tls}/${originTokenFile}.previous ]; then mv -f ${tls}/${originTokenFile}.previous ${tls}/${originTokenFile}; else rm -f ${tls}/${originTokenFile}; fi`,
           ]),
+      `if [ -f ${tls}/${basicAuthFile}.previous ]; then mv -f ${tls}/${basicAuthFile}.previous ${tls}/${basicAuthFile}; else rm -f ${tls}/${basicAuthFile}; fi`,
     ].map((line) => `${pad}${line}`);
   /** After a switch: the server's previous edge file back, which starts its proxy again. */
   const restoreEdge = (pad: string) =>
@@ -1213,12 +1211,14 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
           `  if [ -f ${tls}/${originTokenFile} ]; then mv -f ${tls}/${originTokenFile} ${tls}/${originTokenFile}.previous; else rm -f ${tls}/${originTokenFile}.previous; fi`,
           `  mv -f ${tls}/${originTokenFile}.new ${tls}/${originTokenFile}`,
         ]),
+    `  if [ -f ${tls}/${basicAuthFile} ]; then mv -f ${tls}/${basicAuthFile} ${tls}/${basicAuthFile}.previous; else rm -f ${tls}/${basicAuthFile}.previous; fi`,
+    ...(hasBasicAuth ? [`  mv -f ${tls}/${basicAuthFile}.new ${tls}/${basicAuthFile}`] : []),
     ...(proxy !== "caddy" && !local
       ? [
           `  ${certbotRun(`--user 0:0 --cap-add CHOWN --entrypoint chown certbot "$(id -u):$(id -g)" ${LETSENCRYPT} ${ACME_WEBROOT} ${RELOAD_DIR}`)}`,
         ]
       : []),
-    `  rm -f ${PREVIOUS_SITE} ${PREVIOUS_ADDITIONS}${hasHtpasswd ? ` ${previousHtpasswd}` : ""}`,
+    `  rm -f ${PREVIOUS_SITE} ${PREVIOUS_ADDITIONS}`,
     `  if [ -f ${site} ]; then cp ${site} ${PREVIOUS_SITE}; fi`,
     ...(shared === undefined
       ? []
@@ -1230,14 +1230,6 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
           `  cp ${OPENLITESPEED_SITE_FILES.map((f) => `edge/sites/${app}.${f}`).join(" ")} ${EDGE}/sites/`,
         ]),
     `  if [ -f ${additions} ]; then cp ${additions} ${PREVIOUS_ADDITIONS}; fi`,
-    ...(hasHtpasswd
-      ? [
-          `  if [ -f ${htpasswd} ]; then cp ${htpasswd} ${previousHtpasswd}; fi`,
-          `  cp edge/sites/${htpasswdName} ${htpasswd}`,
-        ]
-      : proxy !== "caddy"
-        ? [`  rm -f ${htpasswd}`]
-        : []),
     ...installSite,
     o.additions ? `  cp additions.${proxy} ${additions}` : `  rm -f ${additions}`,
     `  if ! edge up -d --wait --remove-orphans || ! ${RELOAD[proxy]}; then`,
@@ -1254,10 +1246,11 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     `  rm -f ${replacedProxies(proxy)
       .map((p) => `${EDGE}/sites/${app}.${EDGE_PROXIES[p].site}`)
       .join(" ")}`,
-    newTls || originTokenFile !== undefined
+    newTls || originTokenFile !== undefined || hasBasicAuth
       ? `  rm -f ${[
           ...tlsFiles.split(" "),
           ...(originTokenFile === undefined ? [] : [originTokenFile]),
+          basicAuthFile,
         ]
           .map((f) => `${tls}/${f}.previous`)
           .join(" ")}`

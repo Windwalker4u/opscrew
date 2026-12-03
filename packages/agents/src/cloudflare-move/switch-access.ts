@@ -28,6 +28,8 @@ interface Protected {
   tunnel: string;
   /** The service token's application (SSH, Portainer's webhook), else a login by one-time PIN. */
   service: boolean;
+  /** True for `kind === "app"` (may be on a Worker or proxied server without a Cloudflare Tunnel). */
+  tunnelOptional?: boolean;
 }
 
 /** The app's name in `environment`'s resources: prod's, else `<name>-<environment>`. */
@@ -38,12 +40,17 @@ function appName(mark: MoveMark, environment: string): string {
 /**
  * What the modules make for each hostname the mark protects: the deploy's service hostname (SSH
  * `ssh-<app>.<zone>` on the app's tunnel, or Portainer's webhook `portainer-<app>.<zone>` on its
- * own tunnel), Portainer's and Beszel's subdomains behind a one-time PIN.
+ * own tunnel), Portainer's and Beszel's subdomains, and an app's own hostnames behind a one-time
+ * PIN (`security.cloudflareAccess`).
  */
 function protectedOf(mark: MoveMark, zone: string): Protected[] {
   return mark.access.map(({ hostname, kind, environment }) => {
     const name = appName(mark, environment);
     const own = { hostname, app: mark.app, tunnel: `opscrew-${name}` };
+    if (kind === "app") {
+      const words = `OpsCrew app (${name})`;
+      return { ...own, name: words, policy: words, service: false, tunnelOptional: true };
+    }
     if (kind !== "service") {
       const label = kind === "portainer" ? "Portainer" : "Beszel";
       const words = `OpsCrew ${label} (${name})`;
@@ -86,9 +93,12 @@ export async function protectInB(
   const wanted = marks.flatMap((read) => protectedOf(read.mark, session.zone));
   if (wanted.length === 0) return;
   const apps = await b.client.listAccessApplications(b.accountId);
-  const toMake = wanted.filter(
-    (one) => !apps.some((app) => app.domain?.toLowerCase() === one.hostname),
-  );
+  const seenNames = new Set<string>();
+  const toMake = wanted.filter((one) => {
+    if (seenNames.has(one.name)) return false;
+    seenNames.add(one.name);
+    return !apps.some((app) => app.domain?.toLowerCase() === one.hostname);
+  });
   if (toMake.length > 0) {
     const policies = await b.client.listAccessPolicies(b.accountId);
     const pin = toMake.some((one) => !one.service)
@@ -126,7 +136,10 @@ export async function protectInB(
   const create = [];
   for (const one of wanted) {
     const tunnel = tunnels.find((t) => t.name === one.tunnel);
-    if (tunnel === undefined) throw missing(session, `Cloudflare Tunnel ${one.tunnel}`, one.app);
+    if (tunnel === undefined) {
+      if (one.tunnelOptional === true) continue;
+      throw missing(session, `Cloudflare Tunnel ${one.tunnel}`, one.app);
+    }
     const content = `${tunnel.id}.cfargotunnel.com`;
     const there = records.some(
       (r) => r.type.toUpperCase() === "CNAME" && r.name === one.hostname && r.content === content,

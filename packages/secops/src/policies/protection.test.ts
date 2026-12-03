@@ -2,8 +2,6 @@ import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "./plan";
 
-const VALID_BCRYPT_HASH = "$2b$10$.TtQJ4Jr6isd4Hp.mVfZeuh6Gws4rOQ/vdBczhDx.19NFK0Y84Dle";
-
 function serverPlan(
   overrides: { healthPath?: string; basicAuth?: boolean; access?: boolean } = {},
 ) {
@@ -44,10 +42,13 @@ function serverPlan(
     },
     cicd: { provider: "github-actions", registry: "ghcr", branch: "main" },
     security: {
-      ...(overrides.basicAuth
-        ? { basicAuth: { username: "preview", passwordHash: VALID_BCRYPT_HASH } }
+      ...(overrides.basicAuth ? { basicAuth: { username: "preview" } } : {}),
+      ...(overrides.access
+        ? {
+            httpAllowedFrom: "edge",
+            cloudflareAccess: { allowedEmails: ["alice@example.com"] },
+          }
         : {}),
-      ...(overrides.access ? { cloudflareAccess: { allowedEmails: ["alice@example.com"] } } : {}),
     },
   });
 }
@@ -65,6 +66,8 @@ function workersPlan(www = false) {
       worker: "docs-staging",
       render: "static",
       notFound: "single-page-application",
+      workersDev: false,
+      previewUrls: false,
       site: { tool: "none", outputDir: "public" },
     },
     services: [],
@@ -93,40 +96,22 @@ function workersPlan(www = false) {
 }
 
 describe("environment protection SecOps policies (055)", () => {
-  it("passes basic-auth-hash-format and emits non-blocking webhook/OAuth callback warning", () => {
+  it("passes basic-auth-root-health-path and emits non-blocking webhook/OAuth callback warning", () => {
     const plan = serverPlan({ basicAuth: true });
     const results = evaluatePlanPolicies(
       { planned_values: { root_module: { resources: [] } } },
       plan,
     );
-    const hashCheck = results.find((r) => r.policyId === "basic-auth-hash-format");
     const rootHealth = results.find((r) => r.policyId === "basic-auth-root-health-path");
     const callbackWarn = results.find((r) => r.policyId === "environment-protection-callbacks");
 
-    expect(hashCheck?.passed).toBe(true);
+    expect(results.some((r) => r.policyId === "basic-auth-hash-format")).toBe(false);
     expect(rootHealth?.passed).toBe(true);
     expect(callbackWarn?.severity).toBe("low");
     expect(callbackWarn?.passed).toBe(false);
     expect(callbackWarn?.message).toContain("webhooks");
     expect(callbackWarn?.message).toContain("OAuth callbacks");
     expect(blockingPolicyFailures(results)).toEqual([]);
-  });
-
-  it("blocks when security.basicAuth.passwordHash is tampered into non-bcrypt plaintext", () => {
-    const plan = serverPlan({ basicAuth: true });
-    const tampered = {
-      ...plan,
-      security: {
-        ...plan.security,
-        basicAuth: { username: "preview", passwordHash: "plaintext", realm: "Restricted" },
-      },
-    };
-    const results = evaluatePlanPolicies(
-      { planned_values: { root_module: { resources: [] } } },
-      tampered,
-    );
-    const failures = blockingPolicyFailures(results);
-    expect(failures.map((f) => f.policyId)).toContain("basic-auth-hash-format");
   });
 
   it("warns (medium, non-blocking) when Basic Auth is enabled with healthPath '/'", () => {

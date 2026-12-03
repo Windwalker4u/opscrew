@@ -143,7 +143,11 @@ import {
   writePlanIfChanged,
   writeRenderedFiles,
 } from "../shared";
-import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
+import {
+  GeneratedValuesSchema,
+  generatedValuesFile,
+  requireBasicAuthSecret,
+} from "../shared/app-secrets";
 import {
   deployPauseOf,
   pinnedText,
@@ -2003,6 +2007,7 @@ async function provisionFlow(
         });
       }
       recoveryCopy = copy?.recoveryCopy;
+      const basicAuthEntry = await requireBasicAuthSecret(deps, plan);
       const secretValues = deploySecrets({
         plan,
         host: secretsTarget.host,
@@ -2013,6 +2018,7 @@ async function provisionFlow(
         ...(secretsTarget.tunnel !== undefined ? { tunnel: secretsTarget.tunnel } : {}),
         ...(ctx.originTls !== undefined ? { originTls: originTlsSecret(site.values) } : {}),
         ...(edgeOriginTokenValue !== undefined ? { edgeOriginToken: edgeOriginTokenValue } : {}),
+        ...(basicAuthEntry !== undefined ? { basicAuth: basicAuthEntry } : {}),
         ...(serverReach.length > 0 ? { servers: serverReach } : {}),
       });
       if (gitPlatform !== undefined) {

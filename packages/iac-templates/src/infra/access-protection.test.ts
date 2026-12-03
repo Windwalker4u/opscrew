@@ -1,15 +1,20 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: HCL interpolation strings in test assertions.
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { testCloudflareAccount, testContext, testPlan } from "../__fixtures__/plans";
 import { renderInfra } from "./index";
 
-function workersPlan(options: { www?: boolean; emails?: string[] } = {}) {
+function workersPlan(options: { www?: boolean; emails?: string[]; healthPath?: string } = {}) {
   const base = testPlan({
     domain: options.www ? "example.com" : "staging.example.com",
     www: options.www ?? false,
   });
   return DeployPlanSchema.parse({
     ...base,
+    app: {
+      ...base.app,
+      ...(options.healthPath === undefined ? {} : { healthPath: options.healthPath }),
+    },
     target: {
       provider: "cloudflare-workers",
       mode: "workers-assets",
@@ -31,24 +36,46 @@ function workersPlan(options: { www?: boolean; emails?: string[] } = {}) {
 describe("Cloudflare Access environment protection (055)", () => {
   const ctx = testContext({ cloudflare: testCloudflareAccount() });
 
-  it("adds module.access with depends_on on Cloudflare Workers when security.cloudflareAccess is set", () => {
-    const plan = workersPlan({ www: true, emails: ["alice@example.com", "bob@example.com"] });
+  it("adds module.access with depends_on, ACCESS_HOLD_VARIABLES, and health bypass on Workers", () => {
+    const plan = workersPlan({
+      www: true,
+      emails: ["alice@example.com", "bob@example.com"],
+      healthPath: "/healthz",
+    });
+    const files = renderInfra(plan, ctx);
+    const main = files.find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
+    const vars = files.find((f) => f.path.endsWith("/variables.tf"))?.content ?? "";
+    const tfvars = JSON.parse(
+      files.find((f) => f.path.endsWith("/terraform.tfvars.json"))?.content ?? "{}",
+    );
+    expect(main).toContain('module "access"');
+    expect(main).toContain('source = "../modules/cloudflare-access"');
+    expect(main).toContain(
+      'app_hostnames                     = var.www ? [var.domain, "www.${var.domain}"] : [var.domain]',
+    );
+    expect(main).toContain("app_health_path                   = var.app_health_path");
+    expect(main).toContain("depends_on = [module.access]");
+    expect(vars).toContain('variable "access_applications"');
+    expect(vars).toContain('variable "protected_route_records"');
+    expect(tfvars.app_allowed_emails).toEqual(["alice@example.com", "bob@example.com"]);
+    expect(tfvars.app_health_path).toBe("/healthz");
+    expect(tfvars.access_applications).toBe(true);
+    expect(tfvars.protected_route_records).toBe(true);
+    expect(tfvars.one_time_pin_identity_provider_id).toBe(
+      testCloudflareAccount().oneTimePinIdentityProviderId,
+    );
+    expect(files.some((f) => f.path.endsWith("/modules/cloudflare-access/main.tf"))).toBe(true);
+  });
+
+  it("never passes app_health_path when healthPath is root /", () => {
+    const plan = workersPlan({ emails: ["alice@example.com"], healthPath: "/" });
     const files = renderInfra(plan, ctx);
     const main = files.find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
     const tfvars = JSON.parse(
       files.find((f) => f.path.endsWith("/terraform.tfvars.json"))?.content ?? "{}",
     );
-    expect(main).toContain('module "access"');
-    expect(main).toContain('source = "./modules/cloudflare-access"');
-    expect(main).toContain(
-      'app_hostnames                     = var.www ? [var.domain, "www.${var.domain}"] : [var.domain]',
-    );
-    expect(main).toContain("depends_on = [module.access]");
-    expect(tfvars.app_allowed_emails).toEqual(["alice@example.com", "bob@example.com"]);
-    expect(tfvars.one_time_pin_identity_provider_id).toBe(
-      testCloudflareAccount().oneTimePinIdentityProviderId,
-    );
-    expect(files.some((f) => f.path.endsWith("/modules/cloudflare-access/main.tf"))).toBe(true);
+    expect(main).not.toContain("app_health_path");
+    expect(tfvars.app_health_path).toBeUndefined();
   });
 
   it("throws PHASE_PRECONDITION when one-time PIN identity provider id is missing for Workers Access", () => {
@@ -59,27 +86,33 @@ describe("Cloudflare Access environment protection (055)", () => {
     expect(() => renderInfra(plan, noPinCtx)).toThrow(/one-time PIN login method/);
   });
 
-  it("renders standalone module.access on a Cloudflare-proxied cloud server", () => {
+  it("renders standalone module.access with protected_route_records on a proxied cloud server", () => {
     const base = testPlan({ domain: "staging.example.com" });
     const plan = DeployPlanSchema.parse({
       ...base,
       security: {
         ...base.security,
+        httpAllowedFrom: "edge",
         cloudflareAccess: { allowedEmails: ["ops@example.com"] },
       },
     });
     const files = renderInfra(plan, ctx);
     const main = files.find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
+    const vars = files.find((f) => f.path.endsWith("/variables.tf"))?.content ?? "";
     const tfvars = JSON.parse(
       files.find((f) => f.path.endsWith("/terraform.tfvars.json"))?.content ?? "{}",
     );
     expect(main).toContain('module "access"');
+    expect(main).toContain('source = "../modules/cloudflare-access"');
     expect(main).toContain("app_hostnames                     = [var.domain]");
+    expect(vars).toContain('variable "access_applications"');
+    expect(vars).toContain('variable "protected_route_records"');
     expect(tfvars.app_allowed_emails).toEqual(["ops@example.com"]);
+    expect(tfvars.protected_route_records).toBe(true);
     expect(files.some((f) => f.path.endsWith("/modules/cloudflare-access/main.tf"))).toBe(true);
   });
 
-  it("renders wildcard app_hostnames for a preview environment with security.cloudflareAccess", () => {
+  it("renders wildcard app_hostnames without health bypass for a preview environment", () => {
     const base = testPlan({ domain: "example.com" });
     const plan = DeployPlanSchema.parse({
       ...base,
@@ -99,5 +132,6 @@ describe("Cloudflare Access environment protection (055)", () => {
     const main = files.find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
     expect(main).toContain('module "access"');
     expect(main).toContain('app_hostnames                     = ["*.${var.preview_domain}"]');
+    expect(main).not.toContain("app_health_path");
   });
 });

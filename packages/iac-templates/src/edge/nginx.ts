@@ -7,7 +7,7 @@
 import { edgeProvider } from "@opscrew/edge-providers";
 import type { LoadBalancerPolicy } from "@opscrew/plan-schema";
 import { BASELINE_HEADERS, HSTS, shellQuote, splitByOrigin } from "../runtime/services";
-import { type BasicAuthSite, htpasswdContainerPath } from "./basic-auth";
+import type { BasicAuthSite } from "./basic-auth";
 import { appProxyAlias } from "./index";
 import { httpsPortSuffix, LOCALHOST_TLS } from "./localhost";
 import { nginxHeaderVar, type SharedOriginHeader } from "./origin-token";
@@ -342,10 +342,7 @@ function serve(site: NginxSite, o: { hsts: boolean; h3: boolean }): string[] {
     ...(o.h3 ? [`\tadd_header Alt-Svc 'h3=":443"; ma=2592000' always;`] : []),
     ...(basicAuth === undefined
       ? []
-      : [
-          `\tauth_basic "${basicAuth.realm}";`,
-          `\tauth_basic_user_file ${htpasswdContainerPath("nginx", site.app)};`,
-        ]),
+      : [`\tauth_basic "${basicAuth.realm}";`, `\tauth_basic_user_file ${basicAuth.file};`]),
     `\tclient_max_body_size ${site.maxBodyMb}m;`,
     "\tproxy_http_version 1.1;",
     "\tproxy_set_header Host $host;",

@@ -56,6 +56,12 @@ variable "app_allowed_emails" {
   default     = []
 }
 
+variable "app_health_path" {
+  description = "Exact health-check path (for example /health) to bypass in Cloudflare Access so uptime checks pass without login; null or \"/\" disables the bypass."
+  type        = string
+  default     = null
+}
+
 variable "one_time_pin_identity_provider_id" {
   description = "Id of the account's one-time PIN login method, used by Portainer, Beszel and app Access applications."
   type        = string

@@ -1,7 +1,14 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell syntax, not JavaScript templates.
 import { APP_SERVER, type DeployPlan, servicesOn, snapshotOffsiteOf } from "@opscrew/plan-schema";
 import { initStepsFor } from "../catalog";
-import { additionsPath, appDir, EDGE_DIR } from "../edge";
+import {
+  additionsPath,
+  appDir,
+  BASIC_AUTH_FILE,
+  basicAuthSiteFor,
+  EDGE_DIR,
+  edgeProxy,
+} from "../edge";
 import { certbotHosts, type RuntimeContext, renderRuntimeFiles } from "../runtime";
 import { shellQuote } from "../runtime/services";
 import { runtimeDir } from "../runtime-dir";
@@ -212,6 +219,33 @@ function originTlsWriteLines(plan: DeployPlan, on: (cmd: string) => string): str
   ];
 }
 
+function basicAuthWriteLines(plan: DeployPlan, on: (cmd: string) => string): string[] {
+  const proxy = edgeProxy(plan);
+  const site = basicAuthSiteFor(plan, proxy);
+  if (site === undefined) return [];
+  const authVar = deploySecretName(plan, DEPLOY_SECRETS.basicAuth);
+  const tlsDir = `${EDGE_DIR}/tls/${plan.app.name}`;
+  const file = BASIC_AUTH_FILE[proxy];
+  const missing = `Missing or invalid ${authVar} (expected <username>:<bcrypt-hash>). Run \\\`${provisionCommand(plan)}\\\` again to set it, then deploy again.`;
+  const render =
+    proxy === "caddy"
+      ? `printf '@opscrew_basic_auth {\\n\\tnot path ${site.healthPath}\\n}\\nbasic_auth @opscrew_basic_auth bcrypt "${site.realm}" {\\n\\t%s %s\\n}\\n' "$_ba_user" "$_ba_hash"`
+      : `printf '%s:%s\\n' "$_ba_user" "$_ba_hash"`;
+  return [
+    [
+      `BASIC_AUTH_CONTENT="$(${readVar(authVar)})"`,
+      "IFS=: read -r _ba_user _ba_hash <<OPSCREW_BA_EOF\n$BASIC_AUTH_CONTENT\nOPSCREW_BA_EOF",
+      'case "$_ba_user:$_ba_hash" in',
+      `  "" | :* | *[!A-Za-z0-9._-]*:*) echo "${missing}" >&2; exit 1 ;;`,
+      `  *:*'$2'[aby]'$'*) ;;`,
+      `  *) echo "${missing}" >&2; exit 1 ;;`,
+      "esac",
+      `${render} | ${on(`umask 077 && mkdir -p ${tlsDir} && chmod 700 ${tlsDir} && cat > ${tlsDir}/${file}.new`)}`,
+      "unset BASIC_AUTH_CONTENT _ba_user _ba_hash",
+    ].join("\n"),
+  ];
+}
+
 /** How a pipeline's deploy reaches the server and the registry. */
 export interface ServerStepsOptions {
   /** The deploy runs on the server itself (a runner there), with no SSH. */
@@ -276,6 +310,7 @@ export function serverSteps(
   const edgeFiles: EdgeFiles = {
     originTls: ctx.originTls !== undefined && !tunnelMode(plan),
     additions: ctx.additions === true,
+    ...(plan.security.basicAuth !== undefined ? { basicAuth: true } : {}),
     certbot: hosts.length > 0 ? { hosts, email: ctx.acmeEmail } : undefined,
     localhost: ctx.localhost,
   };
@@ -296,6 +331,7 @@ export function serverSteps(
       `(${readVar(variable)}) | ${onTarget(`umask 077 && cat > ${targetDir}/${file}`)}`,
   );
   const originTlsLines = edgeFiles.originTls ? originTlsWriteLines(plan, onTarget) : [];
+  const basicAuthLines = edgeFiles.basicAuth ? basicAuthWriteLines(plan, onTarget) : [];
   const savePreviousLine = onTarget(
     `cd ${targetDir} && rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi`,
   );
@@ -338,6 +374,7 @@ export function serverSteps(
       ...upload,
       ...envWriteLines,
       ...originTlsLines,
+      ...basicAuthLines,
       savePreviousLine,
       switchLine(args),
       `OUTCOME="$( ${onTarget(`cat ${targetDir}/${START_OUTCOME} 2> /dev/null || true`)})"`,

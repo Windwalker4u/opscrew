@@ -18,6 +18,7 @@ import {
   variablesTf,
   versionsTf,
 } from "./hcl";
+import { ACCESS_HOLD_TFVARS, ACCESS_HOLD_VARIABLES } from "./tunnel";
 
 const GITHUB_OWNER_VARIABLE: VariableSpec = {
   name: "github_owner",
@@ -269,6 +270,10 @@ function workerAccessHost(plan: DeployPlan, ctx: RenderContext): SiteHost {
       },
     );
   }
+  const healthPath =
+    plan.app.healthPath.startsWith("/") && plan.app.healthPath !== "/"
+      ? plan.app.healthPath
+      : undefined;
   return {
     name: "access",
     source: "cloudflare-access",
@@ -281,6 +286,9 @@ function workerAccessHost(plan: DeployPlan, ctx: RenderContext): SiteHost {
       args: accessArguments([
         ["app_hostnames", 'var.www ? [var.domain, "www.${var.domain}"] : [var.domain]'],
         ["app_allowed_emails", "var.app_allowed_emails"],
+        ...(healthPath === undefined
+          ? []
+          : ([["app_health_path", "var.app_health_path"]] as [string, string][])),
         ["one_time_pin_identity_provider_id", "var.one_time_pin_identity_provider_id"],
       ]),
     }),
@@ -291,23 +299,29 @@ function workerAccessHost(plan: DeployPlan, ctx: RenderContext): SiteHost {
         type: "list(string)",
         description: "Email addresses Cloudflare Access lets through to the site.",
       },
+      ...(healthPath === undefined
+        ? []
+        : [
+            {
+              name: "app_health_path",
+              type: "string",
+              description:
+                "Exact health-check path bypassed in Cloudflare Access for uptime checks.",
+            },
+          ]),
       {
         name: "one_time_pin_identity_provider_id",
         type: "string",
         description: "Id of the account's one-time PIN login method for Cloudflare Access.",
       },
-      {
-        name: "access_applications",
-        type: "bool",
-        description:
-          "Create the Access applications (false while the zone is not active: Cloudflare refuses them there).",
-      },
+      ...ACCESS_HOLD_VARIABLES,
     ],
     tfvars: {
       app_name: plan.app.name,
       app_allowed_emails: access?.allowedEmails ?? [],
+      ...(healthPath === undefined ? {} : { app_health_path: healthPath }),
       one_time_pin_identity_provider_id: pin,
-      access_applications: true,
+      ...ACCESS_HOLD_TFVARS,
     },
   };
 }

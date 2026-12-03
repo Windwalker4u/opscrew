@@ -1,6 +1,8 @@
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { accessHostnames, markContents, parseMarks } from "../../cloudflare-move/marks";
 import { sharedDesired, zeroTrustAuthDomain } from "../../provision/shared-cloudflare";
+import { accessTokenPermissions, CLOUDFLARE_ACCESS_PERMISSIONS } from "../../provision/zero-trust";
 import { siteRulesDesired } from "./rules";
 
 function workersPlan(accessEmails?: string[]) {
@@ -92,6 +94,7 @@ describe("Cloudflare Access shared desired plan (055)", () => {
       },
       cicd: { provider: "github-actions", registry: "ghcr", branch: "main" },
       security: {
+        httpAllowedFrom: "edge",
         cloudflareAccess: { allowedEmails: ["ops@example.com"] },
       },
     });
@@ -99,5 +102,41 @@ describe("Cloudflare Access shared desired plan (055)", () => {
       authDomain: zeroTrustAuthDomain("example.com"),
       oneTimePin: true,
     });
+  });
+
+  it("includes security.cloudflareAccess hostnames in Cloudflare move marks (kind: app) and round-trips", () => {
+    const plan = workersPlan(["alice@example.com"]);
+    const hostnames = accessHostnames(plan, "example.com");
+    expect(hostnames).toEqual([{ hostname: "staging.example.com", kind: "app" }]);
+
+    const mark = {
+      app: "docs",
+      envs: ["staging"],
+      hosts: ["staging.example.com"],
+      sites: [{ worker: "docs-staging", domains: ["staging.example.com"] }],
+      access: [{ hostname: "staging.example.com", kind: "app" as const, environment: "staging" }],
+    };
+    const contents = markContents(mark);
+    const parsed = parseMarks(
+      contents.map((content, idx) => ({
+        id: `txt-${idx}`,
+        type: "TXT",
+        name: "_opscrew-move.docs-12345678.example.com",
+        content,
+        ttl: 1,
+        proxied: false,
+      })),
+    );
+    expect(parsed.damaged).toEqual([]);
+    expect(parsed.marks[0]?.mark.access).toEqual(mark.access);
+  });
+
+  it("lists both standalone Cloudflare Access token permissions", () => {
+    const perms = accessTokenPermissions();
+    for (const perm of CLOUDFLARE_ACCESS_PERMISSIONS) {
+      expect(perms).toContain(perm);
+    }
+    expect(perms).toContain("Access: Apps and Policies");
+    expect(perms).toContain("Access: Organizations, Identity Providers, and Groups");
   });
 });

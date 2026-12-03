@@ -1,6 +1,5 @@
-import { canonicalJson, OpsCrewError } from "@opscrew/core";
+import { canonicalJson, formatHtpasswdLine, isBcryptHash, OpsCrewError } from "@opscrew/core";
 import {
-  type BasicAuthSettings,
   type CloudflareAccessSettings,
   type DeployPlan,
   DeployPlanSchema,
@@ -8,6 +7,7 @@ import {
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { writePlan } from "../shared";
+import { changeGenerated } from "../shared/app-secrets";
 import { gitClient } from "../shared/github";
 import { requireBranch } from "./branches";
 import { type RunnerAnswer, withRunner } from "./runner";
@@ -25,10 +25,11 @@ export interface EnvironmentSettings {
   /** Where its deploy job runs, and its build ({@link withRunner}). */
   runner?: RunnerAnswer;
   /**
-   * Opt-in HTTP Basic Auth (`security.basicAuth`, feature 055): bcrypt hash generated locally, or
-   * `null` to turn it off.
+   * Opt-in HTTP Basic Auth (`security.basicAuth`, feature 055): username and optional realm go into
+   * `plan.yaml`, while the locally computed bcrypt hash goes only into `generated_values.json`
+   * (never committed to git). `null` turns it off and clears the local hash.
    */
-  basicAuth?: (Omit<BasicAuthSettings, "realm"> & { realm?: string }) | null;
+  basicAuth?: { username: string; passwordHash: string; realm?: string } | null;
   /**
    * Opt-in Cloudflare Access (`security.cloudflareAccess`, feature 055): allowed email addresses
    * for one-time PIN login, or `null` to turn it off.
@@ -58,9 +59,27 @@ export async function setEnvironment(
     plan = await withDeploySource(paths, plan, settings.from);
   }
   if (settings.runner !== undefined) plan = await withRunner(paths, plan, settings.runner);
+  let basicAuthEntry: string | null | undefined;
   if (settings.basicAuth !== undefined || settings.cloudflareAccess !== undefined) {
     const { basicAuth: prevBasic, cloudflareAccess: prevAccess, ...restSecurity } = plan.security;
-    const nextBasic = settings.basicAuth === undefined ? prevBasic : settings.basicAuth;
+    let nextBasic: { username: string; realm?: string } | null | undefined = prevBasic;
+    if (settings.basicAuth === null) {
+      nextBasic = null;
+      basicAuthEntry = null;
+    } else if (settings.basicAuth !== undefined) {
+      const { username, passwordHash, realm } = settings.basicAuth;
+      if (!isBcryptHash(passwordHash)) {
+        throw new OpsCrewError(
+          "INVALID_INPUT",
+          "The HTTP Basic Auth password hash must be a valid bcrypt hash ($2a$, $2b$, or $2y$). Nothing was changed.",
+        );
+      }
+      deps.redactor.addLiteral(passwordHash, "basic-auth-hash");
+      const entry = formatHtpasswdLine(username, passwordHash).trimEnd();
+      deps.redactor.addLiteral(entry, "basic-auth");
+      basicAuthEntry = entry;
+      nextBasic = { username, ...(realm === undefined ? {} : { realm }) };
+    }
     const nextAccess =
       settings.cloudflareAccess === undefined ? prevAccess : settings.cloudflareAccess;
     const nextSecurity = {
@@ -78,6 +97,11 @@ export async function setEnvironment(
       );
     }
     plan = parsed.data;
+  }
+  if (basicAuthEntry !== undefined) {
+    await changeGenerated(deps, ({ basicAuth: _prev, ...rest }) =>
+      basicAuthEntry === null ? rest : { ...rest, basicAuth: basicAuthEntry },
+    );
   }
   if (canonicalJson(plan) === canonicalJson(before)) return before;
   await writePlan(deps, paths.files.plan, plan);

@@ -48,12 +48,13 @@ const MoveMarkSchema = z.strictObject({
   /**
    * Each hostname behind Cloudflare Access, which the switch protects in B right after activation
    * (B refuses Access applications on a pending zone): a service token's (a tunnel's SSH,
-   * Portainer's webhook), Portainer's or Beszel's subdomain, with its environment.
+   * Portainer's webhook), Portainer's or Beszel's subdomain, or an app's own Access-protected
+   * hostnames (`security.cloudflareAccess`), with its environment.
    */
   access: z.array(
     z.strictObject({
       hostname: FqdnSchema,
-      kind: z.enum(["service", "portainer", "beszel"]),
+      kind: z.enum(["service", "portainer", "beszel", "app"]),
       environment: EnvironmentNameSchema,
     }),
   ),
@@ -97,11 +98,23 @@ export function accessHostnames(
   zone: string,
 ): Omit<MoveMark["access"][number], "environment">[] {
   const zoned: DeployPlan = { ...plan, dns: { ...plan.dns, zone } };
+  const inZone = (hostname: string) => hostname === zone || hostname.endsWith(`.${zone}`);
+  const appHosts: [MoveMark["access"][number]["kind"], string][] =
+    plan.security.cloudflareAccess !== undefined &&
+    plan.environment?.previews === undefined &&
+    plan.dns.domain !== undefined &&
+    inZone(plan.dns.domain)
+      ? [
+          ["app", plan.dns.domain],
+          ...(plan.dns.www ? ([["app", `www.${plan.dns.domain}`]] as ["app", string][]) : []),
+        ]
+      : [];
   const found: [MoveMark["access"][number]["kind"], string | undefined][] = [
     ["service", sshHostname(zoned)],
     ["service", portainerWebhookHostname(zoned)],
     ["portainer", portainerHostname(zoned)],
     ["beszel", beszelHostname(zoned)],
+    ...appHosts,
   ];
   return found.flatMap(([kind, hostname]) => (hostname === undefined ? [] : [{ hostname, kind }]));
 }
