@@ -29,6 +29,10 @@ function plan(replica = true): DeployPlan {
     services: base.services.map((s) =>
       s.name === "db" && replica ? { ...s, replica: { server: "app" } } : s,
     ),
+    // A standby on the app's server is recorded there.
+    ...(replica
+      ? { deployment: { ...base.deployment, replicas: { db: { server: "app", major: 17 } } } }
+      : {}),
   });
 }
 

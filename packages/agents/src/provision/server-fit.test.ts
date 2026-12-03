@@ -255,6 +255,8 @@ describe("provision's memory check and a PostgreSQL standby on the app's server 
         services: w.plan.services.map((s) =>
           s.name === "db" ? { ...s, replica: { server: "app" }, options } : s,
         ),
+        // A standby on the app's server is recorded there.
+        deployment: { ...w.plan.deployment, replicas: { db: { server: "app", major: 17 } } },
       });
     expect(refusal(w.plan)).toContain(`this app's containers have ${without} MB of memory limits`);
     expect(refusal(onApp({}))).toContain(

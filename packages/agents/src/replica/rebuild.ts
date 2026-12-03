@@ -232,6 +232,7 @@ export function planRebuild(
             `On ${s}, as deploy (stops ${db} again, with its restart off):`,
             ...shownCommand(fenced as ServerCommand),
           ]),
+    // TODO(lead): the folder from serverDataFolder(plan, service) (057-fixB) at merge.
     `On ${s}, as deploy (stops ${db} and deletes everything in its data folder /srv/data/${plan.app.name}/${db}):`,
     ...shownCommand(clear),
     `On ${p}, as deploy (drops the replication slot ${copy.slot} when no standby uses it):`,
