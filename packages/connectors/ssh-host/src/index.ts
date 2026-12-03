@@ -161,6 +161,7 @@ export { localExec } from "./local";
 export { type NetworkStepParams, NetworkStepParamsSchema } from "./network";
 export { networkFileHashes, networkFilterFileHashes, networkUfwRules } from "./network-files";
 export {
+  LB_PRIVATE_INTERFACE,
   type NetworkFilterParams,
   NetworkFilterParamsSchema,
   type NetworkFilterRule,
@@ -174,6 +175,8 @@ export {
   planAddon,
   planGrant,
   planHost,
+  planLoadBalancerPrivateFilter,
+  planLoadBalancerPrivateFilterRemoval,
   planMeshNetworkFilter,
   planNetwork,
   planNetworkRemoval,

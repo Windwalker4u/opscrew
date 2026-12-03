@@ -83,27 +83,76 @@ export function managedLoadBalancerActive(
   return effectiveLoadBalancerStage(plan, stage) === "active";
 }
 
+/** Deterministic provider certificate name for the app's uploaded Cloudflare Origin CA cert. */
+export function loadBalancerCertificateName(plan: Pick<DeployPlan, "app" | "deployment">): string {
+  return plan.deployment.loadBalancer?.certificateName ?? `${plan.app.name}-lb-origin`;
+}
+
+/**
+ * Allocates stable provider-private IPv4 addresses for every web server behind a managed load
+ * balancer whose provider uses a deterministic private subnet (Hetzner `10.10.1.0/24`).
+ *
+ * Preserves every already-recorded `serverName -> ip` from `plan.deployment.loadBalancer.serverPrivateIps`
+ * so removing a middle copy server never renumbers remaining web servers, and assigns the lowest
+ * unused slot (`10.10.1.10+`) only to newly added servers.
+ */
+export function allocateLoadBalancerPrivateIps(
+  plan: Pick<DeployPlan, "target" | "app" | "deployment">,
+): Record<string, string> | undefined {
+  if (!isCloudProvider(plan.target.provider)) return undefined;
+  const mod = cloudProvider(plan.target.provider).terraform.loadBalancerModule;
+  if (mod?.privateNetwork === undefined) return undefined;
+  const recorded = plan.deployment.loadBalancer?.serverPrivateIps ?? {};
+  const webs = webServers(plan);
+  const out: Record<string, string> = {};
+  const used = new Set<string>([mod.privateNetwork.loadBalancerIp]);
+  for (const name of webs) {
+    const existing = recorded[name];
+    if (existing !== undefined && !used.has(existing)) {
+      out[name] = existing;
+      used.add(existing);
+    }
+  }
+  let slot = 0;
+  for (const name of webs) {
+    if (out[name] !== undefined) continue;
+    let candidate = mod.privateNetwork.serverIp(slot);
+    while (used.has(candidate)) {
+      slot += 1;
+      candidate = mod.privateNetwork.serverIp(slot);
+    }
+    out[name] = candidate;
+    used.add(candidate);
+    slot += 1;
+  }
+  return out;
+}
+
 /**
  * Returns the provider-private HTTP bind address on port `18090` (`APP_COPY_PROXY_PORT`) for web
- * server `serverName` (`"app"` or a copy in `plan.app.servers`) whenever a managed provider load
- * balancer is present (`prepare`, `active`, or `rollback`). Returns `undefined` when no managed LB
- * is configured or `serverName` is not a web server.
+ * server `serverName` (`"app"` or a copy in `plan.app.servers`) while a managed provider load
+ * balancer is preparing or active (`prepare` or `active`). Returns `undefined` for `"edge"` AND
+ * for `"rollback"` so the rollback deploy cleanly unbinds `:18090` before a later provision
+ * destroys the load balancer and its private network.
  */
 export function loadBalancerPrivateBind(
   plan: Pick<DeployPlan, "target" | "app" | "scaling" | "deployment">,
   serverName: string,
   stage?: RenderContext["loadBalancerStage"],
 ): LoadBalancerPrivateBind | undefined {
-  if (effectiveLoadBalancerStage(plan, stage) === "edge") return undefined;
+  const effective = effectiveLoadBalancerStage(plan, stage);
+  if (effective === "edge" || effective === "rollback") return undefined;
   if (!isCloudProvider(plan.target.provider)) return undefined;
   const webs = webServers(plan);
-  const index = webs.indexOf(serverName);
-  if (index === -1) return undefined;
+  if (!webs.includes(serverName)) return undefined;
   const mod = cloudProvider(plan.target.provider).terraform.loadBalancerModule;
   if (mod === undefined) return undefined;
   if (mod.privateNetwork !== undefined) {
+    const ips = allocateLoadBalancerPrivateIps(plan);
+    const bindAddress = ips?.[serverName];
+    if (bindAddress === undefined) return undefined;
     return {
-      bindAddress: mod.privateNetwork.serverIp(index),
+      bindAddress,
       port: APP_COPY_PROXY_PORT,
       deterministic: true,
       loadBalancerIp: mod.privateNetwork.loadBalancerIp,
@@ -263,11 +312,15 @@ export function managedLoadBalancerRoot(
   if (domain === undefined || domain === "") {
     throw new OpsCrewError(
       "INVALID_INPUT",
-      `${provider.displayName}'s managed load balancer requires dns.domain to issue a managed TLS certificate.`,
-      { hint: 'Set a domain in opscrew/plan.yaml, or switch scaling.loadBalancer.kind to "edge".' },
+      `${provider.displayName}'s managed load balancer requires dns.domain on Cloudflare (proxied) to serve Cloudflare's origin certificate.`,
+      {
+        hint: 'Set a proxied Cloudflare domain in opscrew/plan.yaml, or switch scaling.loadBalancer.kind to "edge".',
+      },
     );
   }
   const domains = plan.dns.www ? [domain, `www.${domain}`] : [domain];
+  const certificateName = loadBalancerCertificateName(plan);
+  const serverPrivateIps = allocateLoadBalancerPrivateIps(plan);
 
   const lb = plan.scaling?.loadBalancer;
   const recorded = plan.deployment.loadBalancer;
@@ -316,6 +369,8 @@ export function managedLoadBalancerRoot(
         healthPath: plan.app.healthPath,
         healthIntervalSeconds: interval,
         domains,
+        certificateName,
+        ...(serverPrivateIps !== undefined ? { serverPrivateIps } : {}),
         targetPort: APP_COPY_PROXY_PORT,
       }),
     }),
@@ -367,16 +422,16 @@ export function loadBalancerCutoverPlan(
         dnsTarget: "front-server",
         frontServerBalances: true,
         action:
-          "Create the provider load balancer, managed TLS certificate, and private-network/firewall attachments while DNS and the front-server edge balancer stay on the front server; wait until the provider reports every web target healthy on app-proxy:18090.",
+          "Upload the app's Cloudflare Origin CA certificate to the provider, create the load balancer and private-network/firewall attachments while DNS stays on the front server, and push/deploy app-proxy:18090 on every web server.",
       },
       {
         step: 2,
         stage: "active",
-        title: "Cut over DNS to the managed load balancer and retire front-only edge balancing",
+        title: "Verify target health and cut over DNS to the managed load balancer",
         dnsTarget: "load-balancer",
         frontServerBalances: false,
         action:
-          "Point module.dns A/AAAA records at module.load_balancer and retire the front server's edge upstream pool.",
+          "In the next opscrew provision run, verify provider target health and direct HTTPS origin probes against the load balancer, then move module.dns records to module.load_balancer and retire front-server edge balancing.",
       },
     ];
   }
@@ -384,20 +439,20 @@ export function loadBalancerCutoverPlan(
     {
       step: 1,
       stage: "rollback",
-      title: "Restore front-server edge balancing and move DNS back to the front server",
+      title: "Restore front-server edge balancing, move DNS back, and unbind :18090",
       dnsTarget: "front-server",
       frontServerBalances: true,
       action:
-        "Re-enable the front server's edge upstream pool and point module.dns A/AAAA records back to module.server while keeping the managed load balancer alive during DNS propagation.",
+        "Re-enable the front server's edge upstream pool, point module.dns records back to module.server, keep the load balancer alive in Terraform during DNS propagation, and push/deploy Compose files without the private :18090 bind.",
     },
     {
       step: 2,
       stage: "edge",
-      title: "Remove the managed load balancer",
+      title: "Remove the idle load balancer, private network, and uploaded certificate",
       dnsTarget: "front-server",
       frontServerBalances: true,
       action:
-        "Apply the approved removal plan to destroy the idle managed load balancer resources.",
+        "In a later opscrew provision run (after the rollback deploy removed :18090 binds and at least one DNS TTL has elapsed), apply the approved removal plan to destroy the idle load balancer and delete its uploaded certificate.",
     },
   ];
 }

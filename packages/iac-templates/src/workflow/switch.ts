@@ -191,8 +191,18 @@ export const MOVE_WAITING_NOTICE =
 export const MOVE_COPIED_NOTICE =
   "::notice::A move to this server copied the app's data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.";
 
-/** Writes the image `$APP_IMAGE` to `.env` in the app's folder, as the version on the server. */
+/**
+ * Writes the image `$APP_IMAGE` to `.env` in the app's folder, preserving `OPSCREW_PRIVATE_IPV4`
+ * when the server runs behind a dynamic-VPC managed load balancer (DigitalOcean) so plain
+ * `docker compose ps/exec/logs` always have the variable without needing shell exports.
+ */
 const WRITE_ENV = "printf 'APP_IMAGE=%s\\n' \"$APP_IMAGE\" > .env";
+
+function writeEnvFor(plan: DeployPlan, server: string, base: string = WRITE_ENV): string {
+  const bind = loadBalancerPrivateBind(plan, server);
+  if (bind === undefined || bind.deterministic) return base;
+  return `${base} && printf 'OPSCREW_PRIVATE_IPV4=%s\\n' "$OPSCREW_PRIVATE_IPV4" >> .env`;
+}
 
 /**
  * In mode `deploy` while a move's marker holds the app ({@link MOVE_WAITING}): the app's container
@@ -517,16 +527,34 @@ function sharedKamalProxy(words: string): string {
 }
 
 /**
- * Resolves the server's provider-private VPC IPv4 address (`OPSCREW_PRIVATE_IPV4`) when a managed
- * load balancer binds `app-proxy` to a dynamically assigned VPC address (DigitalOcean).
+ * Ensures the server's provider-private IPv4 address is present on a host interface BEFORE
+ * recreating `app-proxy` (preventing an existing server whose private network hasn't come up
+ * from losing live traffic). For dynamic VPC providers (DigitalOcean), reads the address from
+ * DigitalOcean's metadata service (`169.254.169.254`) and persists `OPSCREW_PRIVATE_IPV4` into
+ * `.env` so plain `docker compose ps/exec/logs`, backups, and restore drills work cleanly.
  */
-function ensureDynamicLbPrivateIp(plan: DeployPlan, server: string): string[] {
+function ensureLbPrivateIp(plan: DeployPlan, server: string): string[] {
   const bind = loadBalancerPrivateBind(plan, server);
-  if (bind === undefined || bind.deterministic) return [];
+  if (bind === undefined) return [];
+  if (bind.deterministic) {
+    return [
+      `if ! ip -4 -o addr show 2> /dev/null | grep -Fq ${shellQuote(` ${bind.bindAddress}/`)}; then`,
+      `  echo ${shellQuote(`::error::The server's private load balancer address (${bind.bindAddress}) is not up on any network interface yet, so OpsCrew stopped before recreating app-proxy.`)}`,
+      "  exit 1",
+      "fi",
+    ];
+  }
   return [
-    'OPSCREW_PRIVATE_IPV4="${OPSCREW_PRIVATE_IPV4:-$(ip -4 -o addr show scope global 2>/dev/null | awk \'$2 !~ /^(lo|docker|br-|veth|wg-)/ && $4 ~ /^(10\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.|192\\.168\\.)/ {sub(/\\/.*/, "", $4); print $4; exit}\')}"',
-    'if [ -z "$OPSCREW_PRIVATE_IPV4" ]; then echo "::error::Could not determine the server\'s provider-private IPv4 address for the managed load balancer."; exit 1; fi',
+    'OPSCREW_PRIVATE_IPV4="${OPSCREW_PRIVATE_IPV4:-$(curl -fsS --max-time 5 http://169.254.169.254/metadata/v1/interfaces/private/0/ipv4/address 2> /dev/null || true)}"',
+    'case "$OPSCREW_PRIVATE_IPV4" in 10.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|192.168.*) ;; *) echo "::error::Could not read a valid provider-private IPv4 address from DigitalOcean metadata (169.254.169.254) for the managed load balancer."; exit 1 ;; esac',
     "export OPSCREW_PRIVATE_IPV4",
+    'if ! ip -4 -o addr show 2> /dev/null | grep -Fq " $OPSCREW_PRIVATE_IPV4/"; then',
+    '  echo "::error::The server\'s private VPC IPv4 address ($OPSCREW_PRIVATE_IPV4) is not up on any network interface yet, so OpsCrew stopped before recreating app-proxy."',
+    "  exit 1",
+    "fi",
+    'if [ -f .env ]; then grep -v "^OPSCREW_PRIVATE_IPV4=" .env > .env.lb.tmp || true; else : > .env.lb.tmp; fi',
+    "printf 'OPSCREW_PRIVATE_IPV4=%s\\n' \"$OPSCREW_PRIVATE_IPV4\" >> .env.lb.tmp",
+    "mv .env.lb.tmp .env",
   ];
 }
 
@@ -536,7 +564,7 @@ function ensureDynamicLbPrivateIp(plan: DeployPlan, server: string): string[] {
  */
 function ensureAppProxy(plan: DeployPlan): string[] {
   return [
-    ...ensureDynamicLbPrivateIp(plan, APP_SERVER),
+    ...ensureLbPrivateIp(plan, APP_SERVER),
     `docker network inspect ${EDGE_PROJECT} > /dev/null 2>&1 || docker network create ${EDGE_PROJECT} > /dev/null`,
     `docker compose up -d --no-deps ${APP_KAMAL_PROXY_SERVICE}`,
   ];
@@ -784,7 +812,7 @@ function switchLines(
 ): string[] {
   const { strategy, drainSeconds } = plan.deploy;
   const app = plan.app.name;
-  const writeEnv = hooks.writeEnv ?? WRITE_ENV;
+  const writeEnv = hooks.writeEnv ?? writeEnvFor(plan, APP_SERVER);
   const deployArgs = (target: string) =>
     `deploy ${app} --target ${target}${hosts} --health-check-path ${shellQuote(healthPath(plan))} --deploy-timeout ${DEPLOY_TIMEOUT_SECONDS}s --drain-timeout ${drainSeconds}s --target-timeout ${TARGET_TIMEOUT_SECONDS}s`;
   const kamal = [
@@ -1702,7 +1730,12 @@ export function switchCommands(
       exitCommands(agent),
       {
         installEdge: true,
-        ...(agent ? { writeEnv: WRITE_ENV_WITH_IDS, switched: ["progress switch running"] } : {}),
+        ...(agent
+          ? {
+              writeEnv: writeEnvFor(plan, APP_SERVER, WRITE_ENV_WITH_IDS),
+              switched: ["progress switch running"],
+            }
+          : {}),
       },
     );
   // The database step always recreates: the newer version must not write to a database being replaced.
@@ -2228,7 +2261,7 @@ export function rollbackCommands(
       proxyHosts(plan, localhost),
       [`echo ${shellQuote("::error::The previous version did not pass its health check either.")}`],
       [],
-      agent ? { writeEnv: WRITE_ENV_WITH_IDS } : {},
+      agent ? { writeEnv: writeEnvFor(plan, APP_SERVER, WRITE_ENV_WITH_IDS) } : {},
     ),
     ...restoreProcesses(processServices(plan)),
   ];
@@ -2347,7 +2380,7 @@ function ensureCopyAppProxy(plan: DeployPlan, server: string): string[] {
   const recreated = `::warning::The ${APP_KAMAL_PROXY_SERVICE} service on the server ${server} was running without its port ${binding} on the private network (Docker starts it so when the network was not up yet), so OpsCrew recreated it.`;
   const failed = `::error::The ${APP_KAMAL_PROXY_SERVICE} service on the server ${server} is still not published on ${binding} after OpsCrew recreated it, so the deploy stopped. Check that the private network is up on that server (opscrew status), then deploy again.`;
   return [
-    ...ensureDynamicLbPrivateIp(plan, server),
+    ...ensureLbPrivateIp(plan, server),
     `docker compose up -d --no-deps ${APP_KAMAL_PROXY_SERVICE}`,
     `if [ "$(docker compose port ${APP_KAMAL_PROXY_SERVICE} 80 2> /dev/null)" != ${shellQuote(binding)} ]; then`,
     `  echo ${shellQuote(recreated)}`,
@@ -2392,7 +2425,7 @@ export function switchCopyApp(
       ...ensureCopyAppProxy(plan, server),
       `trap '${trap}' EXIT`,
       pause,
-      WRITE_ENV,
+      writeEnvFor(plan, server),
       "docker compose up -d --no-deps app",
       'new="$(docker compose ps -aq app)"',
       ...kamal,
@@ -2408,7 +2441,7 @@ export function switchCopyApp(
     '  case " $old " in *" $id "*) ;; *) new="$id" ;; esac',
     "done",
     ...kamal,
-    WRITE_ENV,
+    writeEnvFor(plan, server),
     "for id in $old; do",
     '  docker stop "$id" > /dev/null',
     '  docker rm "$id" > /dev/null',
