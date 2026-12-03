@@ -85,6 +85,7 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       requirements: input.requirements as Requirements,
       ...(input.preset === undefined ? {} : { preset: input.preset }),
       ...(input.pins === undefined ? {} : { pins: input.pins as Record<string, unknown> }),
+      ...(input.runsWorkers === undefined ? {} : { runsWorkers: input.runsWorkers }),
     });
     return {
       target: res.target,
@@ -139,6 +140,7 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.containerPort === undefined ? {} : { containerPort: input.containerPort }),
       ...(input.healthPath === undefined ? {} : { healthPath: input.healthPath }),
       ...(input.secretNames === undefined ? {} : { secretNames: input.secretNames }),
+      ...(input.workers === undefined ? {} : { workers: input.workers }),
       ...(input.endpointUrl === undefined ? {} : { endpointUrl: input.endpointUrl }),
     });
   },
@@ -152,6 +154,7 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.containerPort === undefined ? {} : { containerPort: input.containerPort }),
       ...(input.healthPath === undefined ? {} : { healthPath: input.healthPath }),
       ...(input.secretNames === undefined ? {} : { secretNames: input.secretNames }),
+      ...(input.workers === undefined ? {} : { workers: input.workers }),
     }),
 };
 

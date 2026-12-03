@@ -804,6 +804,32 @@ function workersFor(input: WorkersInput, notes: Notes, warnings: string[]): Work
   return workers;
 }
 
+/**
+ * The plan's workers for a target whose design runs no other components (a managed cloud's, #87):
+ * {@link workersFor} with no services beside them, and the warnings on the workers it leaves out.
+ */
+export function designWorkers(input: {
+  facts: ProjectFacts;
+  requirements: Requirements;
+  /** The plan being replaced, whose worker edits and user-added workers are kept. */
+  previous: DeployPlan | undefined;
+}): { workers: Worker[]; warnings: string[] } {
+  const { previous, requirements } = input;
+  const warnings: string[] = [];
+  const workers = workersFor(
+    {
+      ...input,
+      answeredLater:
+        previous !== undefined &&
+        Date.parse(requirements.answeredAt) > Date.parse(previous.updatedAt),
+      serviceNames: new Set(),
+    },
+    { kept: [], changed: [] },
+    warnings,
+  );
+  return { workers, warnings };
+}
+
 /** A cron job's name from its route: `/api/cron/cleanup` → `cleanup`. */
 function cronName(route: string): string {
   return nameOf(route.split("?")[0]?.split("/").filter(Boolean).at(-1) ?? "") || "job";

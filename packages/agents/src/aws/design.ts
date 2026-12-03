@@ -22,11 +22,65 @@ import {
   workflowPathFor,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { designWorkers } from "../design/components";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
-import { type AwsPluginOptions, loadAwsPlugin } from "./loader";
+import { type AwsPluginOptions, type LoadedAwsPlugin, loadAwsPlugin } from "./loader";
 
 const PRESETS: readonly AwsPreset[] = ["lean", "balanced", "production-ha"];
+
+/** The AWS computes on which OpsCrew runs only the app's web process, never a worker (#87). */
+const WEB_ONLY_COMPUTES: readonly string[] = ["lambda-web", "lambda-event", "lightsail-containers"];
+
+/**
+ * The plan's enabled workers as the plugin prices them: their copies, and each copy's memory as
+ * `compute.workerMemoryMb` takes it (one number when every copy has it, else `768,256`).
+ */
+interface WorkerLoad {
+  readonly tasks: number;
+  readonly memoryMb: string | number;
+}
+
+/** The `WorkerLoad` of `workers`. */
+function workerLoad(workers: readonly { count: number; memoryMb: number }[]): WorkerLoad {
+  const copies = workers.flatMap((worker) =>
+    Array.from({ length: worker.count }, () => worker.memoryMb),
+  );
+  const [first = 0] = copies;
+  return {
+    tasks: copies.length,
+    memoryMb: copies.every((mb) => mb === first) ? first : copies.join(","),
+  };
+}
+
+/**
+ * `target` with a worker task priced for each copy of the plan's enabled workers, on ECS, where
+ * each worker runs as its own service (#87), each at its own memory, which the plugin's price and
+ * its check that ECS on EC2's instances hold them read (on Fargate and ECS on EC2 alike, so a
+ * `--set` from one to the other keeps them); the plugin reprices it.
+ */
+function withWorkerTasks(
+  plugin: LoadedAwsPlugin,
+  target: AwsTarget,
+  load: WorkerLoad,
+): { target: AwsTarget; afterMonthlyUsd?: number } {
+  if (target.compute !== "ecs-fargate" && target.compute !== "ecs-ec2") return { target };
+  const config = target.components.compute?.config ?? {};
+  const setFlags = [
+    ...((typeof config.workerTasks === "number" ? config.workerTasks : 0) === load.tasks
+      ? []
+      : [`compute.workerTasks=${load.tasks}`]),
+    ...(load.tasks > 0 && config.workerMemoryMb !== load.memoryMb
+      ? [`compute.workerMemoryMb=${load.memoryMb}`]
+      : []),
+  ];
+  if (setFlags.length === 0) return { target };
+  const repriced = plugin.applyOverrides({ target, setFlags });
+  return {
+    target: AwsTargetSchema.parse(repriced.target),
+    afterMonthlyUsd: repriced.afterMonthlyUsd,
+  };
+}
 
 export interface RunAwsDesignOptions extends AwsPluginOptions {
   /** Option id (`aws-lean` / `lean`, `aws-balanced` / `balanced`, `aws-production-ha` / `production-ha`). */
@@ -129,6 +183,11 @@ export async function runAwsDesign(
   const requirements = options.requirements ?? (await readEnvironmentRequirements(deps.paths));
   const plugin = await loadAwsPlugin(deps, options);
   const nowIso = deps.clock.now().toISOString();
+  // The app's workers (#87): those the analysis found with a command, the previous plan's edits
+  // and the user's own; a worker task priced for each copy of those that run, at its own memory.
+  const designed = designWorkers({ facts, requirements, previous });
+  const running = designed.workers.filter((worker) => worker.enabled);
+  const load = workerLoad(running);
 
   const recommendedPreset = defaultPresetFor(requirements);
   const designedByPreset = new Map<
@@ -143,12 +202,30 @@ export async function runAwsDesign(
   >();
 
   for (const preset of PRESETS) {
-    const raw = plugin.designTarget({ facts, requirements, preset });
-    const validatedTarget = AwsTargetSchema.parse(raw.target);
+    // The plan's workers, the user's own too, steer the compute to one that runs them (lean away
+    // from Lambda and Lightsail); only detected ones (facts.workers) add a queue cache.
+    const raw = plugin.designTarget({
+      facts,
+      requirements,
+      preset,
+      runsWorkers: running.length > 0,
+    });
+    const { target, afterMonthlyUsd } = withWorkerTasks(
+      plugin,
+      AwsTargetSchema.parse(raw.target),
+      load,
+    );
     designedByPreset.set(preset, {
-      target: validatedTarget,
-      estimatedMonthlyUsd: raw.estimatedMonthlyUsd,
-      costLines: raw.costLines,
+      target,
+      estimatedMonthlyUsd: afterMonthlyUsd ?? raw.estimatedMonthlyUsd,
+      costLines:
+        afterMonthlyUsd === undefined
+          ? raw.costLines
+          : Object.entries(target.components).map(([component, c]) => ({
+              component,
+              label: c.service,
+              monthlyUsd: c.monthlyCostUsd,
+            })),
       costTrapWarnings: raw.costTrapWarnings,
       notes: raw.notes,
     });
@@ -227,7 +304,20 @@ export async function runAwsDesign(
     lines.push(
       `Applied ${overridden.applied.length} override(s): monthly estimate $${overridden.beforeMonthlyUsd.toFixed(2)} -> $${overridden.afterMonthlyUsd.toFixed(2)} (${sign}$${overridden.deltaMonthlyUsd.toFixed(2)}/mo).`,
     );
+    // A --set may have moved the app to ECS, or set compute.workerTasks: the plan's workers decide.
+    finalTarget = withWorkerTasks(plugin, finalTarget, load).target;
   }
+  const names = running.map((worker) => worker.name);
+  if (names.length > 0 && WEB_ONLY_COMPUTES.includes(finalTarget.compute)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `The app's workers (${names.join(", ")}) would never run: OpsCrew runs only the web process on ${finalTarget.compute}.`,
+      {
+        hint: "Pick a compute that runs them (--set compute.service=ecs-fargate), or turn them off with enabled: false in processes.workers of opscrew/plan.yaml, then run opscrew design again.",
+      },
+    );
+  }
+  warnings.push(...designed.warnings);
 
   for (const [componentName, component] of Object.entries(finalTarget.components)) {
     lines.push(
@@ -268,7 +358,7 @@ export async function runAwsDesign(
       env: keptAppEnv(awsAppEnv(facts), previous, architecture?.generatedAt),
     },
     target: finalTarget,
-    processes: { workers: [], cron: [] },
+    processes: { workers: designed.workers, cron: [] },
     services: [],
     externalServices: [],
     cost: finalCost,

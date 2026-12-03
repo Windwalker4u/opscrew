@@ -12,7 +12,7 @@
  *   unsupported kinds), ACM certificate + `acm_validation_records` output for Cloudflare DNS-01,
  *   private encrypted databases, S3 Block Public Access + SSE, and explicit CloudWatch `retention_in_days`.
  */
-import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
+import type { ManagedCloudRenderedFile, ManagedCloudWorker } from "@opscrew/contracts";
 import type { AwsTarget } from "@opscrew/plan-schema";
 import {
   type AwsAppSecrets,
@@ -24,12 +24,19 @@ import {
 import { awsComputeArchitecture } from "../architecture";
 import { AwsProviderError } from "../connector";
 import {
+  type AwsEcsTaskSettings,
+  awsBehindNat,
+  checkEcsEc2Fit,
+  checkedWorkers,
   ECS_EC2_ROOT_VOLUME_GB,
+  type EcsContainerRefs,
   type EcsContainerValue,
   ecsAppContainer,
   ecsEc2Capacity,
   ecsTaskSettings,
   ecsWeb,
+  ecsWorkerStopTimeout,
+  ecsWorkerTaskSettings,
 } from "../ecs-task";
 
 /** Pinned AWS Terraform provider constraint (verified v6.74.0 in `specs/034-aws/research.md` R5). */
@@ -55,6 +62,22 @@ export function hclString(value: string): string {
     .replace(/%\{/g, () => "%%{");
 }
 
+/**
+ * HCL's keywords, quoted when they are an object's key: a bare `for` there starts a `for`
+ * expression, so `{ for = 1 }` doesn't parse (a worker can be named `for`, #87).
+ */
+const HCL_KEYWORDS: ReadonlySet<string> = new Set([
+  "for",
+  "in",
+  "if",
+  "else",
+  "endfor",
+  "endif",
+  "true",
+  "false",
+  "null",
+]);
+
 /** An HCL expression, written as is (a reference such as `var.app_image`). */
 class HclExpr {
   constructor(readonly hcl: string) {}
@@ -71,7 +94,8 @@ function hclValue(value: EcsContainerValue<HclExpr>, indent: string): string {
   }
   // As `tofu fmt`: the `=` of consecutive one-line attributes lines up.
   const entries = Object.entries(value).map(([key, item]) => ({
-    key: /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) ? key : `"${hclString(key)}"`,
+    key:
+      /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && !HCL_KEYWORDS.has(key) ? key : `"${hclString(key)}"`,
     text: hclValue(item, inner),
   }));
   const lines: string[] = [];
@@ -115,6 +139,8 @@ export interface RenderAwsHclContext {
    * compute reads each from the target's secrets store, by name only (never a value).
    */
   readonly secretNames?: readonly string[];
+  /** The app's enabled workers (the plan's `processes.workers`): on ECS, a service each (#87). */
+  readonly workers?: readonly ManagedCloudWorker[];
   /** Optional `floci` / custom endpoint URL (e.g., `http://localhost:4566`) for local emulator tests. */
   readonly endpointUrl?: string;
   /**
@@ -269,7 +295,6 @@ function placeholderCommand(port: number | undefined, healthPath: string): strin
 }
 
 function renderVpcTf(ctx: RenderAwsHclContext): string {
-  const net = ctx.target.components.network;
   if (ctx.target.pins.existingVpcId !== undefined) {
     const vpcId = hclString(ctx.target.pins.existingVpcId);
     return `# Reuses user-pinned VPC (${vpcId}) and exposes unified locals for compute & database modules.
@@ -338,7 +363,7 @@ locals {
 }
 `;
   }
-  const useNat = net?.config.natGateway === true && ctx.target.pins.noNat !== true;
+  const useNat = awsBehindNat(ctx.target);
   const natBlock = useNat
     ? `
 resource "aws_eip" "nat" {
@@ -518,6 +543,12 @@ ${hclSecretsReadStatement(secrets, "ReadAppSecretsForDeployment")}`
         Resource = "arn:\${local.partition}:ssm:\${var.aws_region}::document/AWS-RunShellScript"
       }`;
   }
+  // The app's cluster holds the worker services too; each worker's task definition family is
+  // named one by one, never by a wildcard another app's family could match (#87).
+  const families = ["", ...checkedWorkers(ctx.workers).map((worker) => `-${worker.name}`)].map(
+    (suffix) =>
+      `,\n          "arn:\${local.partition}:ecs:\${var.aws_region}:\${local.account_id}:task-definition/\${local.resource_name}${suffix}:*"`,
+  );
   return `,
       {
         Sid    = "DeployRollout"
@@ -528,8 +559,7 @@ ${hclSecretsReadStatement(secrets, "ReadAppSecretsForDeployment")}`
           "ecs:UpdateService"
         ]
         Resource = [
-          "arn:\${local.partition}:ecs:\${var.aws_region}:\${local.account_id}:service/\${local.resource_name}/*",
-          "arn:\${local.partition}:ecs:\${var.aws_region}:\${local.account_id}:task-definition/\${local.resource_name}:*"
+          "arn:\${local.partition}:ecs:\${var.aws_region}:\${local.account_id}:service/\${local.resource_name}/*"${families.join("")}
         ]
       },
       {
@@ -735,6 +765,29 @@ function existingVpcPrecondition(
 `;
 }
 
+/**
+ * In a VPC the user pins, a plan-time stop in plain words when ECS's `who` (its instances on EC2,
+ * its tasks on Fargate) would get no subnet of the list they use (#87): a load balancer has its
+ * own check (two public subnets), but a worker app has none. The `precondition` block, for a
+ * `lifecycle`; empty for the VPC OpsCrew creates.
+ */
+function ecsSubnetPrecondition(
+  ctx: RenderAwsHclContext,
+  useNat: boolean,
+  who: "instances" | "tasks",
+): string {
+  const vpcId = ctx.target.pins.existingVpcId;
+  if (vpcId === undefined) return "";
+  const kind = useNat
+    ? `private subnets (no 0.0.0.0/0 route to an internet gateway), and the ECS ${who} need one: behind the NAT Gateway they have no public IP`
+    : `public subnets (a 0.0.0.0/0 route to an internet gateway), and the ECS ${who} need one: without a NAT Gateway they reach ECS and ECR through a public IP`;
+  return `    precondition {
+      condition     = length(local.${useNat ? "private" : "public"}_subnet_ids) >= 1
+      error_message = "The VPC ${hclString(vpcId)} has no ${kind}. Add one, or remove pins.existingVpcId to let OpsCrew create the VPC."
+    }
+`;
+}
+
 /** The internet-facing Application Load Balancer in front of the ECS web tasks. */
 function renderEcsLoadBalancer(ctx: RenderAwsHclContext, port: number): string {
   const targets = ecsTargetPorts(ctx, port);
@@ -861,10 +914,15 @@ function renderEcsEc2Capacity(ctx: RenderAwsHclContext, useNat: boolean): string
     awsComputeArchitecture(ctx.target) === "arm64"
       ? "/aws/service/ecs/optimized-ami/amazon-linux-2023/arm64/recommended/image_id"
       : "/aws/service/ecs/optimized-ami/amazon-linux-2023/recommended/image_id";
+  const subnets = useNat ? "private" : "public";
+  const subnetCheck = ecsSubnetPrecondition(ctx, useNat, "instances");
+  // One instance: launch its replacement first, so there is never a moment without one. More:
+  // terminate first, at least half kept in service, so the group never runs more than priced.
+  const [minHealthy, maxHealthy] = instances === 1 ? [100, 200] : [50, 100];
   return `
 # The ECS-optimized Amazon Linux 2023 AMI for the instance type's architecture, from AWS's public
-# parameter. A newer one goes into a new launch template version, which instances the group
-# launches later take; running instances are not replaced.
+# parameter, read at each plan. A newer one goes into a new launch template version, and the apply
+# that takes it replaces the running instances (the group's instance_refresh).
 data "aws_ssm_parameter" "ecs_ami" {
   name = "${amiPath}"
 }
@@ -943,7 +1001,7 @@ resource "aws_autoscaling_group" "ecs" {
   name_prefix           = "opscrew-\${var.app_name}-\${var.environment}-ecs-"
   min_size              = ${instances}
   max_size              = ${instances}
-  vpc_zone_identifier   = ${useNat ? "local.private_subnet_ids" : "local.public_subnet_ids"}
+  vpc_zone_identifier   = local.${subnets}_subnet_ids
   protect_from_scale_in = true
   force_delete          = true
 
@@ -952,13 +1010,46 @@ resource "aws_autoscaling_group" "ecs" {
     version = aws_launch_template.ecs.latest_version
   }
 
+  # A new launch template version (a newer AMI) replaces the instances, and ECS's managed draining
+  # moves each one's tasks first. ${
+    instances === 1
+      ? `With one instance its replacement launches first (100-200%), so there is
+  # always an instance for the tasks to move to.`
+      : `At least half stay in service (50-100%, terminate first, so the group
+  # never runs more than the priced instances), and they hold two copies of each task (OpsCrew's
+  # design checks it).`
+  }
+  # scale_in_protected_instances = "Refresh": the capacity provider's managed termination
+  # protection keeps every instance with tasks scale-in protected, so Wait (the API's default) would
+  # fail the refresh after an hour and Ignore would skip them. Not max_instance_lifetime: Auto
+  # Scaling never ends a protected instance's life. Sources (docs.aws.amazon.com):
+  # autoscaling/ec2/userguide/understand-instance-refresh-default-values.html and
+  # autoscaling/ec2/userguide/asg-max-instance-lifetime.html, and
+  # AmazonECS/latest/developerguide/managed-instance-draining.html.
+  instance_refresh {
+    strategy = "Rolling"
+
+    preferences {
+      min_healthy_percentage       = ${minHealthy}
+      max_healthy_percentage       = ${maxHealthy}
+      scale_in_protected_instances = "Refresh"
+    }
+  }
+
   # ECS adds this tag when the capacity provider attaches; kept here so an apply never removes it.
   tag {
     key                 = "AmazonECSManaged"
     value               = "true"
     propagate_at_launch = true
   }
-}
+${
+  subnetCheck === ""
+    ? ""
+    : `
+  lifecycle {
+${subnetCheck}  }
+`
+}}
 
 resource "aws_ecs_capacity_provider" "ec2" {
   name = "opscrew-\${var.app_name}-\${var.environment}-ec2"
@@ -966,6 +1057,7 @@ resource "aws_ecs_capacity_provider" "ec2" {
   auto_scaling_group_provider {
     auto_scaling_group_arn         = aws_autoscaling_group.ecs.arn
     managed_termination_protection = "ENABLED"
+    managed_draining               = "ENABLED"
 
     managed_scaling {
       status          = "ENABLED"
@@ -986,11 +1078,115 @@ resource "aws_ecs_cluster_capacity_providers" "app" {
 `;
 }
 
+/** One attribute line of an `aws_ecs_service`, aligned as `tofu fmt` aligns them. */
+function ecsServiceAttr(key: string, value: string | number): string {
+  return `  ${key.padEnd(34)} = ${value}\n`;
+}
+
+/**
+ * An `aws_ecs_task_definition`'s body: the web task's and each worker's (`size`: its CPU and
+ * memory as HCL expressions, the task's own by default).
+ */
+function ecsTaskDefinitionBody(
+  family: string,
+  task: AwsEcsTaskSettings,
+  container: { readonly [key: string]: EcsContainerValue<HclExpr> },
+  size = { cpu: `"${task.cpu}"`, memory: `"${task.memoryMb}"` },
+): string {
+  return `  family                   = ${family}
+  network_mode             = "${task.networkMode}"
+  requires_compatibilities = ["${task.launchType}"]
+  cpu                      = ${size.cpu}
+  memory                   = ${size.memory}
+  execution_role_arn       = aws_iam_role.ecs_task_execution.arn
+
+  runtime_platform {
+    cpu_architecture        = "${task.cpuArchitecture}"
+    operating_system_family = "LINUX"
+  }
+
+  container_definitions = jsonencode([
+    ${hclValue(container, "    ")}
+  ])
+`;
+}
+
+/**
+ * The app's workers on ECS (#87): a service each of the app's image at the worker's own size
+ * (`ecsWorkerTaskSettings`) and stop grace (`ecsWorkerStopTimeout`), with no load balancer and no
+ * port, placed as the web tasks are (`placement`), reading the same secrets. Until the first
+ * deploy each runs the placeholder, which only stays up; each deploy registers the release's image
+ * with the worker's command (the workflow), which a later apply keeps. A scheduler (`single`)
+ * stops its old copy before the new one starts: it never runs twice.
+ */
+function renderEcsWorkers(
+  workers: readonly ManagedCloudWorker[],
+  task: AwsEcsTaskSettings,
+  refs: EcsContainerRefs<HclExpr>,
+  secretNames: readonly string[],
+  placement: string,
+  ec2: boolean,
+): string {
+  if (workers.length === 0) return "";
+  const byName = Object.fromEntries(
+    workers.map((worker) => {
+      const size = ecsWorkerTaskSettings(task, worker);
+      return [
+        worker.name,
+        {
+          count: worker.count,
+          single: worker.single,
+          cpu: String(size.cpu),
+          memory: String(size.memoryMb),
+          stop_timeout: ecsWorkerStopTimeout(task, worker),
+        },
+      ];
+    }),
+  );
+  const container = ecsAppContainer({ ...task, port: undefined }, refs, secretNames, {
+    command: placeholderCommand(undefined, ""),
+    name: new HclExpr("each.key"),
+    stopTimeout: new HclExpr("each.value.stop_timeout"),
+  });
+  const attr = ecsServiceAttr;
+  const serviceAttrs = [
+    attr("name", `"opscrew-\${var.app_name}-\${var.environment}-\${each.key}"`),
+    attr("cluster", "aws_ecs_cluster.app.id"),
+    attr("task_definition", "aws_ecs_task_definition.worker[each.key].arn"),
+    attr("desired_count", "each.value.count"),
+    ec2 ? "" : attr("launch_type", `"${task.launchType}"`),
+    attr("deployment_minimum_healthy_percent", "each.value.single ? 0 : 100"),
+    attr("deployment_maximum_percent", "each.value.single ? 100 : 200"),
+  ].join("");
+  return `
+# The app's workers: each a service of the app's image with the worker's command (which each
+# deploy registers), no load balancer and no port. Until the first deploy each runs the
+# placeholder, which only stays up. A scheduler (single) stops its old copy before the new one.
+locals {
+  workers = ${hclValue(byName, "  ")}
+}
+
+resource "aws_ecs_task_definition" "worker" {
+  for_each = local.workers
+
+${ecsTaskDefinitionBody(`"opscrew-\${var.app_name}-\${var.environment}-\${each.key}"`, task, container, { cpu: "each.value.cpu", memory: "each.value.memory" })}}
+
+resource "aws_ecs_service" "worker" {
+  for_each = local.workers
+
+${serviceAttrs}${placement}
+  lifecycle {
+    # The deploy workflow registers each release's task definition; a later apply keeps it.
+    ignore_changes = [task_definition]
+  }
+${ec2 ? "\n  depends_on = [aws_ecs_cluster_capacity_providers.app]\n" : ""}}
+`;
+}
+
 function renderComputeTf(ctx: RenderAwsHclContext): string {
   const { compute } = ctx.target;
   const cfg = ctx.target.components.compute?.config ?? {};
-  const net = ctx.target.components.network;
-  const useNat = net?.config.natGateway === true && ctx.target.pins.noNat !== true;
+  const useNat = awsBehindNat(ctx.target);
 
   if (compute === "lightsail-containers") {
     const power = hclString(typeof cfg.power === "string" ? cfg.power : "nano");
@@ -1248,22 +1444,28 @@ resource "aws_lambda_function_url" "app" {
     const web = task.port !== undefined;
     const port = task.port ?? 0;
     const secrets = contextSecrets(ctx);
-    const container = ecsAppContainer(
-      task,
-      {
-        image: new HclExpr("var.app_image"),
-        logGroup: new HclExpr("aws_cloudwatch_log_group.app.name"),
-        region: new HclExpr("var.aws_region"),
-        secretValueFrom: (name) =>
-          new HclExpr(
-            secrets.store === "secrets-manager"
-              ? `"\${aws_secretsmanager_secret.app_env.arn}:${name}::"`
-              : `"${hclParameterArn(name)}"`,
-          ),
-      },
-      secrets.names,
-      placeholderCommand(task.port, ctx.healthPath ?? "/health"),
+    const workers = checkedWorkers(ctx.workers);
+    // The plan's worker copies at their own sizes, which design checked as compute.workerTasks.
+    checkEcsEc2Fit(
+      ctx.target,
+      workers.flatMap((worker) =>
+        Array.from({ length: worker.count }, () => ecsWorkerTaskSettings(task, worker).memoryMb),
+      ),
     );
+    const refs: EcsContainerRefs<HclExpr> = {
+      image: new HclExpr("var.app_image"),
+      logGroup: new HclExpr("aws_cloudwatch_log_group.app.name"),
+      region: new HclExpr("var.aws_region"),
+      secretValueFrom: (name) =>
+        new HclExpr(
+          secrets.store === "secrets-manager"
+            ? `"\${aws_secretsmanager_secret.app_env.arn}:${name}::"`
+            : `"${hclParameterArn(name)}"`,
+        ),
+    };
+    const container = ecsAppContainer(task, refs, secrets.names, {
+      command: placeholderCommand(task.port, ctx.healthPath ?? "/health"),
+    });
     // The execution role reads the app's secrets as each task starts, and only those.
     const secretsPolicy =
       secrets.names.length === 0
@@ -1293,7 +1495,7 @@ ${hclSecretsReadStatement(secrets, "ReadAppSecrets")}
   }
 `
       : "";
-    const attr = (key: string, value: string | number) => `  ${key.padEnd(34)} = ${value}\n`;
+    const attr = ecsServiceAttr;
     const serviceAttrs = [
       attr("name", `"opscrew-\${var.app_name}-\${var.environment}"`),
       attr("cluster", "aws_ecs_cluster.app.id"),
@@ -1335,6 +1537,9 @@ ${hclSecretsReadStatement(secrets, "ReadAppSecrets")}
     ];
     const dependsOn =
       dependencies.length > 0 ? `\n  depends_on = [${dependencies.join(", ")}]\n` : "";
+    // On EC2 the Auto Scaling group has this check; the workers' services use the same subnets.
+    const subnetCheck = ec2 ? "" : ecsSubnetPrecondition(ctx, useNat, "tasks");
+    const fargateSubnetCheck = subnetCheck === "" ? "" : `\n${subnetCheck}`;
 
     return `resource "aws_ecs_cluster" "app" {
   name = "opscrew-\${var.app_name}-\${var.environment}"
@@ -1363,22 +1568,7 @@ ${secretsPolicy}
 # Until the first deploy, the task runs the placeholder (var.app_image and its command), which
 # ${web ? "answers the load balancer's health check on the app's port" : "only stays up"}.
 resource "aws_ecs_task_definition" "app" {
-  family                   = "opscrew-\${var.app_name}-\${var.environment}"
-  network_mode             = "${task.networkMode}"
-  requires_compatibilities = ["${launchType}"]
-  cpu                      = "${task.cpu}"
-  memory                   = "${task.memoryMb}"
-  execution_role_arn       = aws_iam_role.ecs_task_execution.arn
-
-  runtime_platform {
-    cpu_architecture        = "${task.cpuArchitecture}"
-    operating_system_family = "LINUX"
-  }
-
-  container_definitions = jsonencode([
-    ${hclValue(container, "    ")}
-  ])
-}
+${ecsTaskDefinitionBody(`"opscrew-\${var.app_name}-\${var.environment}"`, task, container)}}
 
 ${web ? `${renderEcsLoadBalancer(ctx, port)}\n` : ""}${renderAppSecurityGroupBlock(appIngress)}${ec2 ? renderEcsEc2Capacity(ctx, useNat) : ""}
 resource "aws_ecs_service" "app" {
@@ -1386,9 +1576,9 @@ ${serviceAttrs}${placement}${loadBalancer}
   lifecycle {
     # The deploy workflow registers each release's task definition; a later apply keeps it.
     ignore_changes = [task_definition]
-  }
+${fargateSubnetCheck}  }
 ${dependsOn}}
-`;
+${renderEcsWorkers(workers, task, refs, secrets.names, placement, ec2)}`;
   }
 
   throw new AwsProviderError(
@@ -1630,6 +1820,14 @@ ${ctx.target.components.storage !== undefined ? `\noutput "uploads_bucket_name" 
 
 /** Renders the complete set of vendored, standalone AWS HCL files under `ctx.infraDir`. */
 export function renderAwsHcl(ctx: RenderAwsHclContext): ManagedCloudRenderedFile[] {
+  const workers = checkedWorkers(ctx.workers);
+  const { compute } = ctx.target;
+  if (workers.length > 0 && (compute === "lambda-web" || compute === "lightsail-containers")) {
+    throw new AwsProviderError(
+      "INVALID_INPUT",
+      `The app's workers (${workers.map((w) => w.name).join(", ")}) would never run: OpsCrew runs only the web process on ${compute}. Pick a compute that runs them (--set compute.service=ecs-fargate), or turn them off with enabled: false in processes.workers of opscrew/plan.yaml.`,
+    );
+  }
   const dir = ctx.infraDir.replace(/\\/g, "/").replace(/\/+$/, "");
   const files: ManagedCloudRenderedFile[] = [
     { path: `${dir}/providers.tf`, content: renderProvidersTf(ctx), kind: "iac" },

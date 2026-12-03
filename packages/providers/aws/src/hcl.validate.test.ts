@@ -30,6 +30,7 @@ const VARIANTS: ReadonlyArray<{
   preset: "lean" | "balanced" | "production-ha";
   sets: string[];
   appKind?: "fullstack" | "worker";
+  workers?: boolean;
 }> = [
   { name: "lambda-web", preset: "lean", sets: ["compute.service=lambda-web"] },
   { name: "lightsail-containers", preset: "lean", sets: ["compute.service=lightsail-containers"] },
@@ -49,6 +50,44 @@ const VARIANTS: ReadonlyArray<{
     preset: "balanced",
     sets: ["compute.service=ecs-ec2"],
     appKind: "worker",
+  },
+  { name: "ecs-fargate with workers", preset: "balanced", sets: [], workers: true },
+  {
+    name: "ecs-ec2 with workers, HTTPS",
+    preset: "balanced",
+    sets: [
+      "compute.service=ecs-ec2",
+      "compute.desiredCount=2",
+      "compute.instanceType=t4g.large",
+      "edge.httpsListener=true",
+    ],
+    workers: true,
+  },
+  {
+    name: "existing VPC, ecs-ec2 worker, no NAT",
+    preset: "balanced",
+    sets: [
+      "compute.service=ecs-ec2",
+      "compute.desiredCount=2",
+      "compute.instanceType=t4g.large",
+      "pins.existingVpcId=vpc-0123456789abcdef0",
+      "pins.noNat=true",
+    ],
+    appKind: "worker",
+    workers: true,
+  },
+  {
+    name: "existing VPC, ecs-fargate worker, no NAT",
+    preset: "balanced",
+    sets: ["pins.existingVpcId=vpc-0123456789abcdef0", "pins.noNat=true"],
+    appKind: "worker",
+    workers: true,
+  },
+  {
+    name: "ecs-ec2 with workers, one instance",
+    preset: "balanced",
+    sets: ["compute.service=ecs-ec2", "compute.desiredCount=1", "compute.instanceType=t4g.xlarge"],
+    workers: true,
   },
   {
     name: "existing VPC, ecs-fargate",
@@ -112,6 +151,23 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
         github: { owner: "acme", repo: "shop", environmentName: "prod" },
         containerPort: 3000,
         secretNames: ["API_KEY"],
+        ...(variant.workers === true
+          ? {
+              workers: [
+                {
+                  name: "queue",
+                  command: "celery -A shop worker",
+                  count: 2,
+                  single: false,
+                  memoryMb: 768,
+                  stopGraceSeconds: 300,
+                },
+                { name: "beat", command: "celery -A shop beat", count: 1, single: true },
+                // An HCL keyword as a map key must be quoted, or the file doesn't parse.
+                { name: "for", command: "node for.js", count: 1, single: false },
+              ],
+            }
+          : {}),
       });
       for (const file of files) await writeFile(path.join(dir, file.path), file.content, "utf8");
       // ec2-compose reads OpsCrew's first-boot file, which provision writes beside the HCL.

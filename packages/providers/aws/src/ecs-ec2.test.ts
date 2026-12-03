@@ -1,5 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: HCL interpolations, not JS templates.
 import { describe, expect, it } from "vitest";
+import { AWS_EC2_INSTANCE_SIZES } from "./ecs-task";
 import {
   AWS_UNIT_RATES_USD,
   applyAwsOverrides,
@@ -7,6 +8,7 @@ import {
   renderAwsDeployWorkflow,
   renderAwsHcl,
 } from "./index";
+import { AWS_EC2_HOURLY_USD } from "./pricing";
 
 /**
  * ECS on EC2 runs on capacity OpsCrew creates (#87): an Auto Scaling group of the instances the
@@ -220,6 +222,128 @@ describe("034 ECS on EC2's price is the capacity the HCL renders (#87)", () => {
       );
     });
   }
+});
+
+describe("034 ECS on EC2 behind a NAT Gateway pays no public IPv4 per instance (#87)", () => {
+  it("production-ha's instances sit in private subnets: no IPv4 address in their price", () => {
+    const target = ec2Target([], "production-ha");
+    const perInstance =
+      (EC2_HOURLY["t4g.medium"] ?? Number.NaN) * 730 + 30 * AWS_UNIT_RATES_USD.gp3GbMonthly;
+    expect(target.components.compute?.monthlyCostUsd).toBeCloseTo(
+      2 * perInstance + AWS_UNIT_RATES_USD.albBaseMonthly,
+      1,
+    );
+  });
+
+  it("turning the NAT Gateway on or off reprices the instances' addresses", () => {
+    const lean = ec2Target();
+    const withNat = applyAwsOverrides(lean, ["network.natGateway=true"]);
+    const compute = (t: typeof lean) => t.components.compute?.monthlyCostUsd ?? Number.NaN;
+    expect(compute(lean) - compute(withNat.target)).toBeCloseTo(
+      2 * AWS_UNIT_RATES_USD.publicIpv4Monthly,
+      2,
+    );
+    const noNat = applyAwsOverrides(ec2Target([], "production-ha"), [
+      "pins.noNat=true",
+      "network.natGateway=false",
+    ]);
+    expect(compute(noNat.target) - compute(ec2Target([], "production-ha"))).toBeCloseTo(
+      2 * AWS_UNIT_RATES_USD.publicIpv4Monthly,
+      2,
+    );
+  });
+});
+
+describe("034 ECS on EC2 refuses a task two copies of which don't fit one instance (#87)", () => {
+  it("--set compute.memoryMb=2048 on t4g.medium: refused, with what to change", () => {
+    expect(() => ec2Target(["compute.memoryMb=2048"])).toThrow(
+      /Two copies of the ECS task[\s\S]*4096 MB[\s\S]*t4g\.medium[\s\S]*compute\.memoryMb[\s\S]*at most 1843[\s\S]*--set compute\.instanceType=t4g\.large/,
+    );
+  });
+
+  it("a size two copies of which fit is kept", () => {
+    const target = ec2Target(["compute.memoryMb=1536"]);
+    expect(target.components.compute?.config.memoryMb).toBe(1536);
+    expect(ec2Target(["compute.memoryMb=2048", "compute.instanceType=t4g.large"])).toBeDefined();
+  });
+
+  it("CPU counts too: two copies of a 2 vCPU task don't fit a 2 vCPU instance", () => {
+    expect(() => ec2Target(["compute.cpu=2048"])).toThrow(/4096 CPU units[\s\S]*compute\.cpu/);
+  });
+
+  it("the workers placed on the same instances count with the web task", () => {
+    // 2 instances, 6 worker tasks: 1 web + 3 workers on each, twice over, at 512 MB.
+    expect(() => ec2Target(["compute.workerTasks=6"])).toThrow(
+      /web and 3 worker tasks per instance[\s\S]*4096 MB/,
+    );
+    expect(ec2Target(["compute.workerTasks=4"])).toBeDefined();
+    // The workers' own memory (compute.workerMemoryMb, the largest), when design knows it.
+    expect(ec2Target(["compute.workerTasks=6", "compute.workerMemoryMb=256"])).toBeDefined();
+    expect(() => ec2Target(["compute.workerTasks=2", "compute.workerMemoryMb=1536"])).toThrow(
+      /web and 1 worker task per instance[\s\S]*4096 MB/,
+    );
+    // One memory per copy: each instance's share is its largest copies.
+    expect(() => ec2Target(["compute.workerTasks=2", "compute.workerMemoryMb=256,1536"])).toThrow(
+      /4096 MB/,
+    );
+    expect(
+      ec2Target(["compute.workerTasks=4", "compute.workerMemoryMb=256,256,256,1024"]),
+    ).toBeDefined();
+  });
+
+  it("the HCL refuses what the plan's workers add up to, as design does", () => {
+    const target = ec2Target();
+    const render = (count: number) =>
+      renderAwsHcl({
+        appName: "shop",
+        environment: "prod",
+        infraDir: "infra",
+        target,
+        github: { owner: "acme", repo: "shop", environmentName: "prod" },
+        workers: [{ name: "queue", command: "run", count, single: false }],
+      });
+    expect(() => render(6)).toThrow(/Two copies of the ECS task/);
+    expect(render(4).length).toBeGreaterThan(0);
+  });
+
+  it("every instance type OpsCrew prices has its size", () => {
+    for (const type of Object.keys(AWS_EC2_HOURLY_USD)) {
+      expect(AWS_EC2_INSTANCE_SIZES[type], type).toBeDefined();
+    }
+  });
+});
+
+describe("034 ECS on EC2 instances take each new ECS-optimized AMI (#87)", () => {
+  it("an apply with a newer AMI replaces the instances through an instance refresh", () => {
+    const asg = block(compute(ec2Target()), 'resource "aws_autoscaling_group" "ecs"');
+    expect(asg).toContain("instance_refresh {");
+    expect(attr(asg, "strategy")).toBe('"Rolling"');
+    // ECS's managed termination protection keeps every instance with tasks scale-in protected:
+    // Refresh replaces them, where the default would wait an hour and fail.
+    expect(attr(asg, "scale_in_protected_instances")).toBe('"Refresh"');
+    // Two or more instances: terminate first, keeping at least half in service.
+    expect(attr(asg, "min_healthy_percentage")).toBe("50");
+    expect(attr(asg, "max_healthy_percentage")).toBe("100");
+    // Not max_instance_lifetime: Auto Scaling never ends a scale-in protected instance's life.
+    expect(attr(asg, "max_instance_lifetime")).toBeUndefined();
+  });
+
+  it("one instance: the refresh launches its replacement first, so there is always one", () => {
+    const asg = block(
+      compute(ec2Target(["compute.desiredCount=1"])),
+      'resource "aws_autoscaling_group" "ecs"',
+    );
+    expect(attr(asg, "min_size")).toBe("1");
+    expect(attr(asg, "scale_in_protected_instances")).toBe('"Refresh"');
+    expect(attr(asg, "min_healthy_percentage")).toBe("100");
+    expect(attr(asg, "max_healthy_percentage")).toBe("200");
+  });
+
+  it("ECS drains each replaced instance's tasks onto the others first", () => {
+    const cp = block(compute(ec2Target()), 'resource "aws_ecs_capacity_provider" "ec2"');
+    expect(attr(cp, "managed_draining")).toBe('"ENABLED"');
+    expect(attr(cp, "managed_termination_protection")).toBe('"ENABLED"');
+  });
 });
 
 describe("034 the ECS on EC2 deploy registers a bridge-mode EC2 task definition (#87)", () => {

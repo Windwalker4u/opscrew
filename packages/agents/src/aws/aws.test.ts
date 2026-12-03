@@ -1520,3 +1520,307 @@ describe("opscrew provision on AWS passes the app's secret values from the envir
     expect(engine.applyCalls).toBe(1);
   });
 });
+
+describe("AWS runs the app's workers on ECS (#87)", () => {
+  /** The app's facts with a Procfile worker and a library one whose command nothing gives. */
+  async function withWorkers(deps: PhaseDeps): Promise<void> {
+    await writeArtifact("architecture", deps.paths.files.architecture, {
+      ...sampleArchitecture(),
+      facts: {
+        ...sampleFacts(),
+        workers: [
+          {
+            name: "worker",
+            command: "node dist/worker.js",
+            source: "procfile",
+            single: false,
+            evidence: ["Procfile"],
+          },
+          { name: "bullmq", source: "library", single: false, evidence: ["package.json"] },
+        ],
+      },
+    });
+  }
+
+  it("design puts the workers in the plan and prices a task for each copy; provision renders a service each; drift sees no change", async () => {
+    const { deps, root } = await createTestDeps();
+    await withWorkers(deps);
+    const designed = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    // The library worker has no command: left out, and design says so.
+    expect(designed.plan.processes.workers).toEqual([
+      expect.objectContaining({ name: "worker", command: "node dist/worker.js", count: 1 }),
+    ]);
+    expect(designed.warnings.join("\n")).toMatch(/worker bullmq[\s\S]*no command that starts it/);
+    expect(designed.target.components.compute?.config.workerTasks).toBe(1);
+
+    const result = await runAwsProvision(deps, {
+      plan: designed.plan,
+      engine: fakeEngine(),
+      githubRepo: "acme/shop",
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+      cloudflare: fakeManagedZone().managed,
+    });
+    const compute = await readFile(path.join(root, designed.plan.infra.dir, "compute.tf"), "utf8");
+    expect(compute).toContain('resource "aws_ecs_service" "worker"');
+    // The plan's 256 MB on Fargate's smallest size (0.25 vCPU, 512 MiB) and its 30 s stop grace.
+    expect(compute).toMatch(
+      /workers = \{\n\s+worker = \{\n\s+count\s+= 1\n\s+single\s+= false\n\s+cpu\s+= "256"\n\s+memory\s+= "512"\n\s+stop_timeout = 30\n/,
+    );
+    const workflowPath = result.renderedFiles.find((f) => f.startsWith(".github/workflows/"));
+    const workflow = await readFile(path.join(root, workflowPath ?? ""), "utf8");
+    expect(workflow).toContain('\\"command\\":[\\"node\\",\\"dist/worker.js\\"]');
+    expect(workflow).toContain('\\"stopTimeout\\":30');
+
+    const drift = await runAwsDrift(deps, {
+      plan: designed.plan,
+      engine: fakeEngine(),
+      githubRepo: "acme/shop",
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+    });
+    expect(drift.driftedFiles).toEqual([]);
+  });
+
+  it("a re-design keeps the user's copies and turned-off workers, and prices only what runs", async () => {
+    const { deps, root } = await createTestDeps();
+    await withWorkers(deps);
+    const first = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    const [worker] = first.plan.processes.workers;
+    if (worker === undefined) throw new Error("no worker designed");
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...first.plan,
+      processes: {
+        ...first.plan.processes,
+        workers: [
+          { ...worker, count: 3 },
+          {
+            ...worker,
+            name: "mailer",
+            command: "node dist/mail.js",
+            source: "user",
+            enabled: false,
+          },
+        ],
+      },
+      updatedAt: "2026-11-27T13:00:00.000Z",
+    });
+
+    const again = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    expect(again.plan.processes.workers.map((w) => [w.name, w.count, w.enabled])).toEqual([
+      ["worker", 3, true],
+      ["mailer", 1, false],
+    ]);
+    expect(again.target.components.compute?.config.workerTasks).toBe(3);
+    expect(again.target.components.compute?.monthlyCostUsd).toBeGreaterThan(
+      first.target.components.compute?.monthlyCostUsd ?? Number.POSITIVE_INFINITY,
+    );
+
+    await runAwsProvision(deps, {
+      plan: again.plan,
+      engine: fakeEngine(),
+      githubRepo: "acme/shop",
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+      cloudflare: fakeManagedZone().managed,
+    });
+    const compute = await readFile(path.join(root, again.plan.infra.dir, "compute.tf"), "utf8");
+    expect(compute).toMatch(/worker = \{\n\s+count\s+= 3/);
+    expect(compute).not.toContain("mailer");
+  });
+
+  it("an app without workers keeps its compute exactly as before", async () => {
+    const { deps } = await createTestDeps();
+    const designed = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    expect(designed.plan.processes.workers).toEqual([]);
+    expect(designed.target.components.compute?.config).not.toHaveProperty("workerTasks");
+  });
+
+  it("on ECS on EC2, design checks the instances hold the workers at their own memory", async () => {
+    const { deps } = await createTestDeps();
+    await withWorkers(deps);
+    const ec2 = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      setFlags: ["compute.service=ecs-ec2", "compute.desiredCount=2"],
+      allowWorkspaceFallback: true,
+    });
+    expect(ec2.target.components.compute?.config).toMatchObject({
+      workerTasks: 1,
+      workerMemoryMb: 256,
+    });
+    // Many small workers fit where the web task's size wouldn't: 1 web (512) + 3 × 256 per
+    // instance, twice over, is 2560 MB of a t4g.medium's about 3686; at 512 each, 4096.
+    const facts = sampleFacts();
+    await writeArtifact("architecture", deps.paths.files.architecture, {
+      ...sampleArchitecture(),
+      facts: {
+        ...facts,
+        workers: [
+          {
+            name: "worker",
+            command: "node dist/worker.js",
+            source: "procfile",
+            single: false,
+            evidence: ["Procfile"],
+          },
+        ],
+      },
+    });
+    const [worker] = ec2.plan.processes.workers;
+    if (worker === undefined) throw new Error("no worker designed");
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...ec2.plan,
+      processes: { ...ec2.plan.processes, workers: [{ ...worker, count: 6 }] },
+      updatedAt: "2026-11-27T13:00:00.000Z",
+    });
+    const many = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      setFlags: ["compute.service=ecs-ec2", "compute.desiredCount=2"],
+      allowWorkspaceFallback: true,
+    });
+    expect(many.target.components.compute?.config).toMatchObject({
+      workerTasks: 6,
+      workerMemoryMb: 256,
+    });
+  });
+
+  it("prices each worker at its own size: Horizon's 768 MB on balanced is a 1 GB Fargate task", async () => {
+    const { deps } = await createTestDeps();
+    await writeArtifact("architecture", deps.paths.files.architecture, {
+      ...sampleArchitecture(),
+      facts: {
+        ...sampleFacts(),
+        workers: [
+          {
+            name: "horizon",
+            command: "php artisan horizon",
+            source: "procfile",
+            single: false,
+            evidence: ["Procfile"],
+          },
+          {
+            name: "worker",
+            command: "node dist/worker.js",
+            source: "procfile",
+            single: false,
+            evidence: ["Procfile"],
+          },
+        ],
+      },
+    });
+    const horizon = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    expect(horizon.plan.processes.workers.map((w) => [w.name, w.memoryMb])).toEqual([
+      ["horizon", 768],
+      ["worker", 256],
+    ]);
+    expect(horizon.target.components.compute?.config).toMatchObject({
+      workerTasks: 2,
+      workerMemoryMb: "768,256",
+    });
+
+    // The same app with Horizon at 256 MB (a 512 MiB task): Horizon's 1 GB costs half a GB more.
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...horizon.plan,
+      processes: {
+        ...horizon.plan.processes,
+        workers: horizon.plan.processes.workers.map((w) => ({ ...w, memoryMb: 256 })),
+      },
+      updatedAt: "2026-11-27T13:00:00.000Z",
+    });
+    const small = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    expect(small.target.components.compute?.config.workerMemoryMb).toBe(256);
+    const halfGbMonth = 0.5 * 0.0000009889 * 730 * 3600;
+    expect(
+      (horizon.target.components.compute?.monthlyCostUsd ?? 0) -
+        (small.target.components.compute?.monthlyCostUsd ?? 0),
+    ).toBeCloseTo(halfGbMonth, 1);
+  });
+
+  it("a worker the user added steers lean away from Lambda and Lightsail, and adds no cache", async () => {
+    const { deps } = await createTestDeps();
+    // An app without Redis: only a job library the analysis finds may add a queue cache.
+    const facts = sampleFacts();
+    await writeArtifact("architecture", deps.paths.files.architecture, {
+      ...sampleArchitecture(),
+      facts: { ...facts, services: facts.services.filter((s) => s.kind !== "redis") },
+    });
+    const first = await runAwsDesign(deps, { optionId: "aws-lean", allowWorkspaceFallback: true });
+    expect(first.target.components.cache).toBeUndefined();
+    expect(["lambda-web", "lightsail-containers"]).toContain(first.target.compute);
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...first.plan,
+      processes: {
+        ...first.plan.processes,
+        workers: [
+          {
+            name: "mailer",
+            command: "node dist/mail.js",
+            source: "user",
+            count: 1,
+            single: false,
+            stopGraceSeconds: 30,
+            memoryMb: 256,
+            enabled: true,
+          },
+        ],
+      },
+      updatedAt: "2026-11-27T13:00:00.000Z",
+    });
+    const again = await runAwsDesign(deps, { optionId: "aws-lean", allowWorkspaceFallback: true });
+    expect(again.target.compute).toBe("ec2-compose");
+    expect(again.plan.processes.workers.map((w) => w.name)).toEqual(["mailer"]);
+    expect(again.target.components.cache).toBeUndefined();
+
+    // A job library the analysis finds still gets Valkey with noeviction, so no job is dropped.
+    await writeArtifact("architecture", deps.paths.files.architecture, {
+      ...sampleArchitecture(),
+      facts: {
+        ...facts,
+        services: facts.services.filter((s) => s.kind !== "redis"),
+        workers: [{ name: "bullmq", source: "library", single: false, evidence: ["package.json"] }],
+      },
+    });
+    const bullmq = await runAwsDesign(deps, { optionId: "aws-lean", allowWorkspaceFallback: true });
+    expect(bullmq.target.components.cache?.service).toBe("elasticache-valkey-node");
+    expect(bullmq.target.components.cache?.config.maxmemoryPolicy).toBe("noeviction");
+  });
+
+  it("steers an app with workers away from Lambda, and refuses a compute that runs only the web process", async () => {
+    const { deps } = await createTestDeps();
+    await withWorkers(deps);
+    const lean = await runAwsDesign(deps, { optionId: "aws-lean", allowWorkspaceFallback: true });
+    expect(lean.target.compute).toBe("ec2-compose");
+
+    for (const service of ["lambda-web", "lightsail-containers"]) {
+      await expect(
+        runAwsDesign(deps, {
+          optionId: "aws-lean",
+          setFlags: [`compute.service=${service}`],
+          allowWorkspaceFallback: true,
+        }),
+      ).rejects.toThrow(
+        new RegExp(
+          `workers \\(worker\\) would never run[\\s\\S]*only the web process on ${service}`,
+        ),
+      );
+    }
+  });
+});

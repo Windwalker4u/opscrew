@@ -16,6 +16,7 @@ import {
   type ProjectFacts,
   type Requirements,
 } from "@opscrew/plan-schema";
+import { checkEcsEc2Fit } from "./ecs-task";
 import {
   AWS_REGIONS,
   AWS_UNIT_RATES_USD,
@@ -39,6 +40,11 @@ export interface DesignAwsInput {
   readonly preset?: AwsPreset;
   readonly pins?: AwsPins;
   readonly computeOverride?: AwsComputeKind;
+  /**
+   * Whether the plan runs workers, the user's own too (#87): the compute is then one that runs
+   * them. Only detected workers (`facts.workers`) add a queue cache.
+   */
+  readonly runsWorkers?: boolean;
 }
 
 export interface DesignAwsResult {
@@ -64,8 +70,10 @@ function selectCompute(
   input: DesignAwsInput,
   preset: AwsPreset,
   region: string,
+  workerTasks: number,
   hasWorkers: boolean,
   hasWebsockets: boolean,
+  useNat: boolean,
 ): { compute: AwsComputeKind; decision: AwsComponentDecision } {
   const regionInfo = AWS_REGIONS.find((r) => r.id === region);
   const isNodeHttp =
@@ -96,10 +104,15 @@ function selectCompute(
   /** The config with its price: the one the estimate and `--set` reprice the compute with. */
   const priced = (compute: AwsComputeKind, config: AwsComponentDecision["config"]) => ({
     monthlyCostUsd:
-      awsComputeMonthlyPrice({ compute, region, components: { compute: { config } } })
-        ?.monthlyUsd ?? 0,
+      awsComputeMonthlyPrice({
+        compute,
+        region,
+        components: { compute: { config }, network: { config: { natGateway: useNat } } },
+      })?.monthlyUsd ?? 0,
     config,
   });
+  // One task per worker, at the web task's size: each worker is its own ECS service (#87).
+  const workers: AwsComponentDecision["config"] = workerTasks > 0 ? { workerTasks } : {};
   /** Graviton Fargate tasks, for the alternatives. */
   const fargateUsd = (cpu: number, memoryMb: number, tasks = 1) =>
     regionalUsd(fargateTaskMonthlyUsd(cpu, memoryMb, "arm64") * tasks, region);
@@ -185,7 +198,12 @@ function selectCompute(
               whyNot: "Higher per-vCPU cost at sustained high utilization and no GPU instances.",
             },
           ],
-          ...priced("ecs-ec2", { instanceType: "t4g.medium", desiredCount: 2, alb: web }),
+          ...priced("ecs-ec2", {
+            instanceType: "t4g.medium",
+            desiredCount: 2,
+            ...workers,
+            alb: web,
+          }),
         },
       };
 
@@ -224,7 +242,7 @@ function selectCompute(
             cpu: preset === "production-ha" ? 512 : 256,
             memoryMb: preset === "production-ha" ? 1024 : 512,
             desiredCount: replicas,
-            ...(hasWorkers ? { workerTasks: 1 } : {}),
+            ...workers,
             architecture: "arm64",
             alb: web,
           }),
@@ -352,25 +370,30 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
   const pins: AwsPins = input.pins ?? {};
   const region = pins.region ?? awsRegionFor(input.requirements.region ?? "us-east").id;
   const detectedServices = input.facts.services.map((s) => s.kind);
-  const hasWorkers = (input.facts.workers?.length ?? 0) > 0;
+  // The detected workers (Procfile types, job libraries): a task each, and a queue cache that
+  // keeps their jobs. A compute that runs workers for them, or for the plan's own (runsWorkers).
+  const workerTasks = input.facts.workers?.length ?? 0;
+  const runsWorkers = workerTasks > 0 || input.runsWorkers === true;
   const hasCron = (input.facts.cronJobs?.length ?? 0) > 0 || detectedServices.includes("cron");
   const hasWebsockets = detectedServices.includes("websocket");
-  const hasQueue = detectedServices.includes("queue") || hasWorkers;
+  const hasQueue = detectedServices.includes("queue") || workerTasks > 0;
+  // Network: lean & balanced avoid NAT Gateway ($36.50/AZ/mo) by default; production-ha uses NAT + free S3/DynamoDB Gateway Endpoints unless pins.noNat.
+  const useNat = preset === "production-ha" && pins.noNat !== true;
 
   const { compute, decision: computeDecision } = selectCompute(
     input,
     preset,
     region,
-    hasWorkers,
+    workerTasks,
+    runsWorkers,
     hasWebsockets,
+    useNat,
   );
 
   const components: Record<string, AwsComponentDecision> = {
     compute: computeDecision,
   };
 
-  // Network: lean & balanced avoid NAT Gateway ($36.50/AZ/mo) by default; production-ha uses NAT + free S3/DynamoDB Gateway Endpoints unless pins.noNat.
-  const useNat = preset === "production-ha" && pins.noNat !== true;
   const natAzs = useNat ? 2 : 0;
   components.network = {
     service: pins.existingVpcId
@@ -527,6 +550,7 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
     },
   });
 
+  checkEcsEc2Fit(target);
   const estimate = estimateAwsMonthlyCost(target);
   return {
     target,

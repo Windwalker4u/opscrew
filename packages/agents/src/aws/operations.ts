@@ -45,6 +45,7 @@ import {
   awsSecretNames,
   awsSecretsBundled,
   awsSecretWrites,
+  awsWorkers,
 } from "./provision";
 
 export interface AwsPlanInput extends AwsPluginOptions {
@@ -239,6 +240,7 @@ export async function runAwsDrift(
     containerPort: plan.app.port,
     healthPath: plan.app.healthPath,
     secretNames: awsSecretNames(plan),
+    workers: awsWorkers(plan),
     ...(options.endpointUrl === undefined ? {} : { endpointUrl: options.endpointUrl }),
   });
 

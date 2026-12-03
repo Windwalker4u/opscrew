@@ -112,6 +112,74 @@ describe("034 existing-VPC subnets are public or private by their route tables (
     );
   });
 
+  it("stops the plan when ECS on EC2's instances would get no subnet, even with no load balancer", () => {
+    const { target } = designAwsTarget({
+      facts: { appKind: "worker", languages: ["python"], services: [], cronJobs: [] },
+      requirements,
+      preset: "balanced",
+    });
+    const render = (sets: string[]) =>
+      renderAwsHcl({
+        appName: "shop",
+        environment: "prod",
+        infraDir: "infra",
+        target: applyAwsOverrides(target, [
+          "compute.service=ecs-ec2",
+          "pins.existingVpcId=vpc-0123456789abcdef0",
+          ...sets,
+        ]).target,
+        github: { owner: "acme", repo: "shop", environmentName: "prod" },
+      }).find((f) => f.path === "infra/compute.tf")?.content ?? "";
+    const asgOf = (hcl: string) => hcl.slice(hcl.indexOf('resource "aws_autoscaling_group" "ecs"'));
+
+    // No NAT Gateway: the instances reach ECS and ECR through a public IP, so a public subnet.
+    const noNat = render(["pins.noNat=true"]);
+    expect(noNat).not.toContain("aws_lb");
+    expect(asgOf(noNat)).toMatch(
+      /precondition \{\n\s+condition\s+= length\(local\.public_subnet_ids\) >= 1/,
+    );
+    expect(asgOf(noNat)).toContain(
+      "The VPC vpc-0123456789abcdef0 has no public subnets (a 0.0.0.0/0 route to an internet gateway), and the ECS instances need one",
+    );
+    // Behind the VPC's NAT Gateway: a private subnet.
+    const nat = render(["network.natGateway=true"]);
+    expect(asgOf(nat)).toMatch(
+      /precondition \{\n\s+condition\s+= length\(local\.private_subnet_ids\) >= 1/,
+    );
+  });
+
+  it("stops the plan when a Fargate worker app's tasks would get no subnet", () => {
+    const { target } = designAwsTarget({
+      facts: { appKind: "worker", languages: ["python"], services: [], cronJobs: [] },
+      requirements,
+      preset: "balanced",
+    });
+    const render = (sets: string[]) =>
+      renderAwsHcl({
+        appName: "shop",
+        environment: "prod",
+        infraDir: "infra",
+        target: applyAwsOverrides(target, ["pins.existingVpcId=vpc-0123456789abcdef0", ...sets])
+          .target,
+        github: { owner: "acme", repo: "shop", environmentName: "prod" },
+      }).find((f) => f.path === "infra/compute.tf")?.content ?? "";
+    const serviceOf = (hcl: string) => hcl.slice(hcl.indexOf('resource "aws_ecs_service" "app"'));
+
+    const noNat = render(["pins.noNat=true"]);
+    expect(noNat).not.toContain("aws_lb");
+    expect(serviceOf(noNat)).toMatch(
+      /precondition \{\n\s+condition\s+= length\(local\.public_subnet_ids\) >= 1/,
+    );
+    expect(serviceOf(noNat)).toContain(
+      "The VPC vpc-0123456789abcdef0 has no public subnets (a 0.0.0.0/0 route to an internet gateway), and the ECS tasks need one",
+    );
+    // The deploy still keeps the release it registered.
+    expect(serviceOf(noNat)).toContain("ignore_changes = [task_definition]");
+    expect(serviceOf(render(["network.natGateway=true"]))).toMatch(
+      /precondition \{\n\s+condition\s+= length\(local\.private_subnet_ids\) >= 1/,
+    );
+  });
+
   it("the VPC OpsCrew creates needs no such check", () => {
     const { target } = designAwsTarget({
       facts: { appKind: "fullstack", languages: ["python"], services: [], cronJobs: [] },

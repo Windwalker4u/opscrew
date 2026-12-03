@@ -658,6 +658,34 @@ function plainWords(command: string): string[] | undefined {
   return first.includes("=") || SHELL_WORDS.has(first) ? undefined : words;
 }
 
+/** Leading `VAR=value` assignments whose values need no shell to read, each with its space. */
+const PLAIN_ASSIGNMENTS = /^(?:[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_@%+=:,./-]*[ \t]+)*/;
+
+/**
+ * `script` started with `exec`, so the command it runs is PID 1 and gets SIGTERM: after its leading
+ * plain `VAR=value` assignments, which exec passes to the command. As it is when exec can't run
+ * it: a chain or a pipeline (`&&`, `||`, `;`, `|`), whose later commands exec would never reach,
+ * or a subshell, a shell builtin, keyword or other assignment first (`(…)`, `cd`, `if`,
+ * `A="x y"`; `exec (` is a syntax error in dash, bash and ash). The same rule as
+ * `@opscrew/provider-aws`'s for ECS workers, with the same cases tested (#87).
+ */
+function execScript(script: string): string {
+  const trimmed = script.trim();
+  if (/&&|[;|]/.test(trimmed)) return trimmed;
+  const assignments = PLAIN_ASSIGNMENTS.exec(trimmed)?.[0] ?? "";
+  const rest = trimmed.slice(assignments.length);
+  const first = rest.split(/[ \t]/, 1)[0] ?? "";
+  if (
+    first === "" ||
+    rest.startsWith("(") ||
+    /^[A-Za-z_][A-Za-z0-9_]*=/.test(first) ||
+    SHELL_WORDS.has(first)
+  ) {
+    return trimmed;
+  }
+  return `${assignments}exec ${rest}`;
+}
+
 /**
  * The words before a one-off's script per builder, in its Compose service and in a `docker compose
  * run <service> …` that replaces its command: none for Railpack, whose image runs `bash -c`
@@ -674,8 +702,9 @@ export function oneOffShell(plan: DeployPlan): readonly string[] {
  * How a container of the app's image runs `script` (a worker's command, the release command, a
  * preview's seed) per builder ({@link oneOffShell}): with `sh -c`, plain words ({@link plainWords})
  * run in exec form instead, so the image's own `ENTRYPOINT` gets the command itself; otherwise the
- * shell runs it, after `exec` with `o.exec` (a worker's, which must be PID 1), and without it for
- * a one-off, whose script may chain commands. Buildpacks' runs through its launcher.
+ * shell runs it, with `o.exec` (a worker's, which must be PID 1) after `exec` where exec can run it
+ * ({@link execScript}), and without it for a one-off, whose script may chain commands. Buildpacks'
+ * runs through its launcher.
  */
 export function oneOffStart(
   plan: DeployPlan,
@@ -684,7 +713,10 @@ export function oneOffStart(
 ): { entrypoint?: string[]; command: string[] } {
   const shell = oneOffShell(plan);
   const words = shell.length > 0 ? plainWords(script) : undefined;
-  const command = words ?? [...shell, composeLiteral(o.exec === true ? `exec ${script}` : script)];
+  const command = words ?? [
+    ...shell,
+    composeLiteral(o.exec === true ? execScript(script) : script),
+  ];
   return plan.app.build?.builder === "buildpacks"
     ? { entrypoint: ["/cnb/lifecycle/launcher"], command }
     : { command };

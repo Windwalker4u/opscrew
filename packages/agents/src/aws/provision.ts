@@ -17,6 +17,7 @@ import type {
   IacEngine,
   ManagedCloudRenderedFile,
   ManagedCloudSecretWrite,
+  ManagedCloudWorker,
   PlanSummary,
   PolicyResult,
 } from "@opscrew/contracts";
@@ -75,6 +76,20 @@ export interface AwsAppSecretValue {
 /** The app's secret environment variables: the plan's `app.env` entries marked `secret`. */
 export function awsSecretNames(plan: DeployPlan): string[] {
   return plan.app.env.filter((variable) => variable.secret).map((variable) => variable.name);
+}
+
+/** The app's enabled workers (the plan's `processes.workers`), as the AWS renderers take them. */
+export function awsWorkers(plan: DeployPlan): ManagedCloudWorker[] {
+  return plan.processes.workers
+    .filter((worker) => worker.enabled)
+    .map(({ name, command, count, single, memoryMb, stopGraceSeconds }) => ({
+      name,
+      command,
+      count,
+      single,
+      memoryMb,
+      stopGraceSeconds,
+    }));
 }
 
 /** Whether the target keeps the app's secrets together in one Secrets Manager secret. */
@@ -256,6 +271,7 @@ export async function runAwsProvision(
     containerPort: plan.app.port,
     healthPath: plan.app.healthPath,
     secretNames: awsSecretNames(plan),
+    workers: awsWorkers(plan),
     ...(endpointUrl === undefined ? {} : { endpointUrl }),
   });
 
@@ -267,6 +283,7 @@ export async function runAwsProvision(
     containerPort: plan.app.port,
     healthPath: plan.app.healthPath,
     secretNames: awsSecretNames(plan),
+    workers: awsWorkers(plan),
     imageRegistry: plan.cicd.registry === "ghcr" ? "ghcr" : "ecr",
   });
 

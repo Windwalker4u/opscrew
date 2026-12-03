@@ -3,7 +3,8 @@
  * revision the deploy workflow registers, which can't read the HCL's back
  * (`ecs:DescribeTaskDefinition` has no resource type, so it can't be scoped to one app).
  */
-import type { AwsTarget } from "@opscrew/plan-schema";
+import type { ManagedCloudWorker } from "@opscrew/contracts";
+import type { AwsComponentDecision, AwsPins, AwsTarget } from "@opscrew/plan-schema";
 import { type AwsComputeShape, awsComputeArchitecture } from "./architecture";
 import { AwsProviderError } from "./connector";
 
@@ -87,6 +88,336 @@ export function ecsEc2Capacity(target: AwsComputeShape): AwsEcsEc2Capacity {
   };
 }
 
+/** What `awsBehindNat` reads: the network's design config and the pins. */
+export type AwsNetworkShape = {
+  readonly pins?: Pick<AwsPins, "noNat">;
+  readonly components: { readonly network?: Pick<AwsComponentDecision, "config"> };
+};
+
+/**
+ * Whether the app's compute sits in private subnets behind a NAT Gateway (`network.natGateway`,
+ * unless `pins.noNat`), with no public IP of its own; else in public subnets with one (ADR 0040
+ * D9). The one source the HCL and the price read (#87).
+ */
+export function awsBehindNat(target: AwsNetworkShape): boolean {
+  return target.components.network?.config.natGateway === true && target.pins?.noNat !== true;
+}
+
+/**
+ * vCPUs and memory (GiB) of the EC2 instance types OpsCrew prices (`AWS_EC2_HOURLY_USD`), from
+ * https://aws.amazon.com/ec2/instance-types/t4/ and https://aws.amazon.com/ec2/instance-types/t3/
+ * (read 2026-12-03): t4g, t3 and t3a come in the same sizes.
+ */
+export const AWS_EC2_INSTANCE_SIZES: Readonly<
+  Record<string, { readonly vcpus: number; readonly memoryGib: number }>
+> = Object.fromEntries(
+  ["t4g", "t3", "t3a"].flatMap((family) =>
+    (
+      [
+        ["nano", 2, 0.5],
+        ["micro", 2, 1],
+        ["small", 2, 2],
+        ["medium", 2, 4],
+        ["large", 2, 8],
+        ["xlarge", 4, 16],
+        ["2xlarge", 8, 32],
+      ] as const
+    ).map(([size, vcpus, memoryGib]) => [`${family}.${size}`, { vcpus, memoryGib }]),
+  ),
+);
+
+/**
+ * The memory (MiB) ECS places tasks in on an instance of `memoryGib`: less than installed, since
+ * the kernel and the OS keep some. AWS's example
+ * (https://docs.aws.amazon.com/AmazonECS/latest/developerguide/memory-management.html): an
+ * m4.large's 8 GiB (8192 MiB) registers 7985 MiB, 2.5% less, and tasks that take all of it
+ * contend with critical system processes. OpsCrew counts 10% less, at least 256 MiB: that loss
+ * and room for the OS and the ECS agent.
+ */
+function ecsAvailableMemoryMib(memoryGib: number): number {
+  const mib = memoryGib * 1024;
+  return mib - Math.max(256, Math.ceil(mib * 0.1));
+}
+
+/**
+ * Refuses an `ecs-ec2` task size two copies of which don't fit one instance (#87). A rolling
+ * deploy (minimum 100%, maximum 200%) starts each new copy beside the old one, and the instance
+ * refresh that brings a new AMI moves one instance's tasks onto another, so each instance must
+ * hold two copies of what it runs: its web task (there are as many as instances) and its share of
+ * the worker tasks, which ECS spreads across the instances' zones; the largest worker copies count
+ * as that share. Workers run at the web task's CPU (`compute.cpu`).
+ *
+ * `workerCopiesMb`: each worker copy's memory, one entry per copy (render knows the workers);
+ * absent, design's (`ecsWorkerCopiesMb`). An instance type of unknown size is not checked: its
+ * price already says OpsCrew doesn't know it.
+ */
+export function checkEcsEc2Fit(target: AwsComputeShape, workerCopiesMb?: readonly number[]): void {
+  if (target.compute !== "ecs-ec2") return;
+  const { instanceType, instances } = ecsEc2Capacity(target);
+  const size = AWS_EC2_INSTANCE_SIZES[instanceType];
+  if (size === undefined || instances < 1) return;
+  const cfg = target.components.compute?.config ?? {};
+  const cpu = typeof cfg.cpu === "number" ? cfg.cpu : 256;
+  const memoryMb = typeof cfg.memoryMb === "number" ? cfg.memoryMb : 512;
+  const copiesMb = workerCopiesMb ?? ecsWorkerCopiesMb(target);
+  const workersEach = Math.ceil(copiesMb.length / instances);
+  const share = [...copiesMb]
+    .sort((a, b) => b - a)
+    .slice(0, workersEach)
+    .reduce((sum, mb) => sum + mb, 0);
+  const needMb = 2 * (memoryMb + share);
+  const needCpu = 2 * (1 + workersEach) * cpu;
+  // ECS registers 1,024 CPU units per vCPU
+  // (https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_definition_parameters.html).
+  const holds = (s: { readonly vcpus: number; readonly memoryGib: number }) =>
+    needMb <= ecsAvailableMemoryMib(s.memoryGib) && needCpu <= s.vcpus * 1024;
+  if (holds(size)) return;
+
+  const available = ecsAvailableMemoryMib(size.memoryGib);
+  const units = size.vcpus * 1024;
+  const family = instanceType.split(".")[0];
+  const larger = Object.entries(AWS_EC2_INSTANCE_SIZES)
+    .filter(([type, s]) => type.split(".")[0] === family && holds(s))
+    .sort(([, a], [, b]) => a.memoryGib - b.memoryGib || a.vcpus - b.vcpus)[0]?.[0];
+  const tasks =
+    workersEach === 0
+      ? `one task per instance, ${cpu} CPU units and ${memoryMb} MB`
+      : `the web and ${workersEach} worker task${workersEach === 1 ? "" : "s"} per instance, ${cpu} CPU units each and ${memoryMb + share} MB in all`;
+  const webMaxMb = Math.floor(available / 2 - share);
+  const options = [
+    ...(needMb > available && webMaxMb >= 128
+      ? [`set compute.memoryMb to at most ${webMaxMb}`]
+      : []),
+    ...(needMb > available && workersEach > 0
+      ? ["lower the workers' memoryMb in processes.workers"]
+      : []),
+    ...(needCpu > units
+      ? [`set compute.cpu to at most ${Math.floor(units / (2 * (1 + workersEach)))}`]
+      : []),
+    ...(larger === undefined
+      ? []
+      : [`pick a larger instance type (--set compute.instanceType=${larger})`]),
+    ...(workersEach > 0 ? ["run more instances (--set compute.desiredCount=<n>)"] : []),
+  ];
+  throw new AwsProviderError(
+    "INVALID_INPUT",
+    `Two copies of the ECS tasks (${tasks}) need ${needMb} MB and ${needCpu} CPU units on one ${instanceType}, which gives ECS about ${available} MB and ${units} CPU units. A rolling deploy starts each new copy beside the old one, so it could never place them. To fix it, ${options.slice(0, -1).join(", ")}${options.length > 1 ? `, or ${options.at(-1)}` : options[0]}.`,
+  );
+}
+
+/** `from` to `to` MiB in steps of `step`. */
+function mibRange(from: number, to: number, step: number): number[] {
+  return Array.from({ length: (to - from) / step + 1 }, (_, i) => from + i * step);
+}
+
+/**
+ * Fargate's Linux task sizes, up to 16 vCPU: each CPU value and the memory (MiB) it takes, from
+ * https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-tasks-services.html#fargate-tasks-size
+ * (read 2026-12-03).
+ */
+const FARGATE_TASK_SIZES: ReadonlyArray<readonly [cpu: number, memoryMb: readonly number[]]> = [
+  [256, [512, 1024, 2048]],
+  [512, mibRange(1024, 4096, 1024)],
+  [1024, mibRange(2048, 8192, 1024)],
+  [2048, mibRange(4096, 16384, 1024)],
+  [4096, mibRange(8192, 30720, 1024)],
+  [8192, mibRange(16384, 61440, 4096)],
+  [16384, mibRange(32768, 122880, 8192)],
+];
+
+/**
+ * The smallest Fargate size that holds `memoryMb` at `cpu` units or, when that CPU takes too
+ * little memory, at the next CPU that takes enough; `undefined` above 120 GB.
+ */
+export function fargateTaskSize(
+  cpu: number,
+  memoryMb: number,
+): { readonly cpu: number; readonly memoryMb: number } | undefined {
+  for (const [size, memories] of FARGATE_TASK_SIZES) {
+    const fits = size < cpu ? undefined : memories.find((mb) => mb >= memoryMb);
+    if (fits !== undefined) return { cpu: size, memoryMb: fits };
+  }
+  return undefined;
+}
+
+/**
+ * Each worker copy's memory, from design's `compute.workerTasks` and `compute.workerMemoryMb` (#87):
+ * that memory for every copy when it is a number, one memory per copy when it is a comma list
+ * (`768,256`, which the AWS design writes when the plan's workers differ), else the web task's
+ * `compute.memoryMb`. The one input the price and the ECS on EC2 fit check read.
+ */
+export function ecsWorkerCopiesMb(target: AwsComputeShape): number[] {
+  const cfg = target.components.compute?.config ?? {};
+  const tasks = typeof cfg.workerTasks === "number" ? Math.max(0, cfg.workerTasks) : 0;
+  const set = cfg.workerMemoryMb;
+  if (typeof set !== "string") {
+    const each =
+      typeof set === "number" ? set : typeof cfg.memoryMb === "number" ? cfg.memoryMb : 512;
+    return Array.from({ length: tasks }, () => each);
+  }
+  const list = set.split(",").map((mb) => Number(mb.trim()));
+  if (list.some((mb) => !Number.isInteger(mb) || mb < 1) || list.length !== tasks) {
+    throw new AwsProviderError(
+      "INVALID_INPUT",
+      `compute.workerMemoryMb lists ${list.length} worker copies (${set}), and compute.workerTasks is ${tasks}: they must agree, a whole number of MB for each copy. Run opscrew design again, which writes both from processes.workers in opscrew/plan.yaml.`,
+    );
+  }
+  return list;
+}
+
+/**
+ * A worker's task settings (#87): the web task's, with no port and the worker's own memory when it
+ * has one. On EC2 that memory as it is; on Fargate the smallest size AWS allows that holds it, at
+ * the web task's CPU or, when that CPU takes too little memory, the next CPU that takes enough.
+ */
+export function ecsWorkerTaskSettings(
+  task: AwsEcsTaskSettings,
+  worker: ManagedCloudWorker,
+): AwsEcsTaskSettings {
+  const base = { ...task, port: undefined };
+  const wanted = worker.memoryMb;
+  if (wanted === undefined) return base;
+  if (task.launchType === "EC2") return { ...base, memoryMb: wanted };
+  const size = fargateTaskSize(task.cpu, wanted);
+  if (size !== undefined) return { ...base, ...size };
+  throw new AwsProviderError(
+    "INVALID_INPUT",
+    `The worker ${worker.name} asks for ${wanted} MB, more than OpsCrew runs a Fargate task with (120 GB at 16 vCPU). Lower its memoryMb in processes.workers of opscrew/plan.yaml, or run it on ECS on EC2 (--set compute.service=ecs-ec2).`,
+  );
+}
+
+/**
+ * On Fargate ECS waits at most 120 seconds for a container to stop after SIGTERM before it kills
+ * it, 30 by default (`stopTimeout`, task_definition_parameters.html for Fargate), so a longer
+ * stop grace is cut to 120 there. AWS documents no such maximum on EC2.
+ */
+const FARGATE_MAX_STOP_TIMEOUT_SECONDS = 120;
+
+/**
+ * The seconds ECS gives a stopping worker copy to finish its job (`stopTimeout`) (#87): its stop
+ * grace, 30 without one, at most 120 on Fargate.
+ */
+export function ecsWorkerStopTimeout(task: AwsEcsTaskSettings, worker: ManagedCloudWorker): number {
+  const seconds = worker.stopGraceSeconds ?? 30;
+  return task.launchType === "FARGATE"
+    ? Math.min(seconds, FARGATE_MAX_STOP_TIMEOUT_SECONDS)
+    : seconds;
+}
+
+/** A worker's name: an ECS service and task definition family suffix, and an HCL map key. */
+const WORKER_NAME = /^[a-z][a-z0-9-]{0,62}$/;
+
+/**
+ * The app's workers (the contract's `ManagedCloudWorker`), checked (#87): names ECS and HCL take,
+ * each once, 1-10 copies as the plan allows, and a one-line command.
+ */
+export function checkedWorkers(
+  workers: readonly ManagedCloudWorker[] | undefined,
+): readonly ManagedCloudWorker[] {
+  const fix = "Fix processes.workers in opscrew/plan.yaml and try again.";
+  const seen = new Set<string>();
+  for (const worker of workers ?? []) {
+    if (!WORKER_NAME.test(worker.name)) {
+      throw new AwsProviderError(
+        "INVALID_INPUT",
+        `The worker name "${worker.name}" can't name an ECS service: it must start with a lower-case letter and hold at most 63 lower-case letters, digits or hyphens. ${fix}`,
+      );
+    }
+    if (seen.has(worker.name)) {
+      throw new AwsProviderError(
+        "INVALID_INPUT",
+        `The worker ${worker.name} is listed more than once. ${fix}`,
+      );
+    }
+    seen.add(worker.name);
+    if (!Number.isInteger(worker.count) || worker.count < 1 || worker.count > 10) {
+      throw new AwsProviderError(
+        "INVALID_INPUT",
+        `The worker ${worker.name} has ${worker.count} copies, and a worker runs 1 to 10. ${fix}`,
+      );
+    }
+    if (!/^[^\r\n\0]*\S[^\r\n\0]*$/.test(worker.command)) {
+      throw new AwsProviderError(
+        "INVALID_INPUT",
+        `The worker ${worker.name}'s command must be one shell command on a single line. ${fix}`,
+      );
+    }
+    // A shell that sends its only command to the background ends at once, and so does the task.
+    if (/(?:^|[^&])&[ \t]*$/.test(worker.command)) {
+      throw new AwsProviderError(
+        "INVALID_INPUT",
+        `The worker ${worker.name}'s command ends in &, which starts it in the background: its container's shell would end at once, and ECS would start it again and again. Remove the & at the end of its command in processes.workers of opscrew/plan.yaml, and try again.`,
+      );
+    }
+    for (const [field, value] of [
+      ["memoryMb", worker.memoryMb],
+      ["stopGraceSeconds", worker.stopGraceSeconds],
+    ] as const) {
+      if (value !== undefined && (!Number.isInteger(value) || value < 1)) {
+        throw new AwsProviderError(
+          "INVALID_INPUT",
+          `The worker ${worker.name}'s ${field} is ${value}, and it must be a whole number above 0. ${fix}`,
+        );
+      }
+    }
+  }
+  return workers ?? [];
+}
+
+/** A word that means nothing to a POSIX shell: no quotes, variables, globs, `~` or operators. */
+const PLAIN_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
+
+/** POSIX's special builtins, the builtins scripts use most, and the reserved words. */
+const SHELL_WORDS: ReadonlySet<string> = new Set([
+  ...[".", ":", "break", "continue", "eval", "exec", "exit", "export", "readonly", "return"],
+  ...["set", "shift", "times", "trap", "unset", "source", "cd", "ulimit", "umask", "alias"],
+  ...["command", "wait", "read", "!", "{", "}", "if", "then", "else", "elif", "fi", "for"],
+  ...["while", "until", "do", "done", "case", "esac", "in"],
+]);
+
+/** Leading `VAR=value` assignments whose values need no shell to read, each with its space. */
+const PLAIN_ASSIGNMENTS = /^(?:[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_@%+=:,./-]*[ \t]+)*/;
+
+/**
+ * `script` started with `exec`, so the command it runs is PID 1 and gets SIGTERM: after its leading
+ * plain `VAR=value` assignments, which exec passes to the command. As it is when exec can't run
+ * it: a chain or a pipeline (`&&`, `||`, `;`, `|`), whose later commands exec would never reach,
+ * or a subshell, a shell builtin, keyword or other assignment first (`(…)`, `cd`, `if`,
+ * `A="x y"`; `exec (` is a syntax error in dash, bash and ash). The same rule as iac-templates'
+ * `execScript` (OpsCrew's servers), with the same cases tested.
+ */
+function execScript(script: string): string {
+  const trimmed = script.trim();
+  if (/&&|[;|]/.test(trimmed)) return trimmed;
+  const assignments = PLAIN_ASSIGNMENTS.exec(trimmed)?.[0] ?? "";
+  const rest = trimmed.slice(assignments.length);
+  const first = rest.split(/[ \t]/, 1)[0] ?? "";
+  if (
+    first === "" ||
+    rest.startsWith("(") ||
+    /^[A-Za-z_][A-Za-z0-9_]*=/.test(first) ||
+    SHELL_WORDS.has(first)
+  ) {
+    return trimmed;
+  }
+  return `${assignments}exec ${rest}`;
+}
+
+/**
+ * How ECS starts a worker's command (#87), as OpsCrew's servers start one (iac-templates'
+ * `oneOffStart`): plain words in exec form, so the image's own ENTRYPOINT gets them (in an image
+ * with no shell too); anything a shell must read (`&&`, `$VAR`, quotes, a leading `VAR=value`, a
+ * builtin) through `sh -c`, with `exec` where exec can run it (`execScript`), so the worker is
+ * PID 1 and gets ECS's SIGTERM.
+ */
+export function ecsWorkerCommand(command: string): string[] {
+  const words = command.trim().split(/[ \t]+/);
+  const first = words[0] ?? "";
+  const plain =
+    words.every((word) => PLAIN_WORD.test(word)) && !first.includes("=") && !SHELL_WORDS.has(first);
+  return plain ? words : ["sh", "-c", execScript(command)];
+}
+
 /** How a rendering names the values the container takes from elsewhere. */
 export interface EcsContainerRefs<T> {
   readonly image: T;
@@ -109,20 +440,28 @@ export type EcsContainerValue<T> =
  * The app's container, in ECS's container definition shape: the one source of the HCL's
  * `container_definitions` and of the task definition the deploy workflow registers, so the two
  * never differ (#87). Each secret becomes an environment variable ECS reads at task start with the
- * execution role, by reference only: no value is ever in the task definition. `command` is the
- * HCL placeholder's only (#87): the deploy registers the app's image with its own command.
+ * execution role, by reference only: no value is ever in the task definition. `command`: the HCL
+ * placeholder's, or a worker's in the deploy; the web task's deploy runs the image's own (#87).
+ * `name`: the container's and its log streams' prefix, `app` for the web task, else a worker's.
  */
 export function ecsAppContainer<T>(
   task: AwsEcsTaskSettings,
   refs: EcsContainerRefs<T>,
   secretNames: readonly string[],
-  command?: readonly string[],
+  options: {
+    readonly command?: readonly string[];
+    readonly name?: string | T;
+    /** A worker's `ecsWorkerStopTimeout`; the web task keeps ECS's default. */
+    readonly stopTimeout?: number | T;
+  } = {},
 ): { readonly [key: string]: EcsContainerValue<T> } {
+  const { command, name = "app", stopTimeout } = options;
   return {
-    name: "app",
+    name,
     image: refs.image,
     essential: true,
     ...(command === undefined ? {} : { command }),
+    ...(stopTimeout === undefined ? {} : { stopTimeout }),
     ...(task.port === undefined
       ? {}
       : { portMappings: [{ containerPort: task.port, protocol: "tcp" }] }),
@@ -136,7 +475,7 @@ export function ecsAppContainer<T>(
       options: {
         "awslogs-group": refs.logGroup,
         "awslogs-region": refs.region,
-        "awslogs-stream-prefix": "app",
+        "awslogs-stream-prefix": name,
       },
     },
   };
