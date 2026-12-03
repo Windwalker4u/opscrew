@@ -354,3 +354,6 @@ it to OpsCrew's pipeline would stop the user's other pipelines.
   its own record, so a rollback started from Azure DevOps' Run pane or the dashboard needs no
   digest. Today a rollback needs the digest. The dashboard reads it from a deploy run's `image`
   step log (its single `task.setvariable` line), checked against the image base.
+- Whether the Builds API returns a run's `templateParameters` (the dashboard reads a rollback's
+  digest from them), and whether `includeAllProperties=true` returns a definition's `repository`
+  (both from the dashboard's review).
