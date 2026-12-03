@@ -17,7 +17,7 @@ import { BUILDER_NAMES, runtimeLanguageOf } from "../design/builder";
 import { workerName } from "../design/components";
 import { newPostgresOptions } from "../design/postgres-logins";
 import { SQLITE_RECREATE_NOTE } from "../design/strategy";
-import { DETECTED_AS, declaredKinds } from "./facts";
+import { declaredKinds, detectedKind } from "./facts";
 
 type Worker = DeployPlan["processes"]["workers"][number];
 type CronJob = DeployPlan["processes"]["cron"][number];
@@ -190,7 +190,7 @@ function servicesWith(
   const detected = new Set(facts.services.map((service) => service.kind));
   const introduced = new Set(declaredKinds(declared).filter((kind) => !detected.has(kind)));
   const kept = planned.filter((service) => {
-    const kind = DETECTED_AS[service.kind];
+    const kind = detectedKind(service.kind);
     const echo =
       kind !== undefined &&
       introduced.has(kind) &&

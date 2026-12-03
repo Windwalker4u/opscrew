@@ -138,10 +138,7 @@ describe("withDeclaredFacts", () => {
         { kind: "redis", variable: "REDIS_URL", provider: "Upstash" },
       ]);
       const none = laid(facts, {
-        services: [
-          { kind: "postgres" },
-          { kind: "dragonfly", options: { mode: "cache", lockOnHashtags: false } },
-        ],
+        services: [{ kind: "postgres" }, { kind: "dragonfly", options: { mode: "cache" } }],
       });
       expect(none).not.toHaveProperty("hostedServices");
     });

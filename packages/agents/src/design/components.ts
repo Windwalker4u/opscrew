@@ -1063,15 +1063,19 @@ function resolveVariables(services: PlanService[], lines: string[]): PlanService
   });
 }
 
-/** The kinds the running services stand for when not their own: Valkey for Redis. */
-const STANDS_FOR: Readonly<Partial<Record<SelfHostedServiceKind, readonly ServiceKind[]>>> = {
-  postgres: ["postgres", "supabase"],
-  mariadb: ["mariadb", "mysql"],
-  valkey: ["redis"],
-  dragonfly: ["redis"],
-  rabbitmq: ["amqp"],
-  redpanda: ["kafka"],
-};
+/**
+ * The kinds the running services stand for when not their own: Valkey for Redis. The kind
+ * detection reports for the service comes first.
+ */
+export const STANDS_FOR: Readonly<Partial<Record<SelfHostedServiceKind, readonly ServiceKind[]>>> =
+  {
+    postgres: ["postgres", "supabase"],
+    mariadb: ["mariadb", "mysql"],
+    valkey: ["redis"],
+    dragonfly: ["redis"],
+    rabbitmq: ["amqp"],
+    redpanda: ["kafka"],
+  };
 
 /**
  * The app's components from its facts, the interview's answers and the plan being replaced

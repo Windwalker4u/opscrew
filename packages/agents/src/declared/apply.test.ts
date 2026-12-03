@@ -5,6 +5,7 @@ import {
   type DeployPlan,
   DeployPlanSchema,
   type ProjectFacts,
+  parseArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { deriveCodeChanges } from "../design/code-changes";
@@ -455,6 +456,28 @@ describe("applyDeclared", () => {
         reason: `${FILE} declares it.`,
         licence: dragonfly.licence.id,
       });
+    });
+
+    it("keep the options design sets where the fragment's leave them out", () => {
+      const base = designed();
+      const locked = DeployPlanSchema.parse({
+        ...base,
+        services: [
+          base.services[0],
+          {
+            ...base.services[1],
+            kind: "dragonfly",
+            options: { mode: "cache", lockOnHashtags: true },
+          },
+        ],
+      });
+      const declared = parseArtifact(
+        "declared",
+        "schemaVersion: 1\nservices:\n  - kind: dragonfly\n    name: cache\n    options: { mode: cache }\n",
+        FILE,
+      );
+      const { plan } = applyDeclared(locked, declared, FACTS);
+      expect(plan.services[1]?.options).toEqual({ mode: "cache", lockOnHashtags: true });
     });
 
     it("refuse a service the plan cannot run, naming it and the file", () => {

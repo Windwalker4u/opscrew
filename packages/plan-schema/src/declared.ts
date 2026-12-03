@@ -189,6 +189,26 @@ const DeclaredWorkerSchema = z
   })
   .superRefine((worker, ctx) => asInPlan(WorkerSchema, { ...worker, source: "user" }, ctx));
 
+/** A kind's options object, `prefault` or not, with each of its fields {@link Undefaulted}. */
+type DeclaredOptions<O> =
+  O extends z.ZodPrefault<infer I>
+    ? DeclaredOptions<I>
+    : O extends z.ZodObject<infer S, infer C>
+      ? z.ZodObject<{ [K in keyof S]: Undefaulted<S[K]> }, C>
+      : never;
+
+/**
+ * A kind's options without their defaults, the object's and each field's: a setting left out
+ * stays out, so design's own (a BullMQ app's hashtag locks, Prisma's replica set, a Kafka client's
+ * login) fills it before the plan's default. The checks between the options (Postgres's pooler)
+ * stay.
+ */
+function declaredOptions<O extends z.ZodType>(options: O): DeclaredOptions<O> {
+  const object = (options instanceof z.ZodPrefault ? options.unwrap() : options) as z.ZodObject;
+  const fields = Object.entries(object.shape).map(([key, field]) => [key, undefaulted(field)]);
+  return object.safeExtend(Object.fromEntries(fields)) as unknown as DeclaredOptions<O>;
+}
+
 /** A service entry of one of the plan's kinds: what the catalog does not fill in. */
 function declaredService<K extends z.ZodType, O extends z.ZodType>(entry: {
   shape: { kind: K; options: O };
@@ -198,7 +218,7 @@ function declaredService<K extends z.ZodType, O extends z.ZodType>(entry: {
     name: ComponentNameSchema.optional().describe(
       "Its Compose service and data folder name; absent: the kind's default.",
     ),
-    options: z.optional(undefaulted(entry.shape.options)).describe("The kind's settings."),
+    options: declaredOptions(entry.shape.options).optional().describe("The kind's settings."),
     enabled: z
       .boolean()
       .optional()

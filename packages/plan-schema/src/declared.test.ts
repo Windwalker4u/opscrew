@@ -286,6 +286,47 @@ processes:
     >();
   });
 
+  describe("a service's options fill no default, so design's own value stands", () => {
+    const optionsOf = (kind: string, options: string) =>
+      parseArtifact(
+        "declared",
+        `schemaVersion: 1\nservices:\n  - kind: ${kind}\n    options: ${options}\n`,
+        FILE,
+      ).services?.[0]?.options;
+
+    it("on Valkey and Redis 8", () => {
+      expect(optionsOf("valkey", "{ mode: cache }")).toEqual({ mode: "cache" });
+      expect(optionsOf("redis", "{ mode: queue }")).toEqual({ mode: "queue" });
+    });
+
+    it("on Dragonfly: no lockOnHashtags", () => {
+      expect(optionsOf("dragonfly", "{ mode: cache }")).toEqual({ mode: "cache" });
+    });
+
+    it("on MongoDB: no replicaSet", () => {
+      expect(optionsOf("mongodb", "{}")).toEqual({});
+    });
+
+    it("on Kafka and Redpanda: no login", () => {
+      expect(optionsOf("kafka", "{ retentionHours: 24 }")).toEqual({ retentionHours: 24 });
+      expect(optionsOf("redpanda", "{}")).toEqual({});
+    });
+
+    it("keeps the checks between options: Postgres's pooler needs separate logins", () => {
+      expect(
+        issuesOf(
+          `schemaVersion: 1\nservices:\n  - kind: postgres\n    options: { pooler: pgbouncer }\n`,
+        ),
+      ).toEqual([
+        {
+          path: "services.0.options.pooler",
+          message:
+            "`pooler: pgbouncer` needs `logins: separate` under the same options: migrations must reach PostgreSQL directly, and only separate logins give the release its own address.",
+        },
+      ]);
+    });
+  });
+
   it("takes every service kind of the catalog", () => {
     for (const kind of SelfHostedServiceKindSchema.options) {
       expect(

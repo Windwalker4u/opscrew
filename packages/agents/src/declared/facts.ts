@@ -1,45 +1,31 @@
 import { isSecretLikely } from "@opscrew/detect";
-import type {
-  DeclaredApp,
-  ProjectFacts,
-  SelfHostedServiceKind,
-  ServiceKind,
+import {
+  type DeclaredApp,
+  type ProjectFacts,
+  type SelfHostedServiceKind,
+  type ServiceKind,
+  ServiceKindSchema,
 } from "@opscrew/plan-schema";
-import { workerName } from "../design/components";
+import { STANDS_FOR, workerName } from "../design/components";
 
 /** The evidence a service or database detection did not find, but the fragment declares, gets. */
 const DECLARED_EVIDENCE = "declared.yaml";
 
 /**
- * The kind detection reports (`facts.services[].kind`) for each kind of service OpsCrew runs: Redis
- * for Valkey, Redis 8 and Dragonfly, AMQP for RabbitMQ, Kafka for Redpanda. Garage is object
- * storage, which detection reports from the app's S3 client instead.
+ * The kind detection reports (`facts.services[].kind`) for a kind of service OpsCrew runs: the
+ * first that design's `STANDS_FOR` gives (Redis for Valkey and Dragonfly, AMQP for RabbitMQ, Kafka
+ * for Redpanda), else the kind itself. Garage has none: detection reports object storage from the
+ * app's S3 client.
  */
-export const DETECTED_AS: Readonly<Record<SelfHostedServiceKind, ServiceKind | undefined>> = {
-  postgres: "postgres",
-  mysql: "mysql",
-  mariadb: "mariadb",
-  mongodb: "mongodb",
-  valkey: "redis",
-  redis: "redis",
-  dragonfly: "redis",
-  rabbitmq: "amqp",
-  nats: "nats",
-  kafka: "kafka",
-  redpanda: "kafka",
-  garage: undefined,
-  opensearch: "opensearch",
-  elasticsearch: "elasticsearch",
-  meilisearch: "meilisearch",
-  typesense: "typesense",
-  clickhouse: "clickhouse",
-  neo4j: "neo4j",
-};
+export function detectedKind(kind: SelfHostedServiceKind): ServiceKind | undefined {
+  const own = ServiceKindSchema.safeParse(kind);
+  return STANDS_FOR[kind]?.[0] ?? (own.success ? own.data : undefined);
+}
 
 /** The detected kinds of the services the fragment declares turned on. */
 export function declaredKinds(declared: DeclaredApp): ServiceKind[] {
   return (declared.services ?? []).flatMap((service) => {
-    const kind = DETECTED_AS[service.kind];
+    const kind = detectedKind(service.kind);
     return kind === undefined || service.enabled === false ? [] : [kind];
   });
 }
