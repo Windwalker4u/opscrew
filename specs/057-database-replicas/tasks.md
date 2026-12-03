@@ -313,3 +313,11 @@ and "design N." for its Design sections), [research.md](research.md). Issue #83.
     `typedApprovalRefused` in `replica/promote.ts` names `--confirm-off` for the second approval;
     `plugin/skills/opscrew-deploy/SKILL.md` lists `opscrew_db_promote`; `plan-only.test.ts`'s list
     includes `db`. The MCP tool list is at 39,457 of 40,000 characters.
+  - from T5790's review (docs and spec, after the code fixes land): the guide says a removed
+    standby's server must go too (or run something), names the app's login (`app` without
+    `logins: separate`), warns that reads sent to a down or `lost` standby fail or go stale, and
+    gives the path when the app's own server held the primary (promote, then `retarget`); the
+    spec's FR-5710 says the slot drop is its own approval after the deploy; the snapshot restore's
+    standby line is not shown for a cold restore into a new folder; the Docker test adds a
+    copied standby started by `standbyStart`, the pooler recreated in the `standby` profile, and
+    `docker compose port` on a profiled service.
