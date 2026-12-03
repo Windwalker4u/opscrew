@@ -2917,7 +2917,8 @@
             "gitlab-ci",
             "forgejo-actions",
             "gitea-actions",
-            "azure-pipelines"
+            "azure-pipelines",
+            "bitbucket-pipelines"
           ]
         },
         "workflowPath": {
@@ -2932,7 +2933,8 @@
             "forgejo-registry",
             "gitea-registry",
             "acr",
-            "docker-hub"
+            "docker-hub",
+            "bitbucket-packages"
           ]
         },
         "host": {
