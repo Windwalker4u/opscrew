@@ -74,6 +74,7 @@ export const ServerFirewallParamsSchema = z.strictObject({
   ssh: z.array(ServerFirewallNetworkSchema).max(MAX_FIREWALL_NETWORKS),
   web: z.array(ServerFirewallNetworkSchema).max(MAX_FIREWALL_NETWORKS),
   wireguardPort: z.number().int().min(1).max(65535).optional(),
+  meshSshPort: z.number().int().min(1).max(65535).optional(),
 });
 export type ServerFirewallParams = z.infer<typeof ServerFirewallParamsSchema>;
 
@@ -83,6 +84,7 @@ export const ServerFirewallNetworksRecordSchema = z.strictObject({
   ssh: z.array(ServerFirewallNetworkSchema).max(MAX_FIREWALL_NETWORKS),
   web: z.array(ServerFirewallNetworkSchema).max(MAX_FIREWALL_NETWORKS),
   wireguardPort: z.number().int().min(1).max(65535).optional(),
+  meshSshPort: z.number().int().min(1).max(65535).optional(),
 });
 export type ServerFirewallNetworksRecord = z.infer<typeof ServerFirewallNetworksRecordSchema>;
 
@@ -96,6 +98,7 @@ export function serverFirewallFields(
     ssh: ssh.join(" "),
     web: web.join(" "),
     ...(params.wireguardPort !== undefined ? { wireguardPort: params.wireguardPort } : {}),
+    ...(params.meshSshPort !== undefined ? { meshSshPort: params.meshSshPort } : {}),
   };
 }
 
@@ -105,6 +108,7 @@ export const ServerFirewallFieldsSchema = z
     ssh: spaceList,
     web: spaceList,
     wireguardPort: z.number().int().min(1).max(65535).optional(),
+    meshSshPort: z.number().int().min(1).max(65535).optional(),
   })
   .pipe(ServerFirewallParamsSchema);
 
@@ -155,6 +159,7 @@ export function serverFirewallRulesFile(params: ServerFirewallParams): string {
   const ssh = uniqueOrdered(params.ssh);
   const web = uniqueOrdered(params.web);
   const wg = params.wireguardPort;
+  const meshSsh = params.meshSshPort;
   const inside = [
     '\t\tiifname "docker0" accept',
     '\t\tiifname "br-*" accept',
@@ -180,10 +185,12 @@ export function serverFirewallRulesFile(params: ServerFirewallParams): string {
       `\t\t${nftSource(net)} udp dport 443 accept`,
     ]),
     ...(wg === undefined ? [] : [`\t\tudp dport ${wg} accept`]),
+    ...(meshSsh === undefined ? [] : [`\t\tiifname "tailscale0" tcp dport ${meshSsh} accept`]),
     "\t}",
     "\tchain forward {",
     "\t\ttype filter hook forward priority filter; policy accept;",
     ...inside,
+    ...(meshSsh === undefined ? [] : ['\t\tiifname "tailscale0" accept']),
     ...web.flatMap((net) =>
       DNAT_WEB_SPECS.map(
         (dnat) =>
@@ -210,6 +217,7 @@ export function serverFirewallListing(params: ServerFirewallParams): string {
   const ssh = uniqueOrdered(params.ssh);
   const web = uniqueOrdered(params.web);
   const wg = params.wireguardPort;
+  const meshSsh = params.meshSshPort;
   const inside = [
     'iifname "docker0" accept',
     'iifname "br-*" accept',
@@ -230,10 +238,12 @@ export function serverFirewallListing(params: ServerFirewallParams): string {
       `${nftListedSource(net)} udp dport 443 accept`,
     ]),
     ...(wg === undefined ? [] : [`udp dport ${wg} accept`]),
+    ...(meshSsh === undefined ? [] : [`iifname "tailscale0" tcp dport ${meshSsh} accept`]),
     "}",
     "chain forward {",
     "type filter hook forward priority filter; policy accept;",
     ...inside,
+    ...(meshSsh === undefined ? [] : ['iifname "tailscale0" accept']),
     ...web.flatMap((net) =>
       DNAT_WEB_SPECS.map(
         (dnat) =>
@@ -257,6 +267,7 @@ export function serverFirewallNetworksJson(params: ServerFirewallParams): string
     ssh: uniqueOrdered(params.ssh),
     web: uniqueOrdered(params.web),
     ...(params.wireguardPort !== undefined ? { wireguardPort: params.wireguardPort } : {}),
+    ...(params.meshSshPort !== undefined ? { meshSshPort: params.meshSshPort } : {}),
   };
   return `${JSON.stringify(record, null, 2)}\n`;
 }
@@ -285,7 +296,8 @@ export function sameServerFirewallNetworks(
   return (
     sameList(a.ssh, b.ssh) &&
     sameList(a.web, b.web) &&
-    (a.wireguardPort ?? undefined) === (b.wireguardPort ?? undefined)
+    (a.wireguardPort ?? undefined) === (b.wireguardPort ?? undefined) &&
+    (a.meshSshPort ?? undefined) === (b.meshSshPort ?? undefined)
   );
 }
 

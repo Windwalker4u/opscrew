@@ -125,6 +125,7 @@ import {
   SSH_FIREWALL_UNIT,
 } from "./ssh-firewall";
 import { stepScripts } from "./steps";
+import { parseTailscaleInspect, TAILSCALE_INSPECT_SNIPPET } from "./tailscale";
 import { AppNameSchema, HOST_PLAN_SCHEMA_VERSION, type HostPlan, type HostStep } from "./types";
 import { parseUptimeReport, UPTIME_REPORT_SNIPPET } from "./uptime-report";
 import {
@@ -739,6 +740,7 @@ docker_info && printf '%s\\n' "$docker_info_json" | sed -n 's/.*"FirewallBackend
   ["dns-updaters", DNS_UPDATERS_SNIPPET],
   ["dns-updater-files", DNS_UPDATER_FILES_SNIPPET],
   ["uptime-report", UPTIME_REPORT_SNIPPET],
+  ["tailscale", TAILSCALE_INSPECT_SNIPPET],
 ];
 
 /** A read-only script of `sections`, each printed under its mark (a failing one never stops the rest). */
@@ -1173,6 +1175,9 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
     dnsUpdaters: parseDnsUpdaters(text("dns-updaters")),
     dnsUpdaterFiles: parseDnsUpdaterFiles(text("dns-updater-files")),
     uptimeReport: parseUptimeReport(text("uptime-report")),
+    ...(parseTailscaleInspect(text("tailscale")) !== undefined
+      ? { tailscale: parseTailscaleInspect(text("tailscale")) }
+      : {}),
   };
   const parsed = HostFactsSchema.safeParse(facts);
   if (!parsed.success) {

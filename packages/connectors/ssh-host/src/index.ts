@@ -174,6 +174,7 @@ export {
   planAddon,
   planGrant,
   planHost,
+  planMeshNetworkFilter,
   planNetwork,
   planNetworkRemoval,
   planNextTunnelConnector,
@@ -183,6 +184,7 @@ export {
   planRunner,
   planRunnerHost,
   planServerFirewall,
+  planTailscaleMesh,
   planTeardown,
   planTunnelToken,
   planUndo,
@@ -196,7 +198,11 @@ export {
   postgresColdFenceScripts,
 } from "./postgres-cold-fence";
 export type { HostPrivilege } from "./privilege";
-export { type PublicSshParams, PublicSshParamsSchema } from "./public-ssh";
+export {
+  PublicSshInterfaceSchema,
+  type PublicSshParams,
+  PublicSshParamsSchema,
+} from "./public-ssh";
 export {
   readServerFirewallNetworks,
   SERVER_FIREWALL_NETWORKS_FILE,
@@ -213,6 +219,28 @@ export {
   serverFirewallNetworksJson,
   serverFirewallRulesFile,
 } from "./server-firewall";
+export {
+  DEFAULT_HEADSCALE_POLICY_PATH,
+  MeshControlUrlSchema,
+  MeshTagSchema,
+  normalizeControlUrl,
+  parseTailscaleInspect,
+  parseTailscaleStatus,
+  readHeadscalePolicy,
+  readTailscaleStatus,
+  SELF_MESH_CHECK_HELPER,
+  TAILSCALE_DEFAULT_CONTROL_URL,
+  TAILSCALE_DOCKER_DROP_IN,
+  TAILSCALE_INTERFACE,
+  type TailscaleFacts,
+  type TailscaleMeshParams,
+  TailscaleMeshParamsSchema,
+  type TailscalePeerStatus,
+  type TailscaleStatus,
+  tailscaleDockerDropIn,
+  tailscaleMeshFields,
+  tailscaleMeshStepScripts,
+} from "./tailscale";
 export {
   type ApplyOptions,
   type ApplyResult,

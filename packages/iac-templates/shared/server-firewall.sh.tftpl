@@ -16,6 +16,7 @@
 ssh_sources='${ssh_sources}'
 web_sources='${web_sources}'
 wireguard_port='${wireguard_port}'
+mesh_ssh_port='${mesh_ssh_port}'
 opscrew_fail() {
   echo "opscrew: $*" >&2
   exit 1
@@ -42,6 +43,9 @@ opscrew_firewall_rules() {
   case "$wireguard_port" in
     *[!0-9]*) opscrew_fail "not a port: $wireguard_port" ;;
   esac
+  case "$mesh_ssh_port" in
+    *[!0-9]*) opscrew_fail "not a port: $mesh_ssh_port" ;;
+  esac
   echo '#!/usr/sbin/nft -f'
   echo '# Managed by OpsCrew: the firewall of this server, which has no cloud firewall.'
   echo '# opscrew-firewall.service loads it at every boot; it replaces only the table inet opscrew-firewall.'
@@ -65,10 +69,12 @@ opscrew_firewall_rules() {
     printf '\t\t%s udp dport 443 accept\n' "$match"
   done
   if [ -n "$wireguard_port" ]; then printf '\t\tudp dport %s accept\n' "$wireguard_port"; fi
+  if [ -n "$mesh_ssh_port" ]; then printf '\t\tiifname "tailscale0" tcp dport %s accept\n' "$mesh_ssh_port"; fi
   printf '\t}\n'
   printf '\tchain forward {\n'
   printf '\t\ttype filter hook forward priority filter; policy accept;\n'
   opscrew_inside
+  if [ -n "$mesh_ssh_port" ]; then printf '\t\tiifname "tailscale0" accept\n'; fi
   # Docker's published web ports, by the port a connection was made to before Docker's DNAT; any
   # other port Docker publishes is dropped from outside the server.
   for net in $web_sources; do

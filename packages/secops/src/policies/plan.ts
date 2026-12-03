@@ -235,6 +235,8 @@ export interface ServerFirewallNetworks {
   web: string[];
   /** The UDP port, or `""` for none. */
   wireguard: string;
+  /** The TCP SSH port admitted on `tailscale0` (with forward accept), or `""`/undefined for none. */
+  meshSsh?: string | undefined;
 }
 
 /**
@@ -297,7 +299,13 @@ function scriptNetworks(script: string | undefined): ServerFirewallNetworks | un
   const value = (name: string) => new RegExp(`^${name}='([^']*)'$`, "m").exec(script)?.[1];
   const [ssh, web, wireguard] = ["ssh_sources", "web_sources", "wireguard_port"].map(value);
   if (ssh === undefined || web === undefined || wireguard === undefined) return undefined;
-  return { ssh: words(ssh), web: words(web), wireguard };
+  const meshSsh = value("mesh_ssh_port");
+  return {
+    ssh: words(ssh),
+    web: words(web),
+    wireguard,
+    ...(meshSsh !== undefined && meshSsh !== "" ? { meshSsh } : {}),
+  };
 }
 
 /** Converts {@link ServerFirewallNetworks} into {@link PlannedFirewallRule}s for port/SSH checks. */
@@ -381,6 +389,7 @@ const ModuleCallSchema = z.object({
     .object({
       web: z.object({ constant_value: z.boolean() }).optional(),
       wireguard_port: z.object({ constant_value: z.union([z.number(), z.string()]) }).optional(),
+      mesh_ssh_port: z.object({ constant_value: z.union([z.number(), z.string()]) }).optional(),
     })
     .optional(),
 });
@@ -403,10 +412,12 @@ function plannedNetworks(planJson: unknown, address: string): ServerFirewallNetw
   const web = closed ? [] : variables.http_allowed_cidrs?.value;
   if (web === undefined) return undefined;
   const port = module.expressions?.wireguard_port?.constant_value;
+  const meshPort = module.expressions?.mesh_ssh_port?.constant_value;
   return {
     ssh: variables.ssh_allowed_cidrs.value,
     web,
     wireguard: port === undefined ? "" : String(port),
+    ...(meshPort === undefined ? {} : { meshSsh: String(meshPort) }),
   };
 }
 
@@ -443,6 +454,24 @@ function portDifference(noun: string, live: string, planned: string): string[] {
         ? `the ${noun} opens UDP port ${live}, which the plan doesn't`
         : `the ${noun} opens UDP port ${live} and the plan ${planned}`;
   return [`WireGuard: ${said}`];
+}
+
+/** How the mesh interface (`tailscale0`) SSH rule on the server differs from the plan's. */
+function meshSshDifference(
+  noun: string,
+  live: string | undefined,
+  planned: string | undefined,
+): string[] {
+  const a = live ?? "";
+  const b = planned ?? "";
+  if (a === b) return [];
+  const said =
+    a === ""
+      ? `the plan admits tailscale0 (SSH port ${b} and forwarded mesh traffic), which the ${noun} doesn't`
+      : b === ""
+        ? `the ${noun} admits tailscale0 (SSH port ${a}), which the plan doesn't`
+        : `the ${noun} admits SSH port ${a} on tailscale0 and the plan ${b}`;
+  return [`tailscale0 mesh: ${said}`];
 }
 
 /** Maps a server module call name (`server`, `server_db`, `server_previous`) to its OpsCrew server name. */
@@ -514,6 +543,7 @@ export function serverFirewallUpdates(
         ...networkDifference("SSH", provider.noun, current.ssh, planned.ssh),
         ...networkDifference("the web ports", provider.noun, current.web, planned.web),
         ...portDifference(provider.noun, current.wireguard, planned.wireguard),
+        ...meshSshDifference(provider.noun, current.meshSsh, planned.meshSsh),
       ];
       if (differences.length === 0) continue;
       out.push({
@@ -593,6 +623,7 @@ function storedFirewallResult(
     ...networkDifference("SSH", noun, stored.ssh, planned.ssh),
     ...networkDifference("the web ports", noun, stored.web, planned.web),
     ...portDifference(noun, stored.wireguard, planned.wireguard),
+    ...meshSshDifference(noun, stored.meshSsh, planned.meshSsh),
   ];
   if (differences.length === 0) {
     return {

@@ -2291,7 +2291,7 @@ export const RetargetSchema = z.strictObject({
      */
     objectStorage: StorageSchema.shape.objectStorage.unwrap().optional(),
     /** The old app server's member of the private network, which leaves it at `--finish`. */
-    member: NetworkSchema.shape.members.element.optional(),
+    member: NetworkSchema.shape.members.unwrap().element.optional(),
     /**
      * The old app server's running cost items when the move started (their `since`; the extra
      * servers' lines stay out, as those servers do not move): `--finish` ends them, `--abort`

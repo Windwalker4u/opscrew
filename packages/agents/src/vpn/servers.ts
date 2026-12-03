@@ -7,6 +7,8 @@ import {
   type HostFacts,
   inspectHost,
   otherActiveApps,
+  type readHeadscalePolicy,
+  type TailscaleStatus,
 } from "@opscrew/connector-ssh-host";
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, orText } from "@opscrew/core";
@@ -14,7 +16,12 @@ import { IMAGES } from "@opscrew/iac-templates";
 import { type DeployPlan, onOneServer } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
-import { hasPublicAddress, type KeyMaker, type ReadNetworkServices } from "../network";
+import {
+  hasPublicAddress,
+  type KeyMaker,
+  type ReadNetworkServices,
+  type TailscalePolicyApi,
+} from "../network";
 import type { NetworkServer } from "../provision/network";
 import { type HostAdapterApi, hasDeployment, serverLogin, serverRemote } from "../shared";
 import { networkSshPort } from "../shared/server-address";
@@ -37,6 +44,14 @@ export interface VpnServices {
   keys?: KeyMaker;
   /** Reads WireGuard on the servers for `vpn list` (default the host adapter's `readWireGuard`). */
   readWireGuard?: ReadNetworkServices["readWireGuard"];
+  /** Reads Tailscale/Headscale status on the servers (default `readTailscaleStatus`). */
+  readTailscaleStatus?: ReadNetworkServices["readTailscaleStatus"];
+  /** Reads the existing Headscale policy on a server before merging (default `readHeadscalePolicy`). */
+  readHeadscalePolicy?: typeof readHeadscalePolicy;
+  /** Reads this computer's local Tailscale/Headscale status (default runs `tailscale status --json` locally). */
+  readLocalTailscale?: () => Promise<TailscaleStatus | undefined>;
+  /** Tailscale Policy API v2 client for merging, validating, and writing ACLs (default OAuth client from env). */
+  tailscalePolicy?: TailscalePolicyApi;
   /**
    * The look at the server OpsCrew created for apps from other repositories that share it (default:
    * SSH with the deploy key and ssh-host's `inspectHost`).

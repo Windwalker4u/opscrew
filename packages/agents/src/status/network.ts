@@ -6,7 +6,7 @@
  */
 import { plural } from "@opscrew/core";
 import { APP_KAMAL_PROXY_SERVICE, serviceSpec } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan, isMeshOnlyNetwork } from "@opscrew/plan-schema";
 import type { NetworkLink } from "../network";
 
 /** A service a server should publish on its private address and does not. */
@@ -68,7 +68,27 @@ export function networkStatusLines(
   const network = plan.network;
   if (network === undefined) return [];
   const devices = new Set(network.devices.map((device) => device.name));
-  const lines = [`Private network (${network.range}):`];
+  const meshOnly = isMeshOnlyNetwork(network);
+  const meshProviderLabel =
+    network.mesh === undefined
+      ? undefined
+      : network.mesh.provider === "headscale"
+        ? `Headscale (${network.mesh.controlUrl})`
+        : "Tailscale";
+  const lines = [
+    meshOnly
+      ? `Private network (${meshProviderLabel}):`
+      : `Private network (${network.range ?? "WireGuard"}):`,
+  ];
+  if (network.mesh !== undefined) {
+    const tags = network.mesh.tags?.join(", ");
+    lines.push(`  Mesh: ${meshProviderLabel}${tags ? ` (tags: ${tags})` : ""}`);
+    for (const node of network.mesh.nodes) {
+      lines.push(
+        `  Server ${node.name}: ${node.address}${node.dnsName ? ` (${node.dnsName})` : ""}`,
+      );
+    }
+  }
   for (const link of links.filter((l) => !devices.has(l.to))) {
     lines.push(`  ${link.from} to ${link.to}: ${linkText(link)}`);
   }
@@ -89,13 +109,15 @@ export function networkStatusLines(
       `  Device ${device.name} (${device.address}): ${seen.length === 0 ? "no server with a public address to connect to" : `last handshake ${seen.join(", ")}`}`,
     );
   }
-  if (network.devices.length === 0) lines.push("  Devices: none");
+  if (!meshOnly && network.devices.length === 0) lines.push("  Devices: none");
   for (const grant of network.grants) {
     lines.push(
       `  Access: device ${grant.device} to ${serviceWords(plan, grant.service)}, ${grant.access}`,
     );
   }
-  if (network.grants.length === 0) lines.push("  Access to databases and caches: none");
+  if (!meshOnly && network.grants.length === 0) {
+    lines.push("  Access to databases and caches: none");
+  }
   lines.push(
     network.publicSsh
       ? "  Public SSH: open on every server"

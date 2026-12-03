@@ -18,7 +18,12 @@ export {
 } from "./apply";
 export { deviceConfig } from "./device";
 export { hasPublicAddress, PREVIOUS_MEMBER, publicEndpoints } from "./endpoints";
-export { networkHostPlan, publicSshHostPlan } from "./host-plans";
+export {
+  meshNetworkFilterHostPlan,
+  networkHostPlan,
+  publicSshHostPlan,
+  tailscaleMeshHostPlan,
+} from "./host-plans";
 export { serverNetworkInputs } from "./inputs";
 export { type KeyMaker, type WireGuardKeyPair, x25519KeyPair } from "./keys";
 export { type MonitoringOwner, monitoringOwner } from "./owner";
@@ -27,4 +32,17 @@ export {
   type ReadNetworkServices,
   readNetwork,
 } from "./read";
-export { networkFilterRules, networkRemovalSteps, networkSteps } from "./steps";
+export {
+  meshNetworkFilterParams,
+  networkFilterRules,
+  networkRemovalSteps,
+  networkSteps,
+} from "./steps";
+export {
+  type TailscaleOAuthCredentials,
+  type TailscalePolicyApi,
+  TailscalePolicyClient,
+  type TailscalePolicyClientOptions,
+  type TailscalePolicySnapshot,
+  tailscaleOAuthFromEnv,
+} from "./tailscale-api";

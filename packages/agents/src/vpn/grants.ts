@@ -11,6 +11,7 @@ import {
   type DeployPlan,
   GRANTABLE_KINDS,
   type Network,
+  networkMemberAddress,
   type PlanService,
   REDIS_PROTOCOL_KINDS,
   readArtifact,
@@ -100,9 +101,9 @@ export function passwordKey(device: string, service: string): string {
   return `${device}/${service}`;
 }
 
-/** The private address of the server `server` on the app's network. */
+/** The private address of the server `server` on the app's network (WireGuard or mesh tailnet). */
 export function memberAddress(plan: DeployPlan, server: string): string {
-  return plan.network?.members.find((m) => m.name === server)?.address ?? "";
+  return networkMemberAddress(plan.network, server) ?? "";
 }
 
 /** The network, when `device` is on it. */

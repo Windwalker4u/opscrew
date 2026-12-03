@@ -20,8 +20,26 @@
  * the private address without the filter (fail closed).
  */
 import type { RemoteExec } from "@opscrew/contracts";
+import { OpsCrewError, TAILSCALE_INTERFACE } from "@opscrew/core";
 import { z } from "zod";
-import { Ipv4AddressSchema, NetworkInterfaceSchema, requireNetworkInterface } from "./network";
+import { Ipv4AddressSchema, NetworkInterfaceSchema } from "./network";
+
+/** An interface that OpsCrew's `network-filter` protects: a WireGuard interface or `tailscale0`. */
+export const FilterInterfaceSchema = z.union([
+  NetworkInterfaceSchema,
+  z.literal(TAILSCALE_INTERFACE),
+]);
+
+/** Throws INVALID_INPUT unless `iface` is an OpsCrew WireGuard interface or `tailscale0`. */
+export function requireFilterInterface(iface: string): void {
+  if (!FilterInterfaceSchema.safeParse(iface).success) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `That is not one of OpsCrew's WireGuard interfaces (wg-opscrew followed by a number) or ${TAILSCALE_INTERFACE}.`,
+    );
+  }
+}
+
 import { linesOf, parseNetworkFilterRules } from "./parse";
 import { type HostPrivilege, readAsRoot, readFailure } from "./privilege";
 import { APT_FUNCTIONS, buildScript } from "./shell";
@@ -67,7 +85,7 @@ export interface NetworkFilterRule {
  */
 export const NetworkFilterParamsSchema = z
   .strictObject({
-    interface: NetworkInterfaceSchema,
+    interface: FilterInterfaceSchema,
     address: Ipv4AddressSchema,
     rules: z.array(
       z.strictObject({
@@ -130,10 +148,13 @@ export const NetworkFilterFieldsSchema = z
  * private address.
  */
 export function networkFilterRuleSpecs(params: NetworkFilterParams): string[] {
+  // On tailscale0 (where Tailscale runs with --netfilter-mode=off), bind every ACCEPT rule to
+  // `-i tailscale0` so a spoofed 100.64.0.0/10 source arriving on another interface hits DROP.
+  const inIface = params.interface === TAILSCALE_INTERFACE ? `-i ${TAILSCALE_INTERFACE} ` : "";
   const ports = sortedRules(params.rules).flatMap((rule) => {
     const match = `-p tcp -m conntrack --ctstate NEW --ctorigdst ${params.address} --ctorigdstport ${rule.port} --ctdir ORIGINAL`;
     return [
-      ...rule.sources.map((source) => `-s ${source}/32 ${match} -j ACCEPT`),
+      ...rule.sources.map((source) => `${inIface}-s ${source}/32 ${match} -j ACCEPT`),
       `${match} -j DROP`,
     ];
   });
@@ -257,7 +278,7 @@ export async function readNetworkFilter(
   privilege: HostPrivilege,
   rootImage?: string,
 ): Promise<NetworkFilterRule[] | undefined> {
-  requireNetworkInterface(iface);
+  requireFilterInterface(iface);
   const result = await readAsRoot(
     remote,
     privilege,

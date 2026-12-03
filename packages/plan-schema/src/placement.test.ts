@@ -12,14 +12,17 @@ import {
   ExtraServerSchema,
   GRANTABLE_KINDS,
   inPrivateNetworks,
+  MeshConfigSchema,
   MoveSchema,
   NetworkSchema,
   networkInterface,
+  networkSshInterface,
   parseArtifact,
   ServerNameSchema,
   serializeArtifact,
   serverOfService,
   servicesOn,
+  TAILSCALE_INTERFACE,
   VpsProviderSchema,
   WireGuardKeySchema,
 } from "./index";
@@ -778,5 +781,147 @@ describe("033 worker copies local-storage refusals", () => {
         message: expect.stringContaining("storage.files"),
       }),
     );
+  });
+});
+
+describe("056 Tailscale and Headscale private mesh network", () => {
+  it("parses Tailscale and Headscale mesh configs with defaults and refuses invalid shapes", () => {
+    expect(MeshConfigSchema.parse({ provider: "tailscale", tags: ["tag:opscrew-app"] })).toEqual({
+      provider: "tailscale",
+      tags: ["tag:opscrew-app"],
+      acceptDns: false,
+      nodes: [],
+    });
+
+    expect(
+      MeshConfigSchema.parse({
+        provider: "headscale",
+        controlUrl: "https://headscale.example.com",
+        tags: ["tag:opscrew-app"],
+        operatorTag: "tag:opscrew-admin",
+      }),
+    ).toEqual({
+      provider: "headscale",
+      controlUrl: "https://headscale.example.com",
+      tags: ["tag:opscrew-app"],
+      operatorTag: "tag:opscrew-admin",
+      acceptDns: false,
+      nodes: [],
+    });
+
+    // Headscale requires HTTPS controlUrl without embedded credentials
+    expect(
+      MeshConfigSchema.safeParse({ provider: "headscale", tags: ["tag:opscrew-app"] }).success,
+    ).toBe(false);
+    expect(
+      MeshConfigSchema.safeParse({
+        provider: "headscale",
+        controlUrl: "http://headscale.example.com",
+        tags: ["tag:opscrew-app"],
+      }).success,
+    ).toBe(false);
+    expect(
+      MeshConfigSchema.safeParse({
+        provider: "headscale",
+        controlUrl: "https://user:pass@headscale.example.com",
+        tags: ["tag:opscrew-app"],
+      }).success,
+    ).toBe(false);
+    // Tailscale refuses a custom controlUrl or unused tailnet/version fields
+    expect(
+      MeshConfigSchema.safeParse({
+        provider: "tailscale",
+        controlUrl: "https://headscale.example.com",
+        tags: ["tag:opscrew-app"],
+      }).success,
+    ).toBe(false);
+    expect(
+      MeshConfigSchema.safeParse({
+        provider: "tailscale",
+        tailnet: "unused.ts.net",
+        tags: ["tag:opscrew-app"],
+      }).success,
+    ).toBe(false);
+    expect(
+      MeshConfigSchema.safeParse({
+        provider: "headscale",
+        controlUrl: "https://headscale.example.com",
+        version: "v0.29.8",
+        tags: ["tag:opscrew-app"],
+      }).success,
+    ).toBe(false);
+    // Auth keys or unknown fields are never permitted in plan.yaml
+    expect(
+      MeshConfigSchema.safeParse({
+        provider: "tailscale",
+        tags: ["tag:opscrew-app"],
+        authKey: "not-allowed",
+      }).success,
+    ).toBe(false);
+    // Missing or malformed tags are rejected
+    expect(MeshConfigSchema.safeParse({ provider: "tailscale" }).success).toBe(false);
+    expect(
+      MeshConfigSchema.safeParse({
+        provider: "tailscale",
+        tags: ["opscrew-app"],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("allows mesh-only network without WireGuard range or members and selects tailscale0 for SSH", async () => {
+    const base = await serverPlan();
+    const meshOnly = {
+      ...base,
+      network: {
+        mesh: {
+          provider: "tailscale" as const,
+          tags: ["tag:opscrew-shop"],
+          operatorTag: "tag:opscrew-shop-operator",
+          nodes: [
+            {
+              name: "app",
+              address: "100.64.0.10",
+              dnsName: "shop-app.tailnet.ts.net",
+            },
+          ],
+        },
+      },
+    };
+    const parsed = DeployPlanSchema.parse(meshOnly);
+    expect(parsed.network?.range).toBeUndefined();
+    expect(parsed.network?.members).toEqual([]);
+    expect(parsed.network?.mesh?.provider).toBe("tailscale");
+    expect(parsed.network?.mesh?.nodes).toEqual([
+      { name: "app", address: "100.64.0.10", dnsName: "shop-app.tailnet.ts.net" },
+    ]);
+    expect(networkSshInterface(parsed.network)).toBe(TAILSCALE_INTERFACE);
+    expect(networkSshInterface({ mesh: undefined }, { port: 51821 })).toBe("wg-opscrew1");
+
+    // Refuses public IPs inside network.mesh.nodes
+    const badPublicIp = {
+      ...meshOnly,
+      network: {
+        mesh: {
+          ...meshOnly.network.mesh,
+          nodes: [{ name: "app", address: "203.0.113.10" }],
+        },
+      },
+    };
+    expect(DeployPlanSchema.safeParse(badPublicIp).success).toBe(false);
+  });
+
+  it("round-trips network.mesh alongside WireGuard through DeployPlanSchema", async () => {
+    const withMesh = await withNetwork((n) => ({
+      ...n,
+      mesh: {
+        provider: "headscale",
+        controlUrl: "https://hs.example.com",
+        tags: ["tag:opscrew-shop"],
+        operatorTag: "tag:opscrew-shop-operator",
+      },
+    }));
+    const parsed = DeployPlanSchema.parse(withMesh);
+    expect(parsed.network?.mesh?.provider).toBe("headscale");
+    expect(networkSshInterface(parsed.network, { port: 51820 })).toBe(TAILSCALE_INTERFACE);
   });
 });

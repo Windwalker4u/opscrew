@@ -1,6 +1,7 @@
 import {
   APP_SERVER,
   type DeployPlan,
+  isMeshOnlyNetwork,
   networkInterface,
   type PlanService,
   servicesOn,
@@ -37,10 +38,19 @@ export function networkSection(plan: DeployPlan, environments?: readonly string[
   const run = (command: string) => `\`${opscrew(plan, command, environments)}\``;
   const servers = plan.servers ?? [];
   const member = (name: string) => network.members.find((m) => m.name === name);
+  const meshNode = (name: string) => network.mesh?.nodes.find((n) => n.name === name);
+  const meshOnly = isMeshOnlyNetwork(network);
   const row = (name: string, where: string, runs: string[]) => {
     const m = member(name);
+    const n = meshNode(name);
     const address =
-      m === undefined ? "" : `${m.address}, UDP ${m.port} (\`${networkInterface(m)}\`)`;
+      m !== undefined
+        ? `${m.address}, UDP ${m.port} (\`${networkInterface(m)}\`)`
+        : n !== undefined
+          ? `${n.address}${n.dnsName ? ` (\`${n.dnsName}\`)` : ""}`
+          : meshOnly
+            ? "`tailscale0` (joins on `opscrew vpn mesh`)"
+            : "";
     return `| \`${name}\` | ${cell(where)} | ${cell(runs.join(", "))} | ${address} |`;
   };
   const appRuns = [
@@ -49,6 +59,10 @@ export function networkSection(plan: DeployPlan, environments?: readonly string[
   ];
   const elsewhere = servers.flatMap((server) => servicesOn(plan, server.name));
   const noLogin = elsewhere.filter((s) => !hasLogin(s));
+  const meshDesc =
+    network.mesh?.provider === "headscale"
+      ? `self-hosted Headscale (\`${network.mesh.controlUrl}\`)`
+      : "Tailscale";
   const lines = [
     "## Servers and the private network",
     "",
@@ -59,11 +73,18 @@ export function networkSection(plan: DeployPlan, environments?: readonly string[
       row(server.name, place(server.target), servicesOn(plan, server.name).map(serviceWords)),
     ),
     "",
-    servers.length > 0
-      ? `The servers are linked by the app's private WireGuard network (\`${network.range}\`): every packet between them is`
-      : `The app's private WireGuard network (\`${network.range}\`) links your devices to the server: every packet is`,
-    "encrypted and tied to the sender's key. Each server's private key stays on that server and on the machine",
-    "that ran `opscrew provision`; this repository holds only public keys.",
+    ...(meshOnly
+      ? [
+          `The servers are linked through the app's ${meshDesc} mesh (\`tailscale0\`): traffic between them and your`,
+          "operator devices is encrypted over WireGuard via the mesh. Auth keys are never written to git or plans.",
+        ]
+      : [
+          servers.length > 0
+            ? `The servers are linked by the app's private WireGuard network (\`${network.range}\`): every packet between them is`
+            : `The app's private WireGuard network (\`${network.range}\`) links your devices to the server: every packet is`,
+          "encrypted and tied to the sender's key. Each server's private key stays on that server and on the machine",
+          "that ran `opscrew provision`; this repository holds only public keys.",
+        ]),
   ];
   if (elsewhere.length > 0) {
     lines.push(

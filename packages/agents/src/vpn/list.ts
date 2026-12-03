@@ -2,6 +2,7 @@
  * `opscrew vpn list` (feature 018, US3 #3): the devices on the app's private network, each with its
  * address and its last handshake on each server, read-only.
  */
+import { renderMeshJoinGuidance } from "@opscrew/iac-templates";
 import { readArtifact } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
@@ -55,12 +56,26 @@ function linkText(link: NetworkLink): string {
  */
 export async function vpnList(
   deps: PhaseDeps,
-  options: { services?: Pick<VpnServices, "remote" | "readWireGuard"> } = {},
+  options: {
+    services?: Pick<VpnServices, "remote" | "readWireGuard" | "readTailscaleStatus">;
+  } = {},
 ): Promise<VpnListResult> {
   const plan = await readArtifact("plan", deps.paths.files.plan);
   const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   const network = plan.network;
   if (network === undefined || network.devices.length === 0) {
+    if (network?.mesh !== undefined) {
+      const provider = network.mesh.provider === "headscale" ? "Headscale" : "Tailscale";
+      const guidance = renderMeshJoinGuidance(network.mesh).split("\n");
+      const urlSuffix =
+        network.mesh.provider === "headscale" ? ` (${network.mesh.controlUrl})` : "";
+      deps.reporter.info(
+        [`Mesh network: ${provider}${urlSuffix}`, ...guidance.map((line) => `  ${line}`)].join(
+          "\n",
+        ),
+      );
+      return { devices: [] };
+    }
     deps.reporter.info(
       `No device is on the app's private network. Add one with \`opscrew vpn add <name>${flag}\`.`,
     );
@@ -70,7 +85,7 @@ export async function vpnList(
   deps.reporter.step("Reading the private network on each server (read-only)");
   const links = await readNetwork(deps, plan, services);
   const thisDevice = (await readServerAddresses(deps.paths)).thisDevice;
-  const lines = [`Devices on the app's private network (${network.range}):`];
+  const lines = [`Devices on the app's private network (${network.range ?? "WireGuard"}):`];
   const devices = network.devices.map((device): VpnDevice => {
     const own = links.filter((link) => link.to === device.name);
     const connected = own.some((link) => link.up);

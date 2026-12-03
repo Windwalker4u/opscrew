@@ -478,6 +478,7 @@ const SAMPLES: Record<keyof typeof TOKEN_PATTERNS, { kind: FakeSecretKind; befor
   "slack-token": { kind: "slack-bot-token" },
   jwt: { kind: "supabase-anon-jwt" },
   "google-api-key": { kind: "google-api-key" },
+  "tailscale-key": { kind: "tailscale-key" },
 };
 
 /** The cloud server providers' declared token rules, which core's redactor applies after these. */

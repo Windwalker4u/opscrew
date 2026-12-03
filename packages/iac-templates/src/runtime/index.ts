@@ -64,7 +64,7 @@ import {
   STACK_CRONTAB,
 } from "./components";
 import { appHealthcheck } from "./healthcheck";
-import { privateAddress } from "./network";
+import { publishablePrivateAddress } from "./network";
 
 export {
   CRON_ROUTE_MEMORY_MB,
@@ -322,7 +322,7 @@ export function serverComposePath(plan: DeployPlan, name: string): string {
 export function renderServerCompose(plan: DeployPlan, name: string): RenderedFile {
   // Refuses a name that isn't one of the plan's extra servers, such as `app`.
   extraServer(plan, name);
-  const wgIp = privateAddress(plan, name);
+  const wgIp = publishablePrivateAddress(plan, name);
   const rendered = renderServices(plan, { kind: "server" }, name);
   const isWebCopy = plan.app.servers?.includes(name) ?? false;
   const hasWorkers = plan.processes.workers.some(
@@ -350,7 +350,7 @@ export function renderServerCompose(plan: DeployPlan, name: string): RenderedFil
     services[APP_KAMAL_PROXY_SERVICE] = {
       image: IMAGES.kamalProxy.ref,
       restart: "unless-stopped",
-      ports: [`${wgIp}:${APP_COPY_PROXY_PORT}:80`],
+      ...(wgIp !== undefined ? { ports: [`${wgIp}:${APP_COPY_PROXY_PORT}:80`] } : {}),
       volumes: ["kamal-proxy-config:/home/kamal-proxy/.config/kamal-proxy"],
       ...memoryLimit(KAMAL_PROXY_MEMORY_MB),
       ...hardened({ noCapabilities: true, internal: true }),

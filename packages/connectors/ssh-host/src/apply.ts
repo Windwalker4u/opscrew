@@ -204,6 +204,13 @@ const SECRET_CHECKS: { [K in SecretName]: SecretCheck<K> } = {
     valid: (value) => value.length > 0 && isPreviewValues(value),
     invalid: "Gitea's bootstrap credentials must contain valid NAME=value lines.",
   },
+  tailscaleAuthKey: {
+    label: "tailscale-auth-key",
+    needs: "the Tailscale or Headscale mesh auth key",
+    valid: (value) => /^[\x21-\x7e]{16,256}$/.test(value),
+    invalid: "The mesh auth key must be 16 to 256 printable characters without spaces.",
+    hint: "Set OPSCREW_MESH_AUTHKEY or TS_AUTHKEY to a valid Tailscale or Headscale pre-auth key, then try again.",
+  },
 };
 
 /**

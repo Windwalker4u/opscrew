@@ -126,6 +126,7 @@ import {
   WIREGUARD_DIR,
 } from "./network";
 import {
+  FilterInterfaceSchema,
   NETWORK_FILTER_SCRIPT_PREFIX,
   NETWORK_FILTER_UNIT,
   NETWORK_FILTER_UNIT_TEXT,
@@ -164,6 +165,7 @@ import {
   sshFirewallRules,
   sshSources,
 } from "./ssh-firewall";
+import { tailscaleMeshStepScripts } from "./tailscale";
 import {
   type AccessMode,
   AccessModeSchema,
@@ -1713,7 +1715,7 @@ systemctl daemon-reload`,
 // network-filter: who reaches what Docker publishes on the private address (see network-filter.ts)
 
 const NetworkFilterRemoveParams = z.strictObject({
-  interface: NetworkInterfaceSchema,
+  interface: FilterInterfaceSchema,
   remove: z.literal(true),
 });
 
@@ -5120,6 +5122,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return networkScripts(plan, step);
     case "network-filter":
       return networkFilterScripts(plan, step);
+    case "tailscale-mesh":
+      return tailscaleMeshStepScripts(step);
     case "public-ssh":
       return publicSshScripts(step);
     case "grant":

@@ -96,33 +96,53 @@ function recordToSecops(record: ServerFirewallNetworksRecord): ServerFirewallNet
     ssh: [...record.ssh],
     web: [...record.web],
     wireguard: record.wireguardPort === undefined ? "" : String(record.wireguardPort),
+    ...(record.meshSshPort !== undefined ? { meshSsh: String(record.meshSshPort) } : {}),
   };
 }
 
 /** Converts SecOps firewall networks into validated `ServerFirewallParams`; throws on bad port. */
 export function secopsToServerFirewallParams(networks: ServerFirewallNetworks) {
-  if (networks.wireguard === "") {
-    return { ssh: [...networks.ssh], web: [...networks.web] };
+  let wireguardPort: number | undefined;
+  if (networks.wireguard !== "") {
+    if (!/^\d{1,5}$/.test(networks.wireguard)) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `The planned WireGuard port "${networks.wireguard}" is not a valid UDP port number.`,
+        { hint: "Check `network.members[].port` in opscrew/plan.yaml, then try again." },
+      );
+    }
+    wireguardPort = Number(networks.wireguard);
+    if (!Number.isInteger(wireguardPort) || wireguardPort < 1 || wireguardPort > 65535) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `The planned WireGuard port "${networks.wireguard}" must be between 1 and 65535.`,
+        { hint: "Check `network.members[].port` in opscrew/plan.yaml, then try again." },
+      );
+    }
   }
-  if (!/^\d{1,5}$/.test(networks.wireguard)) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `The planned WireGuard port "${networks.wireguard}" is not a valid UDP port number.`,
-      { hint: "Check `network.members[].port` in opscrew/plan.yaml, then try again." },
-    );
-  }
-  const wireguardPort = Number(networks.wireguard);
-  if (!Number.isInteger(wireguardPort) || wireguardPort < 1 || wireguardPort > 65535) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `The planned WireGuard port "${networks.wireguard}" must be between 1 and 65535.`,
-      { hint: "Check `network.members[].port` in opscrew/plan.yaml, then try again." },
-    );
+  let meshSshPort: number | undefined;
+  if (networks.meshSsh !== undefined && networks.meshSsh !== "") {
+    if (!/^\d{1,5}$/.test(networks.meshSsh)) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `The planned mesh SSH port "${networks.meshSsh}" is not a valid TCP port number.`,
+        { hint: "Check `network.mesh` in opscrew/plan.yaml, then try again." },
+      );
+    }
+    meshSshPort = Number(networks.meshSsh);
+    if (!Number.isInteger(meshSshPort) || meshSshPort < 1 || meshSshPort > 65535) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `The planned mesh SSH port "${networks.meshSsh}" must be between 1 and 65535.`,
+        { hint: "Check `network.mesh` in opscrew/plan.yaml, then try again." },
+      );
+    }
   }
   return {
     ssh: [...networks.ssh],
     web: [...networks.web],
-    wireguardPort,
+    ...(wireguardPort !== undefined ? { wireguardPort } : {}),
+    ...(meshSshPort !== undefined ? { meshSshPort } : {}),
   };
 }
 

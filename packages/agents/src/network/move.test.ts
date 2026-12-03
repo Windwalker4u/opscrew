@@ -58,7 +58,7 @@ describe("moveAppMember", () => {
     const { plan } = networked(splitPlan());
     const keys = testKeyMaker("moved");
     const { member, privateKey } = moveAppMember(plan.network as never, undefined, keys);
-    const prefix = plan.network?.range.split(".").slice(0, 3).join(".");
+    const prefix = plan.network?.range?.split(".").slice(0, 3).join(".");
     // .1 is the old app server's, .2 the data server's.
     expect(member).toEqual({
       name: "app",

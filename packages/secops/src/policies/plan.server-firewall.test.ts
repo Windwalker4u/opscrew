@@ -51,6 +51,7 @@ interface Networks {
   ssh?: string[];
   web?: string[];
   wireguard?: number;
+  meshSsh?: number;
 }
 
 /**
@@ -58,11 +59,15 @@ interface Networks {
  * firewall's step first, or without it (`firewall: false`), as a provider with a cloud firewall
  * would have it.
  */
-function startupScript({ ssh = WORLD, web = WORLD, wireguard }: Networks, firewall = true) {
+function startupScript(
+  { ssh = WORLD, web = WORLD, wireguard, meshSsh }: Networks,
+  firewall = true,
+) {
   const step = shared("server-firewall.sh.tftpl")
     .replace("${ssh_sources}", ssh.join(" "))
     .replace("${web_sources}", web.join(" "))
-    .replace("${wireguard_port}", wireguard === undefined ? "" : String(wireguard));
+    .replace("${wireguard_port}", wireguard === undefined ? "" : String(wireguard))
+    .replace("${mesh_ssh_port}", meshSsh === undefined ? "" : String(meshSsh));
   return shared("first-boot.sh.tftpl")
     .replace("${server_firewall}", firewall ? step : "")
     .replace("${cloud_config_b64}", Buffer.from("#cloud-config\n").toString("base64"));

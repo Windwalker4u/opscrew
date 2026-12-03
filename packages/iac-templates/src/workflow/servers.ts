@@ -10,7 +10,7 @@ import { POOLER_PORT } from "../catalog/pooler";
 import { APP_KAMAL_PROXY_SERVICE } from "../edge";
 import { publishedOnNetwork } from "../runtime";
 import { standbysOn } from "../runtime/move";
-import { privateAddress } from "../runtime/network";
+import { publishablePrivateAddress } from "../runtime/network";
 import { shellQuote } from "../runtime/services";
 
 /**
@@ -86,10 +86,12 @@ export function portRepair(plan: DeployPlan, server: string): string[] {
 export function standbysPublished(
   plan: DeployPlan,
   server: string,
+  options: { includeUnfilteredMesh?: boolean } = {},
 ): { service: string; port: number; address: string }[] {
   const pooled = server !== APP_SERVER || hasRemoteAppCopies(plan);
   return standbysOn(plan, server).flatMap((service) => {
-    const address = privateAddress(plan, server);
+    const address = publishablePrivateAddress(plan, server, options);
+    if (address === undefined) return [];
     return [
       { service: service.name, port: serviceSpec(service.kind).port, address },
       ...(postgresPooler(service) && pooled

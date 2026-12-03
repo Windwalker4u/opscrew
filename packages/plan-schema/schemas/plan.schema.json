@@ -3033,6 +3033,7 @@
           "pattern": "^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\\/([0-9]|[1-2][0-9]|3[0-2])$"
         },
         "members": {
+          "default": [],
           "type": "array",
           "items": {
             "type": "object",
@@ -3131,9 +3132,240 @@
               }
             ]
           }
+        },
+        "mesh": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "const": "tailscale"
+                },
+                "tags": {
+                  "minItems": 1,
+                  "maxItems": 16,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^tag:[a-z][a-z0-9-]{0,47}$"
+                  }
+                },
+                "operatorTag": {
+                  "type": "string",
+                  "pattern": "^tag:[a-z][a-z0-9-]{0,47}$"
+                },
+                "acceptDns": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "nodes": {
+                  "default": [],
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "address": {
+                        "type": "string",
+                        "format": "ipv4",
+                        "pattern": "^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])$"
+                      },
+                      "dnsName": {
+                        "type": "string",
+                        "maxLength": 253,
+                        "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+                      },
+                      "filtered": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": ["name", "address"],
+                    "additionalProperties": false
+                  }
+                },
+                "appliedPolicy": {
+                  "type": "object",
+                  "properties": {
+                    "groups": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "tagOwners": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "acls": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "action": {
+                            "type": "string",
+                            "const": "accept"
+                          },
+                          "src": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "dst": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "required": ["action", "src", "dst"],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": ["tagOwners", "acls"],
+                  "additionalProperties": false
+                }
+              },
+              "required": ["provider", "tags"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "const": "headscale"
+                },
+                "controlUrl": {
+                  "type": "string",
+                  "maxLength": 253
+                },
+                "tags": {
+                  "minItems": 1,
+                  "maxItems": 16,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^tag:[a-z][a-z0-9-]{0,47}$"
+                  }
+                },
+                "operatorTag": {
+                  "type": "string",
+                  "pattern": "^tag:[a-z][a-z0-9-]{0,47}$"
+                },
+                "acceptDns": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "nodes": {
+                  "default": [],
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "address": {
+                        "type": "string",
+                        "format": "ipv4",
+                        "pattern": "^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])$"
+                      },
+                      "dnsName": {
+                        "type": "string",
+                        "maxLength": 253,
+                        "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+                      },
+                      "filtered": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": ["name", "address"],
+                    "additionalProperties": false
+                  }
+                },
+                "appliedPolicy": {
+                  "type": "object",
+                  "properties": {
+                    "groups": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "tagOwners": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "acls": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "action": {
+                            "type": "string",
+                            "const": "accept"
+                          },
+                          "src": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "dst": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "required": ["action", "src", "dst"],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": ["tagOwners", "acls"],
+                  "additionalProperties": false
+                }
+              },
+              "required": ["provider", "controlUrl", "tags"],
+              "additionalProperties": false
+            }
+          ]
         }
       },
-      "required": ["range", "members"],
       "additionalProperties": false
     },
     "supplyChain": {

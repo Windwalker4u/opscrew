@@ -34,6 +34,7 @@ export const HOST_STEP_IDS = [
   "web-filter",
   "network",
   "network-filter",
+  "tailscale-mesh",
   "public-ssh",
   "fail2ban",
   "unattended-upgrades",
@@ -727,6 +728,11 @@ export interface ApplySecrets {
    * and deleted immediately via shell trap.
    */
   giteaBootstrapEnv?: string;
+  /**
+   * One-shot Tailscale or Headscale pre-auth key (`tailscale-mesh`), delivered only on stdin and
+   * passed via `tailscale up --auth-key=file:/run/opscrew-tailscale.key` (mode 0600, removed on exit).
+   */
+  tailscaleAuthKey?: string;
 }
 
 export type SecretName = keyof ApplySecrets;

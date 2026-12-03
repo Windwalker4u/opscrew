@@ -3,7 +3,7 @@
  * the app's servers and the user's devices (`network`), a service's move between servers (`move`),
  * where services run, and the plan's rules across them.
  */
-import { orText } from "@opscrew/core";
+import { MeshControlUrlSchema, MeshTagSchema, orText, TAILSCALE_INTERFACE } from "@opscrew/core";
 import { z } from "zod";
 import { APP_SERVER, ComponentNameSchema, type PlanService } from "./components";
 import {
@@ -62,32 +62,127 @@ function isNetworkRange(range: string): boolean {
   return size === "24" && ipv4Number(base) % 256 === 0 && inPrivateNetworks(base);
 }
 
-/**
- * `plan.network`: one WireGuard network per app and environment, a full mesh between its servers
- * that the user's devices join. Only public keys: every private key stays on this computer and its
- * own server or device.
- */
-export const NetworkSchema = z.strictObject({
-  /** A `/24` inside 10.200.0.0/13, such as `10.200.4.0/24`. */
-  range: z.cidrv4().refine(isNetworkRange, {
-    message:
-      "must be a /24 network inside 10.200.0.0/13 with its last number 0, such as 10.200.4.0/24",
+/** True for a private or CGNAT IPv4 address (100.64.0.0/10, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16). */
+function isPrivateOrTailnetIpv4(address: string): boolean {
+  const parts = address.split(".").map(Number);
+  const [a = -1, b = -1] = parts;
+  return (
+    (a === 100 && b >= 64 && b <= 127) ||
+    a === 10 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168)
+  );
+}
+
+/** A server's non-secret tailnet identity recorded once it joins a Tailscale/Headscale mesh. */
+export const MeshNodeSchema = z.strictObject({
+  /** `app`, an extra server's name, or an outside monitoring server's name. */
+  name: z.string(),
+  /** Private tailnet IPv4 address (e.g. inside `100.64.0.0/10`); never a public IP. */
+  address: z.ipv4().refine(isPrivateOrTailnetIpv4, {
+    message: "must be a private or tailnet IPv4 address (such as 100.64.0.0/10), never a public IP",
   }),
+  /** Optional MagicDNS host name (e.g. `shop-app.tailnet.ts.net`). */
+  dnsName: z
+    .string()
+    .regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i, {
+      message: "must be a valid MagicDNS hostname",
+    })
+    .max(253)
+    .optional(),
   /**
-   * One per server: `app` and each extra server, and, when this plan sends to another plan's
-   * monitoring server, that server (the outside member, {@link isOutsideMember}).
+   * True once OpsCrew's host-side `network-filter` on `tailscale0` has been applied for this
+   * node's tailnet address. Services are published on the tailnet address only while true.
    */
-  members: z.array(
+  filtered: z.boolean().optional(),
+});
+export type MeshNode = z.output<typeof MeshNodeSchema>;
+
+/** Non-secret record of the exact ACL rules, tag owners, and groups OpsCrew last wrote to the tailnet policy. */
+export const MeshAppliedPolicySchema = z.strictObject({
+  groups: z.record(z.string(), z.array(z.string())).optional(),
+  tagOwners: z.record(z.string(), z.array(z.string())),
+  acls: z.array(
     z.strictObject({
-      /** `app`, an extra server's name, or the outside member's (`owner.server`). */
-      name: z.string(),
-      address: z.ipv4(),
-      /** The UDP port it listens on; it names the interface ({@link networkInterface}). */
-      port: z.int().min(FIRST_PORT).max(65535),
-      publicKey: WireGuardKeySchema,
+      action: z.literal("accept"),
+      src: z.array(z.string()),
+      dst: z.array(z.string()),
     }),
   ),
-  /** The user's devices on the network. */
+});
+export type MeshAppliedPolicy = z.output<typeof MeshAppliedPolicySchema>;
+
+export { MeshControlUrlSchema, MeshTagSchema, TAILSCALE_INTERFACE };
+
+/**
+ * Optional Tailscale or self-hosted Headscale mesh backend (`network.mesh`, Feature 056 / #82).
+ * Can run as a standalone mesh (no WireGuard `range`/`members`) or alongside an existing WireGuard
+ * network. Never holds auth keys, OAuth secrets, or pre-auth keys.
+ */
+export const MeshConfigSchema = z.discriminatedUnion("provider", [
+  z.strictObject({
+    provider: z.literal("tailscale"),
+    /** ACL tags advertised by servers joining the tailnet (e.g. `tag:opscrew-shop`). */
+    tags: z.array(MeshTagSchema).min(1).max(16),
+    /** Optional operator device tag allowed to reach servers over SSH and dashboards. */
+    operatorTag: MeshTagSchema.optional(),
+    /** Whether servers accept Tailscale MagicDNS (default false to keep host DNS untouched). */
+    acceptDns: z.boolean().default(false),
+    /** Joined servers and their private tailnet addresses (populated on join). */
+    nodes: z.array(MeshNodeSchema).default(() => []),
+    /** Exact ACL section OpsCrew last wrote, so future updates/removals replace only OpsCrew's own entries. */
+    appliedPolicy: MeshAppliedPolicySchema.optional(),
+  }),
+  z.strictObject({
+    provider: z.literal("headscale"),
+    /** HTTPS URL of the user's self-hosted Headscale coordination server (no embedded login). */
+    controlUrl: MeshControlUrlSchema,
+    /** ACL tags advertised by servers joining the Headscale tailnet. */
+    tags: z.array(MeshTagSchema).min(1).max(16),
+    /** Optional operator device tag allowed to reach servers over SSH and dashboards. */
+    operatorTag: MeshTagSchema.optional(),
+    /** Whether servers accept Headscale MagicDNS (default false). */
+    acceptDns: z.boolean().default(false),
+    /** Joined servers and their private tailnet addresses (populated on join). */
+    nodes: z.array(MeshNodeSchema).default(() => []),
+    /** Exact ACL section OpsCrew last wrote, so future updates/removals replace only OpsCrew's own entries. */
+    appliedPolicy: MeshAppliedPolicySchema.optional(),
+  }),
+]);
+export type MeshConfig = z.output<typeof MeshConfigSchema>;
+
+/**
+ * `plan.network`: either OpsCrew's WireGuard network (a `/24` `range` and `members` with public
+ * keys), a standalone Tailscale or self-hosted Headscale mesh (`mesh` with no WireGuard `range` or
+ * `members`), or both together (when a mesh is added to an existing WireGuard network). Every
+ * private key and auth key stays out of git, plans, logs, and Terraform state.
+ */
+export const NetworkSchema = z.strictObject({
+  /** A `/24` inside 10.200.0.0/13, such as `10.200.4.0/24`. Required for WireGuard; omitted in mesh-only mode. */
+  range: z
+    .cidrv4()
+    .refine(isNetworkRange, {
+      message:
+        "must be a /24 network inside 10.200.0.0/13 with its last number 0, such as 10.200.4.0/24",
+    })
+    .optional(),
+  /**
+   * WireGuard server members: `app` and each extra server (and an outside monitoring server).
+   * Empty in mesh-only mode (`mesh` without WireGuard).
+   */
+  members: z
+    .array(
+      z.strictObject({
+        /** `app`, an extra server's name, or the outside member's (`owner.server`). */
+        name: z.string(),
+        address: z.ipv4(),
+        /** The UDP port it listens on; it names the interface ({@link networkInterface}). */
+        port: z.int().min(FIRST_PORT).max(65535),
+        publicKey: WireGuardKeySchema,
+      }),
+    )
+    .default(() => []),
+  /** The user's WireGuard devices on the network. */
   devices: z
     .array(
       z.strictObject({
@@ -115,6 +210,8 @@ export const NetworkSchema = z.strictObject({
    * which `opscrew secure --open-public-ssh` restores.
    */
   publicSshAllowedCidrs: z.array(z.union([z.cidrv4(), z.cidrv6()])).optional(),
+  /** Optional Tailscale or self-hosted Headscale mesh backend beside or instead of WireGuard (056). */
+  mesh: MeshConfigSchema.optional(),
 });
 
 /**
@@ -273,6 +370,54 @@ export function hasRemoteAppCopies(plan: {
 /** A network member's WireGuard interface on its server: `wg-opscrew<port - 51820>`. */
 export function networkInterface(member: { port: number }): string {
   return `wg-opscrew${member.port - FIRST_PORT}`;
+}
+
+/** True when `network` uses Tailscale/Headscale only (no WireGuard members). */
+export function isMeshOnlyNetwork(network: Pick<Network, "members" | "mesh"> | undefined): boolean {
+  return network?.mesh !== undefined && network.members.length === 0;
+}
+
+/**
+ * True when `server`'s private address is safe to publish Docker ports on: always true outside
+ * mesh-only mode (WireGuard installs its own `network-filter`), and in mesh-only mode ONLY once
+ * OpsCrew's `network-filter` host plan on `tailscale0` has been applied (`node.filtered === true`).
+ */
+export function isMeshNodeFiltered(
+  network: Pick<Network, "members" | "mesh"> | undefined,
+  server: string,
+): boolean {
+  if (!isMeshOnlyNetwork(network)) return true;
+  return network?.mesh?.nodes.find((n) => n.name === server)?.filtered === true;
+}
+
+/**
+ * The private IPv4 address of `server` (`app`, an extra server, or an outside monitoring server)
+ * on `network`: its WireGuard member address when present, else its Tailscale/Headscale tailnet
+ * address (`network.mesh.nodes`), or `undefined` when absent.
+ */
+export function networkMemberAddress(
+  network: Pick<Network, "members" | "mesh"> | undefined,
+  server: string,
+): string | undefined {
+  return (
+    network?.members.find((m) => m.name === server)?.address ??
+    network?.mesh?.nodes.find((n) => n.name === server)?.address
+  );
+}
+
+/**
+ * The private network interface SSH stays open on when public SSH is closed: `tailscale0` when
+ * `network.mesh` (Tailscale or Headscale) is configured, else the member's WireGuard interface.
+ */
+export function networkSshInterface(
+  network: Pick<Network, "mesh"> | undefined,
+  member?: { port: number },
+): string {
+  if (network?.mesh !== undefined) return TAILSCALE_INTERFACE;
+  if (member === undefined) {
+    throw new Error("A WireGuard member is required when network.mesh is not configured.");
+  }
+  return networkInterface(member);
 }
 
 /** What {@link checkPlacement} reads of a plan. */
@@ -568,7 +713,10 @@ function checkReplicas(
         [...at, "server"],
         `names no server of the plan: "${replica.server}"; ${instead}add it to servers[] first`,
       );
-    } else if (!plan.network?.members.some((member) => member.name === replica.server)) {
+    } else if (
+      !plan.network?.members.some((member) => member.name === replica.server) &&
+      !plan.network?.mesh?.nodes.some((node) => node.name === replica.server)
+    ) {
       issue(
         [...at, "server"],
         `is not on the private network: network has no member "${replica.server}"; run opscrew design to add it`,
@@ -631,6 +779,72 @@ function checkNetwork(
 ): void {
   const expected = [APP_SERVER, ...servers];
   const everyServer = servers.length > 0 ? `${APP_SERVER} and ${servers.join(", ")}` : APP_SERVER;
+
+  // Validate mesh nodes when a Tailscale/Headscale mesh is configured.
+  if (network.mesh !== undefined) {
+    const seenNodes = new Set<string>();
+    const seenAddrs = new Map<string, string>();
+    for (const [i, node] of network.mesh.nodes.entries()) {
+      const outside = monitoringOf(plan)?.where;
+      const isOutside =
+        outside?.kind === "shared" &&
+        node.name === outside.owner.server &&
+        node.name !== APP_SERVER &&
+        !servers.includes(node.name);
+      if (!expected.includes(node.name) && !isOutside) {
+        const which =
+          servers.length > 0
+            ? `"${APP_SERVER}" or the name of one of servers (${servers.join(", ")})`
+            : `"${APP_SERVER}": the plan has no extra servers`;
+        issue(
+          ["network", "mesh", "nodes", i, "name"],
+          `names no server of the plan: "${node.name}"; a mesh node is ${which}`,
+        );
+      } else if (seenNodes.has(node.name)) {
+        issue(
+          ["network", "mesh", "nodes", i, "name"],
+          `"${node.name}" is already listed in network.mesh.nodes; each server appears once`,
+        );
+      }
+      seenNodes.add(node.name);
+      const other = seenAddrs.get(node.address);
+      if (other !== undefined) {
+        issue(
+          ["network", "mesh", "nodes", i, "address"],
+          `${node.address} is already the tailnet address of ${other}; give each server its own`,
+        );
+      }
+      seenAddrs.set(node.address, node.name);
+    }
+  }
+
+  // Standalone Tailscale/Headscale mesh mode: no WireGuard range, members, or WireGuard devices.
+  if (isMeshOnlyNetwork(network) && network.range === undefined) {
+    if (network.devices.length > 0) {
+      issue(
+        ["network", "devices"],
+        "requires a WireGuard network (range and members); in mesh-only mode, join devices through Tailscale or Headscale",
+      );
+    }
+    if (network.grants.length > 0) {
+      for (const [i, grant] of network.grants.entries()) {
+        issue(
+          ["network", "grants", i, "device"],
+          `names no WireGuard device of the network: "${grant.device}"; add it with WireGuard (opscrew vpn add ${grant.device})`,
+        );
+      }
+    }
+    return;
+  }
+
+  if (network.range === undefined) {
+    issue(
+      ["network", "range"],
+      "is required for a WireGuard network: must be a /24 inside 10.200.0.0/13, such as 10.200.4.0/24",
+    );
+    return;
+  }
+
   const members = new Set<string>();
   for (const [i, member] of network.members.entries()) {
     const { name } = member;

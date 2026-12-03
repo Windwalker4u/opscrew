@@ -151,8 +151,12 @@ interface SetupNeeds {
  */
 export function stackAddresses(owner: DeployPlan, senders: readonly DeployPlan[]): string[] {
   return [owner, ...senders].flatMap((plan) => {
-    const self = plan.network?.members.find((m) => m.name === monitoringServerName(plan));
-    return self === undefined ? [] : [self.address];
+    const server = monitoringServerName(plan);
+    if (server === undefined) return [];
+    const address =
+      plan.network?.members.find((m) => m.name === server)?.address ??
+      plan.network?.mesh?.nodes.find((n) => n.name === server)?.address;
+    return address === undefined ? [] : [address];
   });
 }
 

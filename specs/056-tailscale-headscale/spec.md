@@ -1,0 +1,37 @@
+# Specification: Tailscale and Headscale Private Mesh Network (Feature 056)
+
+**Status:** Implemented (PR 1 of 2) | **Issue:** `#82`
+
+## Problem Statement
+
+Feature `018` links an app's servers and operator devices over plain WireGuard (`wg-opscrew0`) with zero external accounts, but requires opening a UDP port on every server and managing peer `.conf` files whenever servers change. Users who sit behind NAT/CGNAT, already run a Tailscale tailnet, or prefer a self-hosted Headscale coordinator (`v0.29.8`, `BSD-3-Clause`) need a real private mesh alternative beside `018` — with zero WireGuard overhead in mesh-only mode, host-side defense-in-depth filtering on `tailscale0`, automated least-privilege ACL management, and strict secret hygiene.
+
+## Two-PR Scope Split (Core Lead Decision)
+
+- **PR 1 (this PR):** Standalone mesh-only mode (`plan.network.mesh` + `mesh.nodes`), additive mode beside existing WireGuard, host-side `tailscale0` `network-filter`, Docker `tailscaled` reboot ordering drop-in, hash-approved `tailscale-mesh` join/leave, automated Tailscale Policy API v2 & Headscale CLI ACL merge/apply/removal, `opscrew secure --close-public-ssh` on mesh-only apps, `status`/`vpn list`/`drift`, and pinned Headscale `v0.29.8` config/compose rendering & user docs.
+- **PR 2 (follow-up 056 PR):** Deploying and managing a self-hosted Headscale coordinator directly on the user's own server behind TLS through OpsCrew's Caddy edge proxy (with pinned `v0.29.8` image, version tracking in `plan.yaml`, and sequential upgrade checks).
+
+## User Stories
+
+### US-1: Standalone mesh-only mode and additive mixed mode
+As a user, I can run `opscrew vpn mesh tailscale` or `opscrew vpn mesh headscale --control-url https://...` on a fresh app to create a standalone mesh-only `plan.network` with zero WireGuard range, members, keys, `wireguard_port`, or WireGuard host plans. OpsCrew records each server's tailnet IPv4 (and optional MagicDNS name) in `network.mesh.nodes`, publishes private services (Portainer, extra-server databases, monitoring) on those tailnet addresses, protects them with a host-side `network-filter` on `tailscale0`, and orders Docker after `tailscaled` across reboots. On an app that already has WireGuard, OpsCrew keeps WireGuard intact and adds the mesh beside it. When choosing Tailscale, OpsCrew always displays the Tailscale Personal non-commercial notice.
+
+### US-2: Hash-approved server join/leave with zero secret leakage
+As an operator, I can join or leave each app server via hash-approved `tailscale-mesh` host plans (`opscrew vpn mesh <tailscale|headscale> --approve <hash>`). OpsCrew asks for a **reusable, pre-authorised, non-ephemeral** tagged auth key (working across multi-server apps and surviving reboots), reads it only at apply time from `OPSCREW_MESH_AUTHKEY`, `TS_AUTHKEY`, or a hidden prompt (never a CLI flag), delivers it over SSH stdin into a root-only `0600` `/run/opscrew-tailscale.key` removed on exit, passes `--auth-key=file:...`, and verifies identity via `tailscale status --json --peers=false` + `tailscale debug prefs` (checking `BackendState`, `Self.HostName`, `Self.Tags`, and `ControlURL`).
+
+### US-3: Automated least-privilege ACL merge, approval, apply, and `--remove` cleanup
+As an operator, OpsCrew merges its least-privilege tagged ACL section into my existing tailnet policy without deleting or overwriting user rules/owners (refusing conflicts naming the conflicting rule or tag owner, preserving legacy `"ACLs"`/`"TagOwners"` casing, and diffing against the exact raw policy text so comment removal is visible):
+- **Tailscale:** Uses an OAuth client scoped solely to `policy_file` (`OPSCREW_TAILSCALE_OAUTH_CLIENT_ID` and `OPSCREW_TAILSCALE_OAUTH_CLIENT_SECRET`), validates via `POST /acl/validate`, requests SHA-256 hash-bound approval of the diff, and writes with `If-Match: <ETag>`.
+- **Headscale (`v0.29.8`):** Never emits `autogroup:admin` (Headscale supports only `internet`, `member`, `tagged`, `self`, `nonroot`, `danger-all`); instead defines `groups["group:opscrew-admins"]` (customizable via `--admin-user`), warns explicitly when writing the first policy to an empty allow-all Headscale, validates with `headscale policy check --file`, and applies via `headscale policy set --file` (or policy file + reload) inside the hash-approved host plan, normalizing trailing newlines on `headscale policy get` verification.
+- On `opscrew vpn mesh --remove`, OpsCrew takes its managed section back out of the tailnet policy through the same approved write.
+
+### US-4: Status, drift, closing public SSH, and safe removal guards
+As an operator, `opscrew status`, `opscrew vpn list`, and `opscrew drift` show live mesh state and detect when a server left the mesh. In mesh-only mode, `opscrew secure --close-public-ssh` verifies this computer is on the tailnet, keeps SSH on `tailscale0`, and connects OpsCrew via the tailnet address (in mixed mode, WireGuard remains required). `opscrew vpn mesh --remove` refuses in mesh-only mode while public SSH is closed or while extra servers or privately published services still depend on the mesh as their only private network.
+
+## Functional Requirements
+
+- **FR-5601 (Core & Plan schema):** Single source of truth in `@opscrew/core` for `TAILSCALE_INTERFACE = "tailscale0"`, `MeshTagSchema`, `MeshControlUrlSchema` (HTTPS only, no embedded logins), and `tskey-` / `hskey-` redaction rules + `fakeSecret("tailscale-key" | "headscale-key")`. Optional `network.mesh` (`tailscale` | `headscale`, `tags`, `operatorTag`, `acceptDns`, `nodes[]`) and mesh-only `NetworkSchema` (`range` optional, `members` default `[]`) in `@opscrew/plan-schema`, regenerating `schemas/plan.schema.json`.
+- **FR-5602 (Host-side filter & reboot ordering):** Support `tailscale0` in `@opscrew/connector-ssh-host` `network-filter` (`planMeshNetworkFilter`), applied in `provision`/`applyNetworkPlans` for mesh-only apps with zero WireGuard steps. Install/remove `/etc/systemd/system/docker.service.d/opscrew-tailscale.conf` ordering Docker after `tailscaled.service` and waiting for `tailscale0` IPv4 on boot.
+- **FR-5603 (Host plan, inspection & verification):** `tailscale-mesh` host step with stdin-only `tailscaleAuthKey`, `tailscale status --json --peers=false` + `tailscale debug prefs` identity check (hostname + tags + controlUrl), Headscale CLI policy check/apply/remove (`headscale policy check --file`, trailing-newline hash normalization), read-only `TAILSCALE_INSPECT_SNIPPET`, and `tailscale0` `public-ssh` support.
+- **FR-5604 (ACL policy engine & Headscale `v0.29.8` bundle):** `buildMeshAclPolicy`, `renderMeshAclPolicy`, `stripHujson`, `mergeMeshAclPolicy`, `removeMeshAclPolicy`, `renderHeadscaleConfig`, `renderHeadscaleCompose` (`ghcr.io/juanfont/headscale:v0.29.8`), and `renderMeshJoinGuidance` in `@opscrew/iac-templates`.
+- **FR-5605 (Agents, CLI & Docs):** `vpnMesh` (join, Tailscale Policy API v2, Headscale CLI policy, node recording, removal guards & ACL cleanup), `applyNetworkPlans` / `serverHostPlans` mesh-only `tailscale0` filter, `closePublicSsh`/`openPublicSsh`/`privateReach`, `readNetwork`, `networkStatusLines`, `serversDrift`, CLI `opscrew vpn mesh`, and `docs/guide/private-network.md`.

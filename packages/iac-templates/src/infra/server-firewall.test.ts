@@ -491,6 +491,8 @@ describe("the server firewall's step, for a provider with no cloud firewall", ()
         { sshSources: ["198.51.100.0/24"], webSources: [], wireguardPort: 51821 },
         // Public SSH closed: no SSH rule at all.
         { sshSources: [], webSources: ["0.0.0.0/0", "::/0"], wireguardPort: 51820 },
+        // Mesh-only server with public SSH closed: keeps SSH on tailscale0 and forwards tailscale0.
+        { sshSources: [], webSources: ["0.0.0.0/0", "::/0"], meshSshPort: 22 },
       ];
       for (const rules of cases) {
         const result = rulesFile(rules);
@@ -503,6 +505,12 @@ describe("the server firewall's step, for a provider with no cloud firewall", ()
       expect(open.join("\n")).not.toContain("0/0");
       const closed = serverFirewallTable(cases[3] as ServerFirewallRules);
       expect(closed.filter((line) => line.includes("dport 22"))).toEqual([]);
+      const meshClosed = serverFirewallTable(cases[4] as ServerFirewallRules);
+      expect(meshClosed).toContain('iifname "tailscale0" tcp dport 22 accept');
+      expect(meshClosed).toContain('iifname "tailscale0" accept');
+      expect(meshClosed.filter((line) => line.includes("dport 22"))).toEqual([
+        'iifname "tailscale0" tcp dport 22 accept',
+      ]);
     },
   );
 
@@ -546,5 +554,64 @@ describe("the server firewall's step, for a provider with no cloud firewall", ()
     });
     expect(check.stderr).toBe("");
     expect(check.status).toBe(0);
+  });
+
+  it("wires mesh_ssh_port = 22 on Kamatera servers when plan.network.mesh is configured (keeping SSH on tailscale0 even with public SSH closed)", async () => {
+    const { renderInfra } = await import("./index");
+    const { testPlan } = await import("../__fixtures__/plans");
+    const { DeployPlanSchema } = await import("@opscrew/plan-schema");
+    const base = testPlan();
+    const meshKamatera = DeployPlanSchema.parse({
+      ...base,
+      target: {
+        provider: "kamatera",
+        mode: "vps-compose",
+        location: "EU-FR",
+        serverType: "A-2-4",
+        backups: false,
+        edge: "caddy",
+      },
+      security: { ...base.security, sshAllowedCidrs: [] },
+      servers: [
+        {
+          name: "data",
+          target: {
+            provider: "kamatera",
+            mode: "vps-compose",
+            location: "EU-FR",
+            serverType: "A-2-4",
+            backups: false,
+          },
+        },
+      ],
+      services: base.services.map((s) => (s.kind === "postgres" ? { ...s, server: "data" } : s)),
+      network: {
+        members: [],
+        devices: [],
+        grants: [],
+        publicSsh: false,
+        mesh: {
+          provider: "tailscale",
+          tags: ["tag:opscrew-shop"],
+          nodes: [
+            { name: "app", address: "100.64.0.10", filtered: true },
+            { name: "data", address: "100.64.0.11", filtered: true },
+          ],
+        },
+      },
+    });
+    const files = renderInfra(meshKamatera, {
+      opscrewVersion: "0.0.0-test",
+      github: { owner: "acme", repo: "shop" },
+      deploySshPublicKey: PUBLIC_KEY,
+    });
+    const main = files.find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
+    expect(main).toMatch(/mesh_ssh_port\s+=\s+22/);
+    // Both app server and extra server receive mesh_ssh_port = 22.
+    expect(main.match(/mesh_ssh_port\s+=\s+22/g)).toHaveLength(2);
+    const fwTemplate =
+      files.find((f) => f.path.endsWith("/server-firewall.sh.tftpl"))?.content ?? "";
+    expect(fwTemplate).toContain('iifname "tailscale0" tcp dport %s accept');
+    expect(fwTemplate).toContain('iifname "tailscale0" accept');
   });
 });
