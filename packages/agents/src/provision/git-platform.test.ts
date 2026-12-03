@@ -675,7 +675,7 @@ describe("git-platform agents integration (Azure DevOps, 059)", () => {
       "The pipeline pushes the image to your registry acr (acmeshop.azurecr.io), logging in with OPSCREW_REGISTRY_USER and OPSCREW_REGISTRY_TOKEN.",
     );
     expect(details).toContain(
-      "Registers the pipeline .azure-pipelines/opscrew-deploy.yml and lets only it, and only from the branch main, use the variable group opscrew-production, the deploy key's secure file opscrew-production-ssh-key and the environment production; no other pipeline may use them.",
+      "Registers the pipeline .azure-pipelines/opscrew-deploy.yml in the folder \\OpsCrew\\web and lets only it, and only from the branch main, use the variable group opscrew-production, the deploy key's secure file opscrew-production-ssh-key and the environment production; no other pipeline may use them.",
     );
     expect(details).toContain(
       "Turns off pipeline variables in the project holding acme/Shop/web: no one can set a variable when starting a pipeline. This applies to every pipeline in that project, your own included.",

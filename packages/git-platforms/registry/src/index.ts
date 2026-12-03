@@ -35,7 +35,12 @@ export interface GitPlatformWording {
    * The secrets approval's line for what the client's `ensurePipeline` registers and lets only the
    * pipeline use; every platform whose client has `ensurePipeline` has it.
    */
-  pipelineAccess?(input: { workflowFile: string; environment: string; branch: string }): string;
+  pipelineAccess?(input: {
+    remote: GitPlatformRemote;
+    workflowFile: string;
+    environment: string;
+    branch: string;
+  }): string;
 }
 
 const WORDING: Readonly<Record<string, GitPlatformWording>> = {

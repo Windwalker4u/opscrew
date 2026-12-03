@@ -41,8 +41,35 @@ const SECURE_FILES_API = "7.2-preview.1";
 // https://learn.microsoft.com/en-us/rest/api/azure/devops/approvalsandchecks/check-configurations/add?view=azure-devops-rest-7.1
 const CHECKS_API = "7.1-preview.1";
 
-/** OpsCrew's pipelines live in this folder, which marks them as OpsCrew's (D17). */
-const PIPELINE_FOLDER = "\\OpsCrew";
+/**
+ * What a pipeline folder's name can't hold. Microsoft Learn publishes no list for build pipeline
+ * folders, whose paths are `\`-separated with a leading `\`
+ * (https://learn.microsoft.com/en-us/azure/devops/pipelines/yaml-schema/resources-pipelines-pipeline,
+ * `source`), so this is its rule for version control folders, `\ / : * ? " < > ;`, with `|` and
+ * the control characters every Azure DevOps name refuses
+ * (https://learn.microsoft.com/en-us/azure/devops/organizations/settings/naming-restrictions:
+ * "General considerations", "TFVC files").
+ */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it refuses.
+const NOT_IN_FOLDER = /[\\/:*?"<>;|\u0000-\u001f]/;
+
+/**
+ * The folder of a repository's pipelines, `\OpsCrew\<repository>`, which marks them as OpsCrew's
+ * (D17) and keeps them apart from another repository's in the project: Azure DevOps requires a
+ * pipeline's name to be unique within its folder.
+ */
+function pipelineFolder(remote: Pick<GitPlatformRemote, "repo">): string {
+  if (NOT_IN_FOLDER.test(remote.repo)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `The Azure DevOps repository name ${JSON.stringify(remote.repo)} can't name OpsCrew's pipeline folder \\OpsCrew\\<repository>: a pipeline folder can't hold \\ / : * ? " < > ; | or control characters, so nothing was changed.`,
+      {
+        hint: "Rename the repository in Azure DevOps (Project settings > Repositories), point origin at its new address, then run the command again.",
+      },
+    );
+  }
+  return `\\OpsCrew\\${remote.repo}`;
+}
 /** The deploy key goes to a secure file, never a variable (D15). */
 const DEPLOY_KEY_PREFIX = "-----BEGIN OPENSSH PRIVATE KEY-----";
 /**
@@ -79,11 +106,12 @@ const MANAGED_VARIABLE = { OPSCREW_MANAGED: { value: "true", isSecret: false } }
  * registers and what only that pipeline, from `branch`, may use (spec 059 FR-5919).
  */
 export function azurePipelineAccess(input: {
+  remote: GitPlatformRemote;
   workflowFile: string;
   environment: string;
   branch: string;
 }): string {
-  return `Registers the pipeline ${input.workflowFile} and lets only it, and only from the branch ${input.branch}, use the variable group ${groupName(input.environment)}, the deploy key's secure file ${secureFileName(input.environment)} and the environment ${input.environment}; no other pipeline may use them. The environment runs one deploy or rollback at a time.`;
+  return `Registers the pipeline ${input.workflowFile} in the folder ${pipelineFolder(input.remote)} and lets only it, and only from the branch ${input.branch}, use the variable group ${groupName(input.environment)}, the deploy key's secure file ${secureFileName(input.environment)} and the environment ${input.environment}; no other pipeline may use them. The environment runs one deploy or rollback at a time.`;
 }
 
 /** OpsCrew's ownership marker, in the description of what it creates (D17). */
@@ -137,7 +165,11 @@ const EnvironmentSchema = z.looseObject({
   name: z.string(),
   description: z.string().nullable().optional(),
 });
-const DefinitionSchema = z.looseObject({ id: z.number(), name: z.string() });
+const DefinitionSchema = z.looseObject({
+  id: z.number(),
+  name: z.string(),
+  repository: z.looseObject({ id: z.string() }).nullable().optional(),
+});
 const PermissionsSchema = z.looseObject({
   allPipelines: z.looseObject({ authorized: z.boolean() }).nullable().optional(),
   pipelines: z
@@ -836,11 +868,39 @@ export class AzureDevOpsClient implements GitPlatformClient {
     }
   }
 
-  async #findDefinition(remote: GitPlatformRemote, name: string): Promise<number | undefined> {
-    const url = this.#url(remote, "build/definitions", API, { name, path: PIPELINE_FOLDER });
+  /**
+   * The id of this repository's pipeline `name` in its folder
+   * (https://learn.microsoft.com/en-us/rest/api/azure/devops/build/definitions/list?view=azure-devops-rest-7.1):
+   * filtered by the repository (Azure Repos Git is `TfsGit` there), with full definitions so each
+   * names its repository, and refused when one is another repository's.
+   */
+  async #findDefinition(
+    remote: GitPlatformRemote,
+    repo: { id: string },
+    name: string,
+  ): Promise<number | undefined> {
+    const folder = pipelineFolder(remote);
+    const url = this.#url(remote, "build/definitions", API, {
+      name,
+      path: folder,
+      repositoryId: repo.id,
+      repositoryType: "TfsGit",
+      includeAllProperties: "true",
+    });
     const op = { what: `find pipeline ${name}`, scope: SCOPES.build };
-    return (await this.#get(url, op, List(DefinitionSchema))).value.find((d) => d.name === name)
-      ?.id;
+    const found = (await this.#get(url, op, List(DefinitionSchema))).value.find(
+      (d) => d.name === name,
+    );
+    if (found && found.repository?.id.toLowerCase() !== repo.id.toLowerCase()) {
+      throw new OpsCrewError(
+        "PROVIDER_ERROR",
+        `Azure DevOps returned the pipeline ${folder}\\${name} of another repository for ${remote.fullPath}, so OpsCrew stopped before using it: it would build the wrong repository.`,
+        {
+          hint: `Move or rename that pipeline in Azure DevOps (Pipelines > All), then run \`opscrew provision\` again.`,
+        },
+      );
+    }
+    return found?.id;
   }
 
   async #permissions(remote: GitPlatformRemote, resource: Resource) {
@@ -1004,9 +1064,9 @@ export class AzureDevOpsClient implements GitPlatformClient {
   }
 
   /**
-   * Registers `workflowFile` as the pipeline `\OpsCrew\<file's base name>` (Azure DevOps runs no
-   * file without one), creates the environment's variable group and environment when they are
-   * missing, and lets only that pipeline, from `branch` only, use the group and the deployment
+   * Registers `workflowFile` as the pipeline `\OpsCrew\<repository>\<file's base name>` (Azure
+   * DevOps runs no file without one), creates the environment's variable group and environment
+   * when they are missing, and lets only that pipeline, from `branch` only, use the group and the deployment
    * environment: open access off, every other pipeline off, one Branch control check on each, for
    * `branch`. The deploy key's secure file gets the same when `setSecret` uploads it. The
    * environment gets its Exclusive lock before any other change here, so the pipeline's
@@ -1017,8 +1077,12 @@ export class AzureDevOpsClient implements GitPlatformClient {
     input: { workflowFile: string; environment: string; branch: string },
   ): Promise<void> {
     const env = input.environment;
-    // Every refusal (a group, environment or secure file that isn't OpsCrew's) comes before any
-    // change.
+    // Every refusal (a repository name no folder holds, another repository's pipeline, a group,
+    // environment or secure file that isn't OpsCrew's) comes before any change.
+    const folder = pipelineFolder(remote);
+    const name = pipelineName(input.workflowFile);
+    const repo = await this.#repo(remote);
+    let pipeline = await this.#findDefinition(remote, repo, name);
     const owned = await this.#owned(remote, env);
     const environment = owned.environment ?? (await this.#ensureEnvironment(remote, env));
     const environmentResource: Resource = {
@@ -1027,15 +1091,12 @@ export class AzureDevOpsClient implements GitPlatformClient {
       name: environment.name,
     };
     await this.#ensureExclusiveLock(remote, environmentResource);
-    const name = pipelineName(input.workflowFile);
-    let pipeline = await this.#findDefinition(remote, name);
     if (pipeline === undefined) {
-      const repo = await this.#repo(remote);
       const op = { what: `register pipeline ${name}`, scope: SCOPES.build };
       const { json } = await this.#request("POST", this.#url(remote, "pipelines", API), op, {
         body: {
           name,
-          folder: PIPELINE_FOLDER,
+          folder,
           configuration: {
             type: "yaml",
             path: input.workflowFile.replace(/^\/+/, ""),
@@ -1066,7 +1127,7 @@ export class AzureDevOpsClient implements GitPlatformClient {
       );
     }
     const name = pipelineName(workflowFile);
-    const id = await this.#findDefinition(remote, name);
+    const id = await this.#findDefinition(remote, await this.#repo(remote), name);
     if (id === undefined) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
@@ -1144,7 +1205,8 @@ export class AzureDevOpsClient implements GitPlatformClient {
   ): Promise<GitPlatformPipelineRun[]> {
     let definition: number | undefined;
     if (options?.workflowFile !== undefined) {
-      definition = await this.#findDefinition(remote, pipelineName(options.workflowFile));
+      const name = pipelineName(options.workflowFile);
+      definition = await this.#findDefinition(remote, await this.#repo(remote), name);
       if (definition === undefined) return [];
     }
     const url = this.#url(remote, "build/builds", API, {

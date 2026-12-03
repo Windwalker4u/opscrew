@@ -460,7 +460,7 @@ describe("the deploy key's secure file", () => {
     });
     const upload = api.calls.find((c) => c.method === "POST" && c.path.endsWith("securefiles"));
     expect(upload?.headers["Content-Type"]).toBe("application/octet-stream");
-    const pipeline = api.state.pipelines.find((p) => p.folder === "\\OpsCrew")?.id;
+    const pipeline = api.state.pipelines.find((p) => p.folder === "\\OpsCrew\\web")?.id;
     expect(api.state.permissions.get(`securefile/${file?.id}`)).toEqual({
       allPipelines: { authorized: false },
       pipelines: [{ id: pipeline, authorized: true }],
@@ -515,11 +515,11 @@ describe("the deploy key's secure file", () => {
 describe("ensurePipeline", () => {
   it("registers the file, and lets only that pipeline from the branch use each resource", async () => {
     const { api, client } = await provisioned();
-    const pipeline = api.state.pipelines.find((p) => p.folder === "\\OpsCrew");
+    const pipeline = api.state.pipelines.find((p) => p.folder === "\\OpsCrew\\web");
     expect(pipeline).toEqual({
       id: expect.any(Number),
       name: "opscrew-deploy",
-      folder: "\\OpsCrew",
+      folder: "\\OpsCrew\\web",
       configuration: {
         type: "yaml",
         path: ".azure-pipelines/opscrew-deploy.yml",
@@ -742,6 +742,105 @@ describe("ensurePipeline", () => {
       branch: "main",
     });
     expect(api.state.checks.filter((c) => isLock(c.type))).toHaveLength(1);
+  });
+
+  it("gives each repository of a project its own pipeline, in its own folder, and never reuses another's", async () => {
+    const { api, client } = setup();
+    const app = remoteOf("https://dev.azure.com/acme/Shop/_git/app");
+    api.state.otherRepos.push({
+      ...api.state.repo,
+      id: "app-guid",
+      name: "app",
+      webUrl: "https://dev.azure.com/acme/Shop/_git/app",
+    });
+    const workflowFile = ".azure-pipelines/opscrew-deploy.yml";
+    await client.ensurePipeline(remote, {
+      workflowFile,
+      environment: "production",
+      branch: "main",
+    });
+    await client.ensurePipeline(app, { workflowFile, environment: "staging", branch: "main" });
+    // Both again: each finds its own, and nothing new is registered.
+    await client.ensurePipeline(remote, {
+      workflowFile,
+      environment: "production",
+      branch: "main",
+    });
+    await client.ensurePipeline(app, { workflowFile, environment: "staging", branch: "main" });
+    const ofRepo = (p: { configuration: unknown }) =>
+      (p.configuration as { repository: { id: string } }).repository.id;
+    expect(api.state.pipelines.map((p) => [p.name, p.folder, ofRepo(p)])).toEqual([
+      ["opscrew-deploy", "\\OpsCrew\\web", "repo-guid"],
+      ["opscrew-deploy", "\\OpsCrew\\app", "app-guid"],
+    ]);
+    const [web, other] = api.state.pipelines;
+    // The lookup names the folder, the repository and its type.
+    const lookup = api.calls.find((c) => c.path.endsWith("build/definitions"));
+    expect(Object.fromEntries(lookup?.query ?? [])).toEqual({
+      name: "opscrew-deploy",
+      path: "\\OpsCrew\\web",
+      repositoryId: "repo-guid",
+      repositoryType: "TfsGit",
+      includeAllProperties: "true",
+      "api-version": "7.1",
+    });
+    // Each repository's runs start and list its own pipeline.
+    await client.triggerPipeline(app, { ref: "main", workflowFile });
+    expect(api.calls.at(-1)?.path).toBe(`/Shop/_apis/pipelines/${other?.id}/runs`);
+    await client.triggerPipeline(remote, { ref: "main", workflowFile });
+    expect(api.calls.at(-1)?.path).toBe(`/Shop/_apis/pipelines/${web?.id}/runs`);
+    await client.listPipelineRuns(app, { workflowFile });
+    expect(api.calls.at(-1)?.query.get("definitions")).toBe(String(other?.id));
+  });
+
+  it("refuses a pipeline of another repository that Azure DevOps returns for this one", async () => {
+    const { api, client } = setup();
+    await client.ensureEnvironment(remote, "production");
+    api.reply("GET /Shop/_apis/build/definitions", {
+      body: {
+        count: 1,
+        value: [
+          {
+            id: 41,
+            name: "opscrew-deploy",
+            path: "\\OpsCrew\\web",
+            repository: { id: "other-guid", type: "TfsGit" },
+          },
+        ],
+      },
+    });
+    const error = await caught(
+      client.ensurePipeline(remote, {
+        workflowFile: ".azure-pipelines/opscrew-deploy.yml",
+        environment: "production",
+        branch: "main",
+      }),
+    );
+    expect(error.code).toBe("PROVIDER_ERROR");
+    expect(error.message).toContain("\\OpsCrew\\web\\opscrew-deploy");
+    expect(error.message).toContain("another repository");
+    expect(api.state.pipelines).toEqual([]);
+    expect(api.state.groups).toEqual([]);
+    expect(api.state.permissions.size).toBe(0);
+    expect(api.state.checks).toEqual([]);
+  });
+
+  it("refuses a repository whose name a pipeline folder can't hold, before any request", async () => {
+    const names = ["we\\b", "we/b", "we:b", "we*b", "we?b", 'we"b', "we<b", "we>b", "we;b", "we|b"];
+    for (const name of [...names, "we\u0001b"]) {
+      const odd = remoteOf(`https://dev.azure.com/acme/Shop/_git/${encodeURIComponent(name)}`);
+      const { api, client } = setup({ remote: odd });
+      const error = await caught(
+        client.ensurePipeline(odd, {
+          workflowFile: ".azure-pipelines/opscrew-deploy.yml",
+          environment: "production",
+          branch: "main",
+        }),
+      );
+      expect(error.code, name).toBe("INVALID_INPUT");
+      expect(error.message, name).toContain(JSON.stringify(name));
+      expect(api.calls, name).toEqual([]);
+    }
   });
 });
 
