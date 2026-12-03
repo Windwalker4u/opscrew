@@ -237,6 +237,9 @@ importers:
       '@opscrew/provider-hetzner':
         specifier: workspace:*
         version: link:../providers/hetzner
+      '@opscrew/provider-ionos':
+        specifier: workspace:*
+        version: link:../providers/ionos
       '@opscrew/provider-ovhcloud':
         specifier: workspace:*
         version: link:../providers/ovhcloud
