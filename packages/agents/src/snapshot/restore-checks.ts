@@ -8,6 +8,7 @@ import { type SnapshotPart, serviceSpec } from "@opscrew/iac-templates";
 import { APP_SERVER } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import { NOTHING_CHANGED } from "../promote/shared";
+import { REBUILD_COMMAND } from "../replica/commands";
 import { APPROVAL_SECONDS } from "../rollback/database";
 import { shortDigest } from "../rollback/versions";
 import { serverWords } from "../shared";
@@ -269,13 +270,18 @@ export async function approveRestore(run: SnapshotRun, input: RestoreApproval): 
     `The snapshot ${id} ${KIND_WORDS[about.kind]}, ${formatUtc(about.taken)}${options.from === "offsite" ? `, from its copy in the off-server ${offsiteNoun(plan)}` : ""}.`,
     `It puts back exactly as they were then: ${listText(parts)}.`,
     `What is lost: everything written to ${listText(names)} since ${formatUtc(about.taken)}.`,
-    // A PostgreSQL's restore is SQL on its primary, which its standby follows (057, plan 22.).
+    // A PostgreSQL's restore is SQL on its primary, which its standby follows (057, plan 22.); a
+    // cold one replaces the primary's data folder with a new generation, which it can't follow.
     ...names.flatMap((service) => {
       const standby = plan.deployment.replicas?.[service];
-      return standby === undefined || standby.fencedAt !== undefined
-        ? []
+      if (standby === undefined || standby.fencedAt !== undefined) return [];
+      const where = serverWords(standby.server);
+      return input.coldPostgres?.service === service
+        ? [
+            `The standby of ${service} on ${where} can't follow this restore: it replaces ${service}'s data folder with a new one. Copy the standby again afterwards with \`${REBUILD_COMMAND}\`.`,
+          ]
         : [
-            `The standby of ${service} on ${serverWords(standby.server)} follows this restore through replication: it needs nothing more.`,
+            `The standby of ${service} on ${where} follows this restore through replication: it needs nothing more.`,
           ];
     }),
     ...(options.from === "offsite"
