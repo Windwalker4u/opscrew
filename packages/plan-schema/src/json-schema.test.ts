@@ -171,6 +171,49 @@ describe("JSON Schema export", () => {
     });
   });
 
+  it("exports the declared app with each field described and design's fields refused", () => {
+    const declared = toJsonSchemas().declared;
+    const byDesign = { description: "Set by design, not declared.", not: {} };
+    expect(declared).toMatchObject({
+      title: "OpsCrew declared app (opscrew/declared.yaml)",
+      description:
+        "Schema v1 of opscrew/declared.yaml. Generated from @opscrew/plan-schema; do not edit.",
+      required: ["schemaVersion"],
+      properties: {
+        schemaVersion: { const: 1 },
+        target: byDesign,
+        cost: byDesign,
+        app: {
+          additionalProperties: false,
+          properties: {
+            port: { type: "integer", minimum: 1, maximum: 65535, description: expect.any(String) },
+            healthPath: { pattern: "^\\/\\S*$", description: expect.any(String) },
+            env: {
+              items: {
+                required: ["name"],
+                additionalProperties: false,
+                properties: { source: byDesign },
+              },
+            },
+            build: { properties: { chosen: byDesign } },
+          },
+        },
+        processes: {
+          properties: {
+            workers: {
+              items: { required: ["name", "command"], properties: { source: byDesign } },
+            },
+            cron: { items: { required: ["name", "schedule"] } },
+          },
+        },
+        services: { items: { oneOf: expect.any(Array) } },
+        storage: { properties: { objectStorage: byDesign } },
+      },
+    });
+    expect(declared).not.toHaveProperty("$defs");
+    expect(declared).not.toHaveProperty("definitions");
+  });
+
   it("renders deterministic 2-space JSON with a trailing newline", () => {
     const first = renderJsonSchemaFiles();
     expect(renderJsonSchemaFiles()).toEqual(first);
