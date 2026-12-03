@@ -677,12 +677,14 @@ export async function readyNewServer(
     }
     if (outcome === "unreachable") {
       // Without the deploy user's login nothing shows what the server holds: no install. A first
-      // boot run as a startup script has its log in the console instead.
-      const script = cloudDefinition(profile)?.terraform.firstBoot === "script";
+      // boot run as a startup script, or one that sets up the server's own firewall first, has its
+      // log in the console instead.
+      const inConsole =
+        cloudDefinition(profile)?.terraform.firstBoot === "script" || ownFirewall(profile);
       throw new OpsCrewError(
         "PROVIDER_ERROR",
         `${subject} did not let the deploy user in to check its first-boot setup within ${durationText(CLOUD_INIT_WAIT_MS)}.`,
-        { hint: script ? consoleHint(profile, input.again) : checkHint },
+        { hint: inConsole ? consoleHint(profile, input.again) : checkHint },
       );
     }
     const failure = setupFailure(subject, outcome, await failedSetupSteps(remote));

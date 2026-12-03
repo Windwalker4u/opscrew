@@ -398,10 +398,11 @@ describe.each(VPS_PROVIDERS)("a new server's first boot on %s", (provider) => {
       code: "PROVIDER_ERROR",
       message: `The server at ${HOST} did not let the deploy user in to check its first-boot setup within 8 minutes.`,
     });
-    // A first boot run as a startup script is read from its log in the console instead.
+    // A first boot run as a startup script, or one that sets up the server's own firewall first,
+    // is read from its log in the console instead.
     const script = cloudProvider(provider).terraform.firstBoot === "script";
     expect((result as OpsCrewError).hint).toContain(
-      script ? FIRST_BOOT_LOG : "cloud-init status --long",
+      script || ownFirewall ? FIRST_BOOT_LOG : "cloud-init status --long",
     );
     expect(handler.requests).toEqual([]);
     expect(server.calls).toEqual([]);
