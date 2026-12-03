@@ -423,6 +423,10 @@ else installed on the servers.
 
 ### Adding a replica
 
+A replica runs on a server of its own, which the deploy updates. GitHub Actions and Forgejo or
+Gitea deploy to such servers; GitLab CI and Azure Pipelines deploy to the app's server only, so
+OpsCrew refuses extra servers, and with them a replica, on those two.
+
 Add the standby's server to `opscrew/plan.yaml` as for [a server of its own](split-placement.md),
 and name it under `replica` on the database:
 
