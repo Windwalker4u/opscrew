@@ -3,9 +3,9 @@
  * app, `app` first, each with the `network` and `network-filter` steps, shown with the server's
  * name and approved by its own hash.
  */
-import type { HostFacts } from "@opscrew/connector-ssh-host";
+import { type HostFacts, TAILSCALE_INTERFACE } from "@opscrew/connector-ssh-host";
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, isMeshOnlyNetwork } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { networkPlanInputs, networkPlanStep } from "../network";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
@@ -66,4 +66,54 @@ export async function applyNetworkPlans(
     outcomes.set(server.name, await approveAndApplyHostPlan(deps, step));
   }
   return outcomes;
+}
+
+/**
+ * Records `filtered: true` on each mesh node in `plan.network.mesh.nodes` whose `network-filter`
+ * host plan on `tailscale0` for that node's address was applied or verified in-place (never
+ * blocked). Returns the original `plan` reference when nothing changed.
+ */
+export function markMeshNodesFiltered(
+  plan: DeployPlan,
+  outcomes: ReadonlyMap<string, HostPlanOutcome> | readonly HostPlanOutcome[],
+): DeployPlan {
+  const network = plan.network;
+  if (network === undefined || !isMeshOnlyNetwork(network) || network.mesh === undefined) {
+    return plan;
+  }
+  const list = outcomes instanceof Map ? [...outcomes.values()] : outcomes;
+  const filteredAddresses = new Set<string>();
+  for (const outcome of list) {
+    for (const step of outcome.plan.steps) {
+      if (
+        step.id === "network-filter" &&
+        step.params.interface === TAILSCALE_INTERFACE &&
+        typeof step.params.address === "string" &&
+        step.state !== "blocked" &&
+        (outcome.applied || step.state === "in-place")
+      ) {
+        filteredAddresses.add(step.params.address);
+      }
+    }
+  }
+  if (filteredAddresses.size === 0) return plan;
+  let changed = false;
+  const nodes = network.mesh.nodes.map((node) => {
+    if (node.filtered !== true && filteredAddresses.has(node.address)) {
+      changed = true;
+      return { ...node, filtered: true };
+    }
+    return node;
+  });
+  if (!changed) return plan;
+  return {
+    ...plan,
+    network: {
+      ...network,
+      mesh: {
+        ...network.mesh,
+        nodes,
+      },
+    },
+  };
 }

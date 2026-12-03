@@ -150,13 +150,18 @@ npx opscrew vpn mesh headscale --control-url https://headscale.example.com --pol
 
 - **Mesh-only mode (no WireGuard):** running `npx opscrew vpn mesh` on an app without a WireGuard
   network keeps your app mesh-only — OpsCrew opens no WireGuard UDP port and runs no WireGuard
-  host plans. Servers and private services (Portainer, extra-server databases, monitoring) bind to
-  each server's private tailnet address recorded in `opscrew/plan.yaml`. OpsCrew also installs a
-  host-side `network-filter` on `tailscale0` (letting only the app's own mesh nodes reach
-  server-to-server ports and only OpsCrew-recorded devices reach operator ports, even if no tailnet
-  policy is applied) and a Docker drop-in (`/etc/systemd/system/docker.service.d/opscrew-tailscale.conf`)
-  so Docker waits for `tailscaled` and `tailscale0` after a reboot. An app that already has a
-  WireGuard network keeps it and adds the mesh beside it.
+  host plans. Servers join with `--netfilter-mode=off` so Tailscale does not insert its own
+  `ts-forward`/`ts-input` firewall chains ahead of `DOCKER-USER` and `ufw`; the host's own rules
+  (`ufw` for SSH on `tailscale0` and OpsCrew's `network-filter` on `tailscale0`) are the only ones.
+  Services on extra servers bind to their private tailnet address only after the host-side
+  `network-filter` on `tailscale0` is applied (so there is no unfiltered exposure window between
+  joining and provisioning). Dashboards (Portainer and Beszel) stay on loopback (`127.0.0.1`) in
+  mesh-only mode and are reached through their SSH tunnels (which run over the tailnet once public
+  SSH is closed). OpsCrew also installs a Docker drop-in
+  (`/etc/systemd/system/docker.service.d/opscrew-tailscale.conf`) so Docker waits up to 30 seconds
+  for `tailscaled` and `tailscale0` after a reboot; if the control server cannot be reached at boot,
+  Docker starts after the 30-second wait and publishing on the tailnet address fails until the
+  tailnet comes up. An app that already has a WireGuard network keeps it and adds the mesh beside it.
 - **Reusable, pre-authorised, non-ephemeral tagged auth keys:** always create a short-lived key
   that is **reusable**, **pre-authorised**, **non-ephemeral**, and tagged with your app's server
   tag (`tag:opscrew-<app>`). A single-use key fails on the second server of a multi-server app, and

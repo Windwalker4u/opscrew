@@ -140,14 +140,18 @@ export const TailscaleMeshFieldsSchema = z
 const MINUTE = 60_000;
 
 /**
- * POSIX shell helper that returns 0 ONLY when `tailscale status --json --peers=false` reports
- * `BackendState == "Running"`, `Self.HostName == "$HOSTNAME"`, every expected tag in `$TAGS_CSV`
- * is present on `Self.Tags`, AND `tailscale debug prefs` reports the expected `ControlURL` (empty
- * or `https://controlplane.tailscale.com` for Tailscale; exact `$CONTROL_URL` for Headscale).
+ * POSIX shell helper that returns 0 ONLY when:
+ * - Documented `tailscale status --json --peers=false` reports `BackendState == "Running"`,
+ *   `Self.HostName == "$HOSTNAME"`, and every expected tag in `$TAGS_CSV` is present on `Self.Tags`.
+ * - `tailscale debug prefs` (used strictly for the two prefs that have no documented field in
+ *   `tailscale status --json`) reports the expected `ControlURL` AND `NetfilterMode` set to off
+ *   (`0` or `"off"`, so Tailscale never inserts `ts-forward`/`ts-input` rules above `DOCKER-USER`
+ *   and ufw).
  * Using `--peers=false` avoids any peer entries in the JSON so no custom JSON parser is needed.
  */
 export const SELF_MESH_CHECK_HELPER = `self_mesh_matches() {
   _st="$1"; _host="$2"; _tags="$3"; _ctrl="\${4%/}"; _prefs="$5"
+  [ -n "$_prefs" ] || return 1
   if command -v jq >/dev/null 2>&1; then
     printf '%s' "$_st" | jq -e --arg h "$_host" '.BackendState == "Running" and .Self.HostName == $h' >/dev/null 2>&1 || return 1
     _old_ifs="$IFS"; IFS=,
@@ -156,14 +160,13 @@ export const SELF_MESH_CHECK_HELPER = `self_mesh_matches() {
       printf '%s' "$_st" | jq -e --arg t "$_t" '((.Self.Tags // []) | index($t)) != null' >/dev/null 2>&1 || { IFS="$_old_ifs"; return 1; }
     done
     IFS="$_old_ifs"
-    if [ -n "$_prefs" ]; then
-      _live_ctrl=$(printf '%s' "$_prefs" | jq -r '.ControlURL // ""' 2>/dev/null || true)
-      _live_ctrl="\${_live_ctrl%/}"
-      if [ -n "$_ctrl" ]; then
-        [ "$_live_ctrl" = "$_ctrl" ] || return 1
-      elif [ -n "$_live_ctrl" ] && [ "$_live_ctrl" != "${TAILSCALE_DEFAULT_CONTROL_URL}" ]; then
-        return 1
-      fi
+    printf '%s' "$_prefs" | jq -e '.NetfilterMode == 0 or .NetfilterMode == "off"' >/dev/null 2>&1 || return 1
+    _live_ctrl=$(printf '%s' "$_prefs" | jq -r '.ControlURL // ""' 2>/dev/null || true)
+    _live_ctrl="\${_live_ctrl%/}"
+    if [ -n "$_ctrl" ]; then
+      [ "$_live_ctrl" = "$_ctrl" ] || return 1
+    elif [ -n "$_live_ctrl" ] && [ "$_live_ctrl" != "${TAILSCALE_DEFAULT_CONTROL_URL}" ]; then
+      return 1
     fi
     return 0
   fi
@@ -175,7 +178,8 @@ export const SELF_MESH_CHECK_HELPER = `self_mesh_matches() {
     printf '%s' "$_st" | grep -q '"'"$_t"'"' || { IFS="$_old_ifs"; return 1; }
   done
   IFS="$_old_ifs"
-  if [ -n "$_prefs" ] && printf '%s' "$_prefs" | grep -q '"ControlURL"'; then
+  printf '%s' "$_prefs" | grep -qE '"NetfilterMode"[[:space:]]*:[[:space:]]*(0|"off")([[:space:],}]|$)' || return 1
+  if printf '%s' "$_prefs" | grep -q '"ControlURL"'; then
     _live_ctrl=$(printf '%s' "$_prefs" | sed -n 's/.*"ControlURL"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' | head -n 1)
     _live_ctrl="\${_live_ctrl%/}"
     if [ -n "$_ctrl" ]; then
@@ -363,10 +367,10 @@ printf '%s' "$AUTH_KEY" > "$KEY_FILE"
 chmod 0600 "$KEY_FILE"
 unset AUTH_KEY
 if [ -n "$CONTROL_URL" ]; then
-  tailscale up --auth-key="file:$KEY_FILE" --login-server="$CONTROL_URL" --hostname="$HOSTNAME" --advertise-tags="$TAGS_CSV" --accept-dns="$ACCEPT_DNS" ||
+  tailscale up --auth-key="file:$KEY_FILE" --login-server="$CONTROL_URL" --hostname="$HOSTNAME" --advertise-tags="$TAGS_CSV" --accept-dns="$ACCEPT_DNS" --netfilter-mode=off ||
     fail 'tailscale up failed against the Headscale control plane.'
 else
-  tailscale up --auth-key="file:$KEY_FILE" --hostname="$HOSTNAME" --advertise-tags="$TAGS_CSV" --accept-dns="$ACCEPT_DNS" ||
+  tailscale up --auth-key="file:$KEY_FILE" --hostname="$HOSTNAME" --advertise-tags="$TAGS_CSV" --accept-dns="$ACCEPT_DNS" --netfilter-mode=off ||
     fail 'tailscale up failed against Tailscale.'
 fi
 rm -f "$KEY_FILE"
@@ -544,9 +548,11 @@ fi`,
 
 /**
  * Read-only inspection snippet for `INSPECT_SECTIONS` ("tailscale"): reports whether `tailscale`
- * and `headscale` are installed, whether `tailscaled` is active, `tailscale status --json --peers=false`
- * (single line), the active `ControlURL` from `tailscale debug prefs`, and whether the Docker
- * `tailscaled` ordering drop-in is present. Never reads any auth key or private key.
+ * and `headscale` are installed, whether `tailscaled` is active, whether the Docker `tailscaled`
+ * ordering drop-in is present, documented `tailscale status --json --peers=false` (single line)
+ * for state/hostname/IPs/tags, and `tailscale debug prefs` strictly for `ControlURL` and
+ * `NetfilterMode` (the two fields absent from `tailscale status --json`). Never reads any auth
+ * key or private key.
  */
 export const TAILSCALE_INSPECT_SNIPPET = `if command -v tailscale >/dev/null 2>&1; then echo installed=yes; else echo installed=no; fi
 if command -v headscale >/dev/null 2>&1; then echo headscale=yes; else echo headscale=no; fi
@@ -555,9 +561,24 @@ if [ -f ${TAILSCALE_DOCKER_DROP_IN} ]; then echo dropin=yes; else echo dropin=no
 if command -v tailscale >/dev/null 2>&1; then
   st=$(tailscale status --json --peers=false 2>/dev/null | tr '\\r\\n' '  ') || st=''
   if [ -n "$st" ]; then printf 'status=%s\\n' "$st"; fi
-  ctrl=$(tailscale debug prefs 2>/dev/null | sed -n 's/.*"ControlURL"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' | head -n 1) || ctrl=''
-  if [ -n "$ctrl" ]; then printf 'controlUrl=%s\\n' "$ctrl"; fi
+  prefs=$(tailscale debug prefs 2>/dev/null) || prefs=''
+  if [ -n "$prefs" ]; then
+    ctrl=$(printf '%s' "$prefs" | sed -n 's/.*"ControlURL"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' | head -n 1) || ctrl=''
+    if [ -n "$ctrl" ]; then printf 'controlUrl=%s\\n' "$ctrl"; fi
+    nf=$(printf '%s' "$prefs" | sed -n 's/.*"NetfilterMode"[[:space:]]*:[[:space:]]*"\\?\\([a-zA-Z0-9_-]*\\)"\\?.*/\\1/p' | head -n 1) || nf=''
+    if [ -n "$nf" ]; then printf 'netfilterMode=%s\\n' "$nf"; fi
+  fi
 fi`;
+
+/** Normalizes Tailscale's `NetfilterMode` enum (`0`/`"off"`, `1`/`"nodivert"`, `2`/`"on"`). */
+export function normalizeNetfilterMode(raw: string | null | undefined): string | null {
+  const v = (raw ?? "").trim().toLowerCase();
+  if (v === "") return null;
+  if (v === "0" || v === "off") return "off";
+  if (v === "1" || v === "nodivert") return "nodivert";
+  if (v === "2" || v === "on") return "on";
+  return v;
+}
 
 /** Read-only mesh state parsed from {@link TAILSCALE_INSPECT_SNIPPET}. */
 export interface TailscaleFacts {
@@ -570,6 +591,7 @@ export interface TailscaleFacts {
   tags: string[];
   headscaleInstalled: boolean;
   controlUrl?: string | null;
+  netfilterMode?: string | null;
   dockerDropInPresent?: boolean;
 }
 
@@ -586,6 +608,7 @@ export function parseTailscaleInspect(text: string): TailscaleFacts | undefined 
   let dockerDropInPresent: boolean | undefined;
   let statusJson: string | undefined;
   let controlUrl: string | null = null;
+  let netfilterMode: string | null | undefined;
   for (const line of lines) {
     if (line === "installed=yes") installed = true;
     else if (line === "running=yes") running = true;
@@ -594,6 +617,9 @@ export function parseTailscaleInspect(text: string): TailscaleFacts | undefined 
     else if (line === "dropin=no") dockerDropInPresent = false;
     else if (line.startsWith("status=")) statusJson = line.slice("status=".length);
     else if (line.startsWith("controlUrl=")) controlUrl = line.slice("controlUrl=".length) || null;
+    else if (line.startsWith("netfilterMode=")) {
+      netfilterMode = normalizeNetfilterMode(line.slice("netfilterMode=".length));
+    }
   }
   let backendState: string | null = null;
   let hostname: string | null = null;
@@ -622,6 +648,7 @@ export function parseTailscaleInspect(text: string): TailscaleFacts | undefined 
     tags,
     headscaleInstalled,
     controlUrl,
+    ...(netfilterMode !== undefined ? { netfilterMode } : {}),
     ...(dockerDropInPresent !== undefined ? { dockerDropInPresent } : {}),
   };
 }

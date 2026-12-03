@@ -135,6 +135,7 @@ describe("056 Tailscale and Headscale ssh-host step", () => {
     expect(scripts.secrets).toEqual({ names: ["tailscaleAuthKey"], required: true });
     expect(scripts.apply).toContain('--auth-key="file:$KEY_FILE"');
     expect(scripts.apply).toContain('--login-server="$CONTROL_URL"');
+    expect(scripts.apply).toContain("--netfilter-mode=off");
     expect(scripts.apply).toContain("chmod 0600");
     expect(scripts.apply).toContain("trap cleanup_temp EXIT INT TERM");
     expect(scripts.apply).toContain('headscale policy check --file "$POLICY_TMP"');
@@ -151,6 +152,7 @@ describe("056 Tailscale and Headscale ssh-host step", () => {
     expect(SELF_MESH_CHECK_HELPER).toContain(".Self.HostName == $h");
     expect(SELF_MESH_CHECK_HELPER).toContain(".Self.Tags");
     expect(SELF_MESH_CHECK_HELPER).toContain("ControlURL");
+    expect(SELF_MESH_CHECK_HELPER).toContain("NetfilterMode");
 
     const dropIn = tailscaleDockerDropIn();
     expect(dropIn).toContain("Wants=tailscaled.service");
@@ -228,7 +230,7 @@ describe("056 Tailscale and Headscale ssh-host step", () => {
     expect(scripts.verify).toContain('if [ -f "$DOCKER_DROP_IN" ]; then return 1; fi');
   });
 
-  it("marks planTailscaleMesh in-place ONLY when hostname, tags, controlUrl, Docker drop-in, and ufw rule all match", () => {
+  it("marks planTailscaleMesh in-place ONLY when hostname, tags, controlUrl, netfilterMode=off, Docker drop-in, and ufw rule all match", () => {
     const connected = fakeFacts({
       tailscale: {
         installed: true,
@@ -240,6 +242,7 @@ describe("056 Tailscale and Headscale ssh-host step", () => {
         tags: ["tag:opscrew-shop"],
         headscaleInstalled: false,
         controlUrl: "https://controlplane.tailscale.com",
+        netfilterMode: "off",
         dockerDropInPresent: true,
       },
     });
@@ -259,6 +262,40 @@ describe("056 Tailscale and Headscale ssh-host step", () => {
     );
     expect(inPlacePlan.steps[0]?.state).toBe("in-place");
 
+    // Tailscale netfilter mode left enabled ("on") -> "change" so --netfilter-mode=off is enforced
+    const netfilterOn = fakeFacts({
+      tailscale: {
+        ...connected.tailscale,
+        installed: true,
+        running: true,
+        backendState: "Running",
+        hostname: "shop-app",
+        ips: ["100.64.0.10"],
+        dnsName: "shop-app.tailnet.ts.net",
+        tags: ["tag:opscrew-shop"],
+        headscaleInstalled: false,
+        controlUrl: "https://controlplane.tailscale.com",
+        netfilterMode: "on",
+        dockerDropInPresent: true,
+      },
+    });
+    expect(
+      planTailscaleMesh(
+        netfilterOn,
+        {
+          app: "shop",
+          mesh: {
+            provider: "tailscale",
+            hostname: "shop-app",
+            tags: ["tag:opscrew-shop"],
+            sshPort: 22,
+            acceptDns: false,
+          },
+        },
+        "opscrew vpn mesh tailscale",
+      ).steps[0]?.state,
+    ).toBe("change");
+
     // Different control plane (e.g. another Headscale) with same hostname -> "change"
     const wrongTailnet = fakeFacts({
       tailscale: {
@@ -272,6 +309,7 @@ describe("056 Tailscale and Headscale ssh-host step", () => {
         tags: ["tag:opscrew-shop"],
         headscaleInstalled: false,
         controlUrl: "https://other-headscale.example.com",
+        netfilterMode: "off",
         dockerDropInPresent: true,
       },
     });
@@ -436,7 +474,7 @@ describe("056 Tailscale and Headscale ssh-host step", () => {
     expect(parsed.peers[1]?.lastHandshake).toBeUndefined();
 
     const inspected = parseTailscaleInspect(
-      `installed=yes\nheadscale=yes\nrunning=yes\ndropin=yes\ncontrolUrl=https://hs.example.com\nstatus=${json}\n`,
+      `installed=yes\nheadscale=yes\nrunning=yes\ndropin=yes\ncontrolUrl=https://hs.example.com\nnetfilterMode=0\nstatus=${json}\n`,
     );
     expect(inspected).toEqual({
       installed: true,
@@ -448,6 +486,7 @@ describe("056 Tailscale and Headscale ssh-host step", () => {
       tags: ["tag:opscrew-shop"],
       headscaleInstalled: true,
       controlUrl: "https://hs.example.com",
+      netfilterMode: "off",
       dockerDropInPresent: true,
     });
 

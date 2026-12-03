@@ -722,6 +722,7 @@ export const HostFactsSchema = z.object({
       tags: z.array(z.string()),
       headscaleInstalled: z.boolean().default(false),
       controlUrl: z.string().nullable().optional(),
+      netfilterMode: z.string().nullable().optional(),
       dockerDropInPresent: z.boolean().optional(),
     })
     .optional(),

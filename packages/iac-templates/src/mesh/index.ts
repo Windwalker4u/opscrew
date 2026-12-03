@@ -292,9 +292,9 @@ function normalizeRawPolicyText(existingText: string): string {
 }
 
 export interface MergedAclPolicy {
-  /** Exact raw existing policy text (comments preserved) used as the left side of `diffLines`. */
+  /** Exact raw existing policy text (comments preserved). */
   beforeText: string;
-  /** Existing policy normalized as formatted JSON. */
+  /** Existing policy normalized as formatted JSON (left side of `diffLines`). */
   beforeJson: string;
   /** Merged policy as formatted JSON (preserves all non-OpsCrew sections, rules, and legacy key casing). */
   afterJson: string;
@@ -304,7 +304,7 @@ export interface MergedAclPolicy {
   wasEmpty: boolean;
   /** True when the existing policy contained HuJSON comments that JSON output does not preserve. */
   hadComments: boolean;
-  /** Human-readable unified-style diff lines between `beforeText` (raw) and `afterJson` (what is really written). */
+  /** Human-readable unified-style diff lines between `beforeJson` and `afterJson` (formatted the same way). */
   diffLines: string[];
 }
 
@@ -314,17 +314,26 @@ export interface MergedAclPolicy {
  * user-managed `groups`, `tagOwners`, `acls`, `grants`, `hosts`, `ssh`, `tests`, or legacy
  * `"ACLs"`/`"TagOwners"`/`"Groups"` keys.
  *
- * - Never overwrites an existing `tagOwners` entry whose owners differ from `desired`: refuses with
- *   a plain message naming the conflicting tag.
+ * - Exact matches of `options.previous` (the policy section OpsCrew last wrote, recorded in
+ *   `network.mesh.appliedPolicy`) are treated as OpsCrew's own and replaced cleanly when ports,
+ *   tags, or owners change.
+ * - Never overwrites an existing user-managed `tagOwners` entry whose owners differ from `desired`
+ *   and `options.previous`: refuses with a plain message naming the conflicting tag.
  * - Never deletes or rewrites an existing user ACL rule that targets OpsCrew's server tags and
- *   differs from `desired.acls`: refuses with a plain message naming the conflicting rule.
- * - Diffs against the exact raw `existingText` (`beforeText`) so any formatting or comment removal
- *   is always visible in the approved diff.
+ *   differs from `desired.acls` and `options.previous.acls`: refuses naming the conflicting rule.
+ * - Diffs `beforeJson` against `afterJson` (same formatting on both sides) so whitespace or
+ *   indentation differences do not mark the whole document as changed, while `hadComments` checks
+ *   the raw `existingText` so the lost-comments notice still appears.
  */
 export function mergeMeshAclPolicy(
   existingText: string,
   desired: MeshAclPolicy,
-  options: { serverTags: readonly string[]; operatorSources?: readonly string[] },
+  options: {
+    serverTags: readonly string[];
+    operatorSources?: readonly string[];
+    /** Policy section OpsCrew last wrote (`network.mesh.appliedPolicy`); exact matches may be replaced. */
+    previous?: MeshAclPolicy;
+  },
 ): MergedAclPolicy {
   const trimmed = existingText.trim();
   const hadComments = hasHujsonComments(existingText);
@@ -337,6 +346,7 @@ export function mergeMeshAclPolicy(
   }
   const beforeText = normalizeRawPolicyText(existingText);
   const beforeJson = `${JSON.stringify(parsed, null, 2)}\n`;
+  const previous = options.previous;
 
   const groupsKey = findKeyInsensitive(parsed, "groups");
   const tagOwnersKey = findKeyInsensitive(parsed, "tagOwners");
@@ -359,6 +369,16 @@ export function mergeMeshAclPolicy(
     for (const [group, members] of Object.entries(desired.groups)) {
       if (!(group in existingGroups)) {
         existingGroups[group] = [...members];
+      } else {
+        const current = existingGroups[group];
+        const prevMembers = previous?.groups?.[group];
+        if (
+          prevMembers !== undefined &&
+          isStringArray(current) &&
+          sameStringSet(current, prevMembers)
+        ) {
+          existingGroups[group] = [...members];
+        }
       }
     }
     merged[groupsKey] = existingGroups;
@@ -367,10 +387,25 @@ export function mergeMeshAclPolicy(
   const existingTagOwners = isPlainObject(parsed[tagOwnersKey])
     ? { ...(parsed[tagOwnersKey] as Record<string, unknown>) }
     : {};
+  // Clean up any tagOwner OpsCrew previously wrote that is no longer in `desired.tagOwners`.
+  for (const [prevTag, prevOwners] of Object.entries(previous?.tagOwners ?? {})) {
+    if (prevTag in desired.tagOwners) continue;
+    const current = existingTagOwners[prevTag];
+    if (isStringArray(current) && sameStringSet(current, prevOwners)) {
+      delete existingTagOwners[prevTag];
+    }
+  }
   for (const [tag, desiredOwners] of Object.entries(desired.tagOwners)) {
     if (tag in existingTagOwners) {
       const current = existingTagOwners[tag];
-      if (!isStringArray(current) || !sameStringSet(current, desiredOwners)) {
+      const prevOwners = previous?.tagOwners[tag];
+      const matchesDesired = isStringArray(current) && sameStringSet(current, desiredOwners);
+      const matchesPrevious =
+        prevOwners !== undefined && isStringArray(current) && sameStringSet(current, prevOwners);
+      if (matchesDesired) continue;
+      if (matchesPrevious) {
+        existingTagOwners[tag] = [...desiredOwners];
+      } else {
         throw new Error(
           `Tailnet policy conflict: ${tagOwnersKey}["${tag}"] already defines ${JSON.stringify(current)}, which differs from OpsCrew's expected ${JSON.stringify(desiredOwners)}. OpsCrew will not overwrite an existing tag owner; update or remove that entry in your tailnet policy first.`,
         );
@@ -383,31 +418,38 @@ export function mergeMeshAclPolicy(
 
   const serverTagSet = new Set(options.serverTags);
   const existingAcls = Array.isArray(existingAclsRaw) ? [...existingAclsRaw] : [];
+  const isPreviouslyOwned = (rule: unknown): boolean =>
+    previous?.acls.some((prevRule) => sameAclRule(rule, prevRule)) === true;
   for (const rule of existingAcls) {
     const matchesDesired = desired.acls.some((d) => sameAclRule(rule, d));
-    if (!matchesDesired && ruleTargetsAnyTag(rule, serverTagSet)) {
+    if (!matchesDesired && !isPreviouslyOwned(rule) && ruleTargetsAnyTag(rule, serverTagSet)) {
       throw new Error(
         `Tailnet policy conflict: existing ACL rule ${JSON.stringify(rule)} targets OpsCrew tag(s) (${[...serverTagSet].join(", ")}) and differs from what OpsCrew expects. OpsCrew will not delete or rewrite your existing rule; remove or update it in your tailnet policy first.`,
       );
     }
   }
-  const missingRules = desired.acls.filter(
-    (d) => !existingAcls.some((rule) => sameAclRule(rule, d)),
+  const keptAcls = existingAcls.filter(
+    (rule) => desired.acls.some((d) => sameAclRule(rule, d)) || !isPreviouslyOwned(rule),
   );
-  merged[aclsKey] = [...existingAcls, ...missingRules];
+  const missingRules = desired.acls.filter((d) => !keptAcls.some((rule) => sameAclRule(rule, d)));
+  merged[aclsKey] = [...keptAcls, ...missingRules];
 
   const afterJson = `${JSON.stringify(merged, null, 2)}\n`;
   const changed = beforeJson !== afterJson;
-  const diffLines = changed ? simpleLineDiff(beforeText, afterJson) : [];
+  const diffLines = changed ? simpleLineDiff(beforeJson, afterJson) : [];
   return { beforeText, beforeJson, afterJson, changed, wasEmpty, hadComments, diffLines };
 }
 
 /**
- * Removes ONLY OpsCrew's exact managed section (`desired.acls`, matching `desired.tagOwners`, and
- * unreferenced `desired.groups`) from an existing Tailscale/Headscale policy document while
+ * Removes ONLY OpsCrew's exact managed section (matching either `desired` or `options.previous`,
+ * i.e. what OpsCrew last wrote) from an existing Tailscale/Headscale policy document while
  * preserving every user-managed rule, tag owner, group, and legacy key casing (`ACLs`/`TagOwners`).
  */
-export function removeMeshAclPolicy(existingText: string, desired: MeshAclPolicy): MergedAclPolicy {
+export function removeMeshAclPolicy(
+  existingText: string,
+  desired: MeshAclPolicy,
+  options: { previous?: MeshAclPolicy } = {},
+): MergedAclPolicy {
   const trimmed = existingText.trim();
   const hadComments = hasHujsonComments(existingText);
   if (trimmed === "") {
@@ -427,6 +469,7 @@ export function removeMeshAclPolicy(existingText: string, desired: MeshAclPolicy
   }
   const beforeText = normalizeRawPolicyText(existingText);
   const beforeJson = `${JSON.stringify(parsed, null, 2)}\n`;
+  const previous = options.previous;
 
   const groupsKey = findKeyInsensitive(parsed, "groups");
   const tagOwnersKey = findKeyInsensitive(parsed, "tagOwners");
@@ -434,30 +477,38 @@ export function removeMeshAclPolicy(existingText: string, desired: MeshAclPolicy
 
   const merged: Record<string, unknown> = { ...parsed };
 
+  const ownedRules = [...desired.acls, ...(previous?.acls ?? [])];
   if (Array.isArray(parsed[aclsKey])) {
     merged[aclsKey] = (parsed[aclsKey] as unknown[]).filter(
-      (rule) => !desired.acls.some((d) => sameAclRule(rule, d)),
+      (rule) => !ownedRules.some((owned) => sameAclRule(rule, owned)),
     );
   }
 
   if (isPlainObject(parsed[tagOwnersKey])) {
     const nextOwners = { ...(parsed[tagOwnersKey] as Record<string, unknown>) };
-    for (const [tag, desiredOwners] of Object.entries(desired.tagOwners)) {
+    const candidateOwnerEntries: Array<[string, string[]]> = [
+      ...Object.entries(desired.tagOwners),
+      ...Object.entries(previous?.tagOwners ?? {}),
+    ];
+    for (const [tag, ownedOwners] of candidateOwnerEntries) {
       const current = nextOwners[tag];
-      if (isStringArray(current) && sameStringSet(current, desiredOwners)) {
+      if (isStringArray(current) && sameStringSet(current, ownedOwners)) {
         delete nextOwners[tag];
       }
     }
     merged[tagOwnersKey] = nextOwners;
   }
 
-  if (desired.groups !== undefined && isPlainObject(parsed[groupsKey])) {
+  const candidateGroups = [
+    ...new Set([...Object.keys(desired.groups ?? {}), ...Object.keys(previous?.groups ?? {})]),
+  ];
+  if (candidateGroups.length > 0 && isPlainObject(parsed[groupsKey])) {
     const nextGroups = { ...(parsed[groupsKey] as Record<string, unknown>) };
     const remainingText = JSON.stringify({
       tagOwners: merged[tagOwnersKey],
       acls: merged[aclsKey],
     });
-    for (const group of Object.keys(desired.groups)) {
+    for (const group of candidateGroups) {
       if (group in nextGroups && !remainingText.includes(`"${group}"`)) {
         delete nextGroups[group];
       }
@@ -467,7 +518,7 @@ export function removeMeshAclPolicy(existingText: string, desired: MeshAclPolicy
 
   const afterJson = `${JSON.stringify(merged, null, 2)}\n`;
   const changed = beforeJson !== afterJson;
-  const diffLines = changed ? simpleLineDiff(beforeText, afterJson) : [];
+  const diffLines = changed ? simpleLineDiff(beforeJson, afterJson) : [];
   return { beforeText, beforeJson, afterJson, changed, wasEmpty: false, hadComments, diffLines };
 }
 

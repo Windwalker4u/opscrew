@@ -16,17 +16,26 @@ export function serverNetworkInputs(
   plan: DeployPlan,
   server: string,
   alone: boolean,
+  options: { includeUnfilteredMesh?: boolean } = {},
 ): {
   dashboardsOnNetwork: boolean;
   published: ReturnType<typeof publishedOnNetwork>;
   localPorts: number[];
 } {
-  const hasMeshApp = plan.network?.mesh?.nodes.some((node) => node.name === APP_SERVER) === true;
+  // In mesh-only mode dashboards stay on loopback (reached through the SSH tunnel), never on
+  // tailscale0; dashboards go on the private network only when WireGuard devices exist.
   const dashboardsOnNetwork =
-    server === APP_SERVER && ((plan.network?.devices.length ?? 0) > 0 || hasMeshApp) && alone;
+    server === APP_SERVER && (plan.network?.devices.length ?? 0) > 0 && alone;
   const published: ReturnType<typeof publishedOnNetwork> = [
-    ...publishedOnNetwork(plan, server, { dashboardsOnNetwork }),
-    ...standbysPublished(plan, server),
+    ...publishedOnNetwork(plan, server, {
+      dashboardsOnNetwork,
+      ...(options.includeUnfilteredMesh === true ? { includeUnfilteredMesh: true } : {}),
+    }),
+    ...standbysPublished(
+      plan,
+      server,
+      options.includeUnfilteredMesh === true ? { includeUnfilteredMesh: true } : {},
+    ),
   ];
   const localPorts = [
     ...new Set(published.filter((entry) => entry.dashboard !== true).map((entry) => entry.port)),

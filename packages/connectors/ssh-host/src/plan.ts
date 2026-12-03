@@ -3480,6 +3480,7 @@ export function planTailscaleMesh(
       ? liveCtrl === expectedCtrl
       : liveCtrl === "" || liveCtrl === TAILSCALE_DEFAULT_CONTROL_URL;
   const dropInOk = ts?.dockerDropInPresent !== false;
+  const netfilterOffOk = ts?.netfilterMode === "off";
   const inPlace =
     p.remove === true
       ? p.headscalePolicy === undefined &&
@@ -3495,6 +3496,7 @@ export function planTailscaleMesh(
         ts.hostname === p.hostname &&
         tagsOk &&
         controlUrlOk &&
+        netfilterOffOk &&
         dropInOk &&
         ufwOk;
   const title =
@@ -3514,7 +3516,7 @@ export function planTailscaleMesh(
         }.`
       : `Installs tailscale from Tailscale's official apt repository when missing, joins ${
           p.provider === "headscale" ? `Headscale (${p.controlUrl})` : "Tailscale"
-        } as ${p.hostname} with tags ${tagsText} using a pre-auth key supplied on standard input at apply time (never in this plan, logs, or command lines), installs Docker's drop-in (${TAILSCALE_DOCKER_DROP_IN}) so Docker waits for tailscaled and ${TAILSCALE_INTERFACE} after a reboot,${
+        } as ${p.hostname} with tags ${tagsText} and --netfilter-mode=off (so ufw and OpsCrew's ${TAILSCALE_INTERFACE} filter are the only firewall rules) using a pre-auth key supplied on standard input at apply time (never in this plan, logs, or command lines), installs Docker's drop-in (${TAILSCALE_DOCKER_DROP_IN}) so Docker waits for tailscaled and ${TAILSCALE_INTERFACE} after a reboot,${
           p.headscalePolicy !== undefined
             ? " validates and applies the merged Headscale ACL policy via Headscale's CLI,"
             : ""

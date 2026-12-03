@@ -260,7 +260,7 @@ export function meshNetworkFilterParams(
             port: MONITORING_PUSH_PORT,
             sources: nodes.filter((n) => n.name !== server).map((n) => n.address),
           },
-          { port: MONITORING_GRAFANA_PORT, sources: devices() },
+          ...(devices().length > 0 ? [{ port: MONITORING_GRAFANA_PORT, sources: devices() }] : []),
         ];
   return {
     interface: TAILSCALE_INTERFACE,

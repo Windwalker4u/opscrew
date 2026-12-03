@@ -161,11 +161,14 @@ describe("Tailscale and Headscale mesh renderers (Feature 056)", () => {
     expect(merged.changed).toBe(true);
     expect(merged.hadComments).toBe(true);
     expect(merged.wasEmpty).toBe(false);
-    // Diff compares against RAW HuJSON so the user sees removed comments explicitly before approving!
-    expect(
-      merged.diffLines.some((l) => l.startsWith("- ") && l.includes("// Existing tailnet policy")),
-    ).toBe(true);
-    expect(merged.diffLines.some((l) => l.startsWith("+ "))).toBe(true);
+    // Diff formats both sides identically so unchanged user sections stay untouched, while
+    // `hadComments` flags removed HuJSON comments separately.
+    expect(merged.diffLines.some((l) => l.startsWith("- ") && l.includes("office-nas"))).toBe(
+      false,
+    );
+    expect(merged.diffLines.some((l) => l.startsWith("+ ") && l.includes("tag:opscrew-shop"))).toBe(
+      true,
+    );
     const out = JSON.parse(merged.afterJson) as {
       hosts: Record<string, string>;
       tagOwners: Record<string, string[]>;
@@ -261,6 +264,96 @@ describe("Tailscale and Headscale mesh renderers (Feature 056)", () => {
     // Empty policy sets wasEmpty: true (used for Headscale allow-all warning)
     const fromEmpty = mergeMeshAclPolicy("", desired, { serverTags: ["tag:opscrew-shop"] });
     expect(fromEmpty.wasEmpty).toBe(true);
+  });
+
+  it("updates and removes OpsCrew's own previously written rules when ports change, while still refusing user conflicts", () => {
+    const base = testPlan({ domain: "example.com" });
+    const initialPlan = {
+      ...base,
+      app: { ...base.app, name: "shop" },
+      services: testServices({ postgres: true }),
+      network: {
+        members: [],
+        devices: [],
+        grants: [],
+        publicSsh: true,
+        mesh: {
+          provider: "tailscale" as const,
+          tags: ["tag:opscrew-shop"],
+          operatorTag: "tag:opscrew-shop-operator",
+          acceptDns: false,
+          nodes: [],
+        },
+      },
+    };
+    const initialDesired = buildMeshAclPolicy(initialPlan, { sshPort: 22 });
+    const existingPolicy = JSON.stringify({
+      tagOwners: { "tag:ci": ["autogroup:admin"] },
+      acls: [{ action: "accept", src: ["group:eng"], dst: ["office-nas:*"] }],
+    });
+    const firstMerge = mergeMeshAclPolicy(existingPolicy, initialDesired, {
+      serverTags: ["tag:opscrew-shop"],
+    });
+
+    // Enable Portainer and add Redis -> both server and operator ports change!
+    const updatedPlan = {
+      ...initialPlan,
+      portainer: { enabled: true, version: "2.33.1", access: "local" as const },
+      services: testServices({ postgres: true, redis: true }),
+    };
+    const updatedDesired = buildMeshAclPolicy(updatedPlan, { sshPort: 22 });
+
+    // With `previous: initialDesired`, OpsCrew recognizes and replaces its own prior rules cleanly
+    const secondMerge = mergeMeshAclPolicy(firstMerge.afterJson, updatedDesired, {
+      serverTags: ["tag:opscrew-shop"],
+      previous: initialDesired,
+    });
+    expect(secondMerge.changed).toBe(true);
+    const afterUpdate = JSON.parse(secondMerge.afterJson) as {
+      acls: Array<{ action: string; src: string[]; dst: string[] }>;
+    };
+    expect(afterUpdate.acls).toEqual([
+      { action: "accept", src: ["group:eng"], dst: ["office-nas:*"] },
+      {
+        action: "accept",
+        src: ["tag:opscrew-shop"],
+        dst: ["tag:opscrew-shop:5432", "tag:opscrew-shop:6379"],
+      },
+      {
+        action: "accept",
+        src: ["tag:opscrew-shop-operator"],
+        dst: ["tag:opscrew-shop:22", "tag:opscrew-shop:9443"],
+      },
+    ]);
+
+    // A user-written rule targeting OpsCrew's tag is STILL refused even when `previous` is passed
+    const withUserConflict = JSON.stringify({
+      ...JSON.parse(secondMerge.afterJson),
+      acls: [
+        ...afterUpdate.acls,
+        { action: "accept", src: ["group:auditors"], dst: ["tag:opscrew-shop:5432"] },
+      ],
+    });
+    expect(() =>
+      mergeMeshAclPolicy(withUserConflict, updatedDesired, {
+        serverTags: ["tag:opscrew-shop"],
+        previous: updatedDesired,
+      }),
+    ).toThrow(/group:auditors/);
+
+    // Removing after a port change (current desired differs from what's live) cleans up `previous`!
+    const removed = removeMeshAclPolicy(secondMerge.afterJson, initialDesired, {
+      previous: updatedDesired,
+    });
+    expect(removed.changed).toBe(true);
+    const afterRemove = JSON.parse(removed.afterJson) as {
+      tagOwners: Record<string, string[]>;
+      acls: Array<{ action: string; src: string[]; dst: string[] }>;
+    };
+    expect(afterRemove.tagOwners).toEqual({ "tag:ci": ["autogroup:admin"] });
+    expect(afterRemove.acls).toEqual([
+      { action: "accept", src: ["group:eng"], dst: ["office-nas:*"] },
+    ]);
   });
 
   it("renders pinned Headscale v0.29.8 config and hardened compose with zero secrets", () => {

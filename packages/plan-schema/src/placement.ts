@@ -90,8 +90,27 @@ export const MeshNodeSchema = z.strictObject({
     })
     .max(253)
     .optional(),
+  /**
+   * True once OpsCrew's host-side `network-filter` on `tailscale0` has been applied for this
+   * node's tailnet address. Services are published on the tailnet address only while true.
+   */
+  filtered: z.boolean().optional(),
 });
 export type MeshNode = z.output<typeof MeshNodeSchema>;
+
+/** Non-secret record of the exact ACL rules, tag owners, and groups OpsCrew last wrote to the tailnet policy. */
+export const MeshAppliedPolicySchema = z.strictObject({
+  groups: z.record(z.string(), z.array(z.string())).optional(),
+  tagOwners: z.record(z.string(), z.array(z.string())),
+  acls: z.array(
+    z.strictObject({
+      action: z.literal("accept"),
+      src: z.array(z.string()),
+      dst: z.array(z.string()),
+    }),
+  ),
+});
+export type MeshAppliedPolicy = z.output<typeof MeshAppliedPolicySchema>;
 
 export { MeshControlUrlSchema, MeshTagSchema, TAILSCALE_INTERFACE };
 
@@ -111,6 +130,8 @@ export const MeshConfigSchema = z.discriminatedUnion("provider", [
     acceptDns: z.boolean().default(false),
     /** Joined servers and their private tailnet addresses (populated on join). */
     nodes: z.array(MeshNodeSchema).default(() => []),
+    /** Exact ACL section OpsCrew last wrote, so future updates/removals replace only OpsCrew's own entries. */
+    appliedPolicy: MeshAppliedPolicySchema.optional(),
   }),
   z.strictObject({
     provider: z.literal("headscale"),
@@ -124,6 +145,8 @@ export const MeshConfigSchema = z.discriminatedUnion("provider", [
     acceptDns: z.boolean().default(false),
     /** Joined servers and their private tailnet addresses (populated on join). */
     nodes: z.array(MeshNodeSchema).default(() => []),
+    /** Exact ACL section OpsCrew last wrote, so future updates/removals replace only OpsCrew's own entries. */
+    appliedPolicy: MeshAppliedPolicySchema.optional(),
   }),
 ]);
 export type MeshConfig = z.output<typeof MeshConfigSchema>;
@@ -352,6 +375,19 @@ export function networkInterface(member: { port: number }): string {
 /** True when `network` uses Tailscale/Headscale only (no WireGuard members). */
 export function isMeshOnlyNetwork(network: Pick<Network, "members" | "mesh"> | undefined): boolean {
   return network?.mesh !== undefined && network.members.length === 0;
+}
+
+/**
+ * True when `server`'s private address is safe to publish Docker ports on: always true outside
+ * mesh-only mode (WireGuard installs its own `network-filter`), and in mesh-only mode ONLY once
+ * OpsCrew's `network-filter` host plan on `tailscale0` has been applied (`node.filtered === true`).
+ */
+export function isMeshNodeFiltered(
+  network: Pick<Network, "members" | "mesh"> | undefined,
+  server: string,
+): boolean {
+  if (!isMeshOnlyNetwork(network)) return true;
+  return network?.mesh?.nodes.find((n) => n.name === server)?.filtered === true;
 }
 
 /**

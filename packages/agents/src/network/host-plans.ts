@@ -52,7 +52,11 @@ export function meshNetworkFilterHostPlan(
   input: { alone: boolean },
   command: string,
 ): HostPlan {
-  const { published } = serverNetworkInputs(plan, name, input.alone);
+  // Always include the server's planned ports when building the `network-filter` itself, even
+  // before `node.filtered` is recorded as true, so the filter installs the exact allow-list first.
+  const { published } = serverNetworkInputs(plan, name, input.alone, {
+    includeUnfilteredMesh: true,
+  });
   const filter = meshNetworkFilterParams(plan, name, published);
   return planMeshNetworkFilter(facts, { app: plan.app.name, filter }, command);
 }

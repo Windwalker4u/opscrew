@@ -196,6 +196,7 @@ import { requireNoMoveInProgress, warnInTempFolder } from "./guard";
 import { type LeavingHome, switchAccessMode } from "./home-switch";
 import { managedCloudflareZone } from "./managed-dns";
 import { monitoringHostPlans } from "./monitoring";
+import { markMeshNodesFiltered } from "./network";
 import { checkOffsiteWriteOnServers } from "./offsite-check";
 import {
   deployRenewedCertificate,
@@ -1861,6 +1862,14 @@ async function provisionFlow(
     })),
     ...(await monitoringHostPlans(deps, plan, { ...serverPlansInput, planOnly: false })),
   ];
+  const filteredMeshPlan = markMeshNodesFiltered(plan, serverPlans);
+  if (filteredMeshPlan !== plan) {
+    plan = filteredMeshPlan;
+    await writePlanIfChanged(deps, persisted(plan));
+    deps.reporter.info(
+      `OpsCrew's mesh network filter on tailscale0 is now active; run \`${command}\` once more to publish private services on the tailnet addresses.`,
+    );
+  }
   if (ownRun !== undefined && portainerWaitsForNetwork(plan, ownRun.facts)) {
     deps.reporter.info(
       `Portainer's web UI goes on your server's private address at the next \`${command}\`: this run sets up the private network, and Docker can publish only on an address the server has.`,

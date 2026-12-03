@@ -11,7 +11,7 @@ import { readServerAddresses } from "../shared/server-record";
 
 /** A dashboard on the app's server's private address, for this computer's device. */
 export interface DashboardOnNetwork {
-  /** This computer's device (`thisDevice`, or the mesh provider name in mesh-only mode). */
+  /** This computer's device (`thisDevice`). */
   device: string;
   /** The app's server's private address. */
   address: string;
@@ -20,11 +20,11 @@ export interface DashboardOnNetwork {
 
 /**
  * Where Beszel's hub or Portainer's web UI answers for this computer on the app's private network:
- * when this computer is a device on it (`thisDevice`, or mesh-only mode with a joined app server),
- * the app's server is one OpsCrew created (so it has a public address and hosts this app alone)
- * and the dashboard is published on its private address (`publishedOnNetwork`). `undefined`
- * otherwise, so the SSH tunnel is used (it works over the network too), and when this computer's
- * server record can't be read.
+ * when this computer is a WireGuard device on it (`thisDevice`), the app's server is one OpsCrew
+ * created (so it has a public address and hosts this app alone) and the dashboard is published on
+ * its private address (`publishedOnNetwork`). `undefined` otherwise (including in mesh-only mode,
+ * where dashboards stay on loopback and are reached through the SSH tunnel), and when this
+ * computer's server record can't be read.
  */
 export async function dashboardOnNetwork(
   deps: Pick<PhaseDeps, "paths">,
@@ -32,11 +32,15 @@ export async function dashboardOnNetwork(
   dashboard: "beszel" | "portainer",
 ): Promise<DashboardOnNetwork | undefined> {
   // The user's own server may be shared or have no public address (only an own server lacks one).
-  if (plan.network === undefined || plan.target.provider === "own") return undefined;
-  const meshOnly = isMeshOnlyNetwork(plan.network);
-  const device = meshOnly
-    ? (plan.network.mesh?.provider ?? "mesh")
-    : (await readServerAddresses(deps.paths).catch(() => undefined))?.thisDevice;
+  // In mesh-only mode dashboards stay off tailscale0 (reached via SSH tunnel).
+  if (
+    plan.network === undefined ||
+    plan.target.provider === "own" ||
+    isMeshOnlyNetwork(plan.network)
+  ) {
+    return undefined;
+  }
+  const device = (await readServerAddresses(deps.paths).catch(() => undefined))?.thisDevice;
   if (device === undefined) return undefined;
   const entry = serverNetworkInputs(plan, APP_SERVER, true).published.find(
     (item) => item.dashboard === true && item.service === dashboard,

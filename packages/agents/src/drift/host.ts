@@ -822,6 +822,11 @@ export function tailscaleMeshDetails(facts: HostFacts, step: HostStep): string[]
       `This server's ${provider} mesh hostname is "${ts.hostname ?? "(none)"}"; OpsCrew planned "${hostname}".`,
     );
   }
+  if (ts.netfilterMode !== undefined && ts.netfilterMode !== "off") {
+    out.push(
+      `Tailscale netfilter mode is "${ts.netfilterMode ?? "unknown"}"; OpsCrew requires --netfilter-mode=off so ufw and the ${TAILSCALE_INTERFACE} filter are the only firewall rules.`,
+    );
+  }
   if (facts.firewall.ufw === "active" && !hasUfwSsh) {
     out.push(`ufw no longer allows SSH on port ${sshPort} over ${TAILSCALE_INTERFACE}.`);
   }

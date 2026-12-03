@@ -13,6 +13,7 @@ import {
   HEADSCALE_PINNED_VERSION,
   renderInfra,
   renderPortainerCompose,
+  renderServerCompose,
   TAILSCALE_PERSONAL_NOTICE,
 } from "@opscrew/iac-templates";
 import {
@@ -23,9 +24,11 @@ import {
 } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { serversDrift } from "../drift/servers";
+import { serverNetworkInputs } from "../network/inputs";
 import { readNetwork } from "../network/read";
 import { TailscalePolicyClient } from "../network/tailscale-api";
-import { applyNetworkPlans } from "../provision/network";
+import { portainerStatusOf } from "../portainer/status";
+import { applyNetworkPlans, markMeshNodesFiltered } from "../provision/network";
 import { closePublicSsh, openPublicSsh } from "../secure/public-ssh";
 import { privateReach } from "../shared/server-address";
 import { updateServerAddresses } from "../shared/server-record";
@@ -40,6 +43,7 @@ import {
   testKeyMaker,
   testPlan,
 } from "../testing";
+import { dashboardOnNetwork } from "./dashboards";
 import { vpnList } from "./list";
 import { vpnMesh } from "./mesh";
 import type { VpnServices } from "./servers";
@@ -176,6 +180,7 @@ async function setup(options: SetupOptions = {}) {
             dnsName: isUp ? `demo-${remote.host}.tailnet.ts.net` : null,
             tags: ["tag:opscrew-demo"],
             headscaleInstalled: options.headscaleInstalled === true,
+            netfilterMode: isUp ? "off" : null,
           },
         });
       },
@@ -302,16 +307,23 @@ describe("056 vpnMesh (Tailscale & Headscale)", () => {
       address: "100.64.0.10",
     });
 
-    // Portainer binds to the tailnet IPv4 when dashboardsOnNetwork is enabled
+    // In mesh-only mode, dashboards (Portainer & Beszel) stay on loopback via SSH tunnel —
+    // never published on tailscale0, and `dashboardOnNetwork` / `portainerStatusOf` never point to 100.x!
     const withPortainer: DeployPlan = {
       ...plan,
       portainer: { enabled: true, version: "2.33.1", access: "local" },
     };
+    expect(serverNetworkInputs(withPortainer, "app", true).dashboardsOnNetwork).toBe(false);
+    expect(await dashboardOnNetwork(deps, withPortainer, "portainer")).toBeUndefined();
+    const pStatus = await portainerStatusOf(deps, withPortainer);
+    expect(pStatus.privateUrl).toBeUndefined();
+    expect(pStatus.tunnelCommand).toContain("127.0.0.1:9443");
     const portainerCompose = renderPortainerCompose(withPortainer, {
       initialAdmin: false,
       dashboardsOnNetwork: true,
     });
-    expect(portainerCompose.content).toContain("100.64.0.10:9443:9443");
+    expect(portainerCompose.content).toContain("127.0.0.1:9443:9443");
+    expect(portainerCompose.content).not.toContain("100.64.0.10:9443:9443");
 
     // Status lines never print a WireGuard range in mesh-only mode
     const statusText = networkStatusLines(plan, [], []).join("\n");
@@ -350,10 +362,15 @@ describe("056 vpnMesh (Tailscale & Headscale)", () => {
     const planText = await readFile(deps.paths.files.plan, "utf8");
     expect(planText).not.toContain(authKey);
 
+    // Zero exposure window: BEFORE the `tailscale0` `network-filter` host plan is applied,
+    // `renderServerCompose` does NOT publish Postgres on `100.64.0.11:5432`.
+    const composeBeforeFilter = renderServerCompose(plan, "data");
+    expect(composeBeforeFilter.content).not.toContain("100.64.0.11:5432:5432");
+
     // Mesh-only app + data with Postgres installs host-side `network-filter` on `tailscale0`
     // admitting ONLY `app`'s tailnet address (100.64.0.10) to 5432, with ZERO WireGuard steps!
     const meshFilterPlans = new Map<string, HostPlan>();
-    await applyNetworkPlans(deps, {
+    const filterOutcomes = await applyNetworkPlans(deps, {
       plan,
       servers: ["app", "data"].map((name) => ({
         name,
@@ -377,6 +394,13 @@ describe("056 vpnMesh (Tailscale & Headscale)", () => {
       address: "100.64.0.11",
       rules: "5432=100.64.0.10",
     });
+
+    // AFTER the `tailscale0` `network-filter` host plan is applied and recorded, Postgres IS
+    // published on `100.64.0.11:5432:5432`!
+    const filteredPlan = markMeshNodesFiltered(plan, filterOutcomes);
+    expect(filteredPlan.network?.mesh?.nodes.every((n) => n.filtered === true)).toBe(true);
+    const composeAfterFilter = renderServerCompose(filteredPlan, "data");
+    expect(composeAfterFilter.content).toContain("100.64.0.11:5432:5432");
 
     // Refuses `vpn mesh --remove` while extra server `data` depends on the mesh as its only network!
     await expect(
@@ -491,6 +515,33 @@ describe("056 vpnMesh (Tailscale & Headscale)", () => {
     await expect(policyClient.setPolicy(storedPolicy, '"stale-etag"')).rejects.toMatchObject({
       code: "PHASE_PRECONDITION",
       message: /412/,
+    });
+
+    // Changing ports (enabling Portainer) and re-running `vpnMesh` updates OpsCrew's own rules
+    // cleanly using `network.mesh.appliedPolicy` instead of refusing as a conflict!
+    const afterFirstJoin = await readArtifact("plan", deps.paths.files.plan);
+    expect(afterFirstJoin.network?.mesh?.appliedPolicy).toBeDefined();
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...afterFirstJoin,
+      portainer: { enabled: true, version: "2.33.1", access: "local" },
+    });
+    const updated = await vpnMesh(deps, {
+      provider: "tailscale",
+      services: { ...services, tailscalePolicy: policyClient },
+    });
+    expect(updated.policyApplied).toBe(true);
+    const afterUpdateWritten = JSON.parse(storedPolicy) as typeof written;
+    expect(afterUpdateWritten.acls.some((r) => r.dst.includes("tag:opscrew-demo:9443"))).toBe(true);
+    expect(
+      afterUpdateWritten.acls.filter((r) => r.dst.some((d) => d.startsWith("tag:opscrew-demo:"))),
+    ).toHaveLength(2);
+
+    // Disable Portainer locally so current desired differs from what's on Tailscale, then remove:
+    // `--remove` still cleans up the previously applied rules cleanly!
+    const beforeRemove = await readArtifact("plan", deps.paths.files.plan);
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...beforeRemove,
+      portainer: undefined,
     });
 
     // Removing the mesh takes OpsCrew's managed section back out of Tailscale's ACL policy
@@ -690,6 +741,7 @@ describe("056 vpnMesh (Tailscale & Headscale)", () => {
         dnsName: "demo-app.tailnet.ts.net",
         tags: ["tag:opscrew-demo"],
         headscaleInstalled: false,
+        netfilterMode: "off",
       },
     });
 
@@ -721,6 +773,26 @@ describe("056 vpnMesh (Tailscale & Headscale)", () => {
     expect(drifted[0]).toMatchObject({
       area: "tailscale-mesh",
       detail: expect.stringMatching(/left the Tailscale mesh network \(state: NeedsLogin\)/),
+    });
+
+    // Server joined without --netfilter-mode=off -> drift reports it
+    const netfilterDriftFacts = HostFactsSchema.parse({
+      ...connectedFacts,
+      tailscale: {
+        ...connectedFacts.tailscale,
+        netfilterMode: "on",
+      },
+    });
+    const nfDrifted = await serversDrift(deps, plan, notes, {
+      services: {
+        remote: () => ({ host: "app", run: async () => ({ exitCode: 0, stdout: "", stderr: "" }) }),
+      },
+      inspect: async () => netfilterDriftFacts,
+    });
+    expect(nfDrifted).toHaveLength(1);
+    expect(nfDrifted[0]).toMatchObject({
+      area: "tailscale-mesh",
+      detail: expect.stringMatching(/--netfilter-mode=off/),
     });
   });
 

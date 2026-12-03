@@ -35,7 +35,7 @@ import { BUILDPACKS_RUN_USER, RAILPACK_USER } from "../workflow/build";
 import { filesFolder, planFilePath, sqliteFolder } from "../workflow/shared";
 import { RUBY_WITHOUT_RUBYOPT } from "./healthcheck";
 import { placedReplica, servicesRunningOn } from "./move";
-import { dashboardAddress, privateAddress, publishedAddress } from "./network";
+import { dashboardAddress, publishablePrivateAddress, publishedAddress } from "./network";
 import { composeLiteral, hardened, scriptLiteral, shellQuote } from "./services";
 
 /** `mem_limit` and an equal `memswap_limit`: Docker's default lets a container swap as much again. */
@@ -283,7 +283,9 @@ export function renderServices(
     ...standbys.map((service) => [service, true] as const),
   ]) {
     const spec = serviceSpec(service.kind);
-    const address = standby ? privateAddress(plan, server) : publishedAddress(plan, service);
+    const address = standby
+      ? publishablePrivateAddress(plan, server)
+      : publishedAddress(plan, service);
     if (address !== undefined) {
       const other = published.get(spec.port);
       if (other !== undefined) {
@@ -374,20 +376,28 @@ export function renderServices(
  * The private address `service`'s pooler is published on: its extra server's, where the app's
  * server reaches it; none on the app's server, where the app reaches it on the internal network.
  */
-function poolerAddress(plan: DeployPlan, service: PlanService): string | undefined {
+function poolerAddress(
+  plan: DeployPlan,
+  service: PlanService,
+  options: { includeUnfilteredMesh?: boolean } = {},
+): string | undefined {
   return service.server === undefined && !hasRemoteAppCopies(plan)
     ? undefined
-    : publishedAddress(plan, service);
+    : publishedAddress(plan, service, options);
 }
 
 /**
  * The private address a standby's pooler is published on (057): that of the standby's `server`,
  * as an extra server's pooler is, but none on the app's server without copies elsewhere.
  */
-function standbyPoolerAddress(plan: DeployPlan, server: string): string | undefined {
+function standbyPoolerAddress(
+  plan: DeployPlan,
+  server: string,
+  options: { includeUnfilteredMesh?: boolean } = {},
+): string | undefined {
   return server === APP_SERVER && !hasRemoteAppCopies(plan)
     ? undefined
-    : privateAddress(plan, server);
+    : publishablePrivateAddress(plan, server, options);
 }
 
 /** The Compose profile of a standby and its pooler, which only the deploy's own rule starts (057). */
@@ -466,11 +476,12 @@ function portTaken(
 export function publishedOnNetwork(
   plan: DeployPlan,
   server: string,
-  options: Pick<RenderContext, "dashboardsOnNetwork"> = {},
+  options: Pick<RenderContext, "dashboardsOnNetwork"> & { includeUnfilteredMesh?: boolean } = {},
 ): { service: string; port: number; address: string; dashboard?: true }[] {
+  const publishOpts = options.includeUnfilteredMesh === true ? { includeUnfilteredMesh: true } : {};
   const services = servicesRunningOn(plan, server).flatMap((service) => {
-    const address = publishedAddress(plan, service);
-    const pooler = postgresPooler(service) ? poolerAddress(plan, service) : undefined;
+    const address = publishedAddress(plan, service, publishOpts);
+    const pooler = postgresPooler(service) ? poolerAddress(plan, service, publishOpts) : undefined;
     return [
       ...(address === undefined
         ? []
@@ -480,13 +491,17 @@ export function publishedOnNetwork(
         : [{ service: poolerName(service), port: POOLER_PORT, address: pooler }]),
     ];
   });
-  const copyProxy =
+  const copyProxyAddress =
     server !== APP_SERVER && (plan.app.servers?.includes(server) ?? false)
+      ? publishablePrivateAddress(plan, server, publishOpts)
+      : undefined;
+  const copyProxy =
+    copyProxyAddress !== undefined
       ? [
           {
             service: APP_KAMAL_PROXY_SERVICE,
             port: APP_COPY_PROXY_PORT,
-            address: privateAddress(plan, server),
+            address: copyProxyAddress,
           },
         ]
       : [];
