@@ -1,10 +1,12 @@
 # Deploy to UpCloud
 
 OpsCrew can create your app's server at [UpCloud](https://upcloud.com/), on your own account, as it
-does at [Hetzner Cloud](hetzner.md), [DigitalOcean](digitalocean.md), [Contabo](contabo.md),
-[OVHcloud](ovhcloud.md) and [Kamatera](kamatera.md). You get the same result: a hardened server,
-the app deployed from [GitHub](https://github.com/) with TLS, health checks and rollback, and the
-`verify`, `secure` and `drift` checks.
+does at [the other cloud providers](index.md#where-your-app-runs). You get the same result: a
+hardened server, the app deployed from [GitHub](https://github.com/) with TLS, health checks and
+rollback, and the `verify`, `secure` and `drift` checks.
+
+**What OpsCrew reaches:** api.upcloud.com: the account's credentials check, servers, their disks'
+backups and the plan list, with your token. UpCloud's Terraform provider reaches the same API.
 
 ## What UpCloud is here
 
