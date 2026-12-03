@@ -24,16 +24,19 @@ import type { PhaseDeps } from "../context";
 import { type MoveShell, moveShell, runningServices } from "../move/shells";
 import { providerProfile } from "../providers";
 import {
+  type CopyRun,
   copyAndWait,
   primaryReady,
   primaryServer,
   type ReplicatedService,
   readPrimary,
+  readStandbyFolder,
   replicaMajor,
   replicatedServices,
   runAudited,
   STREAMING_WAIT_MS,
   standbyCopyOf,
+  waitForStreaming,
   withReplicaRecord,
 } from "../replica/bootstrap";
 import {
@@ -271,9 +274,11 @@ interface ReplicaStep {
 
 /**
  * The standby of `service` once the deploy turned replication on: refused (a warning) when its
- * record is fenced or the primary's slot is `lost`; recorded when it streams already; otherwise
- * copied after one `remote-exec` approval, then awaited and recorded. Returns the plan, with the
- * record when one was made.
+ * record is fenced or the primary's slot is `lost`; recorded when it streams already. Otherwise
+ * its data folder is read first: a finished copy (an earlier run whose wait ran out) is awaited
+ * and recorded, its slot kept; files of a copy that failed part way are left to the rebuild (a
+ * warning; its slot kept too); an empty folder is copied after one `remote-exec` approval, then
+ * awaited and recorded. Returns the plan, with the record when one was made.
  * @throws PlanRefusedError when the copy is not approved (nothing runs); OpsCrewError
  * `COMMAND_FAILED` when a command fails or the standby does not stream in time.
  */
@@ -310,8 +315,34 @@ async function standbyStep(
     return plan;
   }
   const done: ReplicaRecord = { server: replica.server, major: replicaMajor(service) };
-  if (reading.standby.state !== "streaming") {
-    const standby = await step.shell(replica.server);
+  const standby = await step.shell(replica.server);
+  const run: CopyRun = {
+    deps,
+    copy,
+    primary,
+    standby,
+    sizeBytes: reading.databaseBytes,
+    phase: "provision",
+    again: PROVISION_COMMAND,
+    fromScratch: false,
+    sleep: step.sleep,
+    now: step.now,
+  };
+  const folder =
+    reading.standby.state === "streaming" ? "copy" : await readStandbyFolder(deps, standby, copy);
+  if (folder === "other") {
+    deps.reporter.warn(
+      `The data folder of ${db} on ${standbyWords} holds files but no finished copy (a copy that failed part way), so OpsCrew neither copies ${db} there nor drops its slot ${copy.slot} on ${primaryWords}. Run \`${REBUILD_COMMAND}\`: it empties the folder and copies ${db} again.`,
+    );
+    return plan;
+  }
+  if (reading.standby.state !== "streaming" && folder === "copy") {
+    // A copy an earlier run made: its slot holds what it needs, so it is only awaited.
+    deps.reporter.info(
+      `The data folder of ${db} on ${standbyWords} holds a finished copy already, so OpsCrew waits for it to stream instead of copying again.`,
+    );
+    await waitForStreaming(run, done.major);
+  } else if (folder === "empty") {
     const { onPrimary, onStandby } = copyStandby(copy);
     const hash = commandsHash(deps, plan, "copy", [
       { server: primary.name, command: onPrimary },
@@ -335,20 +366,7 @@ async function standbyStep(
         scripted: false,
       },
     });
-    await copyAndWait(
-      {
-        deps,
-        copy,
-        primary,
-        standby,
-        sizeBytes: reading.databaseBytes,
-        phase: "provision",
-        again: PROVISION_COMMAND,
-        sleep: step.sleep,
-        now: step.now,
-      },
-      done.major,
-    );
+    await copyAndWait(run, done.major);
   }
   const next = withReplicaRecord(plan, db, done);
   await writePlanIfChanged(deps, next);

@@ -44,6 +44,8 @@ export class FakeDatabaseServer implements RemoteExec {
   walSince: number | undefined;
   /** The standby's data folder holds a copy. */
   copied = false;
+  /** The standby's data folder holds what a copy that failed part way left. */
+  partial = false;
   /** The primary a copy on this server reads from. */
   primary: FakeDatabaseServer | undefined;
   /** `df -Pk /srv/data`'s answer, or none (the command fails). */
@@ -73,8 +75,11 @@ export class FakeDatabaseServer implements RemoteExec {
       return ok();
     }
     if (input?.includes("pg_stat_replication")) return ok(this.reading());
+    if (command.includes("standby.signal")) {
+      return ok(`${this.copied ? "copy" : this.partial ? "other" : "empty"}\n`);
+    }
     if (command.includes("pg_basebackup")) {
-      if (this.copied) {
+      if (this.copied || this.partial) {
         return { exitCode: 3, stdout: "", stderr: "The data folder of db is not empty." };
       }
       this.copied = true;

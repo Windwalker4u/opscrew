@@ -112,13 +112,37 @@ describe("the guard before clearing", () => {
     expect(w.log).toEqual(["standby: clear"]);
   });
 
-  it("refuses a standby that was never copied", async () => {
+  it("clears a standby provision never recorded (a failed first copy) behind the typed name", async () => {
     const w = await switchWorld();
     const { replicas: _none, ...deployment } = w.plan.deployment;
     await writeArtifact("plan", w.deps.paths.files.plan, { ...w.plan, deployment });
+    // The first copy failed part way: its files are left, and nothing runs there.
+    w.servers.standby.copied = false;
+    w.servers.standby.partial = true;
+    w.servers.standby.running.delete("db");
+    w.servers.data.slot = { active: false, walStatus: "reserved" };
+    w.servers.data.seen = "notConnected";
+    const plan = await rebuildReplica(w.deps, { services: w.services });
+
+    const [request] = w.handler.requests;
+    expect(request).toMatchObject({ allowDestroy: true, confirmPhrase: "standby" });
+    expect(request?.details).toContain(
+      "server standby holds a standby of db that provision never recorded (a first copy that failed part way or never streamed). Everything in its data folder is deleted first.",
+    );
+    expect(w.log).toEqual(["standby: clear"]);
+    expect(plan.deployment.replicas).toEqual({ db: { server: "standby", major: 17 } });
+  });
+
+  it("refuses an unrecorded standby whose database answers as a primary", async () => {
+    const w = await switchWorld();
+    const { replicas: _none, ...deployment } = w.plan.deployment;
+    await writeArtifact("plan", w.deps.paths.files.plan, { ...w.plan, deployment });
+    w.state.standby.inRecovery = false;
     const error = await failure(rebuildReplica(w.deps, { services: w.services }));
-    expect(error.message).toContain("was never copied");
-    expect(allCalls(w)).toEqual([]);
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain("db on server standby answers as a primary");
+    expect(w.handler.requests).toEqual([]);
+    expect(w.log).toEqual([]);
   });
 });
 

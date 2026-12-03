@@ -156,6 +156,24 @@ export function copyStandby(copy: StandbyCopy): {
   };
 }
 
+/** What {@link standbyFolder} prints of the standby's data folder. */
+export type StandbyFolder = "copy" | "empty" | "other";
+
+/**
+ * On the standby's server, read-only: what its data folder holds, in a one-off container of its
+ * service (the folder is the `postgres` user's): `copy` when a finished copy left
+ * `standby.signal`, `empty`, or `other` (a copy that failed part way, or data of another kind).
+ * @throws OpsCrewError `INVALID_INPUT` on a name that fails its check.
+ */
+export function standbyFolder(target: ReplicaDatabase): ServerCommand {
+  checkDatabase(target);
+  const script =
+    'if [ -f "$PGDATA/standby.signal" ]; then echo copy; elif [ -z "$(ls -A "$PGDATA")" ]; then echo empty; else echo other; fi';
+  return {
+    command: `${inAppFolder(target.app)} && docker compose run --rm --no-deps -T --entrypoint sh ${shellQuote(target.db)} -c ${shellQuote(script)}`,
+  };
+}
+
 /**
  * On the standby's server: stops the database and deletes everything in its data folder, in a
  * one-off container of its service (the folder is the `postgres` user's). The rebuild's, run only

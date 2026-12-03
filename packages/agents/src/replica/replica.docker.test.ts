@@ -439,6 +439,7 @@ describe.skipIf(reason !== undefined)("a PostgreSQL standby on Docker (057)", ()
         standby: standby.shell,
         phase: "provision",
         again: "npx opscrew provision",
+        fromScratch: false,
         sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
         now: () => Date.now(),
       },

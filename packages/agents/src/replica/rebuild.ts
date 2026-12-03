@@ -107,9 +107,11 @@ export async function againCommand(
 }
 
 /**
- * The guard before any data is deleted: `service`'s standby is rebuilt only on the server
- * `deployment.replicas.<db>` records, as the standby or as the fenced old primary, when that is
- * `replica.server` and not the primary's own server. Returns the record.
+ * The guard before any data is deleted: `service`'s standby is rebuilt only on `replica.server`,
+ * never the primary's own server (as the plan places it, and as `deployment.placement` records
+ * it), and when `deployment.replicas.<db>` records a standby, only on the server it records, as
+ * the standby or as the fenced old primary. Without a record (a first copy that failed or never
+ * streamed), the rebuild's live look ({@link requireStandbyLive}) comes next. Returns the record.
  * @throws OpsCrewError `PHASE_PRECONDITION` for any other server, before anything is read or
  * deleted.
  */
@@ -117,22 +119,30 @@ export function requireClearable(
   plan: DeployPlan,
   service: ReplicatedService,
   again: string,
-): ReplicaRecord {
+): ReplicaRecord | undefined {
   const { name: db, replica } = service;
   const record = plan.deployment.replicas?.[db];
-  if (record === undefined) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `The standby of ${db} on ${serverWords(replica.server)} was never copied, so there is nothing to copy again. Nothing was changed.`,
-      { hint: "Run `npx opscrew provision`: it copies the standby the first time." },
-    );
+  const primary = primaryServer(service);
+  const placed = plan.deployment.placement?.[db] ?? primary;
+  if (record === undefined && replica.server !== primary && replica.server !== placed) {
+    return undefined;
   }
-  if (record.server !== replica.server || replica.server === primaryServer(service)) {
+  if (
+    record === undefined ||
+    record.server !== replica.server ||
+    replica.server === primary ||
+    replica.server === placed
+  ) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `OpsCrew deletes ${db}'s data only on the server deployment.replicas.${db} records as its standby or its stopped old primary (${serverWords(record.server)}), and ${serverWords(replica.server)} is not that one, or holds the primary. Nothing was changed.`,
+      record === undefined
+        ? `${serverWords(replica.server)} holds ${db}'s primary, so OpsCrew deletes nothing there. Nothing was changed.`
+        : `OpsCrew deletes ${db}'s data only on the server deployment.replicas.${db} records as its standby or its stopped old primary (${serverWords(record.server)}), and ${serverWords(replica.server)} is not that one, or holds the primary. Nothing was changed.`,
       {
-        hint: `Set ${db}'s replica.server in opscrew/plan.yaml back to ${record.server}, then run \`${again}\` again.`,
+        hint:
+          record === undefined
+            ? `Check ${db}'s server and replica.server in opscrew/plan.yaml (\`git pull\` for the latest), then run \`${again}\` again.`
+            : `Set ${db}'s replica.server in opscrew/plan.yaml back to ${record.server}, then run \`${again}\` again.`,
       },
     );
   }
@@ -167,7 +177,8 @@ export async function requireStandbyLive(
 /** A rebuild, planned: what it runs where, and the lines its approval shows. */
 export interface RebuildPlan {
   service: ReplicatedService;
-  record: ReplicaRecord;
+  /** `deployment.replicas.<db>`; absent for a standby provision never recorded. */
+  record?: ReplicaRecord;
   copy: StandbyCopy;
   /** The standby's server, and the primary's. */
   standby: string;
@@ -202,7 +213,7 @@ export function planRebuild(
   const standby = replica.server;
   const primary = primaryServer(service);
   const fenced =
-    record.fencedAt === undefined
+    record?.fencedAt === undefined
       ? undefined
       : fence({ ...target, pooler: postgresPooler(service) });
   const clear = clearStandby(target);
@@ -210,13 +221,17 @@ export function planRebuild(
   const [s, p] = [serverWords(standby), serverWords(primary)];
   const lines = [
     `The standby of ${db} on ${s} is copied again from ${db} on ${p}${sizeBytes === undefined ? "" : ` (${sizeText(sizeBytes)})`}, over the private network. ${db} on ${p} keeps running.`,
-    ...(record.fencedAt === undefined
-      ? [`Everything in ${db}'s data folder on ${s} is deleted first.`]
-      : [
-          `${s} holds ${db}'s old primary, stopped since a promotion (${record.fencedAt}). Its data is deleted first, with the writes the standby never got before the promotion: to keep them, copy its folder first, as the guide shows.`,
-          `On ${s}, as deploy (stops ${db} again, with its restart off):`,
-          ...shownCommand(fenced as ServerCommand),
-        ]),
+    ...(record === undefined
+      ? [
+          `${s} holds a standby of ${db} that provision never recorded (a first copy that failed part way or never streamed). Everything in its data folder is deleted first.`,
+        ]
+      : record.fencedAt === undefined
+        ? [`Everything in ${db}'s data folder on ${s} is deleted first.`]
+        : [
+            `${s} holds ${db}'s old primary, stopped since a promotion (${record.fencedAt}). Its data is deleted first, with the writes the standby never got before the promotion: to keep them, copy its folder first, as the guide shows.`,
+            `On ${s}, as deploy (stops ${db} again, with its restart off):`,
+            ...shownCommand(fenced as ServerCommand),
+          ]),
     `On ${s}, as deploy (stops ${db} and deletes everything in its data folder /srv/data/${plan.app.name}/${db}):`,
     ...shownCommand(clear),
     `On ${p}, as deploy (drops the replication slot ${copy.slot} when no standby uses it):`,
@@ -227,7 +242,7 @@ export function planRebuild(
   ];
   return {
     service,
-    record,
+    ...(record === undefined ? {} : { record }),
     copy,
     standby,
     primary,
@@ -297,6 +312,7 @@ export async function runRebuild(
       ...(rebuild.sizeBytes === undefined ? {} : { sizeBytes: rebuild.sizeBytes }),
       phase: "provision",
       again,
+      fromScratch: true,
       sleep: steps.sleep,
       now: steps.now,
     },
@@ -356,7 +372,7 @@ export async function rebuildReplica(
   const again = await againCommand(deps, REBUILD_COMMAND, options.db);
   const record = requireClearable(plan, service, again);
   const steps = rebuildSteps(deps, plan, services);
-  if (record.fencedAt === undefined) {
+  if (record?.fencedAt === undefined) {
     await requireStandbyLive(await steps.shell(service.replica.server), plan, service.name, again);
   }
   const primary = await steps.shell(primaryServer(service));

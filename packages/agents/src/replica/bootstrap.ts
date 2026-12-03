@@ -21,7 +21,14 @@ import type { PhaseDeps } from "../context";
 import { failureDetail } from "../move/app-env";
 import { sizeText } from "../retarget/texts";
 import { serverWords } from "../shared";
-import { copyStandby, REBUILD_COMMAND, type ServerCommand, type StandbyCopy } from "./commands";
+import {
+  copyStandby,
+  REBUILD_COMMAND,
+  type ServerCommand,
+  type StandbyCopy,
+  type StandbyFolder,
+  standbyFolder,
+} from "./commands";
 import {
   type PrimaryReading,
   parsePrimaryReading,
@@ -179,6 +186,8 @@ export interface CopyRun {
   phase: PhaseName;
   /** The command to run again after a failure. */
   again: string;
+  /** True when `again` empties the standby's folder before it copies (the rebuild). */
+  fromScratch: boolean;
   sleep: (ms: number) => Promise<void>;
   /** Monotonic milliseconds. */
   now: () => number;
@@ -239,12 +248,34 @@ export function reachableHint(server: string, again: string): string {
 }
 
 /**
+ * What the standby's data folder on `shell`'s server holds ({@link standbyFolder}), read-only.
+ * @throws OpsCrewError `COMMAND_FAILED` when the server can't be read.
+ */
+export async function readStandbyFolder(
+  deps: Pick<PhaseDeps, "redactor">,
+  shell: ReplicaShell,
+  target: { app: string; db: string },
+): Promise<StandbyFolder> {
+  const result = await shell.remote.run(standbyFolder(target).command, { timeoutMs: 5 * 60_000 });
+  const answer = result.stdout.trim();
+  if (result.exitCode === 0 && (answer === "copy" || answer === "empty" || answer === "other")) {
+    return answer;
+  }
+  throw new OpsCrewError(
+    "COMMAND_FAILED",
+    `OpsCrew could not look into the data folder of ${target.db} on ${serverWords(shell.name)}${failureDetail(result, deps.redactor)}.`,
+    {
+      hint: "Check that it is on and reachable and the app is deployed there, then run the command again.",
+    },
+  );
+}
+
+/**
  * The standby's copy, once approved: on the primary the slot a failed copy left is dropped when no
- * standby uses it, then on the standby's server `pg_basebackup` copies the database and starts it
- * on the copy (`copyStandby`), each audited. Then it waits up to {@link STREAMING_WAIT_MS} for the
- * primary to see the standby `streaming`, and returns what `deployment.replicas` records.
+ * standby uses it, then on the standby's server `pg_basebackup` copies the database into its empty
+ * folder and starts it on the copy (`copyStandby`), each audited. Then {@link waitForStreaming}.
  * @throws OpsCrewError `COMMAND_FAILED` when a command fails or the standby does not stream in
- * time (a later run records it once it streams, without copying again).
+ * time.
  */
 export async function copyAndWait(run: CopyRun, major: number): Promise<ReplicaRecord> {
   const { deps, copy, primary, standby } = run;
@@ -253,13 +284,11 @@ export async function copyAndWait(run: CopyRun, major: number): Promise<ReplicaR
   deps.reporter.step(
     `Copying ${copy.db}${size} from ${serverWords(primary.name)} to its standby on ${serverWords(standby.name)}`,
   );
-  const hint = (shell: ReplicaShell) =>
-    `Check that ${serverWords(shell.name)} is reachable and ${copy.db} runs there, then run \`${run.again}\` again: it drops a slot the failed copy left before it copies again.`;
   await runAudited(deps, primary, commands.onPrimary, {
     action: `drop the unused replication slot ${copy.slot} of ${copy.db}`,
     phase: run.phase,
     failed: `Could not drop the unused replication slot ${copy.slot} of ${copy.db}`,
-    hint: hint(primary),
+    hint: `Check that ${serverWords(primary.name)} is reachable and ${copy.db} runs there, then run \`${run.again}\` again.`,
     detail: `only when no standby uses it, before ${copy.db}'s copy to ${copy.server}`,
     timeoutMs: 60_000,
   });
@@ -267,10 +296,26 @@ export async function copyAndWait(run: CopyRun, major: number): Promise<ReplicaR
     action: `copy ${copy.db} to its standby`,
     phase: run.phase,
     failed: `Could not copy ${copy.db} to its standby`,
-    hint: hint(standby),
+    hint: `Check that ${serverWords(standby.name)} is reachable and ${copy.db} runs on ${serverWords(primary.name)}, then run \`${run.again}\` again: ${
+      run.fromScratch
+        ? "it empties the standby's data folder and copies again."
+        : `it copies again while the standby's data folder is still empty; if the failed copy left files there, it says so, and \`${REBUILD_COMMAND}\` empties the folder and copies again.`
+    }`,
     detail: `pg_basebackup from ${primary.name} with the slot ${copy.slot}, then ${copy.db} started on the copy`,
     timeoutMs: COPY_TIMEOUT_MS,
   });
+  return waitForStreaming(run, major);
+}
+
+/**
+ * Waits up to {@link STREAMING_WAIT_MS} for the primary to see `run`'s standby `streaming`
+ * (read-only), and returns what `deployment.replicas` records.
+ * @throws OpsCrewError `COMMAND_FAILED` when it does not stream in time, or the primary can't be
+ * read.
+ */
+export async function waitForStreaming(run: CopyRun, major: number): Promise<ReplicaRecord> {
+  const { deps, copy, primary, standby } = run;
+  const size = run.sizeBytes !== undefined ? ` (${sizeText(run.sizeBytes)})` : "";
   deps.reporter.step(
     `Waiting up to 10 minutes for the standby of ${copy.db} on ${serverWords(standby.name)} to stream${size}`,
   );
@@ -279,11 +324,14 @@ export async function copyAndWait(run: CopyRun, major: number): Promise<ReplicaR
     const { standby: state } = await readPrimary(primary, copy);
     if (state.state === "streaming") break;
     if (run.now() - start >= STREAMING_WAIT_MS) {
+      const log = `Check its log (\`docker compose logs ${copy.db}\` in the app's folder on ${serverWords(standby.name)})`;
       throw new OpsCrewError(
         "COMMAND_FAILED",
         `The standby of ${copy.db} on ${serverWords(standby.name)} was copied but does not stream from ${serverWords(primary.name)} after 10 minutes (${state.state === "notConnected" ? "not connected" : state.state}).`,
         {
-          hint: `Check its log (\`docker compose logs ${copy.db}\` in the app's folder on ${serverWords(standby.name)}), then run \`${run.again}\` again: once it streams, OpsCrew records it without copying again. If it never does, run \`${REBUILD_COMMAND}\`.`,
+          hint: run.fromScratch
+            ? `${log}, then run \`${run.again}\` again: it empties the folder and copies again.`
+            : `${log}, then run \`${run.again}\` again: it keeps the copy, and once the standby streams it records it without copying again. If it never does, run \`${REBUILD_COMMAND}\`.`,
         },
       );
     }

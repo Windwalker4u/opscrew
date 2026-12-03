@@ -14,6 +14,7 @@ import {
   promote,
   proveWrite,
   type StandbyCopy,
+  standbyFolder,
 } from "./commands";
 
 const COPY: StandbyCopy = {
@@ -82,6 +83,20 @@ describe("clearStandby", () => {
   it("refuses a bad name", () => {
     expect(() => clearStandby({ app: "shop", db: "db x" })).toThrow(/database/);
     expect(() => clearStandby({ app: "", db: "db" })).toThrow(/app/);
+  });
+});
+
+describe("standbyFolder", () => {
+  it("prints copy, empty or other for the data folder, from a one-off container, changing nothing", () => {
+    expect(standbyFolder({ app: "shop", db: "db" })).toEqual({
+      command:
+        "cd '/srv/apps/shop' && docker compose run --rm --no-deps -T --entrypoint sh 'db' -c " +
+        `'if [ -f "$PGDATA/standby.signal" ]; then echo copy; elif [ -z "$(ls -A "$PGDATA")" ]; then echo empty; else echo other; fi'`,
+    });
+  });
+
+  it("refuses a bad name", () => {
+    expect(() => standbyFolder({ app: "shop", db: "db x" })).toThrow(/database/);
   });
 });
 

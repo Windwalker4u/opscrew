@@ -93,6 +93,7 @@ export function teach(server: FakeDatabaseServer, name: string, log: string[]): 
     if (command.includes("-mindepth 1 -delete")) {
       seen("clear");
       server.copied = false;
+      server.partial = false;
       server.running.delete("db");
       return ok();
     }
