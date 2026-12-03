@@ -3804,8 +3804,8 @@ deletes them first, as the guide tells users to.
 (SC-3517, SC-3519, SC-3521): `examples/flask-sqlite` on one `PREMIUM-2xCPU-2GB` (2 vCPU, 2 GB,
 50 GB MaxIOPS disk) in de-fra1 (Frankfurt), on an UpCloud account of yours.
 
-**It costs money.** It runs on the contributor's own UpCloud account, just before the release that
-ships UpCloud, and the founder is asked then. UpCloud bills from prepaid EUR credits, by the started
+**It costs money.** It runs on an UpCloud account with a token, just before the release that ships
+UpCloud, and the founder is asked then. UpCloud bills from prepaid EUR credits, by the started
 hour, until the server is deleted (a stopped Premium server is taken to bill too): a
 `PREMIUM-2xCPU-2GB` costs about €0.024 an hour (€16 a month over 672 hours) before VAT. The backup
 of step 6 costs €0.056 per GB a month (at most 50 GB, so under €0.004 an hour) while it exists, and
