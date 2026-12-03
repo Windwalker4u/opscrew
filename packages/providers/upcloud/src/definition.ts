@@ -179,8 +179,9 @@ export const definition: CloudProviderDefinition = {
   terraform: {
     provider: { name: "upcloud", source: "UpCloudLtd/upcloud", version: "~> 5.49" },
     serverResourceType: "upcloud_server",
-    // Named, never made: UpCloud's own firewall is stateless and stays off (see SECOPS).
-    firewallResourceType: "upcloud_firewall_rules",
+    // No type: OpsCrew makes no UpCloud firewall resource, since UpCloud's own firewall is
+    // stateless and stays off. SecOps checks the server's own firewall instead (see SECOPS).
+    firewallResourceType: "",
     connectorFirewall: false,
     connectorBackups: false,
     connectorRemoval: false,

@@ -457,7 +457,8 @@ describe("UpCloud's cloud provider definition", () => {
     expect(definition.terraform).toMatchObject({
       provider: { name: "upcloud", source: "UpCloudLtd/upcloud", version: "~> 5.49" },
       serverResourceType: "upcloud_server",
-      firewallResourceType: "upcloud_firewall_rules",
+      // No type: OpsCrew makes no UpCloud firewall resource (see the SecOps checks).
+      firewallResourceType: "",
       connectorFirewall: false,
       connectorBackups: false,
       connectorRemoval: false,
@@ -826,8 +827,7 @@ function secopsFindings(planJson: unknown) {
         keys: Array.isArray(key) ? key.length > 0 : key !== undefined && key !== null,
         backups: secops.backups?.(server, resources) ?? server.values.backups === true,
         sshOpen: (ssh ?? []).some((network) => OPEN_TO_ALL.includes(network)),
-        firewalls: resources.filter((r) => r.type === definition.terraform.firewallResourceType)
-          .length,
+        firewalls: resources.filter((r) => r.type === "upcloud_firewall_rules").length,
       };
     });
 }
