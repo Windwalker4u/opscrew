@@ -50,6 +50,16 @@ const approvalRecordSchema: z.ZodType<ApprovalRecord> = z.object({
   approver: z.string(),
   decidedAt: z.string(),
   reason: z.string().optional(),
+  artifacts: z
+    .array(
+      z.object({
+        path: z.string(),
+        digest: z.string(),
+        template: z.string().optional(),
+        revision: z.number().int().optional(),
+      }),
+    )
+    .optional(),
 });
 
 /** Approval kinds bound to a SHA-256 hash: a plan's, or a promotion's (`promote`). */
@@ -334,6 +344,9 @@ export class ApprovalGate {
     if (request.planHash !== undefined) record.planHash = request.planHash.toLowerCase();
     if (request.allowDestroy === true) record.allowDestroy = true;
     if (reason !== undefined) record.reason = reason;
+    if (request.artifacts !== undefined && request.artifacts.length > 0) {
+      record.artifacts = request.artifacts.map((a) => ({ ...a }));
+    }
 
     await this.store.append(record);
     await this.audit.append({

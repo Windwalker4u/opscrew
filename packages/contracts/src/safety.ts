@@ -109,6 +109,19 @@ export interface ApprovalRequest {
   /** Change in monthly cost, when known. */
   costDelta?: Money;
   policy?: PolicyResult[];
+  /** The files a repository write approves, each with the digest of its content (feature 061). */
+  artifacts?: readonly ApprovedArtifact[];
+}
+
+/**
+ * One generated file an approval covers: its repository path, the digest in its OpsCrew marker
+ * (`sha256:<hex>`), and the template and revision that rendered it.
+ */
+export interface ApprovedArtifact {
+  path: string;
+  digest: string;
+  template?: string;
+  revision?: number;
 }
 
 export interface ApprovalDecision {
@@ -136,6 +149,8 @@ export interface ApprovalRecord {
   approver: string;
   decidedAt: IsoDateTime;
   reason?: string;
+  /** Copied from the request: the exact files this approval covered. */
+  artifacts?: readonly ApprovedArtifact[];
 }
 
 export interface ApprovalStore {
@@ -171,6 +186,9 @@ export interface AuditEntry {
   decision?: "allow" | "deny" | "ask" | "approved" | "refused";
   /** Free text; redacted before it is written. */
   detail?: string;
+  /** For a commit of generated files: the files and the `repo-write` approval that covered them. */
+  artifacts?: readonly ApprovedArtifact[];
+  approvalId?: string;
 }
 
 export type AuditInput = Omit<AuditEntry, "at"> & { at?: IsoDateTime };

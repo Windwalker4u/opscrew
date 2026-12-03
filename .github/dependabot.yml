@@ -1,0 +1,12 @@
+# Keeps the action pins of this repository's workflows current, including
+# opscrew-template-pins.yml, which holds the pins of the workflows OpsCrew generates (feature 061).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns:
+          - "*"
