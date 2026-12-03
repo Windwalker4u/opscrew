@@ -81,6 +81,10 @@ import {
 } from "./readings";
 import { againCommand, chooseReplica, type ReplicaCommandOptions } from "./rebuild";
 
+/** The command that moves the app to another server, and its guide. */
+const RETARGET_COMMAND = "npx opscrew retarget";
+const RETARGET_GUIDE = "https://docs.opscrew.dev/retarget/";
+
 /** One env file on a server, with each variable whose value the promotion changes. */
 interface EnvFileChange {
   file: string;
@@ -381,6 +385,10 @@ export async function promoteReplica(
   const standbyReading = await readStandby(standby, target);
   const promoted = !standbyReading.inRecovery;
   const probe = await probePrimary(primary, standbyCopyOf(plan, service));
+  // The app's own server failed with the old primary on it: nothing reaches it, so the app is
+  // pointed at the new primary only where it runs elsewhere, and it needs a server again.
+  const appServerDown = from === APP_SERVER && !probe.reachable;
+  const reached = appServerDown ? switches.filter((s) => s.server !== APP_SERVER) : switches;
   const commands = {
     fence: fence({ ...target, pooler: postgresPooler(service) }),
     promote: promote(target),
@@ -402,11 +410,12 @@ export async function promoteReplica(
       commands.proveWrite,
       ...(commands.pooler === undefined ? [] : [commands.pooler]),
     ],
-    servers: switches.map(({ server, files, restart }) => ({
+    servers: reached.map(({ server, files, restart }) => ({
       server,
       files: files.map(({ file, changes }) => ({ file, names: [...changes.keys()] })),
       restart: restartCommand(plan, restart),
     })),
+    ...(appServerDown ? { appServer: "unreachable" } : {}),
   };
   const hash = sha256Hex(canonicalJson(binding));
   const health = `http://app:${plan.app.port}${plan.app.healthPath}`;
@@ -440,11 +449,13 @@ export async function promoteReplica(
           `On ${newWords}, as deploy (restarts ${db}'s pooler, so it opens fresh connections):`,
           `  ${commands.pooler}`,
         ]),
-    ...switches.flatMap(({ server, files, restart }) => [
+    ...reached.flatMap(({ server, files, restart }) => [
       `On ${serverWords(server)}, as deploy: ${files.map(({ file, changes }) => `${file} (${[...changes.keys()].join(", ")})`).join(", ")} get ${db}'s address on ${newWords}, then the app's processes are created again on them:`,
       `  ${restartCommand(plan, restart)}`,
     ]),
-    `On the app's server: a health check of ${health}.`,
+    appServerDown
+      ? `The app's server, where ${db}'s old primary ran, can't be reached, so OpsCrew neither points the app there at ${db} on ${newWords} nor checks its health. The app has no server until you move it with \`${RETARGET_COMMAND}\` (${RETARGET_GUIDE}).`
+      : `On the app's server: a health check of ${health}.`,
     `Then opscrew/plan.yaml is rewritten: ${db}'s server is ${to}, its replica.server ${from}, deployment.replicas.${db} records ${from} as the old primary, stopped (fencedAt), and deployment.placement.${db} is ${to}.`,
     `Run \`npx opscrew provision\` afterwards: it publishes the files and resumes the deploys. \`${REBUILD_COMMAND}\` then makes ${oldWords} the standby again.`,
     `If a step fails, OpsCrew stops, says what it did, and \`${again}\` goes on from there; opscrew/plan.yaml changes only at the end.`,
@@ -549,7 +560,7 @@ export async function promoteReplica(
         },
       );
     }
-    for (const { server, files, restart } of switches) {
+    for (const { server, files, restart } of reached) {
       const at = await shell(server);
       deps.reporter.step(
         `Pointing ${plan.app.name} on ${serverWords(server)} at ${db} on ${newWords}`,
@@ -572,14 +583,16 @@ export async function promoteReplica(
       );
       done.push(`the app on ${serverWords(server)} pointed at ${db} on ${newWords}`);
     }
-    deps.reporter.step("Checking that the app answers (up to 5 minutes)");
-    await waitAppHealthy((await shell(APP_SERVER)).remote, plan.app.port, plan.app.healthPath, {
-      ...serverOps(plan, deps.redactor),
-      edge: edgeProxy(plan),
-      sleep,
-      ...(services.now === undefined ? {} : { now: services.now }),
-    });
-    await audit("check the app's health", APP_SERVER, health);
+    if (!appServerDown) {
+      deps.reporter.step("Checking that the app answers (up to 5 minutes)");
+      await waitAppHealthy((await shell(APP_SERVER)).remote, plan.app.port, plan.app.healthPath, {
+        ...serverOps(plan, deps.redactor),
+        edge: edgeProxy(plan),
+        sleep,
+        ...(services.now === undefined ? {} : { now: services.now }),
+      });
+      await audit("check the app's health", APP_SERVER, health);
+    }
   } catch (error) {
     throw stopped(error);
   }
@@ -592,9 +605,15 @@ export async function promoteReplica(
     target: `server ${to}`,
     detail: `${db} runs on ${to}; the old primary on ${from} is fenced since ${at}`,
   });
-  deps.reporter.success(
-    `${db} runs on ${newWords} now, and the app answers there. Its old primary on ${oldWords} is stopped for good.`,
-  );
+  if (appServerDown) {
+    deps.reporter.warn(
+      `${db} runs on ${newWords} now. The app has no server: its own server, where ${db}'s old primary ran, is off. Move the app to a new server with \`${RETARGET_COMMAND}\` (${RETARGET_GUIDE}); it gets ${db}'s address on ${newWords} there.`,
+    );
+  } else {
+    deps.reporter.success(
+      `${db} runs on ${newWords} now, and the app answers there. Its old primary on ${oldWords} is stopped for good.`,
+    );
+  }
   deps.reporter.info(
     `Run \`npx opscrew provision\`: it publishes the rewritten files and resumes the deploys of ${key}, which stay paused until then. Then \`${REBUILD_COMMAND}\` makes ${oldWords} the standby of ${db} again.`,
   );
