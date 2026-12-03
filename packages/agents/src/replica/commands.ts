@@ -16,6 +16,9 @@ export interface ServerCommand {
   input?: string;
 }
 
+/** The command that promotes a database's standby. */
+export const PROMOTE_COMMAND = "npx opscrew db promote";
+
 /** The command that copies a standby again, from scratch. */
 export const REBUILD_COMMAND = "npx opscrew db replica rebuild";
 

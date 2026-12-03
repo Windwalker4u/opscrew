@@ -63,6 +63,7 @@ import {
 } from "./bootstrap";
 import {
   fence,
+  PROMOTE_COMMAND,
   promote,
   proveWrite,
   REBUILD_COMMAND,
@@ -79,9 +80,6 @@ import {
   standbyScript,
 } from "./readings";
 import { againCommand, chooseReplica, type ReplicaCommandOptions } from "./rebuild";
-
-/** The command that promotes a database's standby. */
-export const PROMOTE_COMMAND = "npx opscrew db promote";
 
 /** One env file on a server, with each variable whose value the promotion changes. */
 interface EnvFileChange {

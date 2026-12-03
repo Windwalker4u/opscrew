@@ -247,12 +247,29 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
     return read;
   }
 
+  /**
+   * This computer's plan after a promotion at `fencedAt`: its old primary recorded as fenced (a
+   * database the plan no longer runs, which provision only forgets).
+   */
+  function promotedLocally(fencedAt: string) {
+    const base = testPlan();
+    return DeployPlanSchema.parse({
+      ...base,
+      deployment: {
+        ...base.deployment,
+        replicas: { olddb: { server: "data", major: 17, fencedAt } },
+      },
+    });
+  }
+
   /** A plan file whose database `db` was promoted at `fencedAt` (only the fields read here). */
   const promotedPlanText = (fencedAt: string) =>
     `deployment:\n  replicas:\n    db:\n      server: data\n      major: 17\n      fencedAt: "${fencedAt}"\n`;
 
   it("resumes the deploys a database's promotion paused once main holds the promoted plan, and deploys", async () => {
-    const { deps, github, services } = await setup();
+    const { deps, github, services } = await setup({
+      plan: promotedLocally("2026-10-11T11:00:00.000Z"),
+    });
     const staging = { reason: "move", since: "2026-10-11T10:00:00.000Z" };
     github.variables.set(
       DEPLOY_PAUSED_VARIABLE,
@@ -282,7 +299,9 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
   });
 
   it("keeps the deploys a promotion paused while main does not hold the promoted plan", async () => {
-    const { deps, github, services } = await setup();
+    const { deps, github, services } = await setup({
+      plan: promotedLocally("2026-10-11T11:00:00.000Z"),
+    });
     const promoted = JSON.stringify({
       "shop/prod": { reason: "promote", since: "2026-10-11T11:00:00.000Z" },
     });
@@ -302,7 +321,9 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
   });
 
   it("keeps the deploys a promotion paused when the files were not pushed", async () => {
-    const { deps, github, services } = await setup();
+    const { deps, github, services } = await setup({
+      plan: promotedLocally("2026-10-11T11:00:00.000Z"),
+    });
     const promoted = JSON.stringify({
       "shop/prod": { reason: "promote", since: "2026-10-11T11:00:00.000Z" },
     });
@@ -312,6 +333,31 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
 
     expect(github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBe(promoted);
     expect(deps.reporter.text()).not.toContain("The deploys of shop/prod resume");
+  });
+
+  it("refuses a plan that doesn't record the promotion the deploys are paused for, changing nothing", async () => {
+    // A promotion that stopped after pg_promote (no plan written yet), and another computer's
+    // checkout from before a promotion that finished.
+    for (const plan of [testPlan(), promotedLocally("2026-09-01T08:00:00.000Z")]) {
+      const { deps, engine, github, handler, services } = await setup({ plan });
+      const promoted = JSON.stringify({
+        "shop/prod": { reason: "promote", since: "2026-10-11T11:00:00.000Z" },
+      });
+      github.variables.set(DEPLOY_PAUSED_VARIABLE, promoted);
+
+      const error = await runProvision(deps, { services }).catch((e: unknown) => e);
+
+      expect(error).toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message:
+          "The deploys of shop/prod are paused since 2026-10-11T11:00:00.000Z for a database's promotion, and this computer's opscrew/plan.yaml does not record it (no deployment.replicas entry fenced since then): its files would point the app back at the old primary. Nothing was changed.",
+        hint: "If the promotion stopped part way, run `npx opscrew db promote` to finish it. If it finished, on this computer or another, pull the latest opscrew/plan.yaml (`git pull`), then run `opscrew provision` again.",
+      });
+      expect(handler.requests).toEqual([]);
+      expect(engine.calls).toEqual([]);
+      expect(github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBe(promoted);
+      expect(github.pulls).toEqual([]);
+    }
   });
 
   it("leaves a move's pause to the move", async () => {
