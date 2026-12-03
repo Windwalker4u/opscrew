@@ -4,6 +4,7 @@ import {
   type DatabaseQuestion,
   type DeployPause,
   pinnedText,
+  promoteWindowText,
   type QueueQuestion,
   type RollbackResult,
   rollback,
@@ -204,6 +205,8 @@ function pauseLine(
   if (pause.reason === "move") {
     return `Deploys of ${name} are paused since ${since} for a move's maintenance window: \`opscrew provision${flag}\` ends it.`;
   }
+  if (pause.reason === "promote")
+    return `Deploys of ${name} are paused since ${since} for ${promoteWindowText(flag)}.`;
   if (pause.reason === "rotation")
     return `Deploys of ${name} are paused since ${since} for ${rotation}.`;
   return `Deploys of ${name} are paused since ${since}: ${pinnedText(pause)}. Run \`opscrew rollback${flag} --resume\` to turn them back on.`;

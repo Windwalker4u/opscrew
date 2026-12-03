@@ -601,7 +601,7 @@ export async function rollbackServer(run: RollbackRun): Promise<RollbackResult> 
       "PHASE_PRECONDITION",
       "This environment has a PostgreSQL maintenance window. Run opscrew provision to finish or recover it before rolling back the app.",
     );
-  if (pause?.reason === "move") throw moveRefusal(run, pause.since);
+  if (pause?.reason === "move" || pause?.reason === "promote") throw moveRefusal(run, pause.since);
   if (pause?.reason === "rotation") throw await rotationRefusal(run, pause);
   const branch = workflowBranch(plan, github.defaultBranch);
   const workflowFile = await requireApplied(deps, {
@@ -742,9 +742,13 @@ export async function rollbackServer(run: RollbackRun): Promise<RollbackResult> 
   });
   // A move's window or a rotation that started since the check above: its entry goes back, and
   // nothing deploys.
-  if (pauseBefore?.reason === "move" || pauseBefore?.reason === "rotation") {
+  if (
+    pauseBefore?.reason === "move" ||
+    pauseBefore?.reason === "promote" ||
+    pauseBefore?.reason === "rotation"
+  ) {
     await restoreDeployPause(deps, github, plan, pauseBefore);
-    throw pauseBefore.reason === "move"
+    throw pauseBefore.reason === "move" || pauseBefore.reason === "promote"
       ? moveRefusal(run, pauseBefore.since)
       : await rotationRefusal(run, pauseBefore);
   }

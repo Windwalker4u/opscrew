@@ -12,6 +12,7 @@ import {
   clearDeployPause,
   deployPauseOf,
   pinnedText,
+  promoteWindowText,
   rotationPauseRefusal,
 } from "../shared/deploy-pause";
 import { dispatchAndFollow } from "../shared/deploy-run";
@@ -67,6 +68,13 @@ export async function resumeDeploys(run: RollbackRun): Promise<RollbackResult> {
       "PHASE_PRECONDITION",
       `${environment}'s deploys are paused since ${pause.since} for a move's maintenance window, which \`opscrew provision\` ends, not \`${command} --resume\`. ${NOTHING_CHANGED}`,
       { hint: `Run \`opscrew provision${flags}\` to go on with the move.` },
+    );
+  }
+  if (pause?.reason === "promote") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${environment}'s deploys are paused since ${pause.since} for ${promoteWindowText(flags)}, not \`${command} --resume\`. ${NOTHING_CHANGED}`,
+      { hint: `Run \`opscrew provision${flags}\` to publish them.` },
     );
   }
   if (pause?.reason === "rotation") {

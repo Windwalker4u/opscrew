@@ -36,7 +36,6 @@ import type { PhaseDeps } from "../context";
 import { restoreHostingSnapshot } from "../hosting/snapshot";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { APPROVAL_SECONDS } from "../rollback/database";
-import { serverWords } from "../shared";
 import { ensureColdFence } from "./cold-fence";
 import { coldPostgresPlan, coldPostgresScript, coldReceipt } from "./cold-postgres";
 import { type Relogin, reloginCommand, restoreRelogins } from "./generations";
@@ -272,15 +271,6 @@ async function restoreOnHosts(
     relogins,
     ...(cold ? { coldPostgres: cold } : {}),
   };
-  // A PostgreSQL's restore is SQL on its primary, which its standby follows (057, plan 22.).
-  for (const name of holders.flatMap((holder) => holder.parts.map((part) => part.name))) {
-    const standby = plan.deployment.replicas?.[name];
-    if (standby !== undefined && standby.fencedAt === undefined) {
-      deps.reporter.info(
-        `The standby of ${name} on ${serverWords(standby.server)} follows this restore through replication: it needs nothing more.`,
-      );
-    }
-  }
   await approveRestore(run, approval);
   // 4. The copies from the bucket, then the restores.
   for (const holder of holders.filter((each) => copies.has(each.server))) {
@@ -320,7 +310,7 @@ async function restoreOnHosts(
     if (
       restored.exitCode !== 0 ||
       restored.timedOut ||
-      restored.stdout.trim() !== "restored " + coldReceipt(id, fresh)
+      restored.stdout.trim() !== `restored ${coldReceipt(id, fresh)}`
     )
       throw new OpsCrewError(
         "COMMAND_FAILED",

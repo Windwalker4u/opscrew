@@ -15,6 +15,7 @@ import {
   clearDeployPause,
   deployPauseOf,
   pinnedText,
+  promoteWindowText,
   rotationWindowText,
   setDeployPause,
   waitForDeploys,
@@ -125,6 +126,13 @@ export async function requireNoOtherPause(
       {
         hint: `Let the move finish, then run \`${again}\` again. If no move runs (an earlier run of OpsCrew was stopped), remove ${key} from ${DEPLOY_PAUSED_VARIABLE} in the repository's Settings → Secrets and variables → Actions → Variables first.`,
       },
+    );
+  }
+  if (pause.reason === "promote") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The deploys of ${key} are paused since ${pause.since} for ${promoteWindowText(flags)}, so this rotation can't begin. Nothing was changed.`,
+      { hint: `Run \`opscrew provision${flags}\` first, then \`${again}\` again.` },
     );
   }
   throw new OpsCrewError(

@@ -21,7 +21,7 @@ import { rollbackServer } from "./server";
 import { rollbackSite } from "./site";
 import type { LeftOutVersion, VersionsGitHubApi, VersionView } from "./types";
 
-export { pinnedText, rotationWindowText } from "../shared/deploy-pause";
+export { pinnedText, promoteWindowText, rotationWindowText } from "../shared/deploy-pause";
 export type { DatabaseOffer } from "./database";
 export type { QueueQuestion } from "./queues";
 export { DATABASE_CHOICES } from "./record";
