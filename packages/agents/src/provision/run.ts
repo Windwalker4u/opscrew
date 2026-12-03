@@ -258,7 +258,7 @@ import {
   readRequirements,
   recordedEdge,
 } from "./render";
-import { planReplicas, provisionReplicas } from "./replica";
+import { planReplicas, provisionReplicas, withoutFilledCaps } from "./replica";
 import {
   buildAppEnvironment,
   deploySecrets,
@@ -1191,9 +1191,10 @@ async function provisionFlow(
   }
 
   // 3e. A PostgreSQL standby (057): its slot's cap filled in from the primary's disk and written
-  // into the plan, and what the plan says of a standby added or removed (read-only on a deployed
-  // primary). Nothing is read without one.
+  // into the plan (`--plan-only` shows it only), and what the plan says of a standby added or
+  // removed (read-only on a deployed primary). Nothing is read without one.
   const reachable = beforeApply(plan);
+  const uncapped = plan;
   const replicas = await planReplicas(deps, plan, {
     catalogFor: async (provider, location) =>
       (await resolveCatalog(deps, provider, location)).catalog,
@@ -1202,10 +1203,11 @@ async function provisionFlow(
         ? ownRun?.session.remote
         : extraOwn.find((run) => run.name === server)?.session.remote,
     shell: (server) => moveShell(deps, reachable, services, server),
+    planOnly: !commits,
   });
   if (replicas.plan !== plan) {
     plan = replicas.plan;
-    await writePlanIfChanged(deps, persisted(plan));
+    if (commits) await writePlanIfChanged(deps, persisted(plan));
   }
   for (const line of replicas.lines) deps.reporter.info(line);
 
@@ -1589,7 +1591,7 @@ async function provisionFlow(
     // The only change such a run applies, a script's lift of delete protection, keeps its approval.
     if (approvals.length > 0) plan = { ...plan, approvals: [...plan.approvals, ...approvals] };
     if (learned.zoneLearned || approvals.length > 0) {
-      await writePlanIfChanged(deps, persisted(plan));
+      await writePlanIfChanged(deps, persisted(withoutFilledCaps(plan, uncapped)));
     }
     return {
       ...(applied.planHash ? { planHash: applied.planHash } : {}),

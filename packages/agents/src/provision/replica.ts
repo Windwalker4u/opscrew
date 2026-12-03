@@ -93,6 +93,8 @@ export interface ReplicaPlanInput {
   ownShell: (server: string) => RemoteExec | undefined;
   /** The deploy user's shell on one of the app's servers (`moveShell`). */
   shell: (server: string) => Promise<MoveShell>;
+  /** `--plan-only`: the caps are shown, and `opscrew/plan.yaml` gets them from the run that applies. */
+  planOnly?: boolean;
 }
 
 /**
@@ -146,12 +148,39 @@ async function withCaps(
       disk === undefined
         ? `OpsCrew can't tell the size of ${serverWords(primary)}'s disk, so it keeps the most, ${MAX_CAP_GB} GB`
         : `the smaller of ${MAX_CAP_GB} GB and 20 % of ${serverWords(primary)}'s ${disk} GB disk`;
+    const keeps = `the primary keeps at most ${cap} GB of changes for a standby that fell behind (${why})`;
     lines.push(
-      `OpsCrew set ${service.name}'s replica.maxSlotWalKeepGb to ${cap} in opscrew/plan.yaml: the primary keeps at most ${cap} GB of changes for a standby that fell behind (${why}).`,
+      input.planOnly === true
+        ? `${service.name}'s replica.maxSlotWalKeepGb is ${cap} in this plan: ${keeps}. --plan-only changes nothing, so the run that applies writes it into opscrew/plan.yaml.`
+        : `OpsCrew set ${service.name}'s replica.maxSlotWalKeepGb to ${cap} in opscrew/plan.yaml: ${keeps}.`,
     );
     services.push({ ...service, replica: { ...replica, maxSlotWalKeepGb: cap } });
   }
   return { plan: lines.length === 0 ? plan : { ...plan, services }, lines };
+}
+
+/**
+ * `plan` without the caps {@link planReplicas} filled in: each service whose standby had no
+ * `maxSlotWalKeepGb` in `before` has none again (what a `--plan-only` run may write).
+ */
+export function withoutFilledCaps(plan: DeployPlan, before: DeployPlan): DeployPlan {
+  const filled = new Set(
+    before.services
+      .filter((service) => {
+        const replica = postgresReplica(service);
+        return replica !== undefined && replica.maxSlotWalKeepGb === undefined;
+      })
+      .map((service) => service.name),
+  );
+  if (filled.size === 0) return plan;
+  return {
+    ...plan,
+    services: plan.services.map((service) => {
+      if (!filled.has(service.name) || service.replica === undefined) return service;
+      const { maxSlotWalKeepGb: _filled, ...replica } = service.replica;
+      return { ...service, replica };
+    }),
+  };
 }
 
 /**

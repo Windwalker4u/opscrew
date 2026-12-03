@@ -15,7 +15,7 @@ import { describe, expect, it } from "vitest";
 import type { MoveShell } from "../move/shells";
 import { type ReplicaWorld, replicaWorld } from "../replica/__fixtures__/world";
 import { copyStandby, standbyFolder } from "../replica/commands";
-import { planReplicas, provisionReplicas } from "./replica";
+import { planReplicas, provisionReplicas, withoutFilledCaps } from "./replica";
 
 /** A catalogue with one type, `cx23` in `nbg1`, of `diskGb`. */
 function catalog(diskGb: number) {
@@ -104,6 +104,22 @@ describe("planReplicas: the cap", () => {
     // 25 GB: 20 % is 5.
     expect(db(plan)?.replica?.maxSlotWalKeepGb).toBe(5);
     expect(w.servers.data.calls[0]).toEqual({ command: "df -Pk /srv/data" });
+  });
+
+  it("with --plan-only says the cap is in this plan only, and withoutFilledCaps takes it out again", async () => {
+    const w = await replicaWorld();
+    const { plan, lines: said } = await planReplicas(w.deps, w.plan, {
+      ...input(w),
+      planOnly: true,
+    });
+    expect(db(plan)?.replica?.maxSlotWalKeepGb).toBe(8);
+    expect(said[0]).toBe(
+      "db's replica.maxSlotWalKeepGb is 8 in this plan: the primary keeps at most 8 GB of changes for a standby that fell behind (the smaller of 10 GB and 20 % of server data's 40 GB disk). --plan-only changes nothing, so the run that applies writes it into opscrew/plan.yaml.",
+    );
+    expect(db(withoutFilledCaps(plan, w.plan))?.replica).toEqual({ server: "standby" });
+    // A cap the plan gave stays.
+    const given = await replicaWorld({ cap: 3 });
+    expect(db(withoutFilledCaps(given.plan, given.plan))?.replica?.maxSlotWalKeepGb).toBe(3);
   });
 
   it("keeps a cap the plan gives", async () => {
