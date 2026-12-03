@@ -227,7 +227,7 @@ and "design N." for its Design sections), [research.md](research.md). Issue #83.
 
 ## Wave 4 (after T5704, T5706, T5711 and T5712, in parallel)
 
-- [ ] T5708 [US3] Promote and rebuild
+- [x] T5708 [US3] Promote and rebuild
   - **Owns:** `packages/agents/src/replica/promote.ts`, `packages/agents/src/replica/rebuild.ts`,
     `packages/agents/src/replica/index.ts` (all new), `packages/agents/src/index.ts` (the replica
     exports), `packages/agents/src/snapshot/server.ts`, `packages/agents/src/snapshot/restore.ts`
