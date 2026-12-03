@@ -48,6 +48,7 @@ describe("resolveProjectPaths", () => {
     expect(p.files).toEqual({
       architecture: path.join(root, "opscrew", "architecture.json"),
       architectureMd: path.join(root, "opscrew", "ARCHITECTURE.md"),
+      declared: path.join(root, "opscrew", "declared.yaml"),
       requirements: path.join(root, "opscrew", "requirements.yaml"),
       plan: path.join(root, "opscrew", "plan.yaml"),
       scanReportMd: path.join(root, "opscrew", "SECURITY_SCAN.md"),
@@ -148,6 +149,7 @@ describe("resolveProjectPaths", () => {
     expect(p.files).toEqual({
       architecture: path.join(root, "opscrew", "architecture.json"),
       architectureMd: path.join(root, "opscrew", "ARCHITECTURE.md"),
+      declared: path.join(root, "opscrew", "declared.yaml"),
       requirements: path.join(artefacts, "requirements.yaml"),
       plan: path.join(artefacts, "plan.yaml"),
       scanReportMd: path.join(root, "opscrew", "SECURITY_SCAN.md"),
@@ -184,7 +186,13 @@ describe("resolveProjectPaths", () => {
     const { shared: _prodShared, ...prodOwn } = prod.files;
     const { shared: _stagingShared, ...stagingOwn } = staging.files;
     const { shared: _previewShared, ...previewOwn } = preview.files;
-    const sharedNames = ["architecture", "architectureMd", "scanReportMd", "scanReportJson"];
+    const sharedNames = [
+      "architecture",
+      "architectureMd",
+      "declared",
+      "scanReportMd",
+      "scanReportJson",
+    ];
     for (const [name, file] of Object.entries(stagingOwn)) {
       const others = [
         prodOwn[name as keyof typeof prodOwn],
@@ -338,6 +346,7 @@ describe("resolveProjectPaths for the apps of a repository", () => {
       files: {
         architecture: "app/opscrew/architecture.json",
         architectureMd: "app/opscrew/ARCHITECTURE.md",
+        declared: "app/opscrew/declared.yaml",
         requirements: "app/opscrew/requirements.yaml",
         plan: "app/opscrew/plan.yaml",
         scanReportMd: "app/opscrew/SECURITY_SCAN.md",
@@ -389,6 +398,7 @@ describe("resolveProjectPaths for the apps of a repository", () => {
       files: {
         architecture: "app/opscrew/architecture.json",
         architectureMd: "app/opscrew/ARCHITECTURE.md",
+        declared: "app/opscrew/declared.yaml",
         requirements: "app/opscrew/environments/staging/requirements.yaml",
         plan: "app/opscrew/environments/staging/plan.yaml",
         scanReportMd: "app/opscrew/SECURITY_SCAN.md",
@@ -439,6 +449,7 @@ describe("resolveProjectPaths for the apps of a repository", () => {
       files: {
         architecture: "app/opscrew/apps/docs/architecture.json",
         architectureMd: "app/opscrew/apps/docs/ARCHITECTURE.md",
+        declared: "app/opscrew/apps/docs/declared.yaml",
         requirements: "app/opscrew/apps/docs/requirements.yaml",
         plan: "app/opscrew/apps/docs/plan.yaml",
         scanReportMd: "app/opscrew/SECURITY_SCAN.md",
@@ -492,6 +503,7 @@ describe("resolveProjectPaths for the apps of a repository", () => {
       files: {
         architecture: "app/opscrew/apps/docs/architecture.json",
         architectureMd: "app/opscrew/apps/docs/ARCHITECTURE.md",
+        declared: "app/opscrew/apps/docs/declared.yaml",
         requirements: `app/opscrew/apps/docs/${env}/requirements.yaml`,
         plan: `app/opscrew/apps/docs/${env}/plan.yaml`,
         scanReportMd: "app/opscrew/SECURITY_SCAN.md",

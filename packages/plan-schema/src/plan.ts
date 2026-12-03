@@ -2350,6 +2350,47 @@ const PlanCostSchema = CostEstimateSchema.safeExtend({
   renewals: z.array(RenewalSchema).optional(),
 });
 
+/** The largest request body nginx accepts, in MB (`app.maxBodyMb`). */
+export const MaxBodyMbSchema = z.int().min(1).max(2048);
+
+/** One of the app's variables in the plan (`app.env[]`): its name, never its value. */
+export const AppVariableSchema = z
+  .strictObject({
+    name: EnvVarNameSchema,
+    secret: z.boolean(),
+    /**
+     * `user`: the user provides it; `generated`: a random secret OpsCrew creates;
+     * `derived`: OpsCrew fills it from the deployment (container URLs, the domain).
+     */
+    source: z.enum(["user", "generated", "derived"]),
+    /**
+     * True when the code has a default for it: `provision` may leave it unset and the app
+     * keeps that default. Absent means false (a value is required).
+     */
+    optional: z.boolean().optional(),
+    /**
+     * True when the image's build reads it: it reaches the build as a build argument, as the
+     * variables named with a browser prefix (`VITE_`, `NEXT_PUBLIC_`) do, and the image's
+     * provenance lists it. Never with `secret: true` or `source: generated`. Absent means
+     * false.
+     */
+    buildArg: z.boolean().optional(),
+  })
+  .superRefine((variable, ctx) => {
+    if (variable.buildArg !== true) return;
+    const why = variable.secret
+      ? "is secret"
+      : variable.source === "generated"
+        ? "is a random value OpsCrew generates"
+        : undefined;
+    if (why === undefined) return;
+    ctx.addIssue({
+      code: "custom",
+      path: ["buildArg"],
+      message: `${variable.name} ${why}, so it cannot be a build argument: a build argument is recorded in the image's provenance. Remove buildArg from it.`,
+    });
+  });
+
 const DeployPlanFieldsSchema = z.strictObject({
   schemaVersion: z.literal(1),
   createdAt: IsoDateTimeSchema,
@@ -2405,46 +2446,9 @@ const DeployPlanFieldsSchema = z.strictObject({
     /** The web process's memory limit. */
     memoryMb: MemoryMbSchema.default(512),
     /** The largest request body nginx accepts, in MB (`client_max_body_size`); Caddy sets none. */
-    maxBodyMb: z.int().min(1).max(2048).default(100),
+    maxBodyMb: MaxBodyMbSchema.default(100),
     /** Names only, never values. */
-    env: z.array(
-      z
-        .strictObject({
-          name: EnvVarNameSchema,
-          secret: z.boolean(),
-          /**
-           * `user`: the user provides it; `generated`: a random secret OpsCrew creates;
-           * `derived`: OpsCrew fills it from the deployment (container URLs, the domain).
-           */
-          source: z.enum(["user", "generated", "derived"]),
-          /**
-           * True when the code has a default for it: `provision` may leave it unset and the app
-           * keeps that default. Absent means false (a value is required).
-           */
-          optional: z.boolean().optional(),
-          /**
-           * True when the image's build reads it: it reaches the build as a build argument, as the
-           * variables named with a browser prefix (`VITE_`, `NEXT_PUBLIC_`) do, and the image's
-           * provenance lists it. Never with `secret: true` or `source: generated`. Absent means
-           * false.
-           */
-          buildArg: z.boolean().optional(),
-        })
-        .superRefine((variable, ctx) => {
-          if (variable.buildArg !== true) return;
-          const why = variable.secret
-            ? "is secret"
-            : variable.source === "generated"
-              ? "is a random value OpsCrew generates"
-              : undefined;
-          if (why === undefined) return;
-          ctx.addIssue({
-            code: "custom",
-            path: ["buildArg"],
-            message: `${variable.name} ${why}, so it cannot be a build argument: a build argument is recorded in the image's provenance. Remove buildArg from it.`,
-          });
-        }),
-    ),
+    env: z.array(AppVariableSchema),
     /** Absent until design sets it. */
     build: AppBuildSchema.optional(),
     /**

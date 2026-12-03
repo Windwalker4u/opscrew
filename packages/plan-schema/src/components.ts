@@ -58,7 +58,7 @@ export const ServerNameSchema = z
   });
 
 /** A process that runs from the app's image next to the web process, for example a job queue. */
-const WorkerSchema = z
+export const WorkerSchema = z
   .strictObject({
     name: ComponentNameSchema,
     command: CommandLineSchema,
@@ -115,7 +115,7 @@ const WorkerSchema = z
  * in UTC, as Vercel's are: supercronic's `CRON_TZ` covers the whole crontab, and Alpine images have
  * no tzdata (research.md "Spike results").
  */
-const CronJobSchema = z
+export const CronJobSchema = z
   .strictObject({
     name: z.string().regex(NAME, { message: NAME_MESSAGE }),
     /** supercronic's syntax: five fields, an optional seconds field and year, or `@daily`. */
@@ -280,7 +280,7 @@ const PostgresExtensionsSchema = z.array(PostgresExtensionSchema).superRefine((l
 });
 
 /** A service entry as written, its name perhaps left out. */
-const ServiceEntrySchema = z.discriminatedUnion("kind", [
+export const ServiceEntrySchema = z.discriminatedUnion("kind", [
   serviceEntry(z.enum(["valkey", "redis"]), z.strictObject({ mode: RedisModeSchema })),
   serviceEntry(
     z.literal("dragonfly"),

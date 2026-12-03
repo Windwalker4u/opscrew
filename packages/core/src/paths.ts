@@ -8,6 +8,11 @@ import { sha256Hex } from "./values";
 export interface ProjectFiles {
   architecture: string;
   architectureMd: string;
+  /**
+   * `opscrew/declared.yaml` (a further app: `opscrew/apps/<key>/declared.yaml`): what is declared
+   * about the app, which every environment of it shares.
+   */
+  declared: string;
   requirements: string;
   plan: string;
   scanReportMd: string;
@@ -223,6 +228,7 @@ export function resolveProjectPaths(
     files: {
       architecture: shared.architecture,
       architectureMd: shared.architectureMd,
+      declared: path.join(prodArtefactsDir, "declared.yaml"),
       requirements: path.join(artefactsDir, "requirements.yaml"),
       plan: path.join(artefactsDir, "plan.yaml"),
       scanReportMd: shared.scanReportMd,

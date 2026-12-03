@@ -4,6 +4,7 @@ import { ARTIFACT_FILES, ARTIFACT_KINDS, ARTIFACT_SCHEMAS, type ArtifactKind } f
 
 const TITLES: Record<ArtifactKind, string> = {
   app: "OpsCrew app record (opscrew/apps/<key>/app.yaml)",
+  declared: "OpsCrew declared app (opscrew/declared.yaml)",
   architecture: "OpsCrew architecture (opscrew/architecture.json)",
   requirements: "OpsCrew requirements (opscrew/requirements.yaml)",
   plan: "OpsCrew deploy plan (opscrew/plan.yaml)",

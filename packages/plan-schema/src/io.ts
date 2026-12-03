@@ -10,18 +10,26 @@ import type { z } from "zod";
 import { type AppRecord, AppRecordSchema } from "./apps";
 import { type Architecture, ArchitectureSchema } from "./architecture";
 import { type CredentialsRecord, CredentialsRecordSchema } from "./credentials";
+import { type DeclaredApp, DeclaredAppSchema } from "./declared";
 import { type DeployPlan, DeployPlanSchema } from "./plan";
 import { type Requirements, RequirementsSchema } from "./requirements";
 
 /**
- * The committed OpsCrew artefacts: a further app's record, each app's three, then the record of
- * its credentials' dates.
+ * The committed OpsCrew artefacts: a further app's record, what is declared about an app, each
+ * app's three, then the record of its credentials' dates.
  */
-export type ArtifactKind = "app" | "architecture" | "requirements" | "plan" | "credentials";
+export type ArtifactKind =
+  | "app"
+  | "declared"
+  | "architecture"
+  | "requirements"
+  | "plan"
+  | "credentials";
 
 /** All artefact kinds, in pipeline order. */
 export const ARTIFACT_KINDS = [
   "app",
+  "declared",
   "architecture",
   "requirements",
   "plan",
@@ -30,6 +38,7 @@ export const ARTIFACT_KINDS = [
 
 interface ArtifactMap {
   app: AppRecord;
+  declared: DeclaredApp;
   architecture: Architecture;
   requirements: Requirements;
   plan: DeployPlan;
@@ -42,6 +51,7 @@ export type ArtifactOf<K extends ArtifactKind> = ArtifactMap[K];
 /** The zod schema of each artefact kind. */
 export const ARTIFACT_SCHEMAS = {
   app: AppRecordSchema,
+  declared: DeclaredAppSchema,
   architecture: ArchitectureSchema,
   requirements: RequirementsSchema,
   plan: DeployPlanSchema,
@@ -51,6 +61,7 @@ export const ARTIFACT_SCHEMAS = {
 /** Repo-relative location of each artefact (the first app's; a further app's are in its folder). */
 export const ARTIFACT_FILES: Record<ArtifactKind, string> = {
   app: "opscrew/apps/<key>/app.yaml",
+  declared: "opscrew/declared.yaml",
   architecture: "opscrew/architecture.json",
   requirements: "opscrew/requirements.yaml",
   plan: "opscrew/plan.yaml",
@@ -60,6 +71,8 @@ export const ARTIFACT_FILES: Record<ArtifactKind, string> = {
 /** Next step shown when an artefact is invalid. */
 const ARTIFACT_HINTS: Record<ArtifactKind, string> = {
   app: "Fix the field shown above, or remove the app's folder and add the app again with `opscrew app add <key> --dir <folder>`.",
+  declared:
+    "Fix the field shown above: the file declares only the app's port, health route, variables, builder, workers, cron jobs, services and storage, and design sets the rest.",
   architecture: "Run `opscrew analyze` to regenerate it.",
   requirements: "Run `opscrew interview` to answer the questions again.",
   plan: "Run `opscrew design` to regenerate the plan, or fix the field shown above.",
@@ -70,6 +83,8 @@ const ARTIFACT_HINTS: Record<ArtifactKind, string> = {
 /** Next step shown when an artefact does not exist yet. */
 const ARTIFACT_MISSING_HINTS: Record<ArtifactKind, string> = {
   app: "Run `opscrew app add <key> --dir <folder>` to add the app.",
+  declared:
+    "Write it to declare the app's port, health route, variables, builder, workers, cron jobs, services or storage; without it, analyze detects them.",
   architecture: "Run `opscrew analyze` to create it.",
   requirements: "Run `opscrew interview` to answer the deployment questions.",
   plan: "Run `opscrew design` to create the plan (after `opscrew analyze` and `opscrew interview`).",

@@ -1,6 +1,6 @@
 /**
  * @opscrew/plan-schema: zod schemas, inferred types and read/write helpers
- * for the OpsCrew artefacts (`opscrew/architecture.json`, `opscrew/requirements.yaml`,
+ * for the OpsCrew artefacts (`opscrew/declared.yaml`, `opscrew/architecture.json`, `opscrew/requirements.yaml`,
  * `opscrew/plan.yaml`, `opscrew/credentials.yaml`, a further app's `opscrew/apps/<key>/app.yaml`), the names derived from an
  * app's key, and the non-persisted interview question and design option shapes.
  */
@@ -17,6 +17,7 @@ export {
 } from "./catalogue";
 export * from "./components";
 export * from "./credentials";
+export { DECLARED_BY_DESIGN, type DeclaredApp, DeclaredAppSchema } from "./declared";
 export * from "./design";
 export * from "./enums";
 export {

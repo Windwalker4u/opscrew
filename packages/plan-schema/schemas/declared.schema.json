@@ -1,0 +1,924 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "OpsCrew declared app (opscrew/declared.yaml)",
+  "description": "Schema v1 of opscrew/declared.yaml. Generated from @opscrew/plan-schema; do not edit.",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1,
+      "description": "The format's version: 1."
+    },
+    "app": {
+      "description": "The web process and its image.",
+      "type": "object",
+      "properties": {
+        "port": {
+          "description": "The port the app listens on in its container.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "healthPath": {
+          "description": "The route that answers when the app is healthy.",
+          "type": "string",
+          "pattern": "^\\/\\S*$"
+        },
+        "buildContext": {
+          "description": "The folder the image is built from, relative to the repository.",
+          "type": "string",
+          "pattern": "^(?!\\/)(?![A-Za-z]:)(?!.*\\\\)(?!(?:.*\\/)?\\.\\.(?:\\/|$)).+$"
+        },
+        "dockerfile": {
+          "description": "The app's own Dockerfile, relative to the repository.",
+          "type": "string",
+          "pattern": "^(?!\\/)(?![A-Za-z]:)(?!.*\\\\)(?!(?:.*\\/)?\\.\\.(?:\\/|$)).+$"
+        },
+        "releaseCommand": {
+          "description": "Runs before each new version takes traffic, such as the database migrations.",
+          "type": "string",
+          "pattern": "^[^\\r\\n\\0]*\\S[^\\r\\n\\0]*$"
+        },
+        "memoryMb": {
+          "description": "The web process's memory limit, in MB.",
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "maxBodyMb": {
+          "description": "The largest request body the proxy accepts, in MB, such as the upload limit.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2048
+        },
+        "env": {
+          "description": "The app's variables, merged by name with the ones detection finds.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                "description": "The variable's name, never its value."
+              },
+              "secret": {
+                "description": "True keeps it secret. A variable detection finds secret stays secret: false cannot unmark it.",
+                "type": "boolean"
+              },
+              "optional": {
+                "description": "True when the code has a default for it, so it may be left unset.",
+                "type": "boolean"
+              },
+              "buildArg": {
+                "description": "True when the image's build reads it; never with secret: true.",
+                "type": "boolean"
+              },
+              "source": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              }
+            },
+            "required": ["name"],
+            "additionalProperties": false
+          }
+        },
+        "build": {
+          "description": "How the app's image is built.",
+          "type": "object",
+          "properties": {
+            "builder": {
+              "description": "The builder that builds the app's image.",
+              "type": "string",
+              "enum": ["generated-dockerfile", "own-dockerfile", "buildpacks", "railpack"]
+            },
+            "runtime": {
+              "description": "The language and its version the builder is given.",
+              "type": "object",
+              "properties": {
+                "language": {
+                  "type": "string",
+                  "enum": ["node", "python", "ruby", "go", "java", "dotnet", "php", "rust", "other"]
+                },
+                "version": {
+                  "type": "string",
+                  "pattern": "^\\d+(?:\\.\\d+){0,2}$"
+                }
+              },
+              "required": ["language"],
+              "additionalProperties": false
+            },
+            "probe": {
+              "description": "The tool in the image the health check probes the health route with.",
+              "type": "string",
+              "enum": ["node", "python", "ruby", "php", "wget", "bash", "none"]
+            },
+            "chosen": {
+              "description": "Set by design, not declared.",
+              "not": {}
+            },
+            "reason": {
+              "description": "Set by design, not declared.",
+              "not": {}
+            },
+            "automatic": {
+              "description": "Set by design, not declared.",
+              "not": {}
+            },
+            "workdir": {
+              "description": "Set by design, not declared.",
+              "not": {}
+            },
+            "webRoot": {
+              "description": "Set by design, not declared.",
+              "not": {}
+            },
+            "githubToken": {
+              "description": "Set by design, not declared.",
+              "not": {}
+            },
+            "phpExtensions": {
+              "description": "Set by design, not declared.",
+              "not": {}
+            }
+          },
+          "additionalProperties": false
+        },
+        "name": {
+          "description": "Set by design, not declared.",
+          "not": {}
+        },
+        "key": {
+          "description": "Set by design, not declared.",
+          "not": {}
+        },
+        "sharedPaths": {
+          "description": "Set by design, not declared.",
+          "not": {}
+        },
+        "migrations": {
+          "description": "Set by design, not declared.",
+          "not": {}
+        },
+        "servers": {
+          "description": "Set by design, not declared.",
+          "not": {}
+        }
+      },
+      "additionalProperties": false
+    },
+    "processes": {
+      "description": "Workers and cron jobs, merged by name with the ones detection finds.",
+      "type": "object",
+      "properties": {
+        "workers": {
+          "description": "Processes that run from the app's image beside the web process.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$",
+                "description": "Its Compose service name; a detected worker of the same name is replaced."
+              },
+              "command": {
+                "type": "string",
+                "pattern": "^[^\\r\\n\\0]*\\S[^\\r\\n\\0]*$",
+                "description": "The command it runs, from the app's image."
+              },
+              "count": {
+                "description": "Copies that run; 1 for a single worker.",
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10
+              },
+              "single": {
+                "description": "True for a scheduler that must run exactly once.",
+                "type": "boolean"
+              },
+              "stopGraceSeconds": {
+                "description": "Seconds a stopping copy gets to finish its job.",
+                "type": "integer",
+                "minimum": 5,
+                "maximum": 600
+              },
+              "memoryMb": {
+                "description": "Its memory limit, in MB.",
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "enabled": {
+                "description": "false turns off a worker detection finds, keeping its entry.",
+                "type": "boolean"
+              },
+              "servers": {
+                "description": "Extra servers that also run copies of it beside the app's server.",
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9-]{0,14}$"
+                }
+              },
+              "source": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              }
+            },
+            "required": ["name", "command"],
+            "additionalProperties": false
+          }
+        },
+        "cron": {
+          "description": "Scheduled jobs: a command in the app's image, or a GET on one of its routes.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$",
+                "description": "The job's name; a detected job of the same name is replaced."
+              },
+              "schedule": {
+                "type": "string",
+                "pattern": "^(?:@[a-z]+|\\S+(?: +\\S+){4,6})$",
+                "description": "A cron schedule in UTC, such as `*/15 * * * *` or `@daily`."
+              },
+              "command": {
+                "description": "The command it runs, from the app's image; or give route.",
+                "type": "string",
+                "pattern": "^[^\\r\\n\\0]*\\S[^\\r\\n\\0]*$"
+              },
+              "route": {
+                "description": "The app's route it calls with a GET; or give command.",
+                "type": "string",
+                "pattern": "^\\/\\S*$"
+              },
+              "enabled": {
+                "description": "false turns off a job detection finds, keeping its entry.",
+                "type": "boolean"
+              }
+            },
+            "required": ["name", "schedule"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "services": {
+      "description": "Backing services OpsCrew runs, merged by name with the ones detection finds.",
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["valkey", "redis"],
+                "description": "The service's kind in OpsCrew's catalog."
+              },
+              "name": {
+                "description": "Its Compose service and data folder name; absent: the kind's default.",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$"
+              },
+              "options": {
+                "description": "The kind's settings.",
+                "type": "object",
+                "properties": {
+                  "mode": {
+                    "type": "string",
+                    "enum": ["cache", "queue"]
+                  }
+                },
+                "required": ["mode"],
+                "additionalProperties": false
+              },
+              "enabled": {
+                "description": "false turns off a service detection finds, keeping its entry.",
+                "type": "boolean"
+              },
+              "memoryMb": {
+                "description": "Its memory limit, in MB; absent: the catalog's.",
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "server": {
+                "description": "The extra server it runs on; absent: the app's server.",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,14}$"
+              },
+              "version": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              },
+              "replica": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              },
+              "variable": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              },
+              "reason": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              },
+              "licence": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              }
+            },
+            "required": ["kind"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "dragonfly",
+                "description": "The service's kind in OpsCrew's catalog."
+              },
+              "name": {
+                "description": "Its Compose service and data folder name; absent: the kind's default.",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$"
+              },
+              "options": {
+                "description": "The kind's settings.",
+                "type": "object",
+                "properties": {
+                  "mode": {
+                    "type": "string",
+                    "enum": ["cache", "queue"]
+                  },
+                  "lockOnHashtags": {
+                    "default": false,
+                    "type": "boolean"
+                  },
+                  "threads": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 256
+                  }
+                },
+                "required": ["mode"],
+                "additionalProperties": false
+              },
+              "enabled": {
+                "description": "false turns off a service detection finds, keeping its entry.",
+                "type": "boolean"
+              },
+              "memoryMb": {
+                "description": "Its memory limit, in MB; absent: the catalog's.",
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "server": {
+                "description": "The extra server it runs on; absent: the app's server.",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,14}$"
+              },
+              "version": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              },
+              "replica": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              },
+              "variable": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              },
+              "reason": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              },
+              "licence": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              }
+            },
+            "required": ["kind"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "postgres",
+                "description": "The service's kind in OpsCrew's catalog."
+              },
+              "name": {
+                "description": "Its Compose service and data folder name; absent: the kind's default.",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$"
+              },
+              "options": {
+                "description": "The kind's settings.",
+                "type": "object",
+                "properties": {
+                  "logins": {
+                    "type": "string",
+                    "const": "separate"
+                  },
+                  "extensions": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "vector",
+                        "postgis",
+                        "postgis_raster",
+                        "postgis_sfcgal",
+                        "pgcrypto",
+                        "uuid-ossp",
+                        "pg_trgm",
+                        "citext",
+                        "hstore",
+                        "unaccent",
+                        "fuzzystrmatch",
+                        "btree_gin",
+                        "btree_gist",
+                        "ltree",
+                        "intarray",
+                        "cube",
+                        "earthdistance",
+                        "tablefunc",
+                        "isn",
+                        "lo",
+                        "bloom"
+                      ]
+                    }
+                  },
+                  "pooler": {
+                    "type": "string",
+                    "const": "pgbouncer"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "enabled": {
+                "description": "false turns off a service detection finds, keeping its entry.",
+                "type": "boolean"
+              },
+              "memoryMb": {
+                "description": "Its memory limit, in MB; absent: the catalog's.",
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "server": {
+                "description": "The extra server it runs on; absent: the app's server.",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,14}$"
+              },
+              "version": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              },
+              "replica": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              },
+              "variable": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              },
+              "reason": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              },
+              "licence": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              }
+            },
+            "required": ["kind"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "mongodb",
+                "description": "The service's kind in OpsCrew's catalog."
+              },
+              "name": {
+                "description": "Its Compose service and data folder name; absent: the kind's default.",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$"
+              },
+              "options": {
+                "description": "The kind's settings.",
+                "type": "object",
+                "properties": {
+                  "replicaSet": {
+                    "default": false,
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "enabled": {
+                "description": "false turns off a service detection finds, keeping its entry.",
+                "type": "boolean"
+              },
+              "memoryMb": {
+                "description": "Its memory limit, in MB; absent: the catalog's.",
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "server": {
+                "description": "The extra server it runs on; absent: the app's server.",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,14}$"
+              },
+              "version": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              },
+              "replica": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              },
+              "variable": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              },
+              "reason": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              },
+              "licence": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              }
+            },
+            "required": ["kind"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "kafka",
+                "description": "The service's kind in OpsCrew's catalog."
+              },
+              "name": {
+                "description": "Its Compose service and data folder name; absent: the kind's default.",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$"
+              },
+              "options": {
+                "description": "The kind's settings.",
+                "type": "object",
+                "properties": {
+                  "retentionHours": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "retentionGb": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "login": {
+                    "default": false,
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "enabled": {
+                "description": "false turns off a service detection finds, keeping its entry.",
+                "type": "boolean"
+              },
+              "memoryMb": {
+                "description": "Its memory limit, in MB; absent: the catalog's.",
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "server": {
+                "description": "The extra server it runs on; absent: the app's server.",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,14}$"
+              },
+              "version": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              },
+              "replica": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              },
+              "variable": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              },
+              "reason": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              },
+              "licence": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              }
+            },
+            "required": ["kind"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "redpanda",
+                "description": "The service's kind in OpsCrew's catalog."
+              },
+              "name": {
+                "description": "Its Compose service and data folder name; absent: the kind's default.",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$"
+              },
+              "options": {
+                "description": "The kind's settings.",
+                "type": "object",
+                "properties": {
+                  "login": {
+                    "default": false,
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "enabled": {
+                "description": "false turns off a service detection finds, keeping its entry.",
+                "type": "boolean"
+              },
+              "memoryMb": {
+                "description": "Its memory limit, in MB; absent: the catalog's.",
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "server": {
+                "description": "The extra server it runs on; absent: the app's server.",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,14}$"
+              },
+              "version": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              },
+              "replica": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              },
+              "variable": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              },
+              "reason": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              },
+              "licence": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              }
+            },
+            "required": ["kind"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "mysql",
+                  "mariadb",
+                  "rabbitmq",
+                  "nats",
+                  "garage",
+                  "opensearch",
+                  "elasticsearch",
+                  "meilisearch",
+                  "typesense",
+                  "clickhouse",
+                  "neo4j"
+                ],
+                "description": "The service's kind in OpsCrew's catalog."
+              },
+              "name": {
+                "description": "Its Compose service and data folder name; absent: the kind's default.",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]*$"
+              },
+              "options": {
+                "description": "The kind's settings.",
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+              },
+              "enabled": {
+                "description": "false turns off a service detection finds, keeping its entry.",
+                "type": "boolean"
+              },
+              "memoryMb": {
+                "description": "Its memory limit, in MB; absent: the catalog's.",
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "server": {
+                "description": "The extra server it runs on; absent: the app's server.",
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,14}$"
+              },
+              "version": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              },
+              "replica": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              },
+              "variable": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              },
+              "reason": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              },
+              "licence": {
+                "description": "Set by design, not declared.",
+                "not": {}
+              }
+            },
+            "required": ["kind"],
+            "additionalProperties": false
+          }
+        ]
+      }
+    },
+    "storage": {
+      "description": "Persistent folders.",
+      "type": "object",
+      "properties": {
+        "sqlite": {
+          "description": "SQLite's database folder, relative to the app.",
+          "type": "object",
+          "properties": {
+            "dir": {
+              "type": "string",
+              "pattern": "^(?!\\/)(?![A-Za-z]:)(?!.*\\\\)(?!(?:.*\\/)?\\.\\.(?:\\/|$)).+$"
+            }
+          },
+          "required": ["dir"],
+          "additionalProperties": false
+        },
+        "files": {
+          "description": "A folder of the app kept across deploys, relative to the app.",
+          "type": "object",
+          "properties": {
+            "dir": {
+              "type": "string",
+              "pattern": "^(?!\\/)(?![A-Za-z]:)(?!.*\\\\)(?!(?:.*\\/)?\\.\\.(?:\\/|$)).+$"
+            }
+          },
+          "required": ["dir"],
+          "additionalProperties": false
+        },
+        "objectStorage": {
+          "description": "Set by design, not declared.",
+          "not": {}
+        }
+      },
+      "additionalProperties": false
+    },
+    "createdAt": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
+    "updatedAt": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
+    "environment": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
+    "target": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
+    "servers": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
+    "scaling": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
+    "deploy": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
+    "snapshots": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
+    "externalServices": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
+    "cost": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
+    "codeChanges": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
+    "infra": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
+    "dns": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
+    "cicd": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
+    "security": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
+    "network": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
+    "supplyChain": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
+    "portainer": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
+    "gitea": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
+    "observability": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
+    "credentials": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
+    "approvals": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
+    "deployment": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
+    "retarget": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
+    "cloudflareMove": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
+    "move": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    }
+  },
+  "required": ["schemaVersion"],
+  "additionalProperties": false
+}

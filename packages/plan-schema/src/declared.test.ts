@@ -1,0 +1,355 @@
+import { readFile } from "node:fs/promises";
+import { describe, expect, expectTypeOf, it } from "vitest";
+import { parse } from "yaml";
+import {
+  AppBuildSchema,
+  AppVariableSchema,
+  type ArtifactError,
+  CronJobSchema,
+  DECLARED_BY_DESIGN,
+  type DeclaredApp,
+  DeclaredAppSchema,
+  DeployPlanSchema,
+  type PostgresExtension,
+  parseArtifact,
+  SelfHostedServiceKindSchema,
+  ServiceEntrySchema,
+  StorageSchema,
+  WorkerSchema,
+} from "./index";
+
+const FILE = "opscrew/declared.yaml";
+
+/** A fragment that sets every field the fragment takes. */
+const EVERY_FIELD = `schemaVersion: 1
+app:
+  port: 8080
+  healthPath: /healthz
+  buildContext: apps/web
+  dockerfile: apps/web/Dockerfile
+  releaseCommand: npm run migrate
+  memoryMb: 768
+  maxBodyMb: 250
+  env:
+    - name: DATABASE_URL
+      secret: true
+    - name: LOG_LEVEL
+      optional: true
+    - name: VITE_API_URL
+      secret: false
+      buildArg: true
+  build:
+    builder: own-dockerfile
+    runtime:
+      language: node
+      version: "24"
+    probe: node
+processes:
+  workers:
+    - name: worker
+      command: npm run worker
+      count: 2
+      single: false
+      stopGraceSeconds: 60
+      memoryMb: 384
+      enabled: true
+      servers: [data]
+  cron:
+    - name: nightly
+      schedule: "0 3 * * *"
+      command: npm run nightly
+    - name: digest
+      schedule: "@daily"
+      route: /api/cron/digest
+      enabled: false
+services:
+  - kind: postgres
+    name: db
+    options:
+      extensions: [vector]
+    enabled: true
+    memoryMb: 1024
+    server: data
+  - kind: valkey
+    options:
+      mode: queue
+  - kind: meilisearch
+    enabled: false
+storage:
+  sqlite:
+    dir: data
+  files:
+    dir: uploads
+`;
+
+function issuesOf(text: string) {
+  try {
+    parseArtifact("declared", text, FILE);
+  } catch (error) {
+    return (error as ArtifactError).issues;
+  }
+  throw new Error("expected the fragment to be rejected");
+}
+
+function messageOf(text: string): string {
+  try {
+    parseArtifact("declared", text, FILE);
+  } catch (error) {
+    return (error as ArtifactError).message;
+  }
+  throw new Error("expected the fragment to be rejected");
+}
+
+describe("DeclaredAppSchema", () => {
+  it("parses a fragment with every field", () => {
+    expect(parseArtifact("declared", EVERY_FIELD, FILE)).toEqual({
+      schemaVersion: 1,
+      app: {
+        port: 8080,
+        healthPath: "/healthz",
+        buildContext: "apps/web",
+        dockerfile: "apps/web/Dockerfile",
+        releaseCommand: "npm run migrate",
+        memoryMb: 768,
+        maxBodyMb: 250,
+        env: [
+          { name: "DATABASE_URL", secret: true },
+          { name: "LOG_LEVEL", optional: true },
+          { name: "VITE_API_URL", secret: false, buildArg: true },
+        ],
+        build: {
+          builder: "own-dockerfile",
+          runtime: { language: "node", version: "24" },
+          probe: "node",
+        },
+      },
+      processes: {
+        workers: [
+          {
+            name: "worker",
+            command: "npm run worker",
+            count: 2,
+            single: false,
+            stopGraceSeconds: 60,
+            memoryMb: 384,
+            enabled: true,
+            servers: ["data"],
+          },
+        ],
+        cron: [
+          { name: "nightly", schedule: "0 3 * * *", command: "npm run nightly" },
+          { name: "digest", schedule: "@daily", route: "/api/cron/digest", enabled: false },
+        ],
+      },
+      services: [
+        {
+          kind: "postgres",
+          name: "db",
+          options: { extensions: ["vector"] },
+          enabled: true,
+          memoryMb: 1024,
+          server: "data",
+        },
+        { kind: "valkey", options: { mode: "queue" } },
+        { kind: "meilisearch", enabled: false },
+      ],
+      storage: { sqlite: { dir: "data" }, files: { dir: "uploads" } },
+    });
+  });
+
+  it("needs only schemaVersion", () => {
+    expect(parseArtifact("declared", "schemaVersion: 1\n", FILE)).toEqual({ schemaVersion: 1 });
+    expect(issuesOf("app:\n  port: 8080\n")).toEqual([
+      { path: "schemaVersion", message: "Invalid input: expected 1" },
+    ]);
+  });
+
+  it("refuses an unknown field, naming the file, the field and the fix", () => {
+    expect(issuesOf("schemaVersion: 1\napp:\n  prot: 8080\n")).toEqual([
+      { path: "app.prot", message: "is not a known field (check the spelling or remove it)" },
+    ]);
+    const message = messageOf("schemaVersion: 1\napp:\n  prot: 8080\n");
+    expect(message).toContain(`${FILE} is not valid:`);
+    expect(message).toContain("  - app.prot: is not a known field");
+    expect(message).toContain("Fix the field shown above");
+  });
+
+  it("refuses a wrong type with the plan's own message", () => {
+    expect(issuesOf('schemaVersion: 1\napp:\n  port: "8080"\n')).toEqual([
+      { path: "app.port", message: "Invalid input: expected number, received string" },
+    ]);
+    expect(issuesOf("schemaVersion: 1\napp:\n  healthPath: health\n")).toEqual([
+      { path: "app.healthPath", message: "must start with `/`, for example `/health`" },
+    ]);
+    expect(issuesOf("schemaVersion: 1\napp:\n  env:\n    - name: 1X\n")).toEqual([
+      {
+        path: "app.env.0.name",
+        message: "must be an environment variable name such as `DATABASE_URL` (never a value)",
+      },
+    ]);
+  });
+
+  it("refuses a field only design sets, saying so", () => {
+    const fragment = `schemaVersion: 1
+target:
+  provider: hetzner
+cost: {}
+dns: {}
+app:
+  name: web
+  env:
+    - name: API_KEY
+      source: user
+  build:
+    builder: railpack
+    chosen: user
+processes:
+  workers:
+    - name: worker
+      command: npm run worker
+      source: procfile
+services:
+  - kind: postgres
+    version: "17"
+    reason: The app uses PostgreSQL.
+    licence: PostgreSQL
+storage:
+  objectStorage: {}
+`;
+    const byPath = (a: { path: string }, b: { path: string }) => a.path.localeCompare(b.path);
+    expect(issuesOf(fragment).sort(byPath)).toEqual(
+      [
+        "target",
+        "cost",
+        "dns",
+        "app.name",
+        "app.env.0.source",
+        "app.build.chosen",
+        "processes.workers.0.source",
+        "services.0.version",
+        "services.0.reason",
+        "services.0.licence",
+        "storage.objectStorage",
+      ]
+        .map((path) => ({ path, message: DECLARED_BY_DESIGN }))
+        .sort(byPath),
+    );
+    expect(DECLARED_BY_DESIGN).toBe("is set by design, not declared; remove it");
+  });
+
+  it("keeps the plan's rules for an entry", () => {
+    const single = `schemaVersion: 1
+processes:
+  workers:
+    - name: beat
+      command: celery beat
+      single: true
+      count: 2
+`;
+    expect(issuesOf(single)).toEqual([
+      {
+        path: "processes.workers.0.count",
+        message: "must be 1 when single is true: a scheduler that runs twice runs every job twice",
+      },
+    ]);
+    const secretArg =
+      "schemaVersion: 1\napp:\n  env:\n    - name: TOKEN\n      secret: true\n      buildArg: true\n";
+    expect(issuesOf(secretArg)).toEqual([
+      {
+        path: "app.env.0.buildArg",
+        message:
+          "TOKEN is secret, so it cannot be a build argument: a build argument is recorded in the image's provenance. Remove buildArg from it.",
+      },
+    ]);
+    expect(
+      issuesOf(
+        "schemaVersion: 1\ncron: []\nprocesses:\n  cron:\n    - name: x\n      schedule: '@daily'\n",
+      ),
+    ).toEqual([
+      { path: "processes.cron.0", message: "needs exactly one of command and route" },
+      { path: "cron", message: "is not a known field (check the spelling or remove it)" },
+    ]);
+    expect(
+      issuesOf("schemaVersion: 1\nservices:\n  - kind: valkey\n    options:\n      mode: disk\n"),
+    ).toEqual([
+      {
+        path: "services.0.options.mode",
+        message: 'Invalid option: expected one of "cache"|"queue"',
+      },
+    ]);
+  });
+
+  it("types a service's options by its kind", () => {
+    type Postgres = Extract<NonNullable<DeclaredApp["services"]>[number], { kind: "postgres" }>;
+    expectTypeOf<NonNullable<Postgres["options"]>["extensions"]>().toEqualTypeOf<
+      PostgresExtension[] | undefined
+    >();
+  });
+
+  it("takes every service kind of the catalog", () => {
+    for (const kind of SelfHostedServiceKindSchema.options) {
+      expect(
+        DeclaredAppSchema.safeParse({ schemaVersion: 1, services: [{ kind }] }).success,
+        kind,
+      ).toBe(true);
+    }
+  });
+
+  it("names every field of the plan's app parts, as declared or set by design", () => {
+    const declared = DeclaredAppSchema.shape;
+    const app = declared.app.unwrap().shape;
+    const keys = (shape: object) => Object.keys(shape).sort();
+    const plan = DeployPlanSchema.in.shape;
+    expect(keys(declared)).toEqual(keys(plan));
+    expect(keys(app)).toEqual(keys(plan.app.shape));
+    expect(keys(app.env.unwrap().element.shape)).toEqual(keys(AppVariableSchema.shape));
+    expect(keys(app.build.unwrap().shape)).toEqual(keys(AppBuildSchema.shape));
+    const processes = declared.processes.unwrap().shape;
+    expect(keys(processes.workers.unwrap().element.shape)).toEqual(keys(WorkerSchema.shape));
+    expect(keys(processes.cron.unwrap().element.shape)).toEqual(keys(CronJobSchema.shape));
+    const planService = keys(ServiceEntrySchema.options[0].shape);
+    for (const entry of ServiceEntrySchema.options) expect(keys(entry.shape)).toEqual(planService);
+    for (const entry of declared.services.unwrap().element.options) {
+      expect(keys(entry.shape)).toEqual(planService);
+    }
+    expect(keys(declared.storage.unwrap().shape)).toEqual(keys(StorageSchema.shape));
+  });
+
+  it("gives values that are valid in the plan", async () => {
+    const text = await readFile(new URL("./__fixtures__/plan.yaml", import.meta.url), "utf8");
+    const plan = parse(text) as Record<string, Record<string, unknown>>;
+    const fragment = parseArtifact("declared", EVERY_FIELD, FILE);
+    const { env = [], build, ...app } = fragment.app ?? {};
+    const result = DeployPlanSchema.safeParse({
+      ...plan,
+      deploy: { ...plan.deploy, strategy: "recreate" },
+      app: {
+        ...plan.app,
+        ...app,
+        env: env.map((variable) => ({
+          ...variable,
+          secret: variable.secret ?? false,
+          source: "user",
+        })),
+        build: { ...build, chosen: "user", reason: "The user declared it." },
+      },
+      processes: {
+        workers: fragment.processes?.workers?.map(({ servers: _, ...worker }) => ({
+          ...worker,
+          source: "user",
+        })),
+        cron: fragment.processes?.cron,
+      },
+      services: fragment.services?.map(({ server: _, ...service }) => ({
+        ...service,
+        version: "17",
+        memoryMb: service.memoryMb ?? 256,
+        options: service.options ?? {},
+        reason: "Declared.",
+        licence: "MIT",
+      })),
+      storage: fragment.storage,
+    });
+    expect(result.error?.issues ?? []).toEqual([]);
+  });
+});
