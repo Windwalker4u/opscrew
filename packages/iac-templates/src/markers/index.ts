@@ -50,7 +50,10 @@ const MARKER =
 /** Any line that is meant as a marker, even one edited out of shape. */
 const MARKER_LIKE = /^(?:#|\/\/) opscrew:/;
 /** `owner/name[/path]@<commit>`, with or without the ` # <tag>` comment Dependabot keeps. */
-const ACTION_COMMIT = /(?<![\w./-])([\w.-]+\/[\w.-]+(?:\/[\w.-]+)*)@[0-9a-f]{40}(?: # \S+)?/g;
+// An action may be named by its full address, `https://<host>/owner/name@<commit>`, as Forgejo and
+// Gitea workflows do for actions they mirror; the host stays part of what is hashed.
+const ACTION_COMMIT =
+  /(?<![\w./-])((?:https?:\/\/[\w.-]+(?::\d+)?\/)?[\w.-]+\/[\w.-]+(?:\/[\w.-]+)*)@[0-9a-f]{40}(?: # \S+)?/g;
 
 /** `text`'s lines with LF endings, and the index of the marker's place (after a shebang). */
 function lines(text: string): { lines: string[]; at: number } {
