@@ -30,6 +30,10 @@ async function withTempCheckout(fn: (tempRoot: string) => Promise<void>): Promis
       recursive: true,
     });
     await cp(path.join(ROOT, ".agents"), path.join(tempRoot, ".agents"), { recursive: true });
+    // The marketplace lists the companion plugins too, so they must be there for a clean result.
+    for (const companion of ["plugin-aws", "plugin-azure", "plugin-gcp"]) {
+      await cp(path.join(ROOT, companion), path.join(tempRoot, companion), { recursive: true });
+    }
     await fn(tempRoot);
   } finally {
     await rm(tempRoot, { recursive: true, force: true });
@@ -120,6 +124,7 @@ describe("the Google Antigravity plugin (051)", () => {
       const origAg = JSON.parse(await readFile(agFile, "utf8"));
       const origMcp = JSON.parse(await readFile(mcpFile, "utf8"));
       const origSkill = await readFile(skillFile, "utf8");
+      expect((await validatePlugin(tempRoot)).errors).toEqual([]);
 
       // 1. Version drift, unknown field, and over-160-char description.
       await writeFile(
@@ -174,9 +179,7 @@ describe("the Google Antigravity plugin (051)", () => {
         expect.stringMatching(/references\/bug-reporting\.md: limits a flow to one app/),
       );
       await writeFile(bugFile, origBug);
-      expect((await validatePlugin(tempRoot)).errors).not.toContainEqual(
-        expect.stringMatching(/limits a flow to one app/),
-      );
+      expect((await validatePlugin(tempRoot)).errors).toEqual([]);
     });
   });
 });
