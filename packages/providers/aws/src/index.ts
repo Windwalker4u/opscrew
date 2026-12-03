@@ -85,6 +85,7 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       requirements: input.requirements as Requirements,
       ...(input.preset === undefined ? {} : { preset: input.preset }),
       ...(input.pins === undefined ? {} : { pins: input.pins as Record<string, unknown> }),
+      ...(input.runsWorkers === undefined ? {} : { runsWorkers: input.runsWorkers }),
     });
     return {
       target: res.target,

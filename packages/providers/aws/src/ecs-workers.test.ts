@@ -410,6 +410,7 @@ describe("034 a worker starts as on OpsCrew's servers (#87)", () => {
  */
 const SHELL_STARTS: ReadonlyArray<readonly [command: string, script: string]> = [
   ["node a.js > out", "exec node a.js > out"],
+  ["node worker.js 2>&1", "exec node worker.js 2>&1"],
   ["node a.js < in", "exec node a.js < in"],
   ["node `which a`", "exec node `which a`"],
   ["node 'a b.js'", "exec node 'a b.js'"],
@@ -441,9 +442,53 @@ const SHELL_STARTS: ReadonlyArray<readonly [command: string, script: string]> = 
   ["while", "while"],
   ["case", "case"],
   ["A=1 cd app", "A=1 cd app"],
+  // A subshell: `exec (` is a syntax error in dash, bash and ash.
+  ["(node cmd)", "(node cmd)"],
+  ["( node cmd )", "( node cmd )"],
+  ["A=1 (node cmd)", "A=1 (node cmd)"],
   // An assignment whose value a shell must read: left as it is.
   ['A="x y" node a.js', 'A="x y" node a.js'],
 ];
+
+describe("034 running workers steers the compute; only detected job libraries add a queue cache (#87)", () => {
+  const lean = (o: { runsWorkers?: boolean; workers?: { name: string }[] }) =>
+    designAwsTarget({
+      facts: {
+        appKind: "api",
+        languages: ["typescript"],
+        services: [],
+        cronJobs: [],
+        ...(o.workers === undefined ? {} : { workers: o.workers }),
+      },
+      requirements: { ...requirements, expectedMonthlyUsers: "<1k" as const },
+      preset: "lean",
+      ...(o.runsWorkers === undefined ? {} : { runsWorkers: o.runsWorkers }),
+    }).target;
+
+  it("a plan that runs workers (the user's own) gets ec2-compose, and no cache", () => {
+    expect(lean({}).compute).toBe("lambda-web");
+    const user = lean({ runsWorkers: true });
+    expect(user.compute).toBe("ec2-compose");
+    expect(user.components.cache).toBeUndefined();
+  });
+
+  it("a detected job library still gets the noeviction Valkey node", () => {
+    const detected = lean({ workers: [{ name: "bullmq" }] });
+    expect(detected.compute).toBe("ec2-compose");
+    expect(detected.components.cache?.service).toBe("elasticache-valkey-node");
+    expect(detected.components.cache?.config.maxmemoryPolicy).toBe("noeviction");
+  });
+
+  it("the provider's designTarget reads runsWorkers", () => {
+    const designed = AWS_MANAGED_PROVIDER.designTarget?.({
+      facts: { appKind: "api", languages: ["typescript"], services: [], cronJobs: [] },
+      requirements: { ...requirements, expectedMonthlyUsers: "<1k" },
+      preset: "lean",
+      runsWorkers: true,
+    });
+    expect((designed?.target as { compute?: string } | undefined)?.compute).toBe("ec2-compose");
+  });
+});
 
 describe("034 workers are checked before anything renders (#87)", () => {
   it("refuses workers on a compute that runs only the web process", () => {
@@ -468,6 +513,21 @@ describe("034 workers are checked before anything renders (#87)", () => {
     expect(() => rendered(target(), [WORKERS[0], WORKERS[0]] as ManagedCloudWorker[])).toThrow(
       /more than once/,
     );
+  });
+
+  it("refuses a worker command that ends by sending itself to the background", () => {
+    for (const command of ["node worker.js &", "node worker.js&", "cd app && node worker.js & "]) {
+      expect(
+        () => rendered(target(), [{ name: "queue", command, count: 1, single: false }]),
+        command,
+      ).toThrow(/worker queue's command ends in &[\s\S]*background[\s\S]*Remove the &/);
+    }
+    // A redirect or a chain is no background start.
+    expect(() =>
+      rendered(target(), [
+        { name: "queue", command: "node worker.js 2>&1", count: 1, single: false },
+      ]),
+    ).not.toThrow();
   });
 
   it("the provider's renderHcl and renderWorkflow pass the plan's workers through", () => {

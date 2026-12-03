@@ -1754,9 +1754,16 @@ describe("AWS runs the app's workers on ECS (#87)", () => {
     ).toBeCloseTo(halfGbMonth, 1);
   });
 
-  it("a worker the user added steers lean away from Lambda and Lightsail, as a detected one does", async () => {
+  it("a worker the user added steers lean away from Lambda and Lightsail, and adds no cache", async () => {
     const { deps } = await createTestDeps();
+    // An app without Redis: only a job library the analysis finds may add a queue cache.
+    const facts = sampleFacts();
+    await writeArtifact("architecture", deps.paths.files.architecture, {
+      ...sampleArchitecture(),
+      facts: { ...facts, services: facts.services.filter((s) => s.kind !== "redis") },
+    });
     const first = await runAwsDesign(deps, { optionId: "aws-lean", allowWorkspaceFallback: true });
+    expect(first.target.components.cache).toBeUndefined();
     expect(["lambda-web", "lightsail-containers"]).toContain(first.target.compute);
     await writeArtifact("plan", deps.paths.files.plan, {
       ...first.plan,
@@ -1780,6 +1787,20 @@ describe("AWS runs the app's workers on ECS (#87)", () => {
     const again = await runAwsDesign(deps, { optionId: "aws-lean", allowWorkspaceFallback: true });
     expect(again.target.compute).toBe("ec2-compose");
     expect(again.plan.processes.workers.map((w) => w.name)).toEqual(["mailer"]);
+    expect(again.target.components.cache).toBeUndefined();
+
+    // A job library the analysis finds still gets Valkey with noeviction, so no job is dropped.
+    await writeArtifact("architecture", deps.paths.files.architecture, {
+      ...sampleArchitecture(),
+      facts: {
+        ...facts,
+        services: facts.services.filter((s) => s.kind !== "redis"),
+        workers: [{ name: "bullmq", source: "library", single: false, evidence: ["package.json"] }],
+      },
+    });
+    const bullmq = await runAwsDesign(deps, { optionId: "aws-lean", allowWorkspaceFallback: true });
+    expect(bullmq.target.components.cache?.service).toBe("elasticache-valkey-node");
+    expect(bullmq.target.components.cache?.config.maxmemoryPolicy).toBe("noeviction");
   });
 
   it("steers an app with workers away from Lambda, and refuses a compute that runs only the web process", async () => {

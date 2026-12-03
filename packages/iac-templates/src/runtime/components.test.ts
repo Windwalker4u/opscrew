@@ -36,6 +36,7 @@ type Service = Record<string, unknown> & {
  */
 const SHELL_STARTS: ReadonlyArray<readonly [command: string, script: string]> = [
   ["node a.js > out", "exec node a.js > out"],
+  ["node worker.js 2>&1", "exec node worker.js 2>&1"],
   ["node a.js < in", "exec node a.js < in"],
   ["node `which a`", "exec node `which a`"],
   ["node 'a b.js'", "exec node 'a b.js'"],
@@ -67,6 +68,10 @@ const SHELL_STARTS: ReadonlyArray<readonly [command: string, script: string]> = 
   ["while", "while"],
   ["case", "case"],
   ["A=1 cd app", "A=1 cd app"],
+  // A subshell: `exec (` is a syntax error in dash, bash and ash.
+  ["(node cmd)", "(node cmd)"],
+  ["( node cmd )", "( node cmd )"],
+  ["A=1 (node cmd)", "A=1 (node cmd)"],
   // An assignment whose value a shell must read: left as it is.
   ['A="x y" node a.js', 'A="x y" node a.js'],
 ];

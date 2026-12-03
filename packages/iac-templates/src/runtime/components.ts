@@ -665,7 +665,8 @@ const PLAIN_ASSIGNMENTS = /^(?:[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_@%+=:,./-]*[ \t
  * `script` started with `exec`, so the command it runs is PID 1 and gets SIGTERM: after its leading
  * plain `VAR=value` assignments, which exec passes to the command. As it is when exec can't run
  * it: a chain or a pipeline (`&&`, `||`, `;`, `|`), whose later commands exec would never reach,
- * or a shell builtin, keyword or other assignment first (`cd`, `if`, `A="x y"`). The same rule as
+ * or a subshell, a shell builtin, keyword or other assignment first (`(…)`, `cd`, `if`,
+ * `A="x y"`; `exec (` is a syntax error in dash, bash and ash). The same rule as
  * `@opscrew/provider-aws`'s for ECS workers, with the same cases tested (#87).
  */
 function execScript(script: string): string {
@@ -674,7 +675,12 @@ function execScript(script: string): string {
   const assignments = PLAIN_ASSIGNMENTS.exec(trimmed)?.[0] ?? "";
   const rest = trimmed.slice(assignments.length);
   const first = rest.split(/[ \t]/, 1)[0] ?? "";
-  if (first === "" || /^[A-Za-z_][A-Za-z0-9_]*=/.test(first) || SHELL_WORDS.has(first)) {
+  if (
+    first === "" ||
+    rest.startsWith("(") ||
+    /^[A-Za-z_][A-Za-z0-9_]*=/.test(first) ||
+    SHELL_WORDS.has(first)
+  ) {
     return trimmed;
   }
   return `${assignments}exec ${rest}`;

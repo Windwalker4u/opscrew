@@ -225,6 +225,11 @@ export interface ManagedCloudProviderDefinition {
     readonly requirements: unknown;
     readonly preset?: "lean" | "balanced" | "production-ha";
     readonly pins?: unknown;
+    /**
+     * Whether the plan runs workers (its enabled `processes.workers`, the user's own included):
+     * the design then picks a compute that runs them.
+     */
+    readonly runsWorkers?: boolean;
   }) => {
     readonly target: unknown;
     readonly estimatedMonthlyUsd: number;

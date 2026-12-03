@@ -40,6 +40,11 @@ export interface DesignAwsInput {
   readonly preset?: AwsPreset;
   readonly pins?: AwsPins;
   readonly computeOverride?: AwsComputeKind;
+  /**
+   * Whether the plan runs workers, the user's own too (#87): the compute is then one that runs
+   * them. Only detected workers (`facts.workers`) add a queue cache.
+   */
+  readonly runsWorkers?: boolean;
 }
 
 export interface DesignAwsResult {
@@ -66,10 +71,10 @@ function selectCompute(
   preset: AwsPreset,
   region: string,
   workerTasks: number,
+  hasWorkers: boolean,
   hasWebsockets: boolean,
   useNat: boolean,
 ): { compute: AwsComputeKind; decision: AwsComponentDecision } {
-  const hasWorkers = workerTasks > 0;
   const regionInfo = AWS_REGIONS.find((r) => r.id === region);
   const isNodeHttp =
     (input.facts.languages.includes("typescript") ||
@@ -107,7 +112,7 @@ function selectCompute(
     config,
   });
   // One task per worker, at the web task's size: each worker is its own ECS service (#87).
-  const workers: AwsComponentDecision["config"] = hasWorkers ? { workerTasks } : {};
+  const workers: AwsComponentDecision["config"] = workerTasks > 0 ? { workerTasks } : {};
   /** Graviton Fargate tasks, for the alternatives. */
   const fargateUsd = (cpu: number, memoryMb: number, tasks = 1) =>
     regionalUsd(fargateTaskMonthlyUsd(cpu, memoryMb, "arm64") * tasks, region);
@@ -365,11 +370,13 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
   const pins: AwsPins = input.pins ?? {};
   const region = pins.region ?? awsRegionFor(input.requirements.region ?? "us-east").id;
   const detectedServices = input.facts.services.map((s) => s.kind);
+  // The detected workers (Procfile types, job libraries): a task each, and a queue cache that
+  // keeps their jobs. A compute that runs workers for them, or for the plan's own (runsWorkers).
   const workerTasks = input.facts.workers?.length ?? 0;
-  const hasWorkers = workerTasks > 0;
+  const runsWorkers = workerTasks > 0 || input.runsWorkers === true;
   const hasCron = (input.facts.cronJobs?.length ?? 0) > 0 || detectedServices.includes("cron");
   const hasWebsockets = detectedServices.includes("websocket");
-  const hasQueue = detectedServices.includes("queue") || hasWorkers;
+  const hasQueue = detectedServices.includes("queue") || workerTasks > 0;
   // Network: lean & balanced avoid NAT Gateway ($36.50/AZ/mo) by default; production-ha uses NAT + free S3/DynamoDB Gateway Endpoints unless pins.noNat.
   const useNat = preset === "production-ha" && pins.noNat !== true;
 
@@ -378,6 +385,7 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
     preset,
     region,
     workerTasks,
+    runsWorkers,
     hasWebsockets,
     useNat,
   );
