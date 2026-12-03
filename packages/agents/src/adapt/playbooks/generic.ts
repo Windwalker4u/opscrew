@@ -22,6 +22,8 @@ export const genericPlaybook: Playbook = {
       "Create the listed .env.example with one line per environment variable the app reads, in the form NAME= with an empty value. Never copy a value from .env or anywhere else.",
     "build-config":
       "Adjust the build configuration so the production build works inside the container and produces exactly what the start command runs. Do not change development settings.",
+    "trusted-proxy":
+      'Configure trusted-proxy handling for private/Docker proxy ranges only (127.0.0.0/8, ::1/128, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7). Never use wildcard "*" or boolean true, which allow clients to spoof X-Forwarded-For.',
     "secret-removal":
       "Replace the hard-coded secret in the listed file with a read from an environment variable that has a clear UPPER_SNAKE_CASE name. Do not keep the old value anywhere: not as a fallback, not in a comment, not in a test. Add the variable name (without a value) to .env.example when that file exists. Say in your notes that the exposed value must be rotated.",
     other: "Make the change described in the reason, keeping the app's behaviour unchanged.",
@@ -43,6 +45,9 @@ export const genericPlaybook: Playbook = {
     "env-example": ["Every variable has a name and an empty value; no real values appear."],
     "build-config": [
       "The production build command succeeds and the start command uses its output.",
+    ],
+    "trusted-proxy": [
+      'Trusted proxy settings allow only private/Docker proxy ranges and never wildcard "*".',
     ],
     "secret-removal": [
       "The secret value no longer appears anywhere in the repository files you touched.",

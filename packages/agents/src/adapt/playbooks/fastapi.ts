@@ -15,6 +15,8 @@ export const fastapiPlaybook: Playbook = {
       'If the file calls `uvicorn.run(...)` with a literal port, read it from the environment instead: `port=int(os.environ.get("PORT", "<current port>"))` and `host="0.0.0.0"`, keeping the call under `if __name__ == "__main__":`.',
     "build-config":
       "Make sure `uvicorn` and every runtime dependency are listed in requirements.txt or pyproject.toml, so the image can install them without development extras.",
+    "trusted-proxy":
+      'Set `ENV FORWARDED_ALLOW_IPS="127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"` in the Dockerfile (works for uvicorn CLI, `sh -c`, and gunicorn `UvicornWorker`), or `proxy_headers=True, forwarded_allow_ips="127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"` in `uvicorn.run(...)` when running Python directly. Never use `"*"`.',
     "secret-removal":
       'Replace the hard-coded value with `os.environ["NAME"]` (or a field on the existing pydantic settings class without a default). Say in your notes that the exposed value must be rotated.',
   },

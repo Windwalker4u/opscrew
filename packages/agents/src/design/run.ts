@@ -1249,7 +1249,13 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     collectCodeChangeSignals(paths.root, facts).catch((): CodeChangeSignals => ({})),
     readScanReport(paths.files.scanReportJson),
   ]);
-  const derivedChanges = deriveCodeChanges(facts, build?.builder, scan, signals);
+  const derivedChanges = deriveCodeChanges(
+    facts,
+    build?.builder,
+    scan,
+    signals,
+    chosen.target.provider,
+  );
   const codeChanges =
     serverless === undefined ? derivedChanges : serverlessCodeChanges(serverless, derivedChanges);
   const planFor = (planned: Components) =>

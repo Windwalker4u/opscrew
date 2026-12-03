@@ -2793,6 +2793,7 @@
               "port-config",
               "env-example",
               "build-config",
+              "trusted-proxy",
               "secret-removal",
               "other"
             ]

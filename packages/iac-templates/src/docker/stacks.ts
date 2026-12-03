@@ -1054,6 +1054,10 @@ function uvicornTarget(facts: ProjectFacts): string {
   return match?.[1] ?? "main:app";
 }
 
+/** Private and loopback CIDR ranges trusted by uvicorn behind OpsCrew's shared edge proxy. */
+const UVICORN_FORWARDED_ALLOW_IPS =
+  "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7";
+
 export function fastapiDockerfile(
   facts: ProjectFacts,
   planFile: string,
@@ -1066,6 +1070,8 @@ export function fastapiDockerfile(
     ...pythonBase("python-fastapi", port, facts, base, cron, planFile),
     "# uvicorn serves the app; it is added (pinned) only when the dependencies do not install it.",
     pythonServer("uvicorn"),
+    "# Trust forwarded headers only from loopback and private/Docker proxy networks (never '*').",
+    `ENV FORWARDED_ALLOW_IPS="${UVICORN_FORWARDED_ALLOW_IPS}"`,
     ...runAs(GENERATED_USERS.python.name, kept, planFile),
     `EXPOSE ${port}`,
     `CMD ["sh", "-c", "uvicorn ${uvicornTarget(facts)} --host 0.0.0.0 --port \${PORT}"]`,
@@ -1115,6 +1121,18 @@ export function djangoDockerfile(
   ].join("\n");
 }
 
+/**
+ * Drops `--forwarded-allow-ips` and `--no-proxy-headers` from a uvicorn start command rendered in
+ * `pythonGenericDockerfile` so a Procfile wildcard cannot override OpsCrew's `ENV FORWARDED_ALLOW_IPS`.
+ */
+function stripUvicornProxyFlags(command: string): string {
+  return command
+    .replace(/\s+--forwarded-allow-ips(?:=|\s+)(?:"[^"]*"|'[^']*'|\S+)/g, "")
+    .replace(/\s+--no-proxy-headers\b/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
 export function pythonGenericDockerfile(
   facts: ProjectFacts,
   planFile: string,
@@ -1123,9 +1141,17 @@ export function pythonGenericDockerfile(
   cron?: PinArch,
   kept: KeptFolders = {},
 ): string {
-  const start = pythonStart(facts) ?? "python main.py";
+  const rawStart = pythonStart(facts) ?? "python main.py";
+  const usesUvicorn = /\buvicorn\b|UvicornWorker\b/i.test(rawStart);
+  const start = usesUvicorn ? stripUvicornProxyFlags(rawStart) : rawStart;
   return [
     ...pythonBase("python-generic", port, facts, base, cron, planFile),
+    ...(usesUvicorn
+      ? [
+          "# Trust forwarded headers only from loopback and private/Docker proxy networks (never '*').",
+          `ENV FORWARDED_ALLOW_IPS="${UVICORN_FORWARDED_ALLOW_IPS}"`,
+        ]
+      : []),
     ...runAs(GENERATED_USERS.python.name, kept, planFile),
     `EXPOSE ${port}`,
     `CMD ["sh", "-c", ${JSON.stringify(start)}]`,

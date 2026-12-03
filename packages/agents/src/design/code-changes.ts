@@ -2,11 +2,23 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type Finding, SEVERITIES } from "@opscrew/contracts";
 import { plural } from "@opscrew/core";
-import { isAppCodeFile, listProjectFiles } from "@opscrew/detect";
+import {
+  DJANGO_SETTINGS,
+  detectTrustedProxy,
+  isAppCodeFile,
+  isInDir,
+  isRootDir,
+  listProjectFiles,
+  MAX_SOURCE_FILES,
+  pathDepth,
+  TEST_FILE,
+  type TrustedProxyFinding,
+} from "@opscrew/detect";
 import {
   type CodeChangeKind,
   type DeployPlan,
   type ImageBuilder,
+  onOneServer,
   type ProjectFacts,
   RepoPathSchema,
 } from "@opscrew/plan-schema";
@@ -41,6 +53,8 @@ export interface CodeChangeSignals {
    * (the generated image runs `collectstatic`, which needs it).
    */
   djangoSettings?: { path: string; staticRoot: boolean };
+  /** Trusted-proxy detection findings across Express, Laravel, Django, and uvicorn. */
+  trustedProxy?: readonly TrustedProxyFinding[];
 }
 
 /** The subset of a scan report that code-change derivation reads. */
@@ -81,7 +95,6 @@ export const NEXT_CONFIG_NAMES = [
 const STANDALONE = /\boutput\s*:\s*["'`]standalone["'`]/;
 const TRACING_ROOT = /\boutputFileTracingRoot\b/;
 const SOURCE_FILE = /\.(?:[cm]?[jt]sx?|py)$/;
-const TEST_FILE = /(?:^|\/)(?:__tests__|tests?|e2e|cypress)\/|\.(?:test|spec)\.[^/]+$/;
 const JS_LITERAL_LISTEN = /\.listen\(\s*\d{2,5}\s*[,)]/;
 const PY_LITERAL_RUN = /\.run\([^)\n]*\bport\s*=\s*\d{2,5}\b/;
 const SERVER_ENTRY = [
@@ -94,13 +107,8 @@ const SERVER_ENTRY = [
   /\bFlask\(__name__/,
   /\bcreateServer\(/,
 ];
-const MAX_SOURCE_FILES = 5_000;
 /** Scan rules whose findings are hard-coded secrets (built-in, gitleaks and Supabase service role). */
 const SECRET_RULE_PREFIXES = ["secrets/", "gitleaks/", "supabase/service-role-"];
-
-function isRootDir(dir: string): boolean {
-  return dir === "." || dir === "" || dir === "./";
-}
 
 /** `<dir>/<path>` for a repo-relative folder, or `path` for the repository root. */
 export function under(dir: string, path: string): string {
@@ -113,8 +121,14 @@ export function appDirOf(facts: ProjectFacts): string {
   return isRootDir(dir) ? "." : dir;
 }
 
-function isInDir(dir: string, file: string): boolean {
-  return isRootDir(dir) || file.startsWith(`${dir}/`);
+/**
+ * True when `provider` runs the app container behind OpsCrew's own shared edge reverse proxy on
+ * private Docker bridge networks (cloud VPS providers, `own`, `portainer`, `localhost`). False for
+ * managed clouds (`aws`, `azure`, `gcp`), serverless sites (`cloudflare-workers`, `github-pages`),
+ * and shared hosting (`hosting`), where platform proxies use different address spaces.
+ */
+function usesOpsCrewEdge(provider: DeployPlan["target"]["provider"]): boolean {
+  return onOneServer(provider) || provider === "portainer" || provider === "localhost";
 }
 
 /**
@@ -151,12 +165,7 @@ function usesDjango(facts: ProjectFacts): boolean {
   return facts.frameworks.some((framework) => framework.name === "django");
 }
 
-const DJANGO_SETTINGS = /(?:^|\/)settings(?:\/[^/]+)?\.py$/;
 const STATIC_ROOT = /^\s*STATIC_ROOT\s*=/m;
-
-function depth(path: string): number {
-  return path.split("/").length;
-}
 
 /**
  * Reads the repository for {@link CodeChangeSignals}: the Next.js config, literal ports in app
@@ -190,7 +199,7 @@ export async function collectCodeChangeSignals(
     .filter((file) => isInDir(appDir, file))
     .filter((file) => SOURCE_FILE.test(file) && !TEST_FILE.test(file) && !/\.d\.ts$/.test(file))
     .filter((file) => !/(?:^|\/)(?:next|vite|vitest|jest|webpack|tailwind)\.config\./.test(file))
-    .sort((a, b) => depth(a) - depth(b) || (a < b ? -1 : 1))
+    .sort((a, b) => pathDepth(a) - pathDepth(b) || (a < b ? -1 : 1))
     .slice(0, MAX_SOURCE_FILES);
   const hardcoded: string[] = [];
   for (const file of sources) {
@@ -213,7 +222,7 @@ export async function collectCodeChangeSignals(
     const settings = files
       .filter((file) => isInDir(appDir, file))
       .filter((file) => DJANGO_SETTINGS.test(file) && !TEST_FILE.test(file))
-      .sort((a, b) => depth(a) - depth(b) || (a < b ? -1 : 1));
+      .sort((a, b) => pathDepth(a) - pathDepth(b) || (a < b ? -1 : 1));
     const main = settings.find((file) => file.endsWith("/settings.py") || file === "settings.py");
     if (settings.length > 0) {
       let staticRoot = false;
@@ -221,6 +230,9 @@ export async function collectCodeChangeSignals(
       signals.djangoSettings = { path: main ?? (settings[0] as string), staticRoot };
     }
   }
+  signals.trustedProxy = await detectTrustedProxy(root, facts, files, {
+    ...(signals.djangoSettings ? { djangoSettingsPath: signals.djangoSettings.path } : {}),
+  });
   return signals;
 }
 
@@ -276,6 +288,7 @@ export function deriveCodeChanges(
   builder: ImageBuilder | undefined,
   scan?: ScanFindings,
   signals: CodeChangeSignals = {},
+  targetProvider?: DeployPlan["target"]["provider"],
 ): CodeChange[] {
   const changes: CodeChange[] = [];
   const add = (id: string, kind: CodeChangeKind, path: string, reason: string) => {
@@ -372,6 +385,34 @@ export function deriveCodeChanges(
       django.path,
       'Set STATIC_ROOT (for example BASE_DIR / "staticfiles") so `collectstatic` works when the container image is built, and read SECRET_KEY, DEBUG and ALLOWED_HOSTS from the environment.',
     );
+  }
+
+  if (
+    builder !== undefined &&
+    facts.appKind !== "static-spa" &&
+    targetProvider !== undefined &&
+    usesOpsCrewEdge(targetProvider)
+  ) {
+    // OpsCrew's generated FastAPI/uvicorn Dockerfile always runs uvicorn via CLI with
+    // `ENV FORWARDED_ALLOW_IPS=...` (stripping any wildcard flag from CMD), so skip `.py` and
+    // `Procfile` uvicorn findings under `generated-dockerfile` (keep them for Railpack/Buildpacks).
+    const proxyChanges = (signals.trustedProxy ?? []).filter(
+      (f) =>
+        f.state !== "safe" &&
+        !(
+          builder === "generated-dockerfile" &&
+          f.framework === "uvicorn" &&
+          (f.path.endsWith(".py") || f.path === "Procfile" || f.path.endsWith("/Procfile"))
+        ),
+    );
+    proxyChanges.forEach((finding, i) => {
+      const id = proxyChanges.length === 1 ? "trusted-proxy" : `trusted-proxy-${i + 1}`;
+      const reason =
+        finding.state === "unsafe-wildcard"
+          ? `${finding.detail}. Trust only private/Docker proxy ranges (never wildcard "*") so external clients cannot spoof X-Forwarded-For or X-Forwarded-Proto.`
+          : `${finding.detail}. Configure trusted proxy handling for private/Docker proxy ranges only (never wildcard "*") so HTTPS redirects, cookies and client IPs work behind OpsCrew's reverse proxy.`;
+      add(id, "trusted-proxy", finding.path, reason);
+    });
   }
 
   const secretFiles = new Map<string, Set<string>>();

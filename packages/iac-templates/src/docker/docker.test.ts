@@ -198,6 +198,64 @@ describe("detectStack", () => {
     expect(detectStack(facts({ languages: ["go"] }))).toBeUndefined();
   });
 
+  it("sets ENV FORWARDED_ALLOW_IPS in python-generic only for uvicorn or gunicorn UvicornWorker starts", () => {
+    const safeRanges =
+      'ENV FORWARDED_ALLOW_IPS="127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"';
+    const uvicornGeneric = dockerfileOf(
+      facts({
+        languages: ["python"],
+        packageManager: "pip",
+        appKind: "api",
+        port: 8000,
+        build: { startCommand: "uvicorn server:app --host 0.0.0.0 --port 8000" },
+      }),
+    );
+    expect(uvicornGeneric).toContain(safeRanges);
+
+    const gunicornUvicorn = dockerfileOf(
+      facts({
+        languages: ["python"],
+        packageManager: "pip",
+        appKind: "api",
+        port: 8000,
+        build: {
+          startCommand: "gunicorn server:app -k uvicorn.workers.UvicornWorker -b 0.0.0.0:8000",
+        },
+      }),
+    );
+    expect(gunicornUvicorn).toContain(safeRanges);
+
+    const flaskGunicorn = dockerfileOf(
+      facts({
+        languages: ["python"],
+        packageManager: "pip",
+        appKind: "api",
+        port: 8000,
+        build: { startCommand: "gunicorn app:app -b 0.0.0.0:8000" },
+      }),
+    );
+    expect(flaskGunicorn).not.toContain("FORWARDED_ALLOW_IPS");
+    expect(dockerfileOf(djangoApp)).not.toContain("FORWARDED_ALLOW_IPS");
+
+    // Strips wildcard --forwarded-allow-ips and --no-proxy-headers from Procfile startCommand so
+    // they cannot override OpsCrew's safe ENV FORWARDED_ALLOW_IPS.
+    const strippedWildcard = dockerfileOf(
+      facts({
+        languages: ["python"],
+        packageManager: "pip",
+        appKind: "api",
+        port: 8000,
+        build: {
+          startCommand: "uvicorn app:app --forwarded-allow-ips='*' --no-proxy-headers --port 8000",
+        },
+      }),
+    );
+    expect(strippedWildcard).toContain(safeRanges);
+    expect(strippedWildcard).not.toContain("--forwarded-allow-ips");
+    expect(strippedWildcard).not.toContain("--no-proxy-headers");
+    expect(strippedWildcard).toContain('CMD ["sh", "-c", "uvicorn app:app --port 8000"]');
+  });
+
   it("runs the release command from the image's working folder", () => {
     const release = (sample: ProjectFacts, releaseCommand?: string) =>
       releaseCommandInImage({
