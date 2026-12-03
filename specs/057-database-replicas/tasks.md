@@ -309,3 +309,7 @@ and "design N." for its Design sections), [research.md](research.md). Issue #83.
   - a row in `docs/e2e-coverage.md` with the live pass's status ("N of M steps");
   - the changelog line: "A PostgreSQL standby on a second server, with read variables, status and
     advise readings, and an approved switch (`opscrew db promote`)."
+  - from T5710: the guide shows the optional `[db]` argument and the MCP tool's `planHash`;
+    `typedApprovalRefused` in `replica/promote.ts` names `--confirm-off` for the second approval;
+    `plugin/skills/opscrew-deploy/SKILL.md` lists `opscrew_db_promote`; `plan-only.test.ts`'s list
+    includes `db`. The MCP tool list is at 39,457 of 40,000 characters.
