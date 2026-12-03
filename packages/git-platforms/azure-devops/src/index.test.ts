@@ -58,8 +58,12 @@ describe("the Azure DevOps definition", () => {
     expect(AZURE_DEVOPS_TOKEN_SCOPES).toHaveLength(7);
   });
 
-  it("names the image <registryHost>/<repo>[-<key>] in lower case (FR-5915)", () => {
+  it("names the image <registryHost>/<repository slug>[-<key>] in lower case (FR-5915)", () => {
     const image = definition.containerImage;
+    // The repository's slug, as in its group, secure file and environment names.
+    const myWeb = remoteOf("https://dev.azure.com/acme/Shop/_git/My%20Web");
+    expect(image(myWeb, "docs", "acmeshop.azurecr.io")).toBe("acmeshop.azurecr.io/my-web-docs");
+    expect(image(myWeb, undefined, "acmeshop.azurecr.io")).toBe("acmeshop.azurecr.io/my-web");
     expect(image(services, undefined, "acmeshop.azurecr.io")).toBe("acmeshop.azurecr.io/web");
     expect(image(services, "Admin", "acmeshop.azurecr.io/team")).toBe(
       "acmeshop.azurecr.io/team/web-admin",

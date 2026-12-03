@@ -3,7 +3,12 @@ import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { fakeAzureDevOps } from "./__fixtures__/fake-azure-devops";
-import { AZURE_DEVOPS_TOKEN_SCOPES, AzureDevOpsClient } from "./client";
+import {
+  AZURE_DEVOPS_TOKEN_SCOPES,
+  AzureDevOpsClient,
+  azurePipelineAccess,
+  azureRepoSlug,
+} from "./client";
 import { parseAzureDevOpsRemote } from "./remote";
 
 const token = fakeSecret("azure-devops-token", "azure-client-test");
@@ -13,7 +18,21 @@ const remoteOf = (url: string): GitPlatformRemote => {
   return remote;
 };
 const remote = remoteOf("https://dev.azure.com/acme/Shop/_git/web");
-const MARKER = "Managed by OpsCrew (opscrew-production); do not edit.";
+const MARKER = "Managed by OpsCrew (opscrew-web-production, repository repo-guid); do not edit.";
+/** The deploy key's secure file's marker: its own name. */
+const FILE_MARKER =
+  "Managed by OpsCrew (opscrew-web-production-ssh-key, repository repo-guid); do not edit.";
+/**
+ * Repository names and their slugs in OpsCrew's resource names; the renderer's test
+ * (@opscrew/iac-templates) pins the same examples.
+ */
+const SLUG_EXAMPLES: Array<[string, string]> = [
+  ["web", "web"],
+  ["Web", "web"],
+  ["My Web", "my-web"],
+  ["Shop.API_v2", "shop-api-v2"],
+  ["--Ünïcode--App--", "n-code-app"],
+];
 const ENV = { environment: "production" };
 /** The non-secret variable every OpsCrew group holds, since Azure DevOps refuses an empty group. */
 const MANAGED = { value: "true", isSecret: false };
@@ -196,7 +215,7 @@ describe("AzureDevOpsClient refusals", () => {
     });
     const error = await caught(client.setSecret(remote, "OPSCREW_HOST", "203.0.113.7", ENV));
     expect(error.code).toBe("CREDENTIALS_INVALID");
-    expect(error.message).toContain("find variable group opscrew-production");
+    expect(error.message).toContain("find variable group opscrew-web-production");
     expect(error.hint).toContain("Variable Groups (Read, create & manage)");
   });
 
@@ -289,15 +308,15 @@ describe("environments", () => {
     await client.ensureEnvironment(remote, "production");
     await client.ensureEnvironment(remote, "production");
     expect(api.state.environments).toEqual([
-      { id: expect.any(Number), name: "production", description: MARKER },
+      { id: expect.any(Number), name: "opscrew-web-production", description: MARKER },
     ]);
-    api.state.environments.push({ id: 1, name: "staging", description: "Ours." });
+    api.state.environments.push({ id: 1, name: "opscrew-web-staging", description: "Ours." });
     const error = await caught(client.deleteEnvironment(remote, "staging"));
     expect(error.code).toBe("PHASE_PRECONDITION");
     expect(api.state.environments).toHaveLength(2);
     await client.deleteEnvironment(remote, "production");
     await client.deleteEnvironment(remote, "gone");
-    expect(api.state.environments.map((e) => e.name)).toEqual(["staging"]);
+    expect(api.state.environments.map((e) => e.name)).toEqual(["opscrew-web-staging"]);
   });
 });
 
@@ -318,7 +337,7 @@ describe("secrets in the variable group", () => {
       "https://dev.azure.com/acme/_apis/distributedtask/variablegroups?api-version=7.1",
     );
     expect(post?.body).toEqual({
-      name: "opscrew-production",
+      name: "opscrew-web-production",
       description: MARKER,
       type: "Vsts",
       variables: {
@@ -327,7 +346,7 @@ describe("secrets in the variable group", () => {
       },
       variableGroupProjectReferences: [
         {
-          name: "opscrew-production",
+          name: "opscrew-web-production",
           description: MARKER,
           projectReference: { id: "project-guid", name: "Shop" },
         },
@@ -393,15 +412,19 @@ describe("secrets in the variable group", () => {
   it("refuse on any read when the environment's group, environment or key file isn't OpsCrew's", async () => {
     const marked = {
       id: 5,
-      name: "opscrew-production",
+      name: "opscrew-web-production",
       description: MARKER,
       type: "Vsts",
       variables: { OPSCREW_HOST: { isSecret: true } },
     };
-    const theirs = { id: "theirs", name: "opscrew-production-ssh-key", content: "x" };
+    const theirs = { id: "theirs", name: "opscrew-web-production-ssh-key", content: "x" };
     for (const seed of [
       (api: ReturnType<typeof setup>["api"]) =>
-        api.state.environments.push({ id: 3, name: "production", description: "Ours." }),
+        api.state.environments.push({
+          id: 3,
+          name: "opscrew-web-production",
+          description: "Ours.",
+        }),
       (api: ReturnType<typeof setup>["api"]) => {
         api.state.groups.push(structuredClone(marked));
         api.state.secureFiles.push({ ...theirs });
@@ -421,7 +444,7 @@ describe("secrets in the variable group", () => {
     const { api, client } = setup();
     api.state.groups.push({
       id: 5,
-      name: "opscrew-production",
+      name: "opscrew-web-production",
       description: "The team's own.",
       type: "Vsts",
       variables: { THEIRS: { value: "x" } },
@@ -437,7 +460,7 @@ describe("secrets in the variable group", () => {
     ]) {
       const error = await caught(call);
       expect(error.code).toBe("PHASE_PRECONDITION");
-      expect(error.message).toContain("opscrew-production");
+      expect(error.message).toContain("opscrew-web-production");
     }
     expect(
       api.calls.filter((c) => c.method === "PUT" && c.path.includes("variablegroups")),
@@ -454,13 +477,13 @@ describe("the deploy key's secure file", () => {
     expect(api.state.groups[0]?.variables).toEqual({ OPSCREW_MANAGED: MANAGED });
     const [file] = api.state.secureFiles;
     expect(file).toMatchObject({
-      name: "opscrew-production-ssh-key",
+      name: "opscrew-web-production-ssh-key",
       content: `${key}\n`,
-      properties: { description: MARKER, secret: "OPSCREW_SSH_PRIVATE_KEY" },
+      properties: { description: FILE_MARKER, secret: "OPSCREW_SSH_PRIVATE_KEY" },
     });
     const upload = api.calls.find((c) => c.method === "POST" && c.path.endsWith("securefiles"));
     expect(upload?.headers["Content-Type"]).toBe("application/octet-stream");
-    const pipeline = api.state.pipelines.find((p) => p.folder === "\\OpsCrew")?.id;
+    const pipeline = api.state.pipelines.find((p) => p.folder === "\\OpsCrew\\web")?.id;
     expect(api.state.permissions.get(`securefile/${file?.id}`)).toEqual({
       allPipelines: { authorized: false },
       pipelines: [{ id: pipeline, authorized: true }],
@@ -493,7 +516,7 @@ describe("the deploy key's secure file", () => {
       client.setSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", deployKey("unmarked"), ENV),
     );
     expect(error.code).toBe("PROVIDER_ERROR");
-    expect(error.message).toContain("mark secure file opscrew-production-ssh-key");
+    expect(error.message).toContain("mark secure file opscrew-web-production-ssh-key");
     expect(api.state.secureFiles).toEqual([]);
     await client.setSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", deployKey("again"), ENV);
     expect(api.state.secureFiles).toHaveLength(1);
@@ -501,13 +524,17 @@ describe("the deploy key's secure file", () => {
 
   it("is never replaced when it lacks OpsCrew's marker", async () => {
     const { api, client } = setup();
-    api.state.secureFiles.push({ id: "theirs", name: "opscrew-production-ssh-key", content: "x" });
+    api.state.secureFiles.push({
+      id: "theirs",
+      name: "opscrew-web-production-ssh-key",
+      content: "x",
+    });
     const error = await caught(
       client.setSecret(remote, "OPSCREW_SSH_PRIVATE_KEY", deployKey("foreign"), ENV),
     );
     expect(error.code).toBe("PHASE_PRECONDITION");
     expect(api.state.secureFiles).toEqual([
-      { id: "theirs", name: "opscrew-production-ssh-key", content: "x" },
+      { id: "theirs", name: "opscrew-web-production-ssh-key", content: "x" },
     ]);
   });
 });
@@ -515,11 +542,11 @@ describe("the deploy key's secure file", () => {
 describe("ensurePipeline", () => {
   it("registers the file, and lets only that pipeline from the branch use each resource", async () => {
     const { api, client } = await provisioned();
-    const pipeline = api.state.pipelines.find((p) => p.folder === "\\OpsCrew");
+    const pipeline = api.state.pipelines.find((p) => p.folder === "\\OpsCrew\\web");
     expect(pipeline).toEqual({
       id: expect.any(Number),
       name: "opscrew-deploy",
-      folder: "\\OpsCrew",
+      folder: "\\OpsCrew\\web",
       configuration: {
         type: "yaml",
         path: ".azure-pipelines/opscrew-deploy.yml",
@@ -527,7 +554,7 @@ describe("ensurePipeline", () => {
       },
     });
     const group = api.state.groups[0];
-    expect(group).toMatchObject({ name: "opscrew-production", description: MARKER });
+    expect(group).toMatchObject({ name: "opscrew-web-production", description: MARKER });
     // Azure DevOps refuses an empty group: one non-secret variable marks it as OpsCrew's.
     expect(group?.variables).toEqual({ OPSCREW_MANAGED: MANAGED });
     const environment = api.state.environments[0];
@@ -546,7 +573,11 @@ describe("ensurePipeline", () => {
     expect(api.state.checks[0]).toMatchObject({
       settings: {},
       timeout: 43200,
-      resource: { type: "environment", id: String(environment?.id), name: "production" },
+      resource: {
+        type: "environment",
+        id: String(environment?.id),
+        name: "opscrew-web-production",
+      },
     });
     const branchChecks = api.state.checks.filter((c) => isTask(c.type));
     expect(branchChecks.map((c) => [c.resource.type, c.settings])).toEqual(
@@ -650,7 +681,11 @@ describe("ensurePipeline", () => {
 
   it("never reuses or changes an environment OpsCrew didn't create, and changes nothing", async () => {
     const { api, client } = setup();
-    api.state.environments.push({ id: 3, name: "production", description: "The team's own." });
+    api.state.environments.push({
+      id: 3,
+      name: "opscrew-web-production",
+      description: "The team's own.",
+    });
     for (const call of [
       client.ensureEnvironment(remote, "production"),
       client.ensurePipeline(remote, {
@@ -661,7 +696,9 @@ describe("ensurePipeline", () => {
     ]) {
       const error = await caught(call);
       expect(error.code).toBe("PHASE_PRECONDITION");
-      expect(error.message).toContain('Azure DevOps already has an environment named "production"');
+      expect(error.message).toContain(
+        'Azure DevOps already has an environment named "opscrew-web-production"',
+      );
       expect(error.message).toContain("would stop your other pipelines from using it");
       expect(error.hint).toContain("Rename yours, or delete it so OpsCrew can create its own");
       expect(error.hint).toContain("opscrew provision");
@@ -685,7 +722,7 @@ describe("ensurePipeline", () => {
     };
     const error = await caught(open.client.ensurePipeline(remote, input));
     expect(error.code).toBe("PROVIDER_ERROR");
-    expect(error.message).toContain("opscrew-production");
+    expect(error.message).toContain("opscrew-web-production");
 
     const checks = setup();
     checks.api.reply("POST /Shop/_apis/pipelines/checks/configurations", {
@@ -742,6 +779,240 @@ describe("ensurePipeline", () => {
       branch: "main",
     });
     expect(api.state.checks.filter((c) => isLock(c.type))).toHaveLength(1);
+  });
+
+  it("gives each repository of a project its own pipeline, group, environment and key file, both in production", async () => {
+    const { api, client } = setup();
+    const app = remoteOf("https://dev.azure.com/acme/Shop/_git/app");
+    api.state.otherRepos.push({
+      ...api.state.repo,
+      id: "app-guid",
+      name: "app",
+      webUrl: "https://dev.azure.com/acme/Shop/_git/app",
+    });
+    const workflowFile = ".azure-pipelines/opscrew-deploy.yml";
+    const input = { workflowFile, environment: "production", branch: "main" };
+    const provision = async (r: GitPlatformRemote, seed: string) => {
+      await client.ensurePipeline(r, input);
+      await client.setSecret(r, "OPSCREW_HOST", `host-${seed}`, ENV);
+      await client.setSecret(r, "OPSCREW_SSH_PRIVATE_KEY", deployKey(seed), ENV);
+    };
+    await provision(remote, "web");
+    await provision(app, "app");
+    // Both again: each finds its own, and nothing new is registered.
+    await provision(remote, "web-again");
+    await provision(app, "app-again");
+    const ofRepo = (p: { configuration: unknown }) =>
+      (p.configuration as { repository: { id: string } }).repository.id;
+    expect(api.state.pipelines.map((p) => [p.name, p.folder, ofRepo(p)])).toEqual([
+      ["opscrew-deploy", "\\OpsCrew\\web", "repo-guid"],
+      ["opscrew-deploy", "\\OpsCrew\\app", "app-guid"],
+    ]);
+    const [web, other] = api.state.pipelines;
+    const byName = <T extends { name: string }>(items: T[], name: string) =>
+      items.find((item) => item.name === name);
+    expect(api.state.groups.map((g) => [g.name, g.description])).toEqual([
+      ["opscrew-web-production", MARKER],
+      [
+        "opscrew-app-production",
+        "Managed by OpsCrew (opscrew-app-production, repository app-guid); do not edit.",
+      ],
+    ]);
+    expect(api.state.environments.map((e) => e.name)).toEqual([
+      "opscrew-web-production",
+      "opscrew-app-production",
+    ]);
+    expect(api.state.secureFiles.map((f) => f.name)).toEqual([
+      "opscrew-web-production-ssh-key",
+      "opscrew-app-production-ssh-key",
+    ]);
+    expect(byName(api.state.secureFiles, "opscrew-web-production-ssh-key")?.content).toContain(
+      deployKey("web-again"),
+    );
+    expect(byName(api.state.secureFiles, "opscrew-app-production-ssh-key")?.content).toContain(
+      deployKey("app-again"),
+    );
+    // Each repository's resources let only its own pipeline use them.
+    for (const [prefix, pipeline] of [
+      ["opscrew-web-production", web?.id],
+      ["opscrew-app-production", other?.id],
+    ] as const) {
+      const keys = [
+        `variablegroup/${byName(api.state.groups, prefix)?.id}`,
+        `environment/${byName(api.state.environments, prefix)?.id}`,
+        `securefile/${byName(api.state.secureFiles, `${prefix}-ssh-key`)?.id}`,
+      ];
+      for (const key of keys) {
+        expect(api.state.permissions.get(key), key).toEqual({
+          allPipelines: { authorized: false },
+          pipelines: [{ id: pipeline, authorized: true }],
+        });
+      }
+    }
+    // The lookup names the folder, the repository and its type.
+    const lookup = api.calls.find((c) => c.path.endsWith("build/definitions"));
+    expect(Object.fromEntries(lookup?.query ?? [])).toEqual({
+      name: "opscrew-deploy",
+      path: "\\OpsCrew\\web",
+      repositoryId: "repo-guid",
+      repositoryType: "TfsGit",
+      includeAllProperties: "true",
+      "api-version": "7.1",
+    });
+    // Each repository's runs start and list its own pipeline.
+    await client.triggerPipeline(app, { ref: "main", workflowFile });
+    expect(api.calls.at(-1)?.path).toBe(`/Shop/_apis/pipelines/${other?.id}/runs`);
+    await client.triggerPipeline(remote, { ref: "main", workflowFile });
+    expect(api.calls.at(-1)?.path).toBe(`/Shop/_apis/pipelines/${web?.id}/runs`);
+    await client.listPipelineRuns(app, { workflowFile });
+    expect(api.calls.at(-1)?.query.get("definitions")).toBe(String(other?.id));
+  });
+
+  it("refuses, before any change, a repository whose slug another repository's resources hold", async () => {
+    const { api, client } = setup();
+    api.state.repo = {
+      ...api.state.repo,
+      id: "guid-my-web",
+      name: "My Web",
+      webUrl: "https://dev.azure.com/acme/Shop/_git/My%20Web",
+    };
+    api.state.otherRepos.push({
+      ...api.state.repo,
+      id: "guid-my-dash-web",
+      name: "My-Web",
+      webUrl: "https://dev.azure.com/acme/Shop/_git/My-Web",
+    });
+    const first = remoteOf("https://dev.azure.com/acme/Shop/_git/My%20Web");
+    const second = remoteOf("https://dev.azure.com/acme/Shop/_git/My-Web");
+    const input = { workflowFile: ".azure-pipelines/opscrew-deploy.yml", ...ENV, branch: "main" };
+    await client.ensurePipeline(first, input);
+    await client.setSecret(first, "OPSCREW_SSH_PRIVATE_KEY", deployKey("first"), ENV);
+    expect(api.state.groups[0]?.description).toBe(
+      "Managed by OpsCrew (opscrew-my-web-production, repository guid-my-web); do not edit.",
+    );
+    const before = api.calls.length;
+    for (const call of [
+      () => client.ensurePipeline(second, input),
+      () => client.ensureEnvironment(second, "production"),
+      () => client.setSecret(second, "OPSCREW_HOST", "203.0.113.9", ENV),
+      () => client.setSecret(second, "OPSCREW_SSH_PRIVATE_KEY", deployKey("second"), ENV),
+    ]) {
+      const error = await caught(call());
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toContain('"My Web"');
+      expect(error.message).toContain('"My-Web"');
+      expect(error.message).toContain("my-web");
+      expect(error.hint).toContain("Rename one of them");
+    }
+    expect(api.calls.slice(before).filter((c) => c.method !== "GET")).toEqual([]);
+    expect(api.state.pipelines).toHaveLength(1);
+  });
+
+  it("takes a resource whose marker names no repository for one OpsCrew didn't create", async () => {
+    const old = "Managed by OpsCrew (opscrew-web-production); do not edit.";
+    const seeds = [
+      (api: ReturnType<typeof setup>["api"]) =>
+        api.state.environments.push({ id: 3, name: "opscrew-web-production", description: old }),
+      (api: ReturnType<typeof setup>["api"]) =>
+        api.state.groups.push({
+          id: 5,
+          name: "opscrew-web-production",
+          description: old,
+          type: "Vsts",
+          variables: {},
+        }),
+    ];
+    for (const seed of seeds) {
+      const { api, client } = setup();
+      seed(api);
+      const error = await caught(
+        client.ensurePipeline(remote, {
+          workflowFile: ".azure-pipelines/opscrew-deploy.yml",
+          ...ENV,
+          branch: "main",
+        }),
+      );
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(api.calls.filter((c) => c.method !== "GET")).toEqual([]);
+    }
+  });
+
+  it("names every resource opscrew-<repository slug>-<environment>, and refuses a repository without one", async () => {
+    // The same examples as the renderer's test (@opscrew/iac-templates).
+    expect(SLUG_EXAMPLES.map(([repo]) => azureRepoSlug(repo))).toEqual(
+      SLUG_EXAMPLES.map(([, slug]) => slug),
+    );
+    const myWeb = remoteOf("https://dev.azure.com/acme/Shop/_git/My%20Web");
+    expect(
+      azurePipelineAccess({
+        remote: myWeb,
+        workflowFile: ".azure-pipelines/opscrew-deploy-docs-staging.yml",
+        environment: "docs-staging",
+        branch: "main",
+      }),
+    ).toBe(
+      "Registers the pipeline .azure-pipelines/opscrew-deploy-docs-staging.yml in the folder \\OpsCrew\\My Web and lets only it, and only from the branch main, use the variable group opscrew-my-web-docs-staging, the deploy key's secure file opscrew-my-web-docs-staging-ssh-key and the environment opscrew-my-web-docs-staging; no other pipeline may use them. The environment runs one deploy or rollback at a time.",
+    );
+    for (const repo of ["___", "äö", " - "]) {
+      expect(() => azureRepoSlug(repo), repo).toThrow(/has no letter a-z or digit/);
+      const odd = remoteOf(`https://dev.azure.com/acme/Shop/_git/${encodeURIComponent(repo)}`);
+      const { api, client } = setup({ remote: odd });
+      const error = await caught(
+        client.ensurePipeline(odd, { ...ENV, workflowFile: "x.yml", branch: "main" }),
+      );
+      expect(error.code, repo).toBe("INVALID_INPUT");
+      expect(api.calls, repo).toEqual([]);
+    }
+  });
+
+  it("refuses a pipeline of another repository that Azure DevOps returns for this one", async () => {
+    const { api, client } = setup();
+    await client.ensureEnvironment(remote, "production");
+    api.reply("GET /Shop/_apis/build/definitions", {
+      body: {
+        count: 1,
+        value: [
+          {
+            id: 41,
+            name: "opscrew-deploy",
+            path: "\\OpsCrew\\web",
+            repository: { id: "other-guid", type: "TfsGit" },
+          },
+        ],
+      },
+    });
+    const error = await caught(
+      client.ensurePipeline(remote, {
+        workflowFile: ".azure-pipelines/opscrew-deploy.yml",
+        environment: "production",
+        branch: "main",
+      }),
+    );
+    expect(error.code).toBe("PROVIDER_ERROR");
+    expect(error.message).toContain("\\OpsCrew\\web\\opscrew-deploy");
+    expect(error.message).toContain("another repository");
+    expect(api.state.pipelines).toEqual([]);
+    expect(api.state.groups).toEqual([]);
+    expect(api.state.permissions.size).toBe(0);
+    expect(api.state.checks).toEqual([]);
+  });
+
+  it("refuses a repository whose name a pipeline folder can't hold, before any request", async () => {
+    const names = ["we\\b", "we/b", "we:b", "we*b", "we?b", 'we"b', "we<b", "we>b", "we;b", "we|b"];
+    for (const name of [...names, "we\u0001b"]) {
+      const odd = remoteOf(`https://dev.azure.com/acme/Shop/_git/${encodeURIComponent(name)}`);
+      const { api, client } = setup({ remote: odd });
+      const error = await caught(
+        client.ensurePipeline(odd, {
+          workflowFile: ".azure-pipelines/opscrew-deploy.yml",
+          environment: "production",
+          branch: "main",
+        }),
+      );
+      expect(error.code, name).toBe("INVALID_INPUT");
+      expect(error.message, name).toContain(JSON.stringify(name));
+      expect(api.calls, name).toEqual([]);
+    }
   });
 });
 

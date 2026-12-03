@@ -7,7 +7,12 @@ import {
   type GitPlatformRemote,
 } from "@opscrew/contracts";
 import { errorText, Redactor, TOKEN_PATTERNS } from "@opscrew/core";
-import { AZURE_DEVOPS_TOKEN_SCOPES, AzureDevOpsClient, azurePipelineAccess } from "./client";
+import {
+  AZURE_DEVOPS_TOKEN_SCOPES,
+  AzureDevOpsClient,
+  azurePipelineAccess,
+  azureRepoSlug,
+} from "./client";
 import { apiBase, describeAzureDevOpsRemote, parseAzureDevOpsRemote } from "./remote";
 
 export {
@@ -45,8 +50,9 @@ export async function resolveAzureDevOpsToken(
 }
 
 /**
- * The image `<registryHost>/<repo>`, `-<key>` for a further app, in lower case (FR-5915): the same
- * rule as the pipeline's `OPSCREW_IMAGE_BASE`. Azure DevOps has no registry, so without a
+ * The image `<registryHost>/<repository slug>`, `-<key>` for a further app, in lower case
+ * (FR-5915): the same rule as the pipeline's `OPSCREW_IMAGE_BASE`, with the resource names' slug
+ * ({@link azureRepoSlug}). Azure DevOps has no registry, so without a
  * `registryHost` (only the contract's tests call it so) it is `<host>/<fullPath>`.
  */
 export function azureContainerImage(
@@ -58,7 +64,7 @@ export function azureContainerImage(
   const host = registryHost?.trim();
   const repo = remote.fullPath.split("/").at(-1) as string;
   return (
-    host ? `${host}/${repo}${suffix}` : `${remote.host}/${remote.fullPath}${suffix}`
+    host ? `${host}/${azureRepoSlug(repo)}${suffix}` : `${remote.host}/${remote.fullPath}${suffix}`
   ).toLowerCase();
 }
 

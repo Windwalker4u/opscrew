@@ -48,16 +48,20 @@ interface Build {
   templateParameters?: Record<string, string>;
 }
 
+interface Repo {
+  id: string;
+  name: string;
+  defaultBranch?: string;
+  webUrl: string;
+  project: { id: string; name: string; visibility?: string };
+}
+
 /** What the fake holds; tests read and seed it directly. */
 export interface FakeAzureState {
   user: { providerDisplayName: string; id: string };
-  repo: {
-    id: string;
-    name: string;
-    defaultBranch?: string;
-    webUrl: string;
-    project: { id: string; name: string; visibility?: string };
-  };
+  repo: Repo;
+  /** The project's other repositories, beside `repo`. */
+  otherRepos: Repo[];
   settings: { enforceSettableVar: boolean };
   /** Secret values as stored, which a GET never returns. */
   groups: Group[];
@@ -95,6 +99,7 @@ export function fakeAzureDevOps(options: { base: string; project: string }) {
       webUrl: `${options.base}/${encodeURIComponent(options.project)}/_git/web`,
       project: { id: "project-guid", name: options.project, visibility: "private" },
     },
+    otherRepos: [],
     settings: { enforceSettableVar: false },
     groups: [],
     secureFiles: [],
@@ -162,8 +167,10 @@ export function fakeAzureDevOps(options: { base: string; project: string }) {
     if (p === undefined) return { status: 404, body: { message: `No route ${method} ${path}` } };
 
     if ((m = /^\/git\/repositories\/([^/]+)$/.exec(p)) && method === "GET") {
-      if (decodeURIComponent(m[1] as string) !== state.repo.name) return { status: 404 };
-      return { body: state.repo };
+      const name = decodeURIComponent(m[1] as string);
+      // By name or by id, as Azure DevOps reads either.
+      const repo = [state.repo, ...state.otherRepos].find((r) => r.name === name || r.id === name);
+      return repo ? { body: repo } : { status: 404 };
     }
     if ((m = /^\/git\/repositories\/([^/]+)\/pullrequests$/.exec(p))) {
       if (method === "GET") {
@@ -245,12 +252,36 @@ export function fakeAzureDevOps(options: { base: string; project: string }) {
       return { status: 204 };
     }
     if (p === "/build/definitions" && method === "GET") {
+      const repoOf = (x: { configuration: unknown }) =>
+        (x.configuration as { repository?: { id?: string } }).repository?.id;
+      const repositoryId = q.get("repositoryId");
+      // Azure Repos Git is "TfsGit" in the Build API; another type matches none of these.
+      const type = q.get("repositoryType");
       const found = state.pipelines.filter(
-        (x) => x.name === q.get("name") && x.folder === q.get("path"),
+        (x) =>
+          x.name === q.get("name") &&
+          x.folder === q.get("path") &&
+          (repositoryId === null || repoOf(x) === repositoryId) &&
+          (type === null || type === "TfsGit"),
       );
-      return { body: list(found.map((x) => ({ id: x.id, name: x.name, path: x.folder }))) };
+      // Only full definitions (includeAllProperties) carry their repository.
+      const full = q.get("includeAllProperties") === "true";
+      return {
+        body: list(
+          found.map((x) => ({
+            id: x.id,
+            name: x.name,
+            path: x.folder,
+            ...(full ? { repository: { id: repoOf(x), type: "TfsGit" } } : {}),
+          })),
+        ),
+      };
     }
     if (p === "/pipelines" && method === "POST") {
+      // A pipeline's name is unique within its folder.
+      if (state.pipelines.some((x) => x.name === b.name && x.folder === b.folder)) {
+        return { status: 409, body: { message: "A pipeline with this name already exists." } };
+      }
       const pipeline = {
         id: nextId++,
         name: String(b.name),

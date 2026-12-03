@@ -217,7 +217,9 @@ export async function setPlatformDeploySecrets(
             `The pipeline pushes the image to your registry ${plan.cicd.registry} (${plan.cicd.registryHost}), logging in with ${registryUser} and ${deploySecretName(plan, FORGE_REGISTRY_TOKEN_SECRET)}.`,
           ]
         : []),
-      ...(pipeline === undefined || pipelineAccess === undefined ? [] : [pipelineAccess(pipeline)]),
+      ...(pipeline === undefined || pipelineAccess === undefined
+        ? []
+        : [pipelineAccess({ remote: setup.remote, ...pipeline })]),
       ...(setup.client.restrictPipelineVariables === undefined
         ? []
         : [

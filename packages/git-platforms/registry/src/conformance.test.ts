@@ -122,14 +122,17 @@ describe("@opscrew/git-platforms registry conformance", () => {
       );
     }
     const azure = gitPlatformWording(gitPlatform("azure-devops"));
-    expect(
-      azure.pipelineAccess?.({
-        workflowFile: ".azure-pipelines/opscrew-deploy-staging.yml",
-        environment: "staging",
-        branch: "main",
-      }),
-    ).toContain(
-      "use the variable group opscrew-staging, the deploy key's secure file opscrew-staging-ssh-key and the environment staging",
+    const access = azure.pipelineAccess?.({
+      remote: { host: "dev.azure.com", owner: "acme/Shop", repo: "web", fullPath: "acme/Shop/web" },
+      workflowFile: ".azure-pipelines/opscrew-deploy-staging.yml",
+      environment: "staging",
+      branch: "main",
+    });
+    expect(access).toContain(
+      "Registers the pipeline .azure-pipelines/opscrew-deploy-staging.yml in the folder \\OpsCrew\\web and",
+    );
+    expect(access).toContain(
+      "use the variable group opscrew-web-staging, the deploy key's secure file opscrew-web-staging-ssh-key and the environment opscrew-web-staging",
     );
     const detail = (url: string) => {
       const found = detectGitPlatform(url);

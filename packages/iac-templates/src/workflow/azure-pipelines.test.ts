@@ -17,6 +17,7 @@ import { describe, expect, it } from "vitest";
 import { parseDocument } from "yaml";
 import { testContext, testPlan } from "../__fixtures__/plans";
 import {
+  azureRepoSlug,
   azureSecureFileName,
   azureVariableGroupName,
   REGISTRY_USER_SECRET,
@@ -26,6 +27,18 @@ import { FORGE_REGISTRY_TOKEN_SECRET } from "./forgejo-gitea";
 import { deploySecretName, deploySecretNamesFor, renderWorkflow } from "./index";
 
 const SH_BIN = findExecutable("sh");
+
+/**
+ * Repository names and their slugs in OpsCrew's Azure DevOps resource names; the Azure DevOps
+ * client's test (@opscrew/git-azure-devops) pins the same examples.
+ */
+const SLUG_EXAMPLES: Array<[string, string]> = [
+  ["web", "web"],
+  ["Web", "web"],
+  ["My Web", "my-web"],
+  ["Shop.API_v2", "shop-api-v2"],
+  ["--Ünïcode--App--", "n-code-app"],
+];
 
 type Node = Record<string, unknown>;
 interface Step extends Node {
@@ -179,7 +192,7 @@ describe("Azure Pipelines rendering (059)", () => {
       expect.objectContaining({ name: "rollback_to", type: "string", default: "none" }),
     ]);
     expect(pipeline.variables).toEqual([
-      { group: "opscrew-production" },
+      { group: "opscrew-web-production" },
       { name: "OPSCREW_IMAGE_BASE", value: IMAGE, readonly: true },
     ]);
     expect(pipeline.pool).toEqual({ vmImage: "ubuntu-latest" });
@@ -219,7 +232,7 @@ describe("Azure Pipelines rendering (059)", () => {
     expect(stepsOf(jobs.get("verify"))[0]).toEqual({ checkout: "none" });
     for (const id of ["deploy", "rollback"]) {
       expect(jobs.get(id)?.deployment, id).toBe(id);
-      expect(jobs.get(id)?.environment, id).toBe("production");
+      expect(jobs.get(id)?.environment, id).toBe("opscrew-web-production");
       // Deployment jobs check nothing out by default.
       expect(stepsOf(jobs.get(id))[0], id).toEqual({ checkout: "self", clean: true });
     }
@@ -241,14 +254,14 @@ describe("Azure Pipelines rendering (059)", () => {
         task: "DownloadSecureFile@1",
         name: "deployKey",
         displayName: "Download the deploy key",
-        inputs: { secureFile: "opscrew-production-ssh-key" },
+        inputs: { secureFile: "opscrew-web-production-ssh-key" },
       });
       expect(stepNamed(job, id).env?.OPSCREW_SSH_PRIVATE_KEY, id).toBe(
         "$(deployKey.secureFilePath)",
       );
     }
-    expect(azureSecureFileName(plan)).toBe("opscrew-production-ssh-key");
-    expect(azureVariableGroupName(plan)).toBe("opscrew-production");
+    expect(azureSecureFileName(plan, "Web")).toBe("opscrew-web-production-ssh-key");
+    expect(azureVariableGroupName(plan, "Web")).toBe("opscrew-web-production");
   });
 
   it("maps secrets only into the env of the steps that need them, and no script holds ${{ or $(name)", () => {
@@ -338,7 +351,11 @@ describe("Azure Pipelines rendering (059)", () => {
     const image = stepNamed(jobs.get("build"), "image").script as string;
     expect(image).toContain('image_digest APP_IMAGE "$APP_IMAGE" "$APP_IMAGE_BASE"');
     expect(image).toContain(
-      'echo "##vso[task.setvariable variable=APP_IMAGE;isOutput=true]$APP_IMAGE"',
+      [
+        'image_digest APP_IMAGE "$APP_IMAGE" "$APP_IMAGE_BASE"',
+        'echo "##vso[task.setvariable variable=APP_IMAGE;isOutput=true]$APP_IMAGE"',
+        'echo "OpsCrew image: $APP_IMAGE"',
+      ].join("\n"),
     );
     // The deploy checks the digest it is given again before it reaches the server.
     expect(stepNamed(jobs.get("deploy"), "deploy").script).toContain(
@@ -392,17 +409,17 @@ describe("Azure Pipelines rendering (059)", () => {
     for (const [plan, path, environment, image] of cases) {
       const file = renderWorkflow(plan, azureContext());
       expect(file.path).toBe(path);
-      expect(azureVariableGroupName(plan)).toBe(`opscrew-${environment}`);
-      expect(azureSecureFileName(plan)).toBe(`opscrew-${environment}-ssh-key`);
+      expect(azureVariableGroupName(plan, "Web")).toBe(`opscrew-web-${environment}`);
+      expect(azureSecureFileName(plan, "Web")).toBe(`opscrew-web-${environment}-ssh-key`);
       const pipeline = pipelineOf(file.content);
       expect(pipeline.variables, path).toEqual([
-        { group: `opscrew-${environment}` },
+        { group: `opscrew-web-${environment}` },
         { name: "OPSCREW_IMAGE_BASE", value: image, readonly: true },
       ]);
       const jobs = jobsOf(pipeline);
-      expect(jobs.get("deploy")?.environment, path).toBe(environment);
+      expect(jobs.get("deploy")?.environment, path).toBe(`opscrew-web-${environment}`);
       expect(stepsOf(jobs.get("deploy"))[1]?.inputs, path).toEqual({
-        secureFile: `opscrew-${environment}-ssh-key`,
+        secureFile: `opscrew-web-${environment}-ssh-key`,
       });
       // The environment's own secret names (deploySecretName) map into its steps.
       const host = deploySecretName(plan, "OPSCREW_HOST");
@@ -418,6 +435,35 @@ describe("Azure Pipelines rendering (059)", () => {
     expect(stepNamed(staging.get("deploy"), "label").script).toContain(
       '--tag "$APP_IMAGE_BASE:opscrew-staging" "$APP_IMAGE"',
     );
+  });
+
+  it("names the group, secure file and environment opscrew-<repository slug>-<environment>", () => {
+    // The same examples as the Azure DevOps client's test (@opscrew/git-azure-devops).
+    expect(SLUG_EXAMPLES.map(([repo]) => azureRepoSlug(repo))).toEqual(
+      SLUG_EXAMPLES.map(([, slug]) => slug),
+    );
+    for (const repo of ["___", "äö", " - "]) {
+      expect(() => azureRepoSlug(repo), repo).toThrow(/has no letter a-z or digit/);
+    }
+    const docsStaging = inEnvironment(ofApp(azurePlan(), "docs"), "staging");
+    expect(azureVariableGroupName(docsStaging, "My Web")).toBe("opscrew-my-web-docs-staging");
+    expect(azureSecureFileName(docsStaging, "My Web")).toBe("opscrew-my-web-docs-staging-ssh-key");
+    // A pipeline renders for it, its image named with the same slug.
+    const context = testContext({ github: { owner: "acme/Shop", repo: "My Web" } });
+    const pipeline = pipelineOf(renderWorkflow(docsStaging, context).content);
+    expect(pipeline.variables).toEqual([
+      { group: "opscrew-my-web-docs-staging" },
+      { name: "OPSCREW_IMAGE_BASE", value: "acmeshop.azurecr.io/my-web-docs", readonly: true },
+    ]);
+    const jobs = jobsOf(pipeline);
+    for (const id of ["deploy", "rollback"]) {
+      expect(jobs.get(id)?.environment, id).toBe("opscrew-my-web-docs-staging");
+      expect(stepsOf(jobs.get(id))[1]?.inputs, id).toEqual({
+        secureFile: "opscrew-my-web-docs-staging-ssh-key",
+      });
+    }
+    expect(azureVariableGroupName(azurePlan(), "web")).toBe("opscrew-web-production");
+    expect(azureSecureFileName(azurePlan(), "web")).toBe("opscrew-web-production-ssh-key");
   });
 
   it("names the image <registryHost>/<repo>, lower case, under the registry's namespace", () => {
@@ -441,10 +487,10 @@ describe("Azure Pipelines rendering (059)", () => {
     expect(stepNamed(ghcr.get("build"), "build").script).toContain("REGISTRY_HOST='ghcr.io'");
   });
 
-  it("refuses a repository whose name can't be part of an image name, and targets other than servers", () => {
+  it("refuses a repository whose name has no slug, and targets other than servers", () => {
     expect(() =>
-      renderWorkflow(azurePlan(), testContext({ github: { owner: "acme/Shop", repo: "My Web" } })),
-    ).toThrow(/repository name "My Web"/);
+      renderWorkflow(azurePlan(), testContext({ github: { owner: "acme/Shop", repo: "___" } })),
+    ).toThrow(/repository name "___" has no letter a-z or digit/);
     const portainer = {
       ...azurePlan(),
       target: {
@@ -823,32 +869,38 @@ describe("Azure Pipelines: values a run could forge (059 US3)", () => {
     },
   );
 
-  it.skipIf(!SH_BIN)("records the pushed image's digest, only in the image's repository", () => {
-    const { image } = steps();
-    const ok = runStep(image, { values: group() });
-    expect(ok.status, ok.stderr).toBe(0);
-    expect(ok.stdout).toBe(
-      `##vso[task.setvariable variable=APP_IMAGE;isOutput=true]${IMAGE}@${DIGEST}\n`,
-    );
-    // Docker Hub's repository digests drop `docker.io/`: the digest is the image's own either way.
-    const hub = runStep(image, {
-      values: group(),
-      env: { OPSCREW_IMAGE_BASE: "docker.io/acme/web", INSPECT_REF: `acme/web@${DIGEST}` },
-    });
-    expect(hub.status, hub.stderr).toBe(0);
-    expect(hub.stdout).toContain(`isOutput=true]docker.io/acme/web@${DIGEST}`);
-    for (const forged of [
-      `${IMAGE}@sha256:${hex63}`,
-      `${IMAGE}@${DIGEST}$(id)`,
-      `${IMAGE}@${DIGEST}\n##vso[task.setvariable variable=X]y`,
-      "",
-    ]) {
-      const run = runStep(image, { values: group(), env: { INSPECT_REF: forged } });
-      expect(run.status, JSON.stringify(forged)).not.toBe(0);
-      expect(run.stderr, JSON.stringify(forged)).toContain("The value of APP_IMAGE");
-      expect(run.stdout, JSON.stringify(forged)).not.toContain("##vso");
-    }
-  });
+  it.skipIf(!SH_BIN)(
+    "records the pushed image's digest, only in the image's repository, and prints it once",
+    () => {
+      const { image } = steps();
+      const ok = runStep(image, { values: group() });
+      expect(ok.status, ok.stderr).toBe(0);
+      // The agent consumes the ##vso line, so the dashboard reads the checked digest from the plain one.
+      expect(ok.stdout).toBe(
+        `##vso[task.setvariable variable=APP_IMAGE;isOutput=true]${IMAGE}@${DIGEST}\nOpsCrew image: ${IMAGE}@${DIGEST}\n`,
+      );
+      expect(ok.stdout.split("OpsCrew image:")).toHaveLength(2);
+      // Docker Hub's repository digests drop `docker.io/`: the digest is the image's own either way.
+      const hub = runStep(image, {
+        values: group(),
+        env: { OPSCREW_IMAGE_BASE: "docker.io/acme/web", INSPECT_REF: `acme/web@${DIGEST}` },
+      });
+      expect(hub.status, hub.stderr).toBe(0);
+      expect(hub.stdout).toContain(`isOutput=true]docker.io/acme/web@${DIGEST}`);
+      for (const forged of [
+        `${IMAGE}@sha256:${hex63}`,
+        `${IMAGE}@${DIGEST}$(id)`,
+        `${IMAGE}@${DIGEST}\n##vso[task.setvariable variable=X]y`,
+        "",
+      ]) {
+        const run = runStep(image, { values: group(), env: { INSPECT_REF: forged } });
+        expect(run.status, JSON.stringify(forged)).not.toBe(0);
+        expect(run.stderr, JSON.stringify(forged)).toContain("The value of APP_IMAGE");
+        expect(run.stdout, JSON.stringify(forged)).not.toContain("##vso");
+        expect(run.stdout, JSON.stringify(forged)).not.toContain("OpsCrew image:");
+      }
+    },
+  );
 
   it.skipIf(!SH_BIN)(
     "labels the image after a deploy or a rollback only when the switch finished",

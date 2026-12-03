@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell and Azure Pipelines syntax, not JavaScript templates.
 import { OpsCrewError } from "@opscrew/core";
-import { type DeployPlan, isCloudTarget, OCI_PATH_COMPONENT } from "@opscrew/plan-schema";
+import { type DeployPlan, isCloudTarget } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
 import type { RuntimeContext } from "../runtime";
 import { shellQuote } from "../runtime/services";
@@ -30,36 +30,50 @@ import {
 export const REGISTRY_USER_SECRET = "OPSCREW_REGISTRY_USER";
 
 /**
- * The OpsCrew-owned variable group of the plan's environment: `opscrew-<environment>`, the
- * environment named as on GitLab ({@link gitlabEnvironmentName}, plan D18).
+ * The repository's part of OpsCrew's Azure DevOps resource names, since a project's repositories
+ * share its groups, secure files and environments: the name in lower case, each run of characters
+ * other than a-z and 0-9 one `-`, no `-` at either end. The Azure DevOps client's `azureRepoSlug`
+ * (`@opscrew/git-azure-devops`) is the same rule, and both tests pin the same examples.
  */
-export function azureVariableGroupName(plan: DeployPlan): string {
-  return `opscrew-${gitlabEnvironmentName(plan)}`;
-}
-
-/** The secure file holding the plan's environment's deploy key: `opscrew-<environment>-ssh-key`. */
-export function azureSecureFileName(plan: DeployPlan): string {
-  return `${azureVariableGroupName(plan)}-ssh-key`;
-}
-
-const IMAGE_NAME = new RegExp(`^${OCI_PATH_COMPONENT}$`);
-
-/**
- * The app's image: `<registryHost>/<repository>`, `-<key>` for a further app, in lower case
- * (FR-5915). Refuses a repository name no image name can hold.
- */
-function imageBase(plan: DeployPlan, repo: string): string {
-  const name = `${repo}${plan.app.key === undefined ? "" : `-${plan.app.key}`}`.toLowerCase();
-  if (plan.cicd.registryHost === undefined || !IMAGE_NAME.test(name)) {
+export function azureRepoSlug(repo: string): string {
+  const slug = repo
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  if (slug === "") {
     throw new OpsCrewError(
       "INVALID_INPUT",
-      `The repository name "${repo}" can't be part of a container image name (lower-case letters and digits, with . _ or - between them), so OpsCrew can't name the app's image.`,
+      `The Azure DevOps repository name ${JSON.stringify(repo)} has no letter a-z or digit, so OpsCrew can't name its variable group, secure file and environment (opscrew-<repository>-<environment>).`,
       {
-        hint: "Rename the repository in Azure DevOps (Repos > Files > the repository's menu > Rename), then run `opscrew provision` again.",
+        hint: "Rename the repository in Azure DevOps (Project settings > Repositories) to include a letter or digit, point origin at its new address, then run the command again.",
       },
     );
   }
-  return `${plan.cicd.registryHost}/${name}`;
+  return slug;
+}
+
+/**
+ * The OpsCrew-owned variable group, and the deployment environment, of the plan's environment in
+ * repository `repo`: `opscrew-<repository slug>-<environment>`, the environment named as on GitLab
+ * ({@link gitlabEnvironmentName}, plan D18).
+ */
+export function azureVariableGroupName(plan: DeployPlan, repo: string): string {
+  return `opscrew-${azureRepoSlug(repo)}-${gitlabEnvironmentName(plan)}`;
+}
+
+/** The secure file holding the environment's deploy key: `<its group's name>-ssh-key`. */
+export function azureSecureFileName(plan: DeployPlan, repo: string): string {
+  return `${azureVariableGroupName(plan, repo)}-ssh-key`;
+}
+
+/**
+ * The app's image: `<registryHost>/<repository slug>`, `-<key>` for a further app, in lower case
+ * (FR-5915): the slug of the resource names ({@link azureRepoSlug}), which an image name always
+ * holds. The Azure DevOps definition's `containerImage` names it the same way.
+ */
+function imageBase(plan: DeployPlan, repo: string): string {
+  const key = plan.app.key === undefined ? "" : `-${plan.app.key}`;
+  return `${plan.cicd.registryHost}/${azureRepoSlug(repo)}${key}`.toLowerCase();
 }
 
 /** The mode a run's `mode` parameter picks, and the stages it inserts. */
@@ -112,18 +126,19 @@ function scriptStep(
  * Renders `plan.cicd.workflowPath` (`.azure-pipelines/opscrew-deploy[-<key>][-<env>].yml`) for an
  * Azure Pipelines deploy to a cloud server or the user's own server (spec 059 FR-5910–FR-5916).
  * The file takes only typed runtime parameters, `mode` (`deploy` or `rollback`) and `rollback_to`;
- * its variables are the OpsCrew-owned group `opscrew-<environment>` and the read-only
+ * its variables are the OpsCrew-owned group `opscrew-<repository>-<environment>` and the read-only
  * `OPSCREW_IMAGE_BASE`, so a run queued with variables changes nothing. The mode picks the stages
  * when the run is compiled, and every job runs only from the deploy branch:
  * - `deploy`: builds on the agent with `docker`, pushes the commit's tag to the user's registry
- *   and records the pushed image's digest (the only step that may set a variable, `APP_IMAGE`);
- *   then a deployment job in the environment deploys that digest over SSH as GitLab's pipeline
+ *   and records the pushed image's digest (the only step that may set a variable, `APP_IMAGE`),
+ *   printing it once as `OpsCrew image: <digest>` for the dashboard;
+ *   then a deployment job in the environment (named as the group) deploys that digest over SSH as GitLab's pipeline
  *   does (`pipeline-shell.ts`), logged in to the registry on the server only while it deploys,
  *   labels the image `opscrew-<env>` (and the one before `-previous`) and the site is checked;
  * - `rollback`: a deployment job deploys the image `rollback_to` names again, without its release
  *   command, once it is a digest of the app's image the server doesn't run and the registry keeps.
  * Secrets reach only the steps that need them, through their `env:`; the deploy key comes from the
- * secure file `opscrew-<environment>-ssh-key`. Every value that reaches the server's shell passes
+ * secure file `opscrew-<repository>-<environment>-ssh-key`. Every value that reaches the server's shell passes
  * `safe_word` or `image_digest` first. The jobs run on `ubuntu-latest`, or on `cicd.pool`.
  */
 export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): RenderedFile {
@@ -135,7 +150,8 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
   }
   const image = imageBase(plan, ctx.github.repo);
   const registryHost = (plan.cicd.registryHost as string).split("/")[0] as string;
-  const envName = gitlabEnvironmentName(plan);
+  // The group's name is the deployment environment's too.
+  const group = azureVariableGroupName(plan, ctx.github.repo);
   const label = `opscrew-${environmentName(plan)}`;
   const branch = plan.cicd.branch;
   const condition = `and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/${branch.replaceAll("'", "''")}'))`;
@@ -219,6 +235,9 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
           'APP_IMAGE="${APP_IMAGE_BASE}@${PUSHED##*@}"',
           'image_digest APP_IMAGE "$APP_IMAGE" "$APP_IMAGE_BASE"',
           'echo "##vso[task.setvariable variable=APP_IMAGE;isOutput=true]$APP_IMAGE"',
+          // The agent consumes ##vso lines and leaves them out of the step's log, so the dashboard
+          // reads the checked digest from this plain line.
+          'echo "OpsCrew image: $APP_IMAGE"',
         ],
         {},
         ["APP_IMAGE"],
@@ -269,7 +288,7 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
     deployment: id,
     displayName,
     condition,
-    environment: envName,
+    environment: group,
     ...more,
     strategy: {
       runOnce: {
@@ -281,7 +300,7 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
               task: "DownloadSecureFile@1",
               name: "deployKey",
               displayName: "Download the deploy key",
-              inputs: { secureFile: azureSecureFileName(plan) },
+              inputs: { secureFile: azureSecureFileName(plan, ctx.github.repo) },
             },
             ...steps,
           ],
@@ -375,10 +394,7 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
         default: "none",
       },
     ],
-    variables: [
-      { group: azureVariableGroupName(plan) },
-      { name: "OPSCREW_IMAGE_BASE", value: image, readonly: true },
-    ],
+    variables: [{ group }, { name: "OPSCREW_IMAGE_BASE", value: image, readonly: true }],
     pool: plan.cicd.pool !== undefined ? { name: plan.cicd.pool } : { vmImage: "ubuntu-latest" },
     stages: [
       {
