@@ -404,6 +404,7 @@ describe("executeBuiltinTool", () => {
       ANTHROPIC_API_KEY: fakeSecret("anthropic-key"),
       ANTHROPIC_AUTH_TOKEN: fakeSecret("anthropic-key"),
       ANTHROPIC_IDENTITY_TOKEN_FILE: "/tmp/runner/opscrew-anthropic-oidc-1234.jwt",
+      CLAUDE_CODE_FEDERATION_CACHE_DIR: "/tmp/runner/opscrew-anthropic-oidc-cache-1234",
       ANTHROPIC_FEDERATION_RULE_ID: "fdrl_1",
       ANTHROPIC_ORGANIZATION_ID: "org_1",
       CLAUDE_CODE_USE_BEDROCK: "1",
@@ -445,16 +446,21 @@ describe("executeBuiltinTool", () => {
     // As runtime-openai's former sanitizeOpenAiBashEnv: no model or provider credentials.
     expect(runner.calls[0]?.options?.env).toEqual({ PATH: "/usr/bin", NODE_ENV: "test" });
 
-    // Agent file tools must never read, edit, write, glob, or grep ANTHROPIC_IDENTITY_TOKEN_FILE
-    // or any opscrew-anthropic-oidc-* file even if it lives inside the project root.
+    // Agent file tools must never read, edit, write, glob, or grep ANTHROPIC_IDENTITY_TOKEN_FILE,
+    // opscrew-anthropic-oidc-*, or gha-creds-* files even if they live inside the project root.
     const tokenFile = path.join(root, "runtime-id-token.txt");
     const prefixedTokenFile = path.join(root, "opscrew-anthropic-oidc-deadbeef.jwt");
+    const ghaCredsFile = path.join(root, "gha-creds-0123456789abcdef.json");
     await writeFile(tokenFile, "secret-oidc-jwt-body\n");
     await writeFile(prefixedTokenFile, "secret-prefixed-jwt-body\n");
+    await writeFile(ghaCredsFile, "secret-gha-creds-body\n");
     await writeFile(path.join(root, "safe.txt"), "hello\n");
     const oidcCtx: ToolExecutionContext = {
       projectRoot: root,
-      env: { ANTHROPIC_IDENTITY_TOKEN_FILE: tokenFile },
+      env: {
+        ANTHROPIC_IDENTITY_TOKEN_FILE: tokenFile,
+        GOOGLE_APPLICATION_CREDENTIALS: ghaCredsFile,
+      },
       runner,
     };
     expect(
@@ -468,6 +474,10 @@ describe("executeBuiltinTool", () => {
           oidcCtx,
         )
       ).ok,
+    ).toBe(false);
+    expect(
+      (await executeBuiltinTool("Read", { file_path: "gha-creds-0123456789abcdef.json" }, oidcCtx))
+        .ok,
     ).toBe(false);
     expect(
       (
@@ -492,6 +502,7 @@ describe("executeBuiltinTool", () => {
     expect(globRes.output).toContain("safe.txt");
     expect(globRes.output).not.toContain("runtime-id-token.txt");
     expect(globRes.output).not.toContain("opscrew-anthropic-oidc-deadbeef.jwt");
+    expect(globRes.output).not.toContain("gha-creds-0123456789abcdef.json");
     const grepRes = await executeBuiltinTool("Grep", { pattern: "secret-" }, oidcCtx);
     expect(grepRes.ok).toBe(true);
     expect(grepRes.output).toBe("(no matches)");

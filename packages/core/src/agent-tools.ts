@@ -39,6 +39,7 @@ const ANTHROPIC_CREDENTIAL_NAMES = new Set([
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_AUTH_TOKEN",
   "ANTHROPIC_IDENTITY_TOKEN_FILE",
+  "CLAUDE_CODE_FEDERATION_CACHE_DIR",
   "ANTHROPIC_FEDERATION_RULE_ID",
   "ANTHROPIC_ORGANIZATION_ID",
   "ANTHROPIC_SERVICE_ACCOUNT_ID",
@@ -448,13 +449,26 @@ function normalizeDeniedPath(filePath: string): string {
  * Runtime credential files referenced by the environment (such as Claude Code's
  * `ANTHROPIC_IDENTITY_TOKEN_FILE`) that agent file tools may never read, write or search.
  */
+const DENIED_CREDENTIAL_PATH_VARS = [
+  "ANTHROPIC_IDENTITY_TOKEN_FILE",
+  "CLAUDE_CODE_FEDERATION_CACHE_DIR",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "GOOGLE_GHA_CREDS_PATH",
+  "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE",
+] as const;
+
+/**
+ * Runtime credential paths from the environment that agent file tools may never read, write or
+ * search (exact path or any file inside a denied directory).
+ */
 function deniedPathsFromEnv(env: Record<string, string | undefined>): ReadonlySet<string> {
   const out = new Set<string>();
-  const tokenFile = env.ANTHROPIC_IDENTITY_TOKEN_FILE?.trim();
-  if (tokenFile !== undefined && tokenFile !== "") {
-    out.add(normalizeDeniedPath(tokenFile));
+  for (const name of DENIED_CREDENTIAL_PATH_VARS) {
+    const raw = env[name]?.trim();
+    if (raw === undefined || raw === "") continue;
+    out.add(normalizeDeniedPath(raw));
     try {
-      const real = nodeRealpath(tokenFile);
+      const real = nodeRealpath(raw);
       if (real !== undefined) out.add(normalizeDeniedPath(real));
     } catch {
       // File may not exist yet or be a broken link; the resolved path above is still denied.
@@ -464,7 +478,12 @@ function deniedPathsFromEnv(env: Record<string, string | undefined>): ReadonlySe
 }
 
 function isDeniedPath(candidate: string, deniedPaths: ReadonlySet<string>): boolean {
-  return deniedPaths.size > 0 && deniedPaths.has(normalizeDeniedPath(candidate));
+  if (deniedPaths.size === 0) return false;
+  const normalized = normalizeDeniedPath(candidate);
+  for (const denied of deniedPaths) {
+    if (normalized === denied || normalized.startsWith(`${denied}${path.sep}`)) return true;
+  }
+  return false;
 }
 
 function resolveInsideRoot(

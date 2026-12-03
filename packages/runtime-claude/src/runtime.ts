@@ -35,6 +35,7 @@ import {
   type SecretRegistrar,
   STRUCTURED_OUTPUT_TOOL,
   sanitizeAgentEnv,
+  validateOidcBaseUrl,
 } from "@opscrew/core";
 import { z } from "zod";
 import { type AnthropicOidcTokenFileHandle, startAnthropicOidcTokenFile } from "./oidc";
@@ -144,6 +145,14 @@ export class ClaudeAgentRuntime implements AgentRuntime {
       return { ok: false, reason: oidc.reason, hint: oidc.hint };
     }
     if (oidc.status === "ready") {
+      const baseUrlError = validateAnthropicOidcBaseUrl(env.ANTHROPIC_BASE_URL);
+      if (baseUrlError !== undefined) {
+        return {
+          ok: false,
+          reason: baseUrlError,
+          hint: "Unset ANTHROPIC_BASE_URL (or point it at https://api.anthropic.com) to use Anthropic OIDC federation, or set ANTHROPIC_API_KEY for a third-party gateway.",
+        };
+      }
       return { ok: true };
     }
     return {
@@ -190,6 +199,8 @@ class PhaseRun<T> {
   #controller: AbortController | undefined;
   /** Active `ANTHROPIC_IDENTITY_TOKEN_FILE` path for this phase; never readable by agent tools. */
   #tokenFilePath: string | undefined;
+  /** Active `CLAUDE_CODE_FEDERATION_CACHE_DIR` path for this phase; never readable by agent tools. */
+  #cacheDirPath: string | undefined;
 
   constructor(
     private readonly options: ClaudeAgentRuntimeOptions,
@@ -216,6 +227,15 @@ class PhaseRun<T> {
         return this.#finish(this.#failed(`${oidc.reason} ${oidc.hint}`));
       }
       if (oidc.status === "ready") {
+        const baseUrlError = validateAnthropicOidcBaseUrl(this.env.ANTHROPIC_BASE_URL);
+        if (baseUrlError !== undefined) {
+          request.signal?.removeEventListener("abort", onAbort);
+          return this.#finish(
+            this.#failed(
+              `${baseUrlError} Unset ANTHROPIC_BASE_URL (or point it at https://api.anthropic.com) to use Anthropic OIDC federation, or set ANTHROPIC_API_KEY for a third-party gateway.`,
+            ),
+          );
+        }
         try {
           tokenFile = await startAnthropicOidcTokenFile({
             env: this.env,
@@ -223,16 +243,19 @@ class PhaseRun<T> {
             projectRoot: request.projectRoot,
             ...(this.options.fetch === undefined ? {} : { fetch: this.options.fetch }),
             ...(this.options.onSecret === undefined ? {} : { onSecret: this.options.onSecret }),
+            onWarn: (message) => this.#emit({ kind: "status", message }),
             ...(this.options.refreshIntervalMs === undefined
               ? {}
               : { refreshIntervalMs: this.options.refreshIntervalMs }),
           });
           this.#tokenFilePath = tokenFile.filePath;
+          this.#cacheDirPath = tokenFile.cacheDir;
           effectiveEnv = {
             ...this.env,
             ANTHROPIC_AUTH_TOKEN: undefined,
             ANTHROPIC_API_KEY: undefined,
             ANTHROPIC_IDENTITY_TOKEN_FILE: tokenFile.filePath,
+            CLAUDE_CODE_FEDERATION_CACHE_DIR: tokenFile.cacheDir,
           };
         } catch (error) {
           request.signal?.removeEventListener("abort", onAbort);
@@ -279,6 +302,7 @@ class PhaseRun<T> {
       request.signal?.removeEventListener("abort", onAbort);
       await tokenFile?.stop();
       this.#tokenFilePath = undefined;
+      this.#cacheDirPath = undefined;
     }
 
     if (this.#ungated) {
@@ -534,14 +558,14 @@ class PhaseRun<T> {
     }
     const target = describeInput(tool, input);
     if (
-      this.#tokenFilePath !== undefined &&
-      referencesTokenFile(input, request.projectRoot, this.#tokenFilePath)
+      (this.#tokenFilePath !== undefined || this.#cacheDirPath !== undefined) &&
+      referencesOidcArtifacts(input, request.projectRoot, this.#tokenFilePath, this.#cacheDirPath)
     ) {
       return this.#deny(
         tool,
         target,
         "deny",
-        "The Anthropic OIDC identity token file may not be accessed by agent tools.",
+        "Anthropic OIDC identity token and federation cache files may not be accessed by agent tools.",
       );
     }
     const decision = this.options.policy.evaluate({
@@ -874,26 +898,44 @@ function normalizeComparePath(p: string): string {
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
-/** True when a tool call's arguments target or mention the active `ANTHROPIC_IDENTITY_TOKEN_FILE`. */
-function referencesTokenFile(input: unknown, projectRoot: string, tokenFilePath: string): boolean {
+function validateAnthropicOidcBaseUrl(baseURL: string | undefined): string | undefined {
+  return validateOidcBaseUrl(baseURL, "api.anthropic.com", "Anthropic", "ANTHROPIC_BASE_URL");
+}
+
+/** True when a tool call's arguments target or mention the active OIDC token file or cache dir. */
+function referencesOidcArtifacts(
+  input: unknown,
+  projectRoot: string,
+  tokenFilePath: string | undefined,
+  cacheDirPath: string | undefined,
+): boolean {
   if (!isRecord(input)) return false;
-  const targetNorm = normalizeComparePath(tokenFilePath);
-  const targetBase = path.basename(tokenFilePath).toLowerCase();
+  const targets = [tokenFilePath, cacheDirPath]
+    .filter((p): p is string => p !== undefined)
+    .map((p) => ({ norm: normalizeComparePath(p), base: path.basename(p).toLowerCase() }));
   for (const key of ["file_path", "path"]) {
     const raw = input[key];
     if (typeof raw !== "string" || raw.trim() === "") continue;
     const candidate = normalizeComparePath(path.resolve(projectRoot, raw));
-    if (candidate === targetNorm) return true;
+    for (const target of targets) {
+      if (candidate === target.norm || candidate.startsWith(`${target.norm}${path.sep}`)) {
+        return true;
+      }
+    }
   }
   const command = input.command;
   if (typeof command === "string") {
     const lower = command.toLowerCase();
     if (
       lower.includes("anthropic_identity_token_file") ||
-      lower.includes(targetNorm.toLowerCase()) ||
-      lower.includes(targetBase)
+      lower.includes("claude_code_federation_cache_dir")
     ) {
       return true;
+    }
+    for (const target of targets) {
+      if (lower.includes(target.norm.toLowerCase()) || lower.includes(target.base)) {
+        return true;
+      }
     }
   }
   return false;

@@ -138,33 +138,40 @@ describe("OpenAIAgentRuntime OIDC federation", () => {
     expect(redactor.redact(`jwt=${ghaJwt} tok=${mintedToken}`)).not.toContain(mintedToken);
   });
 
-  it("refuses OpenAI OIDC federation when OPENAI_BASE_URL points to a third-party gateway", async () => {
+  it("refuses OpenAI OIDC federation when OPENAI_BASE_URL is off-host, non-default port, or has embedded credentials (without leaking them)", async () => {
     const redactor = new Redactor();
-    let fetchCalled = false;
-    const runtime = new OpenAIAgentRuntime({
-      policy: new DefaultToolPolicy(),
-      audit: AUDIT,
-      redact: redactor.redact,
-      runner: RUNNER,
-      env: {
-        ...BASE_OPENAI_OIDC_ENV,
-        OPENAI_BASE_URL: "https://openrouter.ai/api/v1",
-      },
-      fetch: async () => {
-        fetchCalled = true;
-        return new Response("unexpected", { status: 500 });
-      },
-    });
+    for (const badUrl of [
+      "https://openrouter.ai/api/v1",
+      "https://api.openai.com:8443/v1",
+      "https://user:embedded-secret-pass@api.openai.com/v1",
+    ]) {
+      let fetchCalled = false;
+      const runtime = new OpenAIAgentRuntime({
+        policy: new DefaultToolPolicy(),
+        audit: AUDIT,
+        redact: redactor.redact,
+        runner: RUNNER,
+        env: {
+          ...BASE_OPENAI_OIDC_ENV,
+          OPENAI_BASE_URL: badUrl,
+        },
+        fetch: async () => {
+          fetchCalled = true;
+          return new Response("unexpected", { status: 500 });
+        },
+      });
 
-    const configured = await runtime.isConfigured();
-    expect(configured.ok).toBe(false);
-    expect(configured.reason).toContain("https://api.openai.com");
-    expect(configured.reason).toContain("openrouter.ai");
+      const configured = await runtime.isConfigured();
+      expect(configured.ok, badUrl).toBe(false);
+      expect(configured.reason, badUrl).toContain("https://api.openai.com");
+      expect(configured.reason, badUrl).not.toContain("embedded-secret-pass");
 
-    const phase = await runtime.runPhase(request());
-    expect(phase.stopReason).toBe("error");
-    expect(phase.error).toContain("https://api.openai.com");
-    expect(fetchCalled).toBe(false);
+      const phase = await runtime.runPhase(request());
+      expect(phase.stopReason, badUrl).toBe("error");
+      expect(phase.error, badUrl).toContain("https://api.openai.com");
+      expect(phase.error, badUrl).not.toContain("embedded-secret-pass");
+      expect(fetchCalled, badUrl).toBe(false);
+    }
   });
 
   it("allows OPENAI_BASE_URL when set to https://api.openai.com/v1 and requires OPENAI_WIF_AUDIENCE", async () => {

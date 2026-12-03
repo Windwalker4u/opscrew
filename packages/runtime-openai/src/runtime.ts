@@ -17,6 +17,7 @@ import {
   redactDeep,
   resolveOpenAIOidcConfig,
   type SecretRegistrar,
+  validateOidcBaseUrl,
 } from "@opscrew/core";
 import OpenAI from "openai";
 import { OAuthError, SubjectTokenProviderError } from "openai/auth";
@@ -606,22 +607,7 @@ function extractText(
  * `baseURL` is unset or points at `https://api.openai.com`.
  */
 function validateOpenAIOidcBaseUrl(baseURL: string | undefined): string | undefined {
-  if (baseURL === undefined || baseURL === "") return undefined;
-  let parsed: URL;
-  try {
-    parsed = new URL(baseURL);
-  } catch {
-    return `Refusing to use OpenAI OIDC federation with invalid OPENAI_BASE_URL="${baseURL}".`;
-  }
-  if (
-    parsed.protocol !== "https:" ||
-    parsed.hostname.toLowerCase() !== "api.openai.com" ||
-    parsed.username !== "" ||
-    parsed.password !== ""
-  ) {
-    return `Refusing to use OpenAI OIDC federation with OPENAI_BASE_URL="${baseURL}": federated OpenAI tokens may only be sent to https://api.openai.com.`;
-  }
-  return undefined;
+  return validateOidcBaseUrl(baseURL, "api.openai.com", "OpenAI", "OPENAI_BASE_URL");
 }
 
 function getHttpStatus(error: unknown): number | undefined {

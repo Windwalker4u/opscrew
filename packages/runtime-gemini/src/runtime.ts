@@ -555,9 +555,18 @@ class GeminiPhaseRun<T> {
       status === 401 ||
       status === 403 ||
       (status === 400 && /API_KEY_INVALID|API key not valid/i.test(message));
-    if (keyRejected) {
+    const vertexAdcFailed =
+      this.#auth.kind === "vertex" &&
+      /could not load the default credentials|unable to detect a project id|invalid_grant|error fetching access token|google_application_credentials|workload identity|metadata server/i.test(
+        message,
+      );
+    if (keyRejected || vertexAdcFailed) {
       if (this.#auth.kind === "vertex") {
-        return `Vertex AI refused the request (HTTP ${status}). Check your Application Default Credentials (\`gcloud auth application-default login\`), that GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_LOCATION are right, and that the account may use model "${this.#model}" there, then try again.`;
+        const prefix =
+          status !== undefined
+            ? `Vertex AI refused the request (HTTP ${status}).`
+            : `Vertex AI sign-in failed (${message}).`;
+        return `${prefix} Check your Application Default Credentials (\`gcloud auth application-default login\`, or \`google-github-actions/auth\` with \`id-token: write\` and \`roles/aiplatform.user\` in GitHub Actions), that GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_LOCATION are right, and that the principal may use model "${this.#model}" there, then try again.`;
       }
       const variable = this.#auth.kind === "api-key" ? this.#auth.variable : "GEMINI_API_KEY";
       return `Gemini rejected ${variable} (HTTP ${status}). Check that the key is valid and has access to model "${this.#model}", then try again.`;

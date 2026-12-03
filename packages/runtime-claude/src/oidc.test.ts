@@ -87,15 +87,21 @@ describe("ClaudeAgentRuntime native OIDC federation (ANTHROPIC_IDENTITY_TOKEN_FI
     const jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.sig-initial-jwt-secret";
     let capturedOptions: Options | undefined;
     let tokenFileDuringRun: string | undefined;
+    let cacheDirDuringRun: string | undefined;
     let tokenContentsDuringRun: string | undefined;
     let tokenModeDuringRun: number | undefined;
+    let cacheModeDuringRun: number | undefined;
 
     const queryFn: QueryFn = async function* ({ options }) {
       capturedOptions = options;
       tokenFileDuringRun = options?.env?.ANTHROPIC_IDENTITY_TOKEN_FILE;
+      cacheDirDuringRun = options?.env?.CLAUDE_CODE_FEDERATION_CACHE_DIR;
       if (tokenFileDuringRun !== undefined) {
         tokenContentsDuringRun = await readFile(tokenFileDuringRun, "utf8");
         tokenModeDuringRun = (await stat(tokenFileDuringRun)).mode & 0o777;
+      }
+      if (cacheDirDuringRun !== undefined) {
+        cacheModeDuringRun = (await stat(cacheDirDuringRun)).mode & 0o777;
       }
       yield okResultMessage();
     };
@@ -130,14 +136,18 @@ describe("ClaudeAgentRuntime native OIDC federation (ANTHROPIC_IDENTITY_TOKEN_FI
     expect(capturedOptions?.env?.ACTIONS_ID_TOKEN_REQUEST_TOKEN).toBeUndefined();
 
     expect(tokenFileDuringRun).toBeDefined();
+    expect(cacheDirDuringRun).toBeDefined();
     expect(path.dirname(tokenFileDuringRun as string)).toBe(path.resolve(runnerTemp));
+    expect(path.dirname(cacheDirDuringRun as string)).toBe(path.resolve(runnerTemp));
     expect(tokenContentsDuringRun).toBe(jwt);
     if (process.platform !== "win32") {
       expect(tokenModeDuringRun).toBe(0o600);
+      expect(cacheModeDuringRun).toBe(0o700);
     }
 
     // Deleted once the phase finishes, and JWT is registered with the redactor.
     expect(existsSync(tokenFileDuringRun as string)).toBe(false);
+    expect(existsSync(cacheDirDuringRun as string)).toBe(false);
     expect(redactor.redact(`leaked ${jwt}`)).not.toContain(jwt);
     expect(redactor.redact("leaked gha-req-secret-token-value")).not.toContain(
       "gha-req-secret-token-value",
@@ -234,15 +244,18 @@ describe("ClaudeAgentRuntime native OIDC federation (ANTHROPIC_IDENTITY_TOKEN_FI
     expect(existsSync(tokenPath)).toBe(false);
   });
 
-  it("denies agent tool calls targeting ANTHROPIC_IDENTITY_TOKEN_FILE", async () => {
+  it("denies agent tool calls targeting ANTHROPIC_IDENTITY_TOKEN_FILE or CLAUDE_CODE_FEDERATION_CACHE_DIR", async () => {
     const projectRoot = await makeTempDir("opscrew-claude-proj-");
     const runnerTemp = await makeTempDir("opscrew-claude-runner-temp-");
     const redactor = new Redactor();
     let readDecision: HookJSONOutput | undefined;
+    let cacheReadDecision: HookJSONOutput | undefined;
     let bashDecision: HookJSONOutput | undefined;
+    let cacheBashDecision: HookJSONOutput | undefined;
 
     const queryFn: QueryFn = async function* ({ options }) {
       const tokenPath = options?.env?.ANTHROPIC_IDENTITY_TOKEN_FILE ?? "";
+      const cacheDir = options?.env?.CLAUDE_CODE_FEDERATION_CACHE_DIR ?? "";
       const preHook = options?.hooks?.PreToolUse?.[0]?.hooks?.[0];
       if (preHook === undefined) throw new Error("PreToolUse hook missing");
       const abort = new AbortController();
@@ -257,6 +270,17 @@ describe("ClaudeAgentRuntime native OIDC federation (ANTHROPIC_IDENTITY_TOKEN_FI
         "tu-1",
         { signal: abort.signal },
       );
+      cacheReadDecision = await preHook(
+        {
+          hook_event_name: "PreToolUse",
+          session_id: "s1",
+          tool_name: "Read",
+          tool_use_id: "tu-1b",
+          tool_input: { file_path: path.join(cacheDir, "session.json") },
+        } as unknown as HookInput,
+        "tu-1b",
+        { signal: abort.signal },
+      );
       bashDecision = await preHook(
         {
           hook_event_name: "PreToolUse",
@@ -266,6 +290,17 @@ describe("ClaudeAgentRuntime native OIDC federation (ANTHROPIC_IDENTITY_TOKEN_FI
           tool_input: { command: 'cat "$ANTHROPIC_IDENTITY_TOKEN_FILE"' },
         } as unknown as HookInput,
         "tu-2",
+        { signal: abort.signal },
+      );
+      cacheBashDecision = await preHook(
+        {
+          hook_event_name: "PreToolUse",
+          session_id: "s1",
+          tool_name: "Bash",
+          tool_use_id: "tu-2b",
+          tool_input: { command: 'ls "$CLAUDE_CODE_FEDERATION_CACHE_DIR"' },
+        } as unknown as HookInput,
+        "tu-2b",
         { signal: abort.signal },
       );
       yield okResultMessage();
@@ -286,7 +321,13 @@ describe("ClaudeAgentRuntime native OIDC federation (ANTHROPIC_IDENTITY_TOKEN_FI
     expect(readDecision).toMatchObject({
       hookSpecificOutput: { permissionDecision: "deny" },
     });
+    expect(cacheReadDecision).toMatchObject({
+      hookSpecificOutput: { permissionDecision: "deny" },
+    });
     expect(bashDecision).toMatchObject({
+      hookSpecificOutput: { permissionDecision: "deny" },
+    });
+    expect(cacheBashDecision).toMatchObject({
       hookSpecificOutput: { permissionDecision: "deny" },
     });
   });
@@ -325,5 +366,54 @@ describe("ClaudeAgentRuntime native OIDC federation (ANTHROPIC_IDENTITY_TOKEN_FI
     const avail = await incompleteRuntime.isConfigured();
     expect(avail.ok).toBe(false);
     expect(avail.reason).toContain("ANTHROPIC_ORGANIZATION_ID");
+  });
+
+  it("refuses Claude OIDC federation when ANTHROPIC_BASE_URL is off-host, non-default port, or has embedded credentials", async () => {
+    const projectRoot = await makeTempDir("opscrew-claude-proj-");
+    const runnerTemp = await makeTempDir("opscrew-claude-runner-temp-");
+    const redactor = new Redactor();
+
+    for (const badUrl of [
+      "https://gateway.example.com",
+      "https://api.anthropic.com:8443",
+      "https://user:super-secret-cred@api.anthropic.com",
+    ]) {
+      let fetched = false;
+      const rt = new ClaudeAgentRuntime({
+        policy: new DefaultToolPolicy(),
+        audit: AUDIT,
+        redact: redactor.redact,
+        env: { ...baseOidcEnv(runnerTemp), ANTHROPIC_BASE_URL: badUrl },
+        fetch: async () => {
+          fetched = true;
+          return new Response("unexpected", { status: 500 });
+        },
+        queryFn: async function* () {
+          yield okResultMessage();
+        },
+      });
+      const avail = await rt.isConfigured();
+      expect(avail.ok, badUrl).toBe(false);
+      expect(avail.reason, badUrl).toContain("https://api.anthropic.com");
+      expect(avail.reason, badUrl).not.toContain("super-secret-cred");
+
+      const res = await rt.runPhase(sampleRequest(projectRoot));
+      expect(res.stopReason, badUrl).toBe("error");
+      expect(res.error, badUrl).toContain("https://api.anthropic.com");
+      expect(res.error, badUrl).not.toContain("super-secret-cred");
+      expect(fetched, badUrl).toBe(false);
+    }
+
+    // Official https://api.anthropic.com (and :443) is accepted.
+    const okRt = new ClaudeAgentRuntime({
+      policy: new DefaultToolPolicy(),
+      audit: AUDIT,
+      redact: redactor.redact,
+      env: { ...baseOidcEnv(runnerTemp), ANTHROPIC_BASE_URL: "https://api.anthropic.com" },
+      queryFn: async function* () {
+        yield okResultMessage();
+      },
+    });
+    expect(await okRt.isConfigured()).toEqual({ ok: true });
   });
 });

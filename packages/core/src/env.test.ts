@@ -257,9 +257,10 @@ describe("sanitizeAgentEnv", () => {
     expect(sanitizeAgentEnv(env)).toEqual({});
   });
 
-  it("keeps ANTHROPIC_IDENTITY_TOKEN_FILE and federation IDs for the Claude subprocess", () => {
+  it("keeps ANTHROPIC_IDENTITY_TOKEN_FILE, CLAUDE_CODE_FEDERATION_CACHE_DIR and federation IDs for the Claude subprocess", () => {
     const env = {
       ANTHROPIC_IDENTITY_TOKEN_FILE: "/tmp/runner/opscrew-anthropic-oidc-1234.jwt",
+      CLAUDE_CODE_FEDERATION_CACHE_DIR: "/tmp/runner/opscrew-anthropic-oidc-cache-1234",
       ANTHROPIC_FEDERATION_RULE_ID: "fed_123",
       ANTHROPIC_ORGANIZATION_ID: "org_123",
       ACTIONS_ID_TOKEN_REQUEST_URL: "https://pipelines.actions.githubusercontent.com/tok",
@@ -267,8 +268,30 @@ describe("sanitizeAgentEnv", () => {
     };
     expect(sanitizeAgentEnv(env)).toEqual({
       ANTHROPIC_IDENTITY_TOKEN_FILE: "/tmp/runner/opscrew-anthropic-oidc-1234.jwt",
+      CLAUDE_CODE_FEDERATION_CACHE_DIR: "/tmp/runner/opscrew-anthropic-oidc-cache-1234",
       ANTHROPIC_FEDERATION_RULE_ID: "fed_123",
       ANTHROPIC_ORGANIZATION_ID: "org_123",
+    });
+  });
+
+  it("strips GOOGLE_APPLICATION_CREDENTIALS, GOOGLE_GHA_CREDS_PATH and CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE unless Claude uses Vertex", () => {
+    const ghaVertexEnv = {
+      GOOGLE_APPLICATION_CREDENTIALS: "/work/repo/gha-creds-0123456789abcdef.json",
+      GOOGLE_GHA_CREDS_PATH: "/work/repo/gha-creds-0123456789abcdef.json",
+      CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: "/work/repo/gha-creds-0123456789abcdef.json",
+      PATH: "/usr/bin",
+    };
+    // Without CLAUDE_CODE_USE_VERTEX=1 (e.g. Gemini on Vertex AI), all three are stripped.
+    expect(sanitizeAgentEnv({ ...ghaVertexEnv, GOOGLE_GENAI_USE_VERTEXAI: "true" })).toEqual({
+      PATH: "/usr/bin",
+    });
+    // With CLAUDE_CODE_USE_VERTEX=1, Claude receives GOOGLE_APPLICATION_CREDENTIALS and CLOUDSDK_*,
+    // while GOOGLE_GHA_CREDS_PATH is still stripped.
+    expect(sanitizeAgentEnv({ ...ghaVertexEnv, CLAUDE_CODE_USE_VERTEX: "1" })).toEqual({
+      GOOGLE_APPLICATION_CREDENTIALS: "/work/repo/gha-creds-0123456789abcdef.json",
+      CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: "/work/repo/gha-creds-0123456789abcdef.json",
+      CLAUDE_CODE_USE_VERTEX: "1",
+      PATH: "/usr/bin",
     });
   });
 

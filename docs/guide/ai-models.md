@@ -239,10 +239,13 @@ env:
 Scope your Anthropic federation rule to the repository plus an environment or ref so only
 authorized workflows can exchange tokens. OpsCrew requests a GitHub OIDC token for
 `https://api.anthropic.com`, writes it to a `0600` file in `$RUNNER_TEMP` (outside your checkout,
-denied to agent tools) at `ANTHROPIC_IDENTITY_TOKEN_FILE`, refreshes the file every two minutes
-while the phase runs so Claude Code's native federation can renew its own short-lived token past
-10 minutes, removes the file when the phase ends or fails, redacts the OIDC tokens, and strips
-`ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` from the agent subprocess.
+denied to agent tools) at `ANTHROPIC_IDENTITY_TOKEN_FILE`, isolates Claude Code's federation cache
+in a per-phase `0700` `CLAUDE_CODE_FEDERATION_CACHE_DIR` beside it, refreshes the file every two
+minutes while the phase runs so Claude Code's native federation can renew its own short-lived token
+past 10 minutes, removes both the file and cache directory when the phase ends or fails, redacts
+the OIDC tokens, strips `ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` from
+the agent subprocess, and refuses federation if `ANTHROPIC_BASE_URL` points anywhere other than
+`https://api.anthropic.com` (default port, no embedded credentials).
 
 ### OpenAI API Workload Identity Federation
 
@@ -267,8 +270,60 @@ env:
 Identity Provider. OpsCrew exchanges the JWT through the OpenAI SDK's built-in workload-identity
 client (`https://auth.openai.com/oauth/token`) so returned token expiries and refreshes are
 honoured automatically, registers both tokens with the redactor, and refuses OpenAI federation if
-`OPENAI_BASE_URL` points anywhere other than `https://api.openai.com` so federated tokens are
-never sent to a third-party gateway.
+`OPENAI_BASE_URL` points anywhere other than `https://api.openai.com` (default port, no embedded
+credentials) so federated tokens are never sent to a third-party gateway.
+
+### Gemini (Vertex AI) Workload Identity Federation
+
+Google AI Studio API keys (`GEMINI_API_KEY`) do not support OIDC. For keyless Gemini sign-in in
+GitHub Actions, route Gemini through **Vertex AI** using Google Cloud Workload Identity Federation:
+
+1. In Google Cloud, create a Workload Identity Pool and an OIDC provider for
+   `https://token.actions.githubusercontent.com` with an attribute condition pinned to your
+   repository's immutable numeric `assertion.repository_id` (Google recommends numeric IDs over
+   repository names, which can be renamed or claimed again; add `assertion.ref == 'refs/heads/main'`
+   if you also want to restrict by branch — never leave the provider unconditioned):
+
+```bash
+gcloud iam workload-identity-pools providers create-oidc github \
+  --location="global" \
+  --workload-identity-pool="github-actions" \
+  --issuer-uri="https://token.actions.githubusercontent.com" \
+  --attribute-mapping="google.subject=assertion.sub,attribute.repository_id=assertion.repository_id,attribute.ref=assertion.ref" \
+  --attribute-condition="assertion.repository_id == '<numeric-github-repo-id>' && assertion.ref == 'refs/heads/main'"
+```
+
+2. Grant only `roles/aiplatform.user` on your Google Cloud project to the federated principal (or
+   the dedicated service account it impersonates).
+3. In your GitHub Actions job, grant `id-token: write`, authenticate with
+   `google-github-actions/auth` pinned by commit SHA, leave `GEMINI_API_KEY` unset, and turn on
+   Vertex AI:
+
+```yaml
+permissions:
+  contents: read
+  id-token: write
+
+steps:
+  - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+    with:
+      workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      service_account: ${{ vars.GCP_SERVICE_ACCOUNT }} # optional with direct federation
+  - name: Run OpsCrew
+    env:
+      GOOGLE_GENAI_USE_VERTEXAI: "true"
+      GOOGLE_CLOUD_PROJECT: ${{ vars.GOOGLE_CLOUD_PROJECT }}
+      GOOGLE_CLOUD_LOCATION: us-central1
+    run: npx opscrew analyze
+```
+
+`google-github-actions/auth` writes a temporary external-account credentials file
+(`gha-creds-*.json`) inside `$GITHUB_WORKSPACE` and exports `GOOGLE_APPLICATION_CREDENTIALS`, which
+Gemini's Vertex AI SDK reads automatically through Application Default Credentials. OpsCrew denies
+agent tool access to `gha-creds-*` files and strips `GOOGLE_APPLICATION_CREDENTIALS`,
+`GOOGLE_GHA_CREDS_PATH`, and `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE` from the agent's shell
+environment (except where Claude on Vertex needs `GOOGLE_APPLICATION_CREDENTIALS` / `CLOUDSDK_*`
+under `CLAUDE_CODE_USE_VERTEX=1`). A failed Vertex AI sign-in stops the phase with a plain message.
 
 ### Federated cloud identities (Bedrock, Vertex AI, Foundry)
 

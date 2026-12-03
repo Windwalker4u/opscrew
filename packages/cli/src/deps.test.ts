@@ -119,6 +119,17 @@ describe("createPhaseDeps", () => {
       },
     });
     expect(createPhaseDeps(strayAnthropicOrg).runtime).toBeInstanceOf(OpenAIAgentRuntime);
+
+    // A stray OPENAI_WIF_AUDIENCE without provider/service-account IDs must not shadow GEMINI_API_KEY.
+    const strayOpenAiAudience = createTestContext({
+      cwd: root,
+      env: {
+        OPSCREW_HOME: home,
+        OPENAI_WIF_AUDIENCE: "https://api.openai.com/v1",
+        GEMINI_API_KEY: fakeSecret("google-api-key"),
+      },
+    });
+    expect(createPhaseDeps(strayOpenAiAudience).runtime).toBeInstanceOf(GeminiAgentRuntime);
   });
 
   it("selects OpenAI when OPENAI_API_KEY is set without Anthropic, or when OPSCREW_RUNTIME=openai", async () => {

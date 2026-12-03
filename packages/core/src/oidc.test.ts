@@ -65,7 +65,20 @@ describe("Anthropic and OpenAI OIDC config resolution", () => {
 
   it("requires OPENAI_IDENTITY_PROVIDER_ID, OPENAI_SERVICE_ACCOUNT_ID and OPENAI_WIF_AUDIENCE with no default", () => {
     expect(hasOpenAIOidcConfig({})).toBe(false);
+    // A stray OPENAI_WIF_AUDIENCE alone must not auto-select OpenAI over another runtime.
+    expect(hasOpenAIOidcConfig({ OPENAI_WIF_AUDIENCE: "https://api.openai.com/v1" })).toBe(false);
+    expect(hasOpenAIOidcConfig({ OPENAI_IDENTITY_PROVIDER_ID: "idp_1" })).toBe(false);
+    expect(
+      hasOpenAIOidcConfig({
+        OPENAI_IDENTITY_PROVIDER_ID: "idp_1",
+        OPENAI_SERVICE_ACCOUNT_ID: "sa_1",
+      }),
+    ).toBe(true);
     expect(resolveOpenAIOidcConfig({})).toEqual({ status: "disabled" });
+    // Explicit resolution still flags a stray OPENAI_WIF_AUDIENCE as incomplete.
+    expect(
+      resolveOpenAIOidcConfig({ OPENAI_WIF_AUDIENCE: "https://api.openai.com/v1" }).status,
+    ).toBe("incomplete");
 
     const missingAudience = resolveOpenAIOidcConfig({
       ...BASE_GHA_ENV,

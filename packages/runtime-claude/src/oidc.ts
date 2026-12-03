@@ -13,8 +13,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { FetchLike } from "@opscrew/contracts";
 import {
-  ANTHROPIC_OIDC_AUDIENCE,
+  ANTHROPIC_FEDERATION_CACHE_DIR_PREFIX,
+  ANTHROPIC_IDENTITY_TOKEN_FILE_PREFIX,
   type AnthropicOidcConfig,
+  errorMessage,
   fetchGitHubOidcToken,
   OpsCrewError,
   type SecretRegistrar,
@@ -23,16 +25,15 @@ import {
 /** Interval between background GitHub OIDC JWT refreshes (2 minutes). */
 export const ANTHROPIC_TOKEN_REFRESH_INTERVAL_MS = 2 * 60 * 1000;
 
-/** Basename prefix used for Anthropic identity token files (also denied by `isSecretPath`). */
-export const ANTHROPIC_IDENTITY_TOKEN_FILE_PREFIX = "opscrew-anthropic-oidc-";
-
 export interface AnthropicOidcTokenFileOptions {
   readonly env: Record<string, string | undefined>;
   readonly config: AnthropicOidcConfig;
-  /** Project checkout root; the token file is never written inside this directory. */
+  /** Project checkout root; the token file and cache dir are never written inside this directory. */
   readonly projectRoot: string;
   readonly fetch?: FetchLike;
   readonly onSecret?: SecretRegistrar;
+  /** Called with a plain-English warning when a background JWT refresh fails. */
+  readonly onWarn?: (message: string) => void;
   /** Timeout (ms) per GitHub Actions OIDC token request. */
   readonly timeoutMs?: number;
   /** Refresh cadence in ms (defaults to {@link ANTHROPIC_TOKEN_REFRESH_INTERVAL_MS}). */
@@ -42,7 +43,9 @@ export interface AnthropicOidcTokenFileOptions {
 export interface AnthropicOidcTokenFileHandle {
   /** Absolute path to the `0600` identity token file passed via `ANTHROPIC_IDENTITY_TOKEN_FILE`. */
   readonly filePath: string;
-  /** Stops background refreshes and deletes the token file (safe to call multiple times). */
+  /** Absolute path to the per-phase `0700` cache directory passed via `CLAUDE_CODE_FEDERATION_CACHE_DIR`. */
+  readonly cacheDir: string;
+  /** Stops background refreshes and deletes the token file and cache directory (idempotent). */
   stop(): Promise<void>;
 }
 
@@ -116,7 +119,7 @@ export async function startAnthropicOidcTokenFile(
   options: AnthropicOidcTokenFileOptions,
 ): Promise<AnthropicOidcTokenFileHandle> {
   const dir = await pickTokenDirectory(options.env, options.projectRoot);
-  const audience = options.config.audience || ANTHROPIC_OIDC_AUDIENCE;
+  const audience = options.config.audience;
   const fetchOnce = () =>
     fetchGitHubOidcToken({
       env: options.env,
@@ -127,12 +130,21 @@ export async function startAnthropicOidcTokenFile(
     });
 
   const initial = await fetchOnce();
-  const filePath = path.join(
-    dir,
-    `${ANTHROPIC_IDENTITY_TOKEN_FILE_PREFIX}${randomBytes(12).toString("hex")}.jwt`,
-  );
+  const suffix = randomBytes(12).toString("hex");
+  const filePath = path.join(dir, `${ANTHROPIC_IDENTITY_TOKEN_FILE_PREFIX}${suffix}.jwt`);
+  const cacheDir = path.join(dir, `${ANTHROPIC_FEDERATION_CACHE_DIR_PREFIX}${suffix}`);
   let seq = 0;
-  await writeTokenAtomically(filePath, initial.token, ++seq);
+  try {
+    await mkdir(cacheDir, { recursive: true, mode: 0o700 });
+    await chmod(cacheDir, 0o700).catch(() => {
+      // Windows does not support POSIX chmod bits.
+    });
+    await writeTokenAtomically(filePath, initial.token, ++seq);
+  } catch (error) {
+    await rm(filePath, { force: true }).catch(() => {});
+    await rm(cacheDir, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
 
   let stopped = false;
   let inFlight: Promise<void> | undefined;
@@ -146,8 +158,11 @@ export async function startAnthropicOidcTokenFile(
         if (stopped) {
           await rm(filePath, { force: true }).catch(() => {});
         }
-      } catch {
+      } catch (error) {
         // Keep the last valid token on transient refresh errors; next tick retries.
+        options.onWarn?.(
+          `Anthropic OIDC token refresh failed (keeping previous token until next retry): ${errorMessage(error)}`,
+        );
       } finally {
         inFlight = undefined;
       }
@@ -160,6 +175,7 @@ export async function startAnthropicOidcTokenFile(
 
   return {
     filePath,
+    cacheDir,
     async stop(): Promise<void> {
       if (stopped) return;
       stopped = true;
@@ -168,6 +184,7 @@ export async function startAnthropicOidcTokenFile(
         await inFlight.catch(() => {});
       }
       await rm(filePath, { force: true }).catch(() => {});
+      await rm(cacheDir, { recursive: true, force: true }).catch(() => {});
     },
   };
 }

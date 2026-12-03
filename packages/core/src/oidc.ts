@@ -10,6 +10,12 @@ import { fetchText } from "./http";
 /** Fixed OIDC audience requested for Anthropic Workload Identity Federation. */
 export const ANTHROPIC_OIDC_AUDIENCE = "https://api.anthropic.com";
 
+/** Basename prefix for temporary Anthropic OIDC identity token files (denied by `isSecretPath`). */
+export const ANTHROPIC_IDENTITY_TOKEN_FILE_PREFIX = "opscrew-anthropic-oidc-";
+
+/** Basename prefix for per-phase Claude Code federation cache directories (denied by `isSecretPath`). */
+export const ANTHROPIC_FEDERATION_CACHE_DIR_PREFIX = "opscrew-anthropic-oidc-cache-";
+
 /** Default timeout (ms) for GitHub Actions OIDC identity token requests. */
 export const DEFAULT_OIDC_FETCH_TIMEOUT_MS = 30_000;
 
@@ -120,12 +126,16 @@ export function resolveAnthropicOidcConfig(
 }
 
 /**
- * True when any OpenAI Workload Identity Federation variable is set in `env`
- * (`OPENAI_IDENTITY_PROVIDER_ID`, `OPENAI_SERVICE_ACCOUNT_ID`, or `OPENAI_WIF_AUDIENCE`).
+ * True when both OpenAI Workload Identity Federation identifiers
+ * (`OPENAI_IDENTITY_PROVIDER_ID` and `OPENAI_SERVICE_ACCOUNT_ID`) are set in `env`. A stray
+ * `OPENAI_WIF_AUDIENCE` alone does not select OpenAI over another configured runtime (such as
+ * Gemini or an OpenAI-compatible server), while {@link resolveOpenAIOidcConfig} still reports
+ * partial configurations when OpenAI is selected explicitly.
  */
 export function hasOpenAIOidcConfig(env: Record<string, string | undefined>): boolean {
-  return ["OPENAI_IDENTITY_PROVIDER_ID", "OPENAI_SERVICE_ACCOUNT_ID", "OPENAI_WIF_AUDIENCE"].some(
-    (name) => readTrimmed(env, name) !== undefined,
+  return (
+    readTrimmed(env, "OPENAI_IDENTITY_PROVIDER_ID") !== undefined &&
+    readTrimmed(env, "OPENAI_SERVICE_ACCOUNT_ID") !== undefined
   );
 }
 
@@ -138,7 +148,12 @@ export function hasOpenAIOidcConfig(env: Record<string, string | undefined>): bo
 export function resolveOpenAIOidcConfig(
   env: Record<string, string | undefined>,
 ): OidcConfigResolution<OpenAIOidcConfig> {
-  if (!hasOpenAIOidcConfig(env)) return { status: "disabled" };
+  const anySet = [
+    "OPENAI_IDENTITY_PROVIDER_ID",
+    "OPENAI_SERVICE_ACCOUNT_ID",
+    "OPENAI_WIF_AUDIENCE",
+  ].some((name) => readTrimmed(env, name) !== undefined);
+  if (!anySet) return { status: "disabled" };
   const identityProviderId = readTrimmed(env, "OPENAI_IDENTITY_PROVIDER_ID");
   const serviceAccountId = readTrimmed(env, "OPENAI_SERVICE_ACCOUNT_ID");
   const audience = readTrimmed(env, "OPENAI_WIF_AUDIENCE");
@@ -201,6 +216,39 @@ export function requireSecureEndpointUrl(rawUrl: string, label: string): URL {
     `Refusing to send OIDC credentials over a non-HTTPS ${label}.`,
     { hint: "Use an https:// endpoint." },
   );
+}
+
+/**
+ * Refuses OIDC federation when a custom API base URL (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`)
+ * points anywhere other than `https://<expectedHost>` on the default HTTPS port without embedded
+ * credentials, so federated tokens are never sent to a third-party gateway or proxy. Never echoes
+ * the raw URL value (which may contain embedded credentials).
+ */
+export function validateOidcBaseUrl(
+  rawBaseUrl: string | undefined,
+  expectedHost: string,
+  providerLabel: string,
+  envVarName: string,
+): string | undefined {
+  const trimmed = rawBaseUrl?.trim();
+  if (trimmed === undefined || trimmed === "") return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return `Refusing to use ${providerLabel} OIDC federation with an invalid ${envVarName}.`;
+  }
+  const hasNonDefaultPort = parsed.port !== "" && parsed.port !== "443";
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.hostname.toLowerCase() !== expectedHost.toLowerCase() ||
+    hasNonDefaultPort ||
+    parsed.username !== "" ||
+    parsed.password !== ""
+  ) {
+    return `Refusing to use ${providerLabel} OIDC federation with ${envVarName}: federated ${providerLabel} tokens may only be sent to https://${expectedHost} (default port, no embedded credentials).`;
+  }
+  return undefined;
 }
 
 export interface FetchGitHubOidcTokenOptions {
