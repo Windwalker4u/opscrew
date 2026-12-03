@@ -18,7 +18,7 @@ import {
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
-import { type MoveShell, moveShell } from "../move/shells";
+import { type MoveShell, moveShell, runningServices } from "../move/shells";
 import type { ProvisionServices } from "../provision/types";
 import { sizeText } from "../retarget/texts";
 import { hasDeployment, serverWords, writePlanIfChanged } from "../shared";
@@ -29,6 +29,7 @@ import {
   type ReplicatedService,
   reachableHint,
   readPrimary,
+  readStandby,
   replicaMajor,
   replicatedServices,
   runAudited,
@@ -136,6 +137,31 @@ export function requireClearable(
     );
   }
   return record;
+}
+
+/**
+ * The live look before a standby that isn't fenced is cleared, since the plan may be out of date:
+ * `db` on `shell`'s server must be stopped, or in recovery (`pg_is_in_recovery()`, read-only, as
+ * the readings read it). A database there that answers as a primary is refused.
+ * @throws OpsCrewError `PHASE_PRECONDITION` for a primary, before any approval; `COMMAND_FAILED`
+ * when the server or its database can't be read.
+ */
+export async function requireStandbyLive(
+  shell: MoveShell,
+  plan: DeployPlan,
+  db: string,
+  again: string,
+): Promise<void> {
+  if (!(await runningServices(shell, plan)).includes(db)) return;
+  const reading = await readStandby(shell, { app: plan.app.name, db });
+  if (reading.inRecovery) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${db} on ${serverWords(shell.name)} answers as a primary (pg_is_in_recovery() is false), though opscrew/plan.yaml records it as ${db}'s standby: this plan may be out of date. OpsCrew deletes nothing there. Nothing was changed.`,
+    {
+      hint: `Pull the latest opscrew/plan.yaml (\`git pull\`) and check where ${db} runs with \`npx opscrew status\`, then run \`${again}\` again.`,
+    },
+  );
 }
 
 /** A rebuild, planned: what it runs where, and the lines its approval shows. */
@@ -328,8 +354,11 @@ export async function rebuildReplica(
   }
   const service = chooseReplica(plan, options.db);
   const again = await againCommand(deps, REBUILD_COMMAND, options.db);
-  requireClearable(plan, service, again);
+  const record = requireClearable(plan, service, again);
   const steps = rebuildSteps(deps, plan, services);
+  if (record.fencedAt === undefined) {
+    await requireStandbyLive(await steps.shell(service.replica.server), plan, service.name, again);
+  }
   const primary = await steps.shell(primaryServer(service));
   const reading = await readPrimary(primary, standbyCopyOf(plan, service));
   const rebuild = planRebuild(plan, service, again, reading.databaseBytes);

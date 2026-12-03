@@ -25,8 +25,11 @@ import { copyStandby, REBUILD_COMMAND, type ServerCommand, type StandbyCopy } fr
 import {
   type PrimaryReading,
   parsePrimaryReading,
+  parseStandbyReading,
   primaryScript,
   readingCommand,
+  type StandbyReading,
+  standbyScript,
 } from "./readings";
 
 /** How long the copy waits for the standby to stream once it started on its copy. */
@@ -138,6 +141,29 @@ export async function readPrimary(
   });
   unreachable(shell, result);
   return parsePrimaryReading(result, copy);
+}
+
+/**
+ * The standby's readings on `shell` (`parseStandbyReading`), read-only; its database must answer.
+ * @throws OpsCrewError `COMMAND_FAILED` when the server does not answer over SSH, or psql fails or
+ * answers in another format.
+ */
+export async function readStandby(
+  shell: ReplicaShell,
+  target: { app: string; db: string },
+): Promise<StandbyReading> {
+  const result = await shell.remote.run(readingCommand(target), {
+    input: standbyScript(),
+    timeoutMs: 60_000,
+  });
+  if (result.exitCode === 255 || result.timedOut === true) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `OpsCrew could not reach ${serverWords(shell.name)}, where the standby of ${target.db} runs, over SSH. Nothing was changed.`,
+      { hint: "Check that it is on and reachable, then run the command again." },
+    );
+  }
+  return parseStandbyReading(result);
 }
 
 /** What {@link copyAndWait} needs. */

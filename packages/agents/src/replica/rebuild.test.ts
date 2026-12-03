@@ -83,6 +83,35 @@ describe("the guard before clearing", () => {
     expect(w.handler.requests).toEqual([]);
   });
 
+  it("refuses a stale plan: the record says standby, but the database there answers as a primary", async () => {
+    const w = await switchWorld();
+    // Promoted elsewhere: the database on standby takes writes, but this plan still says standby.
+    w.state.standby.inRecovery = false;
+    const error = await failure(rebuildReplica(w.deps, { services: w.services }));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toBe(
+      "db on server standby answers as a primary (pg_is_in_recovery() is false), though opscrew/plan.yaml records it as db's standby: this plan may be out of date. OpsCrew deletes nothing there. Nothing was changed.",
+    );
+    expect(error.hint).toBe(
+      "Pull the latest opscrew/plan.yaml (`git pull`) and check where db runs with `npx opscrew status`, then run `npx opscrew db replica rebuild` again.",
+    );
+    expect(w.handler.requests).toEqual([]);
+    expect(w.log).toEqual([]);
+    expect(allCalls(w).some((c) => c.includes("-delete"))).toBe(false);
+  });
+
+  it("clears a standby whose database is stopped without reading it", async () => {
+    const w = await switchWorld();
+    w.servers.data.slot = { active: false, walStatus: "lost" };
+    w.servers.data.seen = "notConnected";
+    w.servers.standby.running.delete("db");
+    await rebuildReplica(w.deps, { services: w.services });
+    expect(
+      w.servers.standby.calls.some((c) => c.input?.includes("pg_is_in_recovery") === true),
+    ).toBe(false);
+    expect(w.log).toEqual(["standby: clear"]);
+  });
+
   it("refuses a standby that was never copied", async () => {
     const w = await switchWorld();
     const { replicas: _none, ...deployment } = w.plan.deployment;

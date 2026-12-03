@@ -58,6 +58,7 @@ import {
   primaryServer,
   type ReplicatedService,
   reachableHint,
+  readStandby,
   runAudited,
   standbyCopyOf,
 } from "./bootstrap";
@@ -73,11 +74,9 @@ import {
 import {
   type PrimaryReading,
   parsePrimaryReading,
-  parseStandbyReading,
   primaryScript,
   readingCommand,
   type StandbyReading,
-  standbyScript,
 } from "./readings";
 import { againCommand, chooseReplica, type ReplicaCommandOptions } from "./rebuild";
 
@@ -252,25 +251,6 @@ interface PrimaryProbe {
   reachable: boolean;
   /** The readings, when its database answered them. */
   reading?: PrimaryReading;
-}
-
-/** The standby's readings; it must answer them. */
-async function readStandby(
-  shell: MoveShell,
-  target: { app: string; db: string },
-): Promise<StandbyReading> {
-  const result = await shell.remote.run(readingCommand(target), {
-    input: standbyScript(),
-    timeoutMs: 60_000,
-  });
-  if (result.exitCode === 255 || result.timedOut === true) {
-    throw new OpsCrewError(
-      "COMMAND_FAILED",
-      `OpsCrew could not reach ${serverWords(shell.name)}, where the standby of ${target.db} runs, over SSH. Nothing was changed.`,
-      { hint: "Check that it is on and reachable, then run the command again." },
-    );
-  }
-  return parseStandbyReading(result);
 }
 
 /** The old primary's readings, read-only; its server unreachable, or its database not answering. */
