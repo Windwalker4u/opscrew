@@ -12,6 +12,7 @@ import {
   APP_SERVER,
   type DeployPlan,
   type PlanService,
+  postgresReplica,
   type Replica,
   type ReplicaRecord,
   replicaSlot,
@@ -20,7 +21,7 @@ import type { PhaseDeps } from "../context";
 import { failureDetail } from "../move/app-env";
 import { sizeText } from "../retarget/texts";
 import { serverWords } from "../shared";
-import { copyStandby, type ServerCommand, type StandbyCopy } from "./commands";
+import { copyStandby, REBUILD_COMMAND, type ServerCommand, type StandbyCopy } from "./commands";
 import {
   type PrimaryReading,
   parsePrimaryReading,
@@ -46,6 +47,14 @@ export interface ReplicaShell {
 
 /** A PostgreSQL service with its standby. */
 export type ReplicatedService = PlanService & { replica: Replica };
+
+/** The plan's enabled PostgreSQL services with a standby, in the plan's order. */
+export function replicatedServices(plan: Pick<DeployPlan, "services">): ReplicatedService[] {
+  return plan.services.filter(
+    (service): service is ReplicatedService =>
+      service.enabled && postgresReplica(service) !== undefined,
+  );
+}
 
 /** The server `service`'s primary runs on: `app` or an extra server's name. */
 export function primaryServer(service: Pick<PlanService, "server">): string {
@@ -149,45 +158,58 @@ export interface CopyRun {
   now: () => number;
 }
 
-/** Runs `command` on `shell`, audited as `action`, or stops saying what failed. */
-async function runAudited(
-  run: CopyRun,
+/** What {@link runAudited} runs a command as, and says when it fails. */
+export interface AuditedStep {
+  /** The audit entry's action. */
+  action: string;
+  phase: PhaseName;
+  /** What failed, before " on <server>": "Could not copy db to its standby". */
+  failed: string;
+  /** The failure's next step. */
+  hint: string;
+  /** The audit entry's detail when it succeeded. */
+  detail?: string;
+  /** The command's limit, in ms (default 5 minutes). */
+  timeoutMs?: number;
+}
+
+/**
+ * Runs `command` on `shell`, audited as `what.action` (approved, or refused with its exit code),
+ * or stops saying what failed and `what.hint`.
+ * @throws OpsCrewError `COMMAND_FAILED` when the command fails or times out.
+ */
+export async function runAudited(
+  deps: Pick<PhaseDeps, "audit" | "redactor">,
   shell: ReplicaShell,
   command: ServerCommand,
-  what: { action: string; failed: string; detail: string; timeoutMs: number },
+  what: AuditedStep,
 ): Promise<void> {
-  const { deps } = run;
   const result = await shell.remote.run(command.command, {
     ...(command.input !== undefined ? { input: command.input } : {}),
-    timeoutMs: what.timeoutMs,
+    timeoutMs: what.timeoutMs ?? 5 * 60_000,
   });
-  if (result.exitCode !== 0 || result.timedOut === true) {
-    await deps.audit.append({
-      kind: "remote-exec",
-      actor: "opscrew",
-      action: what.action,
-      phase: run.phase,
-      target: `server ${shell.name}`,
-      decision: "refused",
-      detail: `failed with exit code ${result.exitCode}`,
-    });
-    throw new OpsCrewError(
-      "COMMAND_FAILED",
-      `${what.failed} on ${serverWords(shell.name)}${failureDetail(result, deps.redactor)}.`,
-      {
-        hint: `Check that ${serverWords(shell.name)} is reachable and ${run.copy.db} runs there, then run \`${run.again}\` again: it drops a slot the failed copy left before it copies again.`,
-      },
-    );
-  }
+  const failed = result.exitCode !== 0 || result.timedOut === true;
+  const detail = failed ? `failed with exit code ${result.exitCode}` : what.detail;
   await deps.audit.append({
     kind: "remote-exec",
     actor: "opscrew",
     action: what.action,
-    phase: run.phase,
+    phase: what.phase,
     target: `server ${shell.name}`,
-    decision: "approved",
-    detail: what.detail,
+    decision: failed ? "refused" : "approved",
+    ...(detail === undefined ? {} : { detail }),
   });
+  if (!failed) return;
+  throw new OpsCrewError(
+    "COMMAND_FAILED",
+    `${what.failed} on ${serverWords(shell.name)}${failureDetail(result, deps.redactor)}.`,
+    { hint: what.hint },
+  );
+}
+
+/** A failed step's hint: check `server` is reachable, then run `again` again. */
+export function reachableHint(server: string, again: string): string {
+  return `Check that ${serverWords(server)} is on and reachable, then run \`${again}\` again.`;
 }
 
 /**
@@ -205,15 +227,21 @@ export async function copyAndWait(run: CopyRun, major: number): Promise<ReplicaR
   deps.reporter.step(
     `Copying ${copy.db}${size} from ${serverWords(primary.name)} to its standby on ${serverWords(standby.name)}`,
   );
-  await runAudited(run, primary, commands.onPrimary, {
+  const hint = (shell: ReplicaShell) =>
+    `Check that ${serverWords(shell.name)} is reachable and ${copy.db} runs there, then run \`${run.again}\` again: it drops a slot the failed copy left before it copies again.`;
+  await runAudited(deps, primary, commands.onPrimary, {
     action: `drop the unused replication slot ${copy.slot} of ${copy.db}`,
+    phase: run.phase,
     failed: `Could not drop the unused replication slot ${copy.slot} of ${copy.db}`,
+    hint: hint(primary),
     detail: `only when no standby uses it, before ${copy.db}'s copy to ${copy.server}`,
     timeoutMs: 60_000,
   });
-  await runAudited(run, standby, commands.onStandby, {
+  await runAudited(deps, standby, commands.onStandby, {
     action: `copy ${copy.db} to its standby`,
+    phase: run.phase,
     failed: `Could not copy ${copy.db} to its standby`,
+    hint: hint(standby),
     detail: `pg_basebackup from ${primary.name} with the slot ${copy.slot}, then ${copy.db} started on the copy`,
     timeoutMs: COPY_TIMEOUT_MS,
   });
@@ -229,7 +257,7 @@ export async function copyAndWait(run: CopyRun, major: number): Promise<ReplicaR
         "COMMAND_FAILED",
         `The standby of ${copy.db} on ${serverWords(standby.name)} was copied but does not stream from ${serverWords(primary.name)} after 10 minutes (${state.state === "notConnected" ? "not connected" : state.state}).`,
         {
-          hint: `Check its log (\`docker compose logs ${copy.db}\` in the app's folder on ${serverWords(standby.name)}), then run \`${run.again}\` again: once it streams, OpsCrew records it without copying again. If it never does, run \`npx opscrew db replica rebuild\`.`,
+          hint: `Check its log (\`docker compose logs ${copy.db}\` in the app's folder on ${serverWords(standby.name)}), then run \`${run.again}\` again: once it streams, OpsCrew records it without copying again. If it never does, run \`${REBUILD_COMMAND}\`.`,
         },
       );
     }

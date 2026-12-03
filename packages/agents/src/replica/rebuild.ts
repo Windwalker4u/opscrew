@@ -13,15 +13,12 @@ import { checkEnvironmentKey } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   postgresPooler,
-  postgresReplica,
   type ReplicaRecord,
   readArtifact,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
-import { failureDetail } from "../move/app-env";
 import { type MoveShell, moveShell } from "../move/shells";
-import { REBUILD_COMMAND } from "../provision/replica";
 import type { ProvisionServices } from "../provision/types";
 import { sizeText } from "../retarget/texts";
 import { hasDeployment, serverWords, writePlanIfChanged } from "../shared";
@@ -30,13 +27,24 @@ import {
   copyAndWait,
   primaryServer,
   type ReplicatedService,
+  reachableHint,
   readPrimary,
   replicaMajor,
+  replicatedServices,
+  runAudited,
   STREAMING_WAIT_MS,
   standbyCopyOf,
   withReplicaRecord,
 } from "./bootstrap";
-import { clearStandby, copyStandby, fence, type ServerCommand, type StandbyCopy } from "./commands";
+import {
+  clearStandby,
+  copyStandby,
+  fence,
+  REBUILD_COMMAND,
+  type ServerCommand,
+  type StandbyCopy,
+  shownCommand,
+} from "./commands";
 
 /** What `opscrew db promote` and `opscrew db replica rebuild` take. */
 export interface ReplicaCommandOptions {
@@ -52,10 +60,7 @@ export interface ReplicaCommandOptions {
  * `db` names none of them, or several have one and `db` is not given.
  */
 export function chooseReplica(plan: DeployPlan, db: string | undefined): ReplicatedService {
-  const replicated = plan.services.filter(
-    (service): service is ReplicatedService =>
-      service.enabled && postgresReplica(service) !== undefined,
-  );
+  const replicated = replicatedServices(plan);
   const names = replicated.map((service) => service.name);
   if (db !== undefined) {
     const found = replicated.find((service) => service.name === db);
@@ -98,22 +103,6 @@ export async function againCommand(
 ): Promise<string> {
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   return `${command}${db === undefined ? "" : ` ${db}`}${flags}`;
-}
-
-/** A command as an approval shows it: its text, and the SQL on its standard input. */
-export function shownCommand(command: ServerCommand): string[] {
-  return [
-    `  ${command.command}`,
-    ...(command.input === undefined
-      ? []
-      : [
-          "  with this SQL on its standard input:",
-          ...command.input
-            .trimEnd()
-            .split("\n")
-            .map((line) => `    ${line}`),
-        ]),
-  ];
 }
 
 /**
@@ -242,37 +231,6 @@ export interface RebuildSteps {
   now: () => number;
 }
 
-/** Runs `command` on `shell`, audited as `action`, or stops saying what failed and how to resume. */
-export async function auditedStep(
-  deps: PhaseDeps,
-  shell: MoveShell,
-  command: ServerCommand,
-  what: { action: string; failed: string; again: string },
-): Promise<void> {
-  const result = await shell.remote.run(command.command, {
-    ...(command.input === undefined ? {} : { input: command.input }),
-    timeoutMs: 5 * 60_000,
-  });
-  const failed = result.exitCode !== 0 || result.timedOut === true;
-  await deps.audit.append({
-    kind: "remote-exec",
-    actor: "opscrew",
-    action: what.action,
-    phase: "provision",
-    target: `server ${shell.name}`,
-    decision: failed ? "refused" : "approved",
-    ...(failed ? { detail: `failed with exit code ${result.exitCode}` } : {}),
-  });
-  if (!failed) return;
-  throw new OpsCrewError(
-    "COMMAND_FAILED",
-    `${what.failed} on ${serverWords(shell.name)}${failureDetail(result, deps.redactor)}.`,
-    {
-      hint: `Check that ${serverWords(shell.name)} is on and reachable, then run \`${what.again}\` again.`,
-    },
-  );
-}
-
 /**
  * The approved rebuild `rebuild`: on the standby's server `fence` (an old primary) and
  * `clearStandby`, then the copy and the wait (`copyAndWait`), each audited; then `plan` with the
@@ -291,16 +249,18 @@ export async function runRebuild(
   const primary = await steps.shell(rebuild.primary);
   deps.reporter.step(`Emptying the standby of ${db} on ${serverWords(standby.name)}`);
   if (rebuild.fence !== undefined) {
-    await auditedStep(deps, standby, rebuild.fence, {
+    await runAudited(deps, standby, rebuild.fence, {
       action: `fence the old primary ${db} before its rebuild`,
+      phase: "provision",
       failed: `Could not stop the old primary ${db}`,
-      again,
+      hint: reachableHint(standby.name, again),
     });
   }
-  await auditedStep(deps, standby, rebuild.clear, {
+  await runAudited(deps, standby, rebuild.clear, {
     action: `delete the data of ${db}'s standby for its rebuild`,
+    phase: "provision",
     failed: `Could not empty the data folder of ${db}`,
-    again,
+    hint: reachableHint(standby.name, again),
   });
   const record = await copyAndWait(
     {

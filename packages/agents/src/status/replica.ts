@@ -16,6 +16,8 @@ import { DATABASE_CHECK_CAP_MS } from "../advise/database";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import type { ProvisionServices } from "../provision/types";
+import { replicatedServices } from "../replica/bootstrap";
+import { REBUILD_COMMAND } from "../replica/commands";
 import {
   type PrimaryReading,
   parsePrimaryReading,
@@ -26,10 +28,7 @@ import { sizeText } from "../retarget/texts";
 import { targetOf } from "../shared/servers";
 import { serverShell } from "./servers";
 
-/** The enabled PostgreSQL services with a standby, in plan order. */
-export function replicatedServices(plan: DeployPlan): PlanService[] {
-  return plan.services.filter((s) => s.enabled && postgresReplica(s) !== undefined);
-}
+export { replicatedServices } from "../replica/bootstrap";
 
 /** True when `service`'s standby was copied and streams (recorded, not fenced): it can be read. */
 export function streamingRecorded(plan: DeployPlan, service: PlanService): boolean {
@@ -85,7 +84,7 @@ function readingText(reading: PrimaryReading, flags: string): string {
       : `${standby.state}, ${sizeText(standby.lagBytes)} behind, replay ${secondsText(standby.replayLagSec)}`;
   if (slot === undefined || slot.walStatus === "lost") {
     const why = slot === undefined ? "no slot on the primary" : "slot lost";
-    return `${state}, ${why}: the standby can no longer catch up; copy it again with \`npx opscrew db replica rebuild${flags}\``;
+    return `${state}, ${why}: the standby can no longer catch up; copy it again with \`${REBUILD_COMMAND}${flags}\``;
   }
   const kept =
     standby.state === "notConnected" && slot.retainedBytes !== undefined
@@ -117,7 +116,7 @@ export async function replicaStatusLines(
     const record = plan.deployment.replicas?.[service.name];
     let line: string;
     if (record?.fencedAt !== undefined) {
-      line = `${server} is the old primary, stopped; run \`npx opscrew db replica rebuild${flags}\``;
+      line = `${server} is the old primary, stopped; run \`${REBUILD_COMMAND}${flags}\``;
     } else if (record === undefined) {
       line = `${label}: not copied yet; \`npx opscrew provision${flags}\` copies it`;
     } else {

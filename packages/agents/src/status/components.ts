@@ -63,7 +63,7 @@ export function componentServer(plan: DeployPlan, service: string): string {
  * The standbys on `server` (057): each PostgreSQL whose `replica` runs there, under its own
  * Compose name, with its pooler when it has one (rendered beside the standby too).
  */
-function standbysOn(plan: DeployPlan, server: string): PlannedComponent[] {
+function standbyComponents(plan: DeployPlan, server: string): PlannedComponent[] {
   return replicasOn(plan, server).flatMap((service) => [
     { service: service.name, what: `${serviceSpec(service.kind).title} standby` },
     ...(postgresPooler(service) ? [{ service: poolerName(service), what: "PgBouncer" }] : []),
@@ -78,7 +78,7 @@ function componentsOn(plan: DeployPlan, server: string): PlannedComponent[] {
   if (server === APP_SERVER) {
     return [
       ...plannedComponents(plan).filter((c) => componentServer(plan, c.service) === APP_SERVER),
-      ...standbysOn(plan, server),
+      ...standbyComponents(plan, server),
     ];
   }
   return [
@@ -89,7 +89,7 @@ function componentsOn(plan: DeployPlan, server: string): PlannedComponent[] {
       .filter((worker) => worker.enabled && (worker.servers?.includes(server) ?? false))
       .map((worker) => ({ service: worker.name, what: "the worker" })),
     ...plannedComponents(plan).filter((c) => componentServer(plan, c.service) === server),
-    ...standbysOn(plan, server),
+    ...standbyComponents(plan, server),
   ];
 }
 

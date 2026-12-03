@@ -16,6 +16,25 @@ export interface ServerCommand {
   input?: string;
 }
 
+/** The command that copies a standby again, from scratch. */
+export const REBUILD_COMMAND = "npx opscrew db replica rebuild";
+
+/** A command as an approval shows it: its text, and the SQL on its standard input. */
+export function shownCommand(command: ServerCommand): string[] {
+  return [
+    `  ${command.command}`,
+    ...(command.input === undefined
+      ? []
+      : [
+          "  with this SQL on its standard input:",
+          ...command.input
+            .trimEnd()
+            .split("\n")
+            .map((line) => `    ${line}`),
+        ]),
+  ];
+}
+
 /** The app and its PostgreSQL service, as every command names them. */
 export interface ReplicaDatabase {
   /** The app's name: its folder `/srv/apps/<app>` and Compose project. */

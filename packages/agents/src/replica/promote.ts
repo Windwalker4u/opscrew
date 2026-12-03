@@ -37,7 +37,6 @@ import { failureReason } from "../destroy/deletion";
 import { failureDetail, reloadAgent, writeMask } from "../move/app-env";
 import { type MoveShell, moveShell } from "../move/shells";
 import { setupGitHub } from "../provision/credentials";
-import { REBUILD_COMMAND } from "../provision/replica";
 import { serverOps, waitAppHealthy } from "../retarget/server-ops";
 import { sizeText } from "../retarget/texts";
 import {
@@ -55,8 +54,21 @@ import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secret
 import { deployPauseOf, setDeployPause, waitForDeploys } from "../shared/deploy-pause";
 import { codeOf, hintOf } from "../shared/errors";
 import { typedApprovalRefused } from "../snapshot/restore-checks";
-import { primaryServer, type ReplicatedService, standbyCopyOf } from "./bootstrap";
-import { fence, promote, proveWrite } from "./commands";
+import {
+  primaryServer,
+  type ReplicatedService,
+  reachableHint,
+  runAudited,
+  standbyCopyOf,
+} from "./bootstrap";
+import {
+  fence,
+  promote,
+  proveWrite,
+  REBUILD_COMMAND,
+  type ServerCommand,
+  shownCommand,
+} from "./commands";
 import {
   type PrimaryReading,
   parsePrimaryReading,
@@ -66,13 +78,7 @@ import {
   type StandbyReading,
   standbyScript,
 } from "./readings";
-import {
-  againCommand,
-  auditedStep,
-  chooseReplica,
-  type ReplicaCommandOptions,
-  shownCommand,
-} from "./rebuild";
+import { againCommand, chooseReplica, type ReplicaCommandOptions } from "./rebuild";
 
 /** The command that promotes a database's standby. */
 export const PROMOTE_COMMAND = "npx opscrew db promote";
@@ -223,6 +229,21 @@ function restartCommand(plan: DeployPlan, services: readonly string[]): string {
   return `cd ${appDir(plan)} && docker compose up -d --no-deps --force-recreate ${services.join(" ")}`;
 }
 
+/** {@link runAudited} as each step of the promotion runs: its hint names `again`. */
+function auditedStep(
+  deps: Pick<PhaseDeps, "audit" | "redactor">,
+  shell: MoveShell,
+  command: ServerCommand,
+  what: { action: string; failed: string; again: string },
+): Promise<void> {
+  return runAudited(deps, shell, command, {
+    action: what.action,
+    phase: "provision",
+    failed: what.failed,
+    hint: reachableHint(shell.name, what.again),
+  });
+}
+
 /** What the old primary's server answered to the primary's readings. */
 interface PrimaryProbe {
   /** False when it did not answer over SSH. */
@@ -339,7 +360,10 @@ export async function promoteReplica(
       },
     );
   }
-  const after = promotedPlan(plan, service, record, deps.clock.now().toISOString());
+  // The promotion's time: its pause's start and the old primary's fencedAt (provision resumes the
+  // deploys once the published plan records a fence at or after the pause).
+  const at = deps.clock.now().toISOString();
+  const after = promotedPlan(plan, service, record, at);
   const switches = await serverSwitches(deps, plan, after);
   const github = await setupGitHub(deps, await requireGitRepo(deps), services);
   const pause = await deployPauseOf(github, plan);
@@ -484,10 +508,7 @@ export async function promoteReplica(
   const sleep = services.sleep ?? realSleep;
   try {
     deps.reporter.step(`Pausing the deploys of ${key}`);
-    await setDeployPause(deps, github, plan, {
-      reason: "promote",
-      since: deps.clock.now().toISOString(),
-    });
+    await setDeployPause(deps, github, plan, { reason: "promote", since: at });
     done.push("the app's deploys paused");
     await waitForDeploys(deps, github, plan, services, {
       outcome: `${db} was not promoted.`,
@@ -564,16 +585,14 @@ export async function promoteReplica(
   } catch (error) {
     throw stopped(error);
   }
-  const fencedAt = deps.clock.now().toISOString();
-  const next = promotedPlan(plan, service, record, fencedAt);
-  await writePlanIfChanged(deps, next);
+  await writePlanIfChanged(deps, after);
   await deps.audit.append({
     kind: "phase",
     actor: "opscrew",
     action: `record the promotion of ${db}`,
     phase: "provision",
     target: `server ${to}`,
-    detail: `${db} runs on ${to}; the old primary on ${from} is fenced since ${fencedAt}`,
+    detail: `${db} runs on ${to}; the old primary on ${from} is fenced since ${at}`,
   });
   deps.reporter.success(
     `${db} runs on ${newWords} now, and the app answers there. Its old primary on ${oldWords} is stopped for good.`,
@@ -581,7 +600,7 @@ export async function promoteReplica(
   deps.reporter.info(
     `Run \`npx opscrew provision\`: it publishes the rewritten files and resumes the deploys of ${key}, which stay paused until then. Then \`${REBUILD_COMMAND}\` makes ${oldWords} the standby of ${db} again.`,
   );
-  return next;
+  return after;
 }
 
 /** Rewrites `file` in the app's folder on `shell`'s server with `changes`, owner-only, in one step. */
