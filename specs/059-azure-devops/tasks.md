@@ -199,7 +199,16 @@
 
 ## The lead's close
 
-- [ ] T5908 (lead) Review, `/simplify`, docs, the dashboard and the live pass
+- [x] T5908 (lead) Review, `/simplify`, docs, the dashboard and the live pass
+  - **Done (2026-12-03):** the fresh review's six findings fixed, the simplify pass, the guide,
+    the coverage row and the live-pass steps. Two control-plane reviews added the plain digest line,
+    one pipeline folder per repository, and per-repository names with the repository id in the
+    marker. **The dashboard:** the hosted dashboard's matching change shipped on 2026-12-03: Azure
+    DevOps where git platforms are chosen and shown, its token sealed, deploy and rollback only
+    (rollback by a past deploy's digest, read from the `image` step's line), previews, runners and
+    dashboard-run jobs off with their reasons. Verified against its behaviour as described; the
+    live pass (founder) checks both sides, including whether the Builds API returns a run's
+    `templateParameters` and whether `includeAllProperties` returns a definition's repository.
   - **Owns:** `docs/guide/azure-devops.md` (new), its link where `docs/guide/gitlab.md` is linked,
     `docs/e2e-coverage.md`, `docs/e2e.md`, `specs/059-azure-devops/tasks.md`.
   - **Depends:** T5901–T5907.
