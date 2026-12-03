@@ -1140,7 +1140,9 @@ Read 2026-11-28 in a browser from https://upcloud.com/docs/products/networking/f
 ### 7. Prices
 
 Read 2026-11-28 in a browser from https://upcloud.com/pricing/ ("Pricing updated: 24/10/2026"; EUR, "Global price",
-before VAT; Helsinki had its own column for the discontinued General Purpose plans only). Plan **names** from the
+before VAT; Helsinki had its own column for the discontinued General Purpose plans only). **Checked again
+2026-12-03** by the lead: the page still says "Pricing updated: 24/10/2026", and every figure below is unchanged
+(the Starter and Premium tables, block storage, the backups and the addresses). Plan **names** from the
 provider's examples (`PREMIUM-1xCPU-1GB`, `PREMIUM-2xCPU-4GB`) and `upcloud-cli`'s
 `internal/commands/server/plan_list.go`, which sorts plans by the prefixes `PREMIUM-`, `STARTER-` and `DEV-` (GitHub
 code search of `UpCloudLtd/terraform-provider-upcloud` and `UpCloudLtd/upcloud-cli`).
@@ -1232,3 +1234,59 @@ code search of `UpCloudLtd/terraform-provider-upcloud` and `UpCloudLtd/upcloud-c
 - Whether a token made by a sub-account carries only that sub-account's rights.
 - The Terraform provider's licence, tier and listing on the OpenTofu registry (its registry pages render only with
   JavaScript).
+
+### Checked again by the lead, and the port onto provider packages (2026-12-03)
+
+The lead took UpCloud over from the contributor's branch (issues #67 and #69) and ported it onto the provider
+packages of ADR 0041. The key facts were read again from UpCloud's own sources: developers.upcloud.com/1.3/
+(2-architecture, 11-firewall, 13-networks), upcloud.com/pricing/ (fetched with a browser's user agent; it answers
+403 otherwise), upcloud.com/docs/products/cloud-servers/plans/ and /availability/,
+upcloud.com/docs/products/networking/firewall/, UpCloud's `upctl` documentation
+(upcloudltd.github.io/upcloud-cli/latest/), and the `UpCloudLtd/terraform-provider-upcloud` repository (its latest
+release and its `docs/index.md` and `docs/resources/server.md` at that tag). Three unauthenticated GETs to the API
+(`/1.3/plan`, `/1.3/zone`, `/1.3/price`) checked whether they need a token. No account was made.
+
+- **Unchanged:** Bearer tokens (`Authorization: Bearer ucat_…`); Basic sign-in "discouraged, and it will be
+  deprecated and disabled at a later date"; the error body's `error_code` and `error_message`; the 15 zones and the
+  five without the 2nd to 4th CPU generations; every price in section 7 (see its note); "billed by the starting
+  hour, maximum of 28 days per month" for Starter, Premium and Cloud Native; the Public & Utility firewall stateless
+  ("users must configure rules to allow both incoming and outgoing traffic explicitly"), at most 1000 rules, first
+  match from the top; outbound port 25 closed on new accounts; the trial's locked firewall.
+- **Settled (was "to test live"):** `GET /1.3/plan`, `/1.3/zone` and `/1.3/price` need a token: without one each
+  answers 401 `AUTHENTICATION_REQUIRED`. So the catalogue's plan list, which needs the token, is right to be
+  optional, and a plan (the Terraform provider reads plans and zones) needs the token.
+- **Changed:** the Terraform provider's latest release is **v5.50.0** (2026-12-01), MIT licensed. Its docs now call
+  the API token the **recommended** sign-in (no longer "experimental"), read from `UPCLOUD_TOKEN` or the system
+  keyring that `upctl account login` fills; Basic is for a sub-account's user name and password. The module's
+  `~> 5.49` takes 5.50. `tofu init` installed the provider from the OpenTofu registry, and both engines validated
+  and planned the module against a local fake of the API (the package's integration test, `OPSCREW_IT=1`).
+- **Firewall rules API (`/1.3/server/{uuid}/firewall_rule`):** `PUT` replaces the whole chain, there is no edit of
+  one rule in place, and a change "can take 1-2 minutes to apply". `upcloud_server` has `firewall` (Public &
+  Utility) and, apart from it, `firewall_private` for the SDN firewall, of which the provider says "Protection from
+  the first boot is not guaranteed". Neither changes decision 23.
+- **Private networks (SDN):** per zone, IPv4 only, free (pricing page: SDN Private Network and SDN Router €0.00);
+  creating, changing or deleting a server's network interface needs the server **stopped**. The SDN firewall is
+  stateful but filters only the private interfaces, so the public interface still has only the stateless one.
+  OpsCrew's own private network (WireGuard) connects an app's servers as on every provider, so the module adds no
+  SDN network.
+- **`upctl`:** keeps its token in `~/.config/upctl.yaml` (or a `--config` path), in the system keyring, or reads
+  `UPCLOUD_TOKEN`. The declaration denies the agent `upctl` and `.config/upctl.yaml`.
+
+What the port changed:
+
+- **The package's declaration** (`declaration.json`): order 90, the template `Ubuntu 24.04`, the prefix `UPCLOUD`,
+  the token format `ucat_` and 26 characters of Crockford's base32 (so the redactor masks a token wherever it
+  appears, as DigitalOcean's), `upctl` and `upctl.yaml` for the agent policy. The hand-made list edits (contracts,
+  plan-schema, core's prefixes and fake secrets, the registry, the plugin and the shared guide pages) are dropped:
+  `pnpm gen:providers` writes them.
+- **The module** takes `mesh_ssh_port`, which the shared server firewall's step has read since the mesh feature.
+- **The live test** reaches UpCloud through the registry (`cloudProvider("upcloud")`) and its own small fetch,
+  since the CLI doesn't depend on the provider package.
+- **Still needed in shared code, not in the port:** the server firewall's step as a cloud-init boothook needs
+  `server-firewall.sh.tftpl` beside every `firewallCheck: "server"` module whatever its first boot (iac-templates'
+  `serverModuleFiles` ships it only with `firstBoot: "script"` today), and the never-restart guard and the console
+  hint of `agents`' `shared/wait.ts` keyed on `firewallCheck` rather than on `firstBoot`. Those are the
+  contributor's commit 490486845, which #69 approved; the port leaves them to the lead. Kamatera's shared first-boot
+  script can't carry UpCloud's first boot instead: UpCloud's Ubuntu template runs cloud-init with UpCloud's own
+  datasource, so the script's `cloud-init clean` and NoCloud seed would run nested inside cloud-init and run the
+  user data again.

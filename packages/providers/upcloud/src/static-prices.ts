@@ -3,7 +3,8 @@
  * list before each release; with a token, UpCloud's plan list only says which plans exist.
  *
  * Source: UpCloud's pricing page, https://upcloud.com/pricing/ ("Pricing updated: 24/10/2026"),
- * read 2026-11-28 in a browser: euros, before VAT, one "Global price" for every zone. Servers are
+ * read 2026-11-28 in a browser and again 2026-12-03, unchanged: euros, before VAT, one "Global
+ * price" for every zone. Servers are
  * billed by the started hour, at most 28 days a month; storage and backups by the hour, their
  * monthly figures over a 30-day month (research R6 §3, §5, §7).
  */
