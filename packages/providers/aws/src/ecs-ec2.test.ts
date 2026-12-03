@@ -282,6 +282,13 @@ describe("034 ECS on EC2 refuses a task two copies of which don't fit one instan
     expect(() => ec2Target(["compute.workerTasks=2", "compute.workerMemoryMb=1536"])).toThrow(
       /web and 1 worker task per instance[\s\S]*4096 MB/,
     );
+    // One memory per copy: each instance's share is its largest copies.
+    expect(() => ec2Target(["compute.workerTasks=2", "compute.workerMemoryMb=256,1536"])).toThrow(
+      /4096 MB/,
+    );
+    expect(
+      ec2Target(["compute.workerTasks=4", "compute.workerMemoryMb=256,256,256,1024"]),
+    ).toBeDefined();
   });
 
   it("the HCL refuses what the plan's workers add up to, as design does", () => {

@@ -32,17 +32,32 @@ const PRESETS: readonly AwsPreset[] = ["lean", "balanced", "production-ha"];
 /** The AWS computes on which OpsCrew runs only the app's web process, never a worker (#87). */
 const WEB_ONLY_COMPUTES: readonly string[] = ["lambda-web", "lambda-event", "lightsail-containers"];
 
-/** The copies and the largest memory of the plan's enabled workers. */
+/**
+ * The plan's enabled workers as the plugin prices them: their copies, and each copy's memory as
+ * `compute.workerMemoryMb` takes it (one number when every copy has it, else `768,256`).
+ */
 interface WorkerLoad {
   readonly tasks: number;
-  readonly largestMemoryMb: number;
+  readonly memoryMb: string | number;
+}
+
+/** The `WorkerLoad` of `workers`. */
+function workerLoad(workers: readonly { count: number; memoryMb: number }[]): WorkerLoad {
+  const copies = workers.flatMap((worker) =>
+    Array.from({ length: worker.count }, () => worker.memoryMb),
+  );
+  const [first = 0] = copies;
+  return {
+    tasks: copies.length,
+    memoryMb: copies.every((mb) => mb === first) ? first : copies.join(","),
+  };
 }
 
 /**
  * `target` with a worker task priced for each copy of the plan's enabled workers, on ECS, where
- * each worker runs as its own service (#87), and the largest worker's memory, which the plugin's
- * check that ECS on EC2's instances hold them reads (kept on Fargate too, so a `--set` to ECS on
- * EC2 is checked with it); the plugin reprices it.
+ * each worker runs as its own service (#87), each at its own memory, which the plugin's price and
+ * its check that ECS on EC2's instances hold them read (on Fargate and ECS on EC2 alike, so a
+ * `--set` from one to the other keeps them); the plugin reprices it.
  */
 function withWorkerTasks(
   plugin: LoadedAwsPlugin,
@@ -55,8 +70,8 @@ function withWorkerTasks(
     ...((typeof config.workerTasks === "number" ? config.workerTasks : 0) === load.tasks
       ? []
       : [`compute.workerTasks=${load.tasks}`]),
-    ...(load.tasks > 0 && config.workerMemoryMb !== load.largestMemoryMb
-      ? [`compute.workerMemoryMb=${load.largestMemoryMb}`]
+    ...(load.tasks > 0 && config.workerMemoryMb !== load.memoryMb
+      ? [`compute.workerMemoryMb=${load.memoryMb}`]
       : []),
   ];
   if (setFlags.length === 0) return { target };
@@ -169,13 +184,10 @@ export async function runAwsDesign(
   const plugin = await loadAwsPlugin(deps, options);
   const nowIso = deps.clock.now().toISOString();
   // The app's workers (#87): those the analysis found with a command, the previous plan's edits
-  // and the user's own; a worker task priced for each copy of those that run.
+  // and the user's own; a worker task priced for each copy of those that run, at its own memory.
   const designed = designWorkers({ facts, requirements, previous });
   const running = designed.workers.filter((worker) => worker.enabled);
-  const workerLoad: WorkerLoad = {
-    tasks: running.reduce((sum, worker) => sum + worker.count, 0),
-    largestMemoryMb: Math.max(0, ...running.map((worker) => worker.memoryMb)),
-  };
+  const load = workerLoad(running);
 
   const recommendedPreset = defaultPresetFor(requirements);
   const designedByPreset = new Map<
@@ -194,7 +206,7 @@ export async function runAwsDesign(
     const { target, afterMonthlyUsd } = withWorkerTasks(
       plugin,
       AwsTargetSchema.parse(raw.target),
-      workerLoad,
+      load,
     );
     designedByPreset.set(preset, {
       target,
@@ -286,7 +298,7 @@ export async function runAwsDesign(
       `Applied ${overridden.applied.length} override(s): monthly estimate $${overridden.beforeMonthlyUsd.toFixed(2)} -> $${overridden.afterMonthlyUsd.toFixed(2)} (${sign}$${overridden.deltaMonthlyUsd.toFixed(2)}/mo).`,
     );
     // A --set may have moved the app to ECS, or set compute.workerTasks: the plan's workers decide.
-    finalTarget = withWorkerTasks(plugin, finalTarget, workerLoad).target;
+    finalTarget = withWorkerTasks(plugin, finalTarget, load).target;
   }
   const names = running.map((worker) => worker.name);
   if (names.length > 0 && WEB_ONLY_COMPUTES.includes(finalTarget.compute)) {

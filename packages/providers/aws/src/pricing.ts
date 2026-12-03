@@ -16,6 +16,8 @@ import {
   awsBehindNat,
   ECS_EC2_ROOT_VOLUME_GB,
   ecsEc2Capacity,
+  ecsWorkerCopiesMb,
+  fargateTaskSize,
 } from "./ecs-task";
 
 /** Date the static baseline prices were verified against official AWS pricing pages. */
@@ -211,8 +213,9 @@ const LIGHTSAIL_POWER_MONTHLY_USD: Readonly<Record<string, number>> = {
  * when AWS lists no price for part of it, the plain sentence saying what the estimate leaves out.
  * `undefined` for a compute OpsCrew has no price model for.
  *
- * - `ecs-fargate`: the web and worker tasks at the architecture's Fargate rate, the ALB (`alb`)
- *   and a public IPv4 address per task (none behind the NAT Gateway) plus one.
+ * - `ecs-fargate`: the web tasks and each worker copy at its own size (`ecsWorkerCopiesMb`) at the
+ *   architecture's Fargate rate, the ALB (`alb`) and a public IPv4 address per task (none behind
+ *   the NAT Gateway) plus one.
  * - `ecs-ec2`: the instances of `ecsEc2Capacity` (each with its root volume, and its public IPv4
  *   address unless it sits behind the NAT Gateway, `awsBehindNat`), and the ALB.
  * - `ec2-compose`: one `instanceType` host with its disk and public IPv4 address.
@@ -242,13 +245,20 @@ export function awsComputeMonthlyPrice(
 
   switch (compute) {
     case "ecs-fargate": {
-      const tasks = num("desiredCount", 1) + num("workerTasks", 0);
-      const task = fargateTaskMonthlyUsd(num("cpu", 256), num("memoryMb", 512), arch);
+      const replicas = num("desiredCount", 1);
+      const cpu = num("cpu", 256);
+      // Each worker copy at its own size, the one its task definition gets (#87).
+      const workers = ecsWorkerCopiesMb(target).map(
+        (mb) => fargateTaskSize(cpu, mb) ?? { cpu, memoryMb: mb },
+      );
+      const usd =
+        fargateTaskMonthlyUsd(cpu, num("memoryMb", 512), arch) * replicas +
+        workers.reduce((sum, w) => sum + fargateTaskMonthlyUsd(w.cpu, w.memoryMb, arch), 0);
       // A public IPv4 address per task, web and worker alike (assign_public_ip), unless the tasks
       // sit behind the NAT Gateway with none (#87); and one more, as every estimate counts.
-      const addresses = (awsBehindNat(target) ? 0 : tasks) + 1;
+      const addresses = (awsBehindNat(target) ? 0 : replicas + workers.length) + 1;
       return withNote(
-        regionalUsd(task * tasks, region) + alb + AWS_UNIT_RATES_USD.publicIpv4Monthly * addresses,
+        regionalUsd(usd, region) + alb + AWS_UNIT_RATES_USD.publicIpv4Monthly * addresses,
         undefined,
       );
     }

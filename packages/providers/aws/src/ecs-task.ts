@@ -147,10 +147,9 @@ function ecsAvailableMemoryMib(memoryGib: number): number {
  * the worker tasks, which ECS spreads across the instances' zones; the largest worker copies count
  * as that share. Workers run at the web task's CPU (`compute.cpu`).
  *
- * `workerCopiesMb`: each worker copy's memory, one entry per copy (render knows the workers).
- * Absent, design's `compute.workerTasks` copies at `compute.workerMemoryMb` (the largest worker's,
- * which the design writes), else at the web task's `compute.memoryMb`. An instance type of unknown
- * size is not checked: its price already says OpsCrew doesn't know it.
+ * `workerCopiesMb`: each worker copy's memory, one entry per copy (render knows the workers);
+ * absent, design's (`ecsWorkerCopiesMb`). An instance type of unknown size is not checked: its
+ * price already says OpsCrew doesn't know it.
  */
 export function checkEcsEc2Fit(target: AwsComputeShape, workerCopiesMb?: readonly number[]): void {
   if (target.compute !== "ecs-ec2") return;
@@ -158,15 +157,9 @@ export function checkEcsEc2Fit(target: AwsComputeShape, workerCopiesMb?: readonl
   const size = AWS_EC2_INSTANCE_SIZES[instanceType];
   if (size === undefined || instances < 1) return;
   const cfg = target.components.compute?.config ?? {};
-  const num = (key: string, fallback: number) =>
-    typeof cfg[key] === "number" ? (cfg[key] as number) : fallback;
-  const cpu = num("cpu", 256);
-  const memoryMb = num("memoryMb", 512);
-  const copiesMb =
-    workerCopiesMb ??
-    Array.from({ length: Math.max(0, num("workerTasks", 0)) }, () =>
-      num("workerMemoryMb", memoryMb),
-    );
+  const cpu = typeof cfg.cpu === "number" ? cfg.cpu : 256;
+  const memoryMb = typeof cfg.memoryMb === "number" ? cfg.memoryMb : 512;
+  const copiesMb = workerCopiesMb ?? ecsWorkerCopiesMb(target);
   const workersEach = Math.ceil(copiesMb.length / instances);
   const share = [...copiesMb]
     .sort((a, b) => b - a)
@@ -233,6 +226,46 @@ const FARGATE_TASK_SIZES: ReadonlyArray<readonly [cpu: number, memoryMb: readonl
 ];
 
 /**
+ * The smallest Fargate size that holds `memoryMb` at `cpu` units or, when that CPU takes too
+ * little memory, at the next CPU that takes enough; `undefined` above 120 GB.
+ */
+export function fargateTaskSize(
+  cpu: number,
+  memoryMb: number,
+): { readonly cpu: number; readonly memoryMb: number } | undefined {
+  for (const [size, memories] of FARGATE_TASK_SIZES) {
+    const fits = size < cpu ? undefined : memories.find((mb) => mb >= memoryMb);
+    if (fits !== undefined) return { cpu: size, memoryMb: fits };
+  }
+  return undefined;
+}
+
+/**
+ * Each worker copy's memory, from design's `compute.workerTasks` and `compute.workerMemoryMb` (#87):
+ * that memory for every copy when it is a number, one memory per copy when it is a comma list
+ * (`768,256`, which the AWS design writes when the plan's workers differ), else the web task's
+ * `compute.memoryMb`. The one input the price and the ECS on EC2 fit check read.
+ */
+export function ecsWorkerCopiesMb(target: AwsComputeShape): number[] {
+  const cfg = target.components.compute?.config ?? {};
+  const tasks = typeof cfg.workerTasks === "number" ? Math.max(0, cfg.workerTasks) : 0;
+  const set = cfg.workerMemoryMb;
+  if (typeof set !== "string") {
+    const each =
+      typeof set === "number" ? set : typeof cfg.memoryMb === "number" ? cfg.memoryMb : 512;
+    return Array.from({ length: tasks }, () => each);
+  }
+  const list = set.split(",").map((mb) => Number(mb.trim()));
+  if (list.some((mb) => !Number.isInteger(mb) || mb < 1) || list.length !== tasks) {
+    throw new AwsProviderError(
+      "INVALID_INPUT",
+      `compute.workerMemoryMb lists ${list.length} worker copies (${set}), and compute.workerTasks is ${tasks}: they must agree, a whole number of MB for each copy. Run opscrew design again, which writes both from processes.workers in opscrew/plan.yaml.`,
+    );
+  }
+  return list;
+}
+
+/**
  * A worker's task settings (#87): the web task's, with no port and the worker's own memory when it
  * has one. On EC2 that memory as it is; on Fargate the smallest size AWS allows that holds it, at
  * the web task's CPU or, when that CPU takes too little memory, the next CPU that takes enough.
@@ -245,10 +278,8 @@ export function ecsWorkerTaskSettings(
   const wanted = worker.memoryMb;
   if (wanted === undefined) return base;
   if (task.launchType === "EC2") return { ...base, memoryMb: wanted };
-  for (const [cpu, memories] of FARGATE_TASK_SIZES) {
-    const memoryMb = cpu < task.cpu ? undefined : memories.find((mb) => mb >= wanted);
-    if (memoryMb !== undefined) return { ...base, cpu, memoryMb };
-  }
+  const size = fargateTaskSize(task.cpu, wanted);
+  if (size !== undefined) return { ...base, ...size };
   throw new AwsProviderError(
     "INVALID_INPUT",
     `The worker ${worker.name} asks for ${wanted} MB, more than OpsCrew runs a Fargate task with (120 GB at 16 vCPU). Lower its memoryMb in processes.workers of opscrew/plan.yaml, or run it on ECS on EC2 (--set compute.service=ecs-ec2).`,

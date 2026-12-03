@@ -1696,6 +1696,64 @@ describe("AWS runs the app's workers on ECS (#87)", () => {
     });
   });
 
+  it("prices each worker at its own size: Horizon's 768 MB on balanced is a 1 GB Fargate task", async () => {
+    const { deps } = await createTestDeps();
+    await writeArtifact("architecture", deps.paths.files.architecture, {
+      ...sampleArchitecture(),
+      facts: {
+        ...sampleFacts(),
+        workers: [
+          {
+            name: "horizon",
+            command: "php artisan horizon",
+            source: "procfile",
+            single: false,
+            evidence: ["Procfile"],
+          },
+          {
+            name: "worker",
+            command: "node dist/worker.js",
+            source: "procfile",
+            single: false,
+            evidence: ["Procfile"],
+          },
+        ],
+      },
+    });
+    const horizon = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    expect(horizon.plan.processes.workers.map((w) => [w.name, w.memoryMb])).toEqual([
+      ["horizon", 768],
+      ["worker", 256],
+    ]);
+    expect(horizon.target.components.compute?.config).toMatchObject({
+      workerTasks: 2,
+      workerMemoryMb: "768,256",
+    });
+
+    // The same app with Horizon at 256 MB (a 512 MiB task): Horizon's 1 GB costs half a GB more.
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...horizon.plan,
+      processes: {
+        ...horizon.plan.processes,
+        workers: horizon.plan.processes.workers.map((w) => ({ ...w, memoryMb: 256 })),
+      },
+      updatedAt: "2026-11-27T13:00:00.000Z",
+    });
+    const small = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    expect(small.target.components.compute?.config.workerMemoryMb).toBe(256);
+    const halfGbMonth = 0.5 * 0.0000009889 * 730 * 3600;
+    expect(
+      (horizon.target.components.compute?.monthlyCostUsd ?? 0) -
+        (small.target.components.compute?.monthlyCostUsd ?? 0),
+    ).toBeCloseTo(halfGbMonth, 1);
+  });
+
   it("steers an app with workers away from Lambda, and refuses a compute that runs only the web process", async () => {
     const { deps } = await createTestDeps();
     await withWorkers(deps);

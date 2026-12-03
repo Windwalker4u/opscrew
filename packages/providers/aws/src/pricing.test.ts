@@ -90,6 +90,42 @@ describe("034 AWS compute pricing follows the architecture (#87)", () => {
     );
   });
 
+  it("Fargate: each worker copy at its own size; Horizon's 768 MB is a 0.25 vCPU / 1 GB task (#87)", () => {
+    const balanced = designed("balanced");
+    const horizon = applyAwsOverrides(balanced, [
+      "compute.workerTasks=1",
+      "compute.workerMemoryMb=768",
+    ]).target;
+    expect(computeUsd(horizon) - computeUsd(balanced)).toBeCloseTo(
+      fargateTaskUsd("arm64", 0.25, 1) + IPV4_MONTH,
+      1,
+    );
+    // One copy each of 768 and 256 MB (256 MB is Fargate's 0.25 vCPU / 512 MiB).
+    const mixed = applyAwsOverrides(balanced, [
+      "compute.workerTasks=2",
+      "compute.workerMemoryMb=768,256",
+    ]).target;
+    expect(computeUsd(mixed) - computeUsd(balanced)).toBeCloseTo(
+      fargateTaskUsd("arm64", 0.25, 1) + fargateTaskUsd("arm64", 0.25, 0.5) + 2 * IPV4_MONTH,
+      1,
+    );
+    // A --set of the web task's CPU reprices the workers too: at 0.5 vCPU, 768 MB takes 1 GB.
+    const halfVcpu = applyAwsOverrides(horizon, ["compute.cpu=512", "compute.memoryMb=1024"]);
+    const web = fargateTaskUsd("arm64", 0.5, 1) - fargateTaskUsd("arm64", 0.25, 0.5);
+    const worker = fargateTaskUsd("arm64", 0.5, 1) - fargateTaskUsd("arm64", 0.25, 1);
+    expect(computeUsd(halfVcpu.target) - computeUsd(horizon)).toBeCloseTo(web + worker, 1);
+  });
+
+  it("refuses a worker memory list whose copies don't match compute.workerTasks (#87)", () => {
+    const mixed = applyAwsOverrides(designed("balanced"), [
+      "compute.workerTasks=2",
+      "compute.workerMemoryMb=768,256",
+    ]).target;
+    expect(() => applyAwsOverrides(mixed, ["compute.workerTasks=3"])).toThrow(
+      /compute\.workerMemoryMb lists 2 worker copies[\s\S]*compute\.workerTasks is 3/,
+    );
+  });
+
   it("Fargate behind a NAT Gateway: the tasks have no public IPv4 address to pay for (#87)", () => {
     const ha = designed("production-ha");
     expect(ha.components.network?.config.natGateway).toBe(true);
