@@ -68,8 +68,11 @@ host's API and leaves `report.json`'s `secrets[]` empty:
 
 - **GitLab:** turns off project pipeline variables (`no_one_allowed`) first, then stores
   single-line maskable secrets (including `OPSCREW_RECOVERY_KEY`) as masked, hidden
-  (`masked_and_hidden: true`), protected, and raw CI/CD variables, and multi-line secrets (such as
-  SSH keys and `.env` files) as protected, raw `file` variables.
+  (`masked_and_hidden: true`), and raw CI/CD variables, and multi-line secrets (such as
+  SSH keys and `.env` files) as raw `file` variables. Variables are marked `protected` only when
+  the deploy branch (or the repository's default branch for `OPSCREW_RECOVERY_KEY`) is protected;
+  otherwise they are stored unprotected and OpsCrew notes that in the output. If a single-line
+  value cannot be masked under GitLab's rules, OpsCrew prints a warning naming the variable.
 - **Forgejo and Gitea:** stores secrets directly via the repository Actions secrets API
   (`PUT /api/v1/repos/{owner}/{repo}/actions/secrets/{name}`).
 

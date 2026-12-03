@@ -19,6 +19,7 @@ import {
   CostLedger,
   countValidCostEntriesSync,
   firstLineOf,
+  isActionsRun,
   isUserFacingError,
   OpsCrewError,
   type Redactor,
@@ -61,11 +62,7 @@ export const ACTIONS_EXCLUDED_OPS = new Set([
   "secrets folder",
 ]);
 
-/** True when `OPSCREW_ACTIONS_RUN` marks this invocation as an Actions run. */
-export function isActionsRun(env: Record<string, string | undefined>): boolean {
-  const value = env.OPSCREW_ACTIONS_RUN?.trim().toLowerCase();
-  return value === "1" || value === "true" || value === "yes";
-}
+export { isActionsRun };
 
 /** Refuses local-only operations when running inside GitHub Actions (`OPSCREW_ACTIONS_RUN=1`). */
 export function checkActionsAllowed(op: string, env: Record<string, string | undefined>): void {

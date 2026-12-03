@@ -226,7 +226,7 @@ describe("CLI --report, sealed secrets, and Actions guard (Feature 041)", () => 
 
     const ctx2 = createTestContext({
       cwd: dir,
-      env: { OPSCREW_RECOVERY_KEY: "AGE-SECRET-KEY-1TEST" },
+      env: { OPSCREW_RECOVERY_KEY: fakeSecret("age", "cli-conflict") },
     });
     const code2 = await main(
       ["node", "opscrew", "secrets", "restore", "--from-env", "--key-file", "key.txt"],
@@ -239,7 +239,7 @@ describe("CLI --report, sealed secrets, and Actions guard (Feature 041)", () => 
   it("secrets restore --from-env never leaks OPSCREW_RECOVERY_KEY even when sops or validation fails", async () => {
     const dir = await tempDir();
     const reportFile = path.join(dir, "report.json");
-    const fakeAge = "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ";
+    const fakeAge = fakeSecret("age", "cli-restore");
     await mkdir(path.join(dir, "opscrew"), { recursive: true });
     await writeFile(path.join(dir, "opscrew", "secrets.sops.json"), "{}");
     const ctx = withServices(

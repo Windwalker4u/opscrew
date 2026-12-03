@@ -26,7 +26,7 @@ import type { PhaseDeps } from "../context";
 import { followsBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import type { GitHubSetup } from "../provision/credentials";
-import type { GitPlatformSetup } from "../provision/git-platform";
+import { type GitPlatformSetup, warnIfUnmaskedSecret } from "../provision/git-platform";
 import { requireNoMoveInProgress } from "../provision/guard";
 import {
   deleteSecretAt,
@@ -585,7 +585,8 @@ export async function changePlatformAppValues(
   if (stored.length > 0 && envScope !== undefined) {
     await setup.client.ensureEnvironment(setup.remote, envScope);
   }
-  const protect = envScope !== undefined || capability.protectedAvailable;
+  const branchProtected = capability.branchProtected;
+  const protect = branchProtected === true;
   for (const secret of secrets) {
     if (secret.value === undefined) {
       await setup.client.deleteSecret(setup.remote, secret.name, {
@@ -600,10 +601,11 @@ export async function changePlatformAppValues(
         detail: envScope ? `${secret.name} (${envScope})` : secret.name,
       });
     } else {
-      await setup.client.setSecret(setup.remote, secret.name, secret.value, {
+      const setResult = await setup.client.setSecret(setup.remote, secret.name, secret.value, {
         ...(envScope !== undefined ? { environment: envScope } : {}),
-        ...(protect ? { protected: true } : {}),
+        ...(branchProtected !== undefined ? { protected: protect } : {}),
       });
+      warnIfUnmaskedSecret(deps.reporter, setup.platform.displayName, secret.name, setResult);
       await deps.audit.append({
         kind: "secret-set",
         actor: "opscrew",
@@ -613,6 +615,11 @@ export async function changePlatformAppValues(
         detail: envScope ? `${secret.name} (${envScope})` : secret.name,
       });
     }
+  }
+  if (stored.length > 0 && branchProtected === false) {
+    deps.reporter.info(
+      `Branch ${branch} is not protected on ${setup.platform.displayName}, so the updated variables were stored unprotected so pipelines on that branch can read them.`,
+    );
   }
   if (next !== undefined) await writeAppValues(deps, plan, next);
   if (planChanged) await writePlanIfChanged(deps, nextPlan);

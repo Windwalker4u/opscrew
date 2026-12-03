@@ -28,11 +28,13 @@ import { changePlatformAppValues, checkValueChange } from "../values";
 import { writeAppValues } from "../values/record";
 import {
   publishPlatformChangeRequest,
+  publishPlatformDeployment,
   RECOVERY_KEY_SECRET,
   registryLoginSecrets,
   setPlatformDeploySecrets,
   setupGitPlatform,
   storePlatformRecoveryKey,
+  usesDirectPlatformSecrets,
 } from "./git-platform";
 import { DEPLOY_SETUP_BRANCH } from "./publish";
 import { runProvision } from "./run";
@@ -338,6 +340,9 @@ describe("git-platform agents integration (GitLab)", () => {
           "GET /projects/acme%2Fshop/protected_environments": {
             status: 403,
             body: { message: "403 Forbidden" },
+          },
+          "GET /projects/acme%2Fshop/repository/branches/main": {
+            body: { name: "main", protected: true },
           },
           "GET /projects/acme%2Fshop/environments": { body: [] },
           "POST /projects/acme%2Fshop/environments": {
@@ -1052,6 +1057,12 @@ describe("Actions-style secret delivery on GitLab and Forgejo/Gitea (#126 C2)", 
   it("refuses storePlatformRecoveryKey cleanly on approval denial with zero mutations", async () => {
     const calls: string[] = [];
     const client = {
+      getRepo: async () => ({ defaultBranch: "main" }),
+      environmentCapability: async () => ({
+        available: true,
+        protectedAvailable: false,
+        branchProtected: true,
+      }),
       restrictPipelineVariables: async () => {
         calls.push("restrict");
       },
@@ -1063,8 +1074,9 @@ describe("Actions-style secret delivery on GitLab and Forgejo/Gitea (#126 C2)", 
       platform: gitPlatform("gitlab"),
       remote: { host: "gitlab.com", owner: "acme", repo: "shop", fullPath: "acme/shop" },
       client,
+      defaultBranch: "main",
     };
-    const identity = "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ";
+    const identity = fakeSecret("age", "c2-refuse");
     const handler = new ScriptedApprovalHandler(() => false);
     const deps = await createTestPhaseDeps({ approvalHandler: handler });
 
@@ -1121,6 +1133,9 @@ describe("Actions-style secret delivery on GitLab and Forgejo/Gitea (#126 C2)", 
           "GET /projects/acme%2Fshop/protected_environments": {
             status: 403,
             body: { message: "403 Forbidden" },
+          },
+          "GET /projects/acme%2Fshop/repository/branches/main": {
+            body: { name: "main", protected: true },
           },
           "GET /projects/acme%2Fshop/environments": { body: [] },
           "POST /projects/acme%2Fshop/environments": {
@@ -1396,6 +1411,137 @@ describe("Actions-style secret delivery on GitLab and Forgejo/Gitea (#126 C2)", 
     },
   );
 
+  it("protects GitLab variables only on protected branches, turns existing protected variables unprotected on unprotected branches, and warns when a value cannot be masked", async () => {
+    const token = fakeSecret("gitlab-token", "c2-unprotected");
+    // Simulate an existing protected OPSCREW_STAGING_HOST variable on an unprotected `staging` branch.
+    const existingVars = new Map<string, Record<string, unknown>>([
+      [
+        "OPSCREW_STAGING_HOST@staging",
+        {
+          key: "OPSCREW_STAGING_HOST",
+          value: "198.51.100.99",
+          protected: true,
+          masked: true,
+          environment_scope: "staging",
+        },
+      ],
+    ]);
+    const writtenPayloads: Array<{ method: string; body: Record<string, unknown> }> = [];
+    const { fetch: baseFetch } = fakeFetch(
+      {
+        "PUT /projects/acme%2Fshop": {
+          body: { id: 42, ci_pipeline_variables_minimum_override_role: "no_one_allowed" },
+        },
+        "GET /projects/acme%2Fshop": {
+          body: {
+            id: 42,
+            path_with_namespace: "acme/shop",
+            default_branch: "main",
+            visibility: "private",
+            web_url: "https://gitlab.com/acme/shop",
+          },
+        },
+        "GET /projects/acme%2Fshop/protected_environments": { status: 403, body: {} },
+        "GET /projects/acme%2Fshop/repository/branches/staging": {
+          body: { name: "staging", protected: false },
+        },
+        "GET /projects/acme%2Fshop/repository/branches/main": {
+          body: { name: "main", protected: false },
+        },
+        "GET /projects/acme%2Fshop/environments": { body: [{ id: 2, name: "staging" }] },
+      },
+      { base: "https://gitlab.com/api/v4" },
+    );
+    const gitlabFetch: typeof baseFetch = async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "POST" && /\/projects\/acme%2Fshop\/variables(?:$|\?)/.test(url)) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        const scope = String(body.environment_scope ?? "*");
+        existingVars.set(`${String(body.key)}@${scope}`, body);
+        writtenPayloads.push({ method, body });
+        return new Response(JSON.stringify(body), { status: 201 });
+      }
+      const m = /\/projects\/acme%2Fshop\/variables\/([^/?]+)/.exec(url);
+      if (m) {
+        const key = decodeURIComponent(m[1] as string);
+        const scope = new URL(url).searchParams.get("filter[environment_scope]") ?? "*";
+        const scopedKey = `${key}@${scope}`;
+        if (method === "GET") {
+          return new Response(
+            JSON.stringify(existingVars.has(scopedKey) ? { key } : { message: "404" }),
+            { status: existingVars.has(scopedKey) ? 200 : 404 },
+          );
+        }
+        if (method === "PUT") {
+          if (!existingVars.has(scopedKey)) {
+            return new Response(JSON.stringify({ message: "404" }), { status: 404 });
+          }
+          const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+          existingVars.set(scopedKey, body);
+          writtenPayloads.push({ method, body });
+          return new Response(JSON.stringify(body), { status: 200 });
+        }
+      }
+      return baseFetch(input, init);
+    };
+
+    const base = gitlabPlan();
+    const stagingPlan = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, name: "shop-staging" },
+      environment: { name: "staging", secrets: "prefixed" },
+      cicd: { ...base.cicd, branch: "staging" },
+    });
+    const deps = await createTestPhaseDeps({
+      env: { GITLAB_TOKEN: token },
+      runner: gitRunner("https://gitlab.com/acme/shop.git"),
+      fetch: gitlabFetch,
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    const setup = await setupGitPlatform(deps, stagingPlan);
+
+    // 1. Unprotected branch turns existing protected OPSCREW_STAGING_HOST back to protected: false,
+    //    stores new variables unprotected, notes it in the output, and warns on an unmaskable value.
+    const unmaskableHost = "bad val";
+    await setPlatformDeploySecrets(deps, setup, stagingPlan, {
+      environment: gitlabEnvironmentName(stagingPlan),
+      branch: "staging",
+      protected: true,
+      secrets: { OPSCREW_HOST: unmaskableHost, OPSCREW_APP_ENV: "A=1\n" },
+    });
+    const updatedHost = writtenPayloads.find(
+      (w) => w.method === "PUT" && w.body.key === "OPSCREW_STAGING_HOST",
+    );
+    expect(updatedHost?.body).toMatchObject({
+      key: "OPSCREW_STAGING_HOST",
+      protected: false,
+      masked: false,
+      environment_scope: "staging",
+    });
+    expect(existingVars.get("OPSCREW_STAGING_HOST@staging")?.protected).toBe(false);
+    expect(existingVars.get("OPSCREW_STAGING_APP_ENV@staging")?.protected).toBe(false);
+
+    const out = deps.reporter.text();
+    expect(out).toContain("Branch staging is not protected on GitLab");
+    expect(out).toContain("OPSCREW_STAGING_HOST was stored in GitLab, but it is not masked");
+    expect(out).toContain("at least 8 characters");
+    expect(out).not.toContain(unmaskableHost);
+
+    // 2. Recovery key at scope `*` follows the default branch (`main`, unprotected here).
+    const ageIdentity = fakeSecret("age", "c2-unprotected-default");
+    await storePlatformRecoveryKey(deps, setup, ageIdentity, "provision");
+    expect(existingVars.get(`${RECOVERY_KEY_SECRET}@*`)).toMatchObject({
+      key: RECOVERY_KEY_SECRET,
+      protected: false,
+      masked: true,
+      masked_and_hidden: true,
+      environment_scope: "*",
+    });
+    expect(deps.reporter.text()).toContain("Default branch main is not protected on GitLab");
+    expect(deps.reporter.text()).not.toContain(ageIdentity);
+  });
+
   it("updates app values directly through GitLab and Forgejo APIs via changePlatformAppValues without sealing to GitHub", async () => {
     const base = gitlabPlan();
     const plan = DeployPlanSchema.parse({
@@ -1410,36 +1556,167 @@ describe("Actions-style secret delivery on GitLab and Forgejo/Gitea (#126 C2)", 
     });
     await writeAppValues(deps, plan, { app: { STRIPE_SECRET_KEY: "old" }, build: {} });
 
-    const calls: Array<{ name: string; value: string; options: unknown }> = [];
-    const client = {
-      environmentCapability: async () => ({ available: true, protectedAvailable: false }),
+    // 1. GitLab (protected branch -> protected: true; unprotected branch -> protected: false + note)
+    const gitlabCalls: Array<{ name: string; value: string; options: unknown }> = [];
+    let branchProtected = true;
+    const gitlabClient = {
+      environmentCapability: async () => ({
+        available: true,
+        protectedAvailable: false,
+        branchProtected,
+      }),
       ensureEnvironment: async () => {},
       restrictPipelineVariables: async () => {
-        calls.push({ name: "restrict", value: "", options: undefined });
+        gitlabCalls.push({ name: "restrict", value: "", options: undefined });
       },
       setSecret: async (_r: unknown, name: string, value: string, options?: unknown) => {
-        calls.push({ name, value, options });
+        gitlabCalls.push({ name, value, options });
+        return { masked: true };
       },
       deleteSecret: async () => {},
       triggerPipeline: async () => undefined,
     } as unknown as GitPlatformClient;
-    const setup = {
+    const gitlabSetup = {
       platform: gitPlatform("gitlab"),
       remote: { host: "gitlab.com", owner: "acme", repo: "shop", fullPath: "acme/shop" },
-      client,
+      client: gitlabClient,
       defaultBranch: "main",
     };
 
     const checked = await checkValueChange(deps, plan, { set: ["STRIPE_SECRET_KEY"], unset: [] });
-    await changePlatformAppValues(deps, plan, checked, { STRIPE_SECRET_KEY: newSecret }, setup);
+    await changePlatformAppValues(
+      deps,
+      plan,
+      checked,
+      { STRIPE_SECRET_KEY: newSecret },
+      gitlabSetup,
+    );
 
     expect(sealedCalls).toEqual([]);
-    expect(calls[0]?.name).toBe("restrict");
-    expect(calls[1]).toMatchObject({
+    expect(gitlabCalls[0]?.name).toBe("restrict");
+    expect(gitlabCalls[1]).toMatchObject({
       name: "OPSCREW_APP_ENV",
       options: { environment: "production", protected: true },
     });
-    expect(calls[1]?.value).toContain(`STRIPE_SECRET_KEY=${newSecret}`);
+    expect(gitlabCalls[1]?.value).toContain(`STRIPE_SECRET_KEY=${newSecret}`);
     expect(JSON.stringify(deps.audit.entries)).not.toContain(newSecret);
+
+    // Unprotected branch on GitLab sends protected: false and notes it.
+    branchProtected = false;
+    const secondSecret = fakeSecret("stripe-live-key", "c2-values-unprot");
+    const checkedUnprot = await checkValueChange(deps, plan, {
+      set: ["STRIPE_SECRET_KEY"],
+      unset: [],
+    });
+    await changePlatformAppValues(
+      deps,
+      plan,
+      checkedUnprot,
+      { STRIPE_SECRET_KEY: secondSecret },
+      gitlabSetup,
+    );
+    expect(gitlabCalls.at(-1)).toMatchObject({
+      name: "OPSCREW_APP_ENV",
+      options: { environment: "production", protected: false },
+    });
+    expect(deps.reporter.text()).toContain("Branch main is not protected on GitLab");
+
+    // 2. Forgejo (no environments, writes directly via Actions secrets API)
+    const forgejoPlan = DeployPlanSchema.parse({
+      ...base,
+      cicd: {
+        provider: "forgejo-actions",
+        registry: "forgejo-registry",
+        branch: "main",
+        workflowPath: undefined,
+      },
+      deployment: { ...base.deployment, lastApplyAt: DEPLOYED_AT },
+    });
+    const forgejoDeps = await createTestPhaseDeps({
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+      sealedSecrets: sink,
+    });
+    await writeAppValues(forgejoDeps, forgejoPlan, {
+      app: { STRIPE_SECRET_KEY: "old" },
+      build: {},
+    });
+    const forgejoCalls: Array<{ name: string; value: string; options: unknown }> = [];
+    const forgejoClient = {
+      environmentCapability: async () => ({ available: false, protectedAvailable: false }),
+      ensureEnvironment: async () => {
+        throw new Error("Forgejo must not call ensureEnvironment");
+      },
+      setSecret: async (_r: unknown, name: string, value: string, options?: unknown) => {
+        forgejoCalls.push({ name, value, options });
+      },
+      deleteSecret: async () => {},
+      triggerPipeline: async () => undefined,
+    } as unknown as GitPlatformClient;
+    const forgejoSetup = {
+      platform: gitPlatform("forgejo"),
+      remote: { host: "codeberg.org", owner: "alice", repo: "shop", fullPath: "alice/shop" },
+      client: forgejoClient,
+      defaultBranch: "main",
+    };
+    const checkedForgejo = await checkValueChange(forgejoDeps, forgejoPlan, {
+      set: ["STRIPE_SECRET_KEY"],
+      unset: [],
+    });
+    await changePlatformAppValues(
+      forgejoDeps,
+      forgejoPlan,
+      checkedForgejo,
+      { STRIPE_SECRET_KEY: newSecret },
+      forgejoSetup,
+    );
+    expect(sealedCalls).toEqual([]);
+    expect(forgejoCalls).toHaveLength(1);
+    expect(forgejoCalls[0]).toMatchObject({ name: "OPSCREW_APP_ENV", options: {} });
+    expect(forgejoCalls[0]?.value).toContain(`STRIPE_SECRET_KEY=${newSecret}`);
+    expect(JSON.stringify(forgejoDeps.audit.entries)).not.toContain(newSecret);
+  });
+
+  it("leaves Azure DevOps out of direct-secret dispatch and recovery-copy publishing (#126 C2)", async () => {
+    expect(usesDirectPlatformSecrets("gitlab-ci")).toBe(true);
+    expect(usesDirectPlatformSecrets("forgejo-actions")).toBe(true);
+    expect(usesDirectPlatformSecrets("gitea-actions")).toBe(true);
+    expect(usesDirectPlatformSecrets("azure-pipelines")).toBe(false);
+    expect(usesDirectPlatformSecrets("github-actions")).toBe(false);
+
+    const plan = azurePlan();
+    const calls: string[] = [];
+    const client = recordingAzureClient(calls);
+    const deps = await createTestPhaseDeps({
+      env: { OPSCREW_ACTIONS_RUN: "1", OPSCREW_SOPS_BIN: FAKE_SOPS },
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    const addedPaths: string[] = [];
+    const fakeGit = {
+      currentBranch: async () => "main",
+      add: async (paths: readonly string[]) => {
+        addedPaths.push(...paths);
+      },
+      hasStagedChanges: async () => false,
+    } as unknown as Parameters<typeof publishPlatformDeployment>[1]["git"];
+
+    const result = await publishPlatformDeployment(deps, {
+      git: fakeGit,
+      setup: {
+        platform: gitPlatform("azure-devops"),
+        remote: AZURE_SERVICES,
+        client,
+        defaultBranch: "main",
+        containerImage: "acmeshop.azurecr.io/web",
+      },
+      plan,
+      files: [],
+      push: false,
+      secretsStored: true,
+      phase: "provision",
+    });
+
+    expect(result.published.published).toBe(false);
+    expect(calls).toEqual([]);
+    expect(addedPaths).toEqual(["opscrew/plan.yaml"]);
   });
 });

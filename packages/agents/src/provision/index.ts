@@ -33,6 +33,7 @@ export {
   setPlatformDeploySecrets,
   setupGitPlatform,
   storePlatformRecoveryKey,
+  usesDirectPlatformSecrets,
 } from "./git-platform";
 export { type MoveInProgress, moveInProgress, requireNoMoveInProgress } from "./guard";
 export {

@@ -211,12 +211,32 @@ describe("GitLabClient REST API v4", () => {
     expect((dbPut?.body as Record<string, unknown> | undefined)?.masked_and_hidden).toBeUndefined();
   });
 
-  it("stores OPSCREW_RECOVERY_KEY as a masked, hidden, protected, raw variable and redacts secret values on error (#126 C2)", async () => {
-    const ageKey = "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ";
+  it("stores OPSCREW_RECOVERY_KEY as a masked, hidden, raw variable, reports masking/branch protection, and redacts secret values on error (#126 C2)", async () => {
+    const ageKey = fakeSecret("age", "gitlab-recovery");
     expect(isGitLabMaskable(ageKey)).toBe(true);
     const { fetch, calls } = fakeFetch(
       {
+        "GET /projects/acme%2Fsub%2Fshop/protected_environments": { status: 403, body: {} },
+        "GET /projects/acme%2Fsub%2Fshop/repository/branches/main": {
+          body: { name: "main", protected: true },
+        },
+        "GET /projects/acme%2Fsub%2Fshop/repository/branches/staging": {
+          body: { name: "staging", protected: false },
+        },
+        "GET /projects/acme%2Fsub%2Fshop/repository/branches/release": {
+          status: 404,
+          body: { message: "404 Branch Not Found" },
+        },
+        "GET /projects/acme%2Fsub%2Fshop/protected_branches/release": {
+          status: 200,
+          body: { name: "release" },
+        },
         "PUT /projects/acme%2Fsub%2Fshop/variables/OPSCREW_RECOVERY_KEY": { status: 404, body: {} },
+        "PUT /projects/acme%2Fsub%2Fshop/variables/SHORT_VAR": { status: 404, body: {} },
+        "PUT /projects/acme%2Fsub%2Fshop/variables/EXISTING_VAR": {
+          status: 200,
+          body: { key: "EXISTING_VAR" },
+        },
         "POST /projects/acme%2Fsub%2Fshop/variables": {
           status: 201,
           body: { key: "OPSCREW_RECOVERY_KEY" },
@@ -225,8 +245,25 @@ describe("GitLabClient REST API v4", () => {
       { base: "https://gitlab.com/api/v4" },
     );
     const client = new GitLabClient({ token, fetch });
-    await client.setSecret(remote, "OPSCREW_RECOVERY_KEY", ageKey, { protected: true });
-    const created = calls.find((c) => c.method === "POST");
+
+    // Branch protection follows GitLab's branch protected field (and falls back to protected_branches when unpushed).
+    expect((await client.environmentCapability(remote, { branch: "main" })).branchProtected).toBe(
+      true,
+    );
+    expect(
+      (await client.environmentCapability(remote, { branch: "staging" })).branchProtected,
+    ).toBe(false);
+    expect(
+      (await client.environmentCapability(remote, { branch: "release" })).branchProtected,
+    ).toBe(true);
+
+    const recoveryRes = await client.setSecret(remote, "OPSCREW_RECOVERY_KEY", ageKey, {
+      protected: true,
+    });
+    expect(recoveryRes).toEqual({ masked: true });
+    const created = calls.find(
+      (c) => c.method === "POST" && (c.body as { key?: string })?.key === "OPSCREW_RECOVERY_KEY",
+    );
     expect(created?.body).toEqual({
       key: "OPSCREW_RECOVERY_KEY",
       value: ageKey,
@@ -236,6 +273,40 @@ describe("GitLabClient REST API v4", () => {
       masked_and_hidden: true,
       raw: true,
       environment_scope: "*",
+    });
+
+    // Unmaskable single-line secret returns `{ masked: false }` so callers can warn.
+    const unmaskedRes = await client.setSecret(remote, "SHORT_VAR", "has space", {
+      environment: "staging",
+      protected: false,
+    });
+    expect(unmaskedRes).toEqual({ masked: false });
+    const unmaskedPost = calls.find(
+      (c) => c.method === "POST" && (c.body as { key?: string })?.key === "SHORT_VAR",
+    );
+    expect(unmaskedPost?.body).toEqual({
+      key: "SHORT_VAR",
+      value: "has space",
+      variable_type: "env_var",
+      protected: false,
+      masked: false,
+      raw: true,
+      environment_scope: "staging",
+    });
+
+    // Existing protected variable on an unprotected branch is turned unprotected again via PUT.
+    await client.setSecret(remote, "EXISTING_VAR", "longenough1234", {
+      environment: "staging",
+      protected: false,
+    });
+    const updatedPut = calls.find(
+      (c) => c.method === "PUT" && c.path.includes("/variables/EXISTING_VAR"),
+    );
+    expect(updatedPut?.body).toMatchObject({
+      key: "EXISTING_VAR",
+      protected: false,
+      masked: true,
+      environment_scope: "staging",
     });
 
     // If GitLab echoes the secret value in a 400 error, it is redacted before throwing.

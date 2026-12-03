@@ -3,12 +3,14 @@ import type {
   GitPlatformChangeRequest,
   GitPlatformClient,
   GitPlatformEnvironmentCapability,
+  GitPlatformEnvironmentProbeOptions,
   GitPlatformPipelineRun,
   GitPlatformRemote,
   GitPlatformRepoInfo,
   GitPlatformRunnerInfo,
   GitPlatformRunnerToken,
   GitPlatformSecretOptions,
+  GitPlatformSetSecretResult,
   ProviderRedactor,
 } from "@opscrew/contracts";
 import { OpsCrewError, Redactor } from "@opscrew/core";
@@ -32,6 +34,9 @@ const MergeRequestSchema = z.looseObject({
 const EnvironmentSchema = z.looseObject({
   id: z.number(),
   name: z.string(),
+});
+const BranchSchema = z.looseObject({
+  protected: z.boolean(),
 });
 const PipelineSchema = z.looseObject({
   id: z.number(),
@@ -290,22 +295,51 @@ export class GitLabClient implements GitPlatformClient {
 
   async environmentCapability(
     remote: GitPlatformRemote,
+    options?: GitPlatformEnvironmentProbeOptions,
   ): Promise<GitPlatformEnvironmentCapability> {
+    const project = this.#project(remote);
     const { status } = await this.#request(
       "GET",
-      `/projects/${this.#project(remote)}/protected_environments`,
+      `/projects/${project}/protected_environments`,
       "check protected environments support",
       { host: remote.host, ok: [403, 404] },
     );
+    let branchProtected: boolean | undefined;
+    if (options?.branch !== undefined) {
+      const encodedBranch = encodeURIComponent(options.branch);
+      const branchRes = await this.#request(
+        "GET",
+        `/projects/${project}/repository/branches/${encodedBranch}`,
+        `check whether branch ${options.branch} is protected`,
+        { host: remote.host, ok: [404] },
+      );
+      if (branchRes.status === 200) {
+        branchProtected = this.#parse(
+          BranchSchema,
+          branchRes.json,
+          `read protection status of branch ${options.branch}`,
+        ).protected;
+      } else {
+        const ruleRes = await this.#request(
+          "GET",
+          `/projects/${project}/protected_branches/${encodedBranch}`,
+          `check protected branch rule for ${options.branch}`,
+          { host: remote.host, ok: [404] },
+        );
+        branchProtected = ruleRes.status !== 404;
+      }
+    }
+    const branchField = branchProtected === undefined ? {} : { branchProtected };
     if (status === 403 || status === 404) {
       return {
         available: true,
         protectedAvailable: false,
+        ...branchField,
         reason:
           "Protected environments require GitLab Premium or Ultimate; project-level environment_scope CI/CD variables still work on GitLab Free.",
       };
     }
-    return { available: true, protectedAvailable: true };
+    return { available: true, protectedAvailable: true, ...branchField };
   }
 
   async ensureEnvironment(remote: GitPlatformRemote, name: string): Promise<void> {
@@ -359,7 +393,7 @@ export class GitLabClient implements GitPlatformClient {
     name: string,
     value: string,
     options?: GitPlatformSecretOptions,
-  ): Promise<void> {
+  ): Promise<GitPlatformSetSecretResult> {
     const scope = options?.environment ?? "*";
     const asFile = /[\r\n]/.test(value);
     const storedValue = asFile && !value.endsWith("\n") ? `${value}\n` : value;
@@ -394,6 +428,7 @@ export class GitLabClient implements GitPlatformClient {
         { host: remote.host, body: createPayload },
       );
     }
+    return asFile ? {} : { masked };
   }
 
   async secretExists(
