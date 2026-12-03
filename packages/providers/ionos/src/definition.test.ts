@@ -387,6 +387,11 @@ describe("IONOS Cloud's cloud provider definition", () => {
     expect(block('resource "ionoscloud_server" "this" {')).toContain(
       "  ssh_keys = [var.ssh_public_key]\n",
     );
+    // The key's text is the server's ssh_key_id, which the app's other servers take.
+    expect(mainTf()).toContain("  ssh_key_id = var.ssh_public_key\n");
+    expect(definition.terraform.module.files["outputs.tf"]).toContain(
+      "  value       = local.ssh_key_id\n",
+    );
   });
 
   it("ignores what IONOS can't change after creation, and tells drift the server's attributes", () => {
@@ -460,9 +465,7 @@ describe("IONOS Cloud's cloud provider definition", () => {
       "  image_name    = data.ionoscloud_image.this.id",
       "    size      = local.size.disk_gb",
       '    disk_type = "ESSENTIAL"',
-      // The provider passes user_data to IONOS as it is, and IONOS takes it base64-encoded.
-      // biome-ignore lint/suspicious/noTemplateCurlyInString: HCL interpolation, not JavaScript.
-      '    user_data = base64encode(templatefile("${path.module}/cloud-init.yaml.tftpl", {',
+      "    user_data = local.user_data",
       '    key   = "managedby"',
       '    value = "opscrew"',
       '    key   = "app"',
@@ -472,7 +475,14 @@ describe("IONOS Cloud's cloud provider definition", () => {
     }
     // The key is IONOS's way in; OpsCrew sets no password.
     expect(server).not.toMatch(/image_password/);
-    expect(mainTf()).toContain('  app_label = replace(lower(var.app), "/[^a-z0-9]/", "")\n');
+    const main = mainTf();
+    expect(main).toContain('  app_label = replace(lower(var.app), "/[^a-z0-9]/", "")\n');
+    // The disk's first boot, a local as on the other providers. The provider passes user_data to
+    // IONOS as it is, and IONOS takes it base64-encoded.
+    expect(main).toContain(
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: HCL interpolation, not JavaScript.
+      '  user_data = base64encode(templatefile("${path.module}/cloud-init.yaml.tftpl", {\n    ssh_public_key  = var.ssh_public_key\n',
+    );
   });
 
   it("puts the server's NIC on the public LAN with the reserved address and its firewall on", () => {
@@ -501,7 +511,7 @@ describe("IONOS Cloud's cloud provider definition", () => {
       '    { name = "HTTP", protocol = "TCP", port = 80 },',
       '    { name = "HTTPS", protocol = "TCP", port = 443 },',
       '    { name = "HTTP/3", protocol = "UDP", port = 443 },',
-      "      for rule in var.web ? local.web_ports : [] :",
+      "      for rule in var.web ? local.web_rules : [] :",
       '    [{ name = "Ping", protocol = "ICMP", port = null, cidr = "0.0.0.0/0" }],',
       "      for port in var.wireguard_port[*] :",
       '      { name = "WireGuard", protocol = "UDP", port = port, cidr = "0.0.0.0/0" }',

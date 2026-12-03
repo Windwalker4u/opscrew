@@ -24,5 +24,5 @@ output "server_name" {
 # a key, so this is the key's public half, which the app's other servers take as text too.
 output "ssh_key_id" {
   description = "Public half of the deploy key, for the app's other servers on IONOS Cloud."
-  value       = var.ssh_public_key
+  value       = local.ssh_key_id
 }

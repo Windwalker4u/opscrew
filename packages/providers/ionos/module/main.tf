@@ -18,11 +18,24 @@ locals {
   # IONOS takes only lower-case letters and digits in a label (my-shop becomes myshop).
   app_label = replace(lower(var.app), "/[^a-z0-9]/", "")
 
+  # IONOS keeps no copy of a key, so the server's ssh_key_id is the deploy key's text, which the
+  # app's other servers take as text too.
+  ssh_key_id = var.ssh_public_key
+
+  # The disk's first boot. The provider passes user_data to IONOS as it is, and IONOS takes it
+  # base64-encoded. The scheduled check's key goes in as a second authorized key (YAML-quoted);
+  # none without it.
+  user_data = base64encode(templatefile("${path.module}/cloud-init.yaml.tftpl", {
+    ssh_public_key  = var.ssh_public_key
+    check_key_entry = var.check_key_line == "" ? "" : "\n      - ${jsonencode(var.check_key_line)}"
+    web             = var.web
+  }))
+
   # The server has no IPv6 address, so the NIC firewall holds IPv4 networks only.
   ssh_ipv4  = distinct([for cidr in var.ssh_allowed_cidrs : cidr if !strcontains(cidr, ":")])
   http_ipv4 = distinct([for cidr in var.http_allowed_cidrs : cidr if !strcontains(cidr, ":")])
 
-  web_ports = [
+  web_rules = [
     { name = "HTTP", protocol = "TCP", port = 80 },
     { name = "HTTPS", protocol = "TCP", port = 443 },
     { name = "HTTP/3", protocol = "UDP", port = 443 },
@@ -38,7 +51,7 @@ locals {
     ],
     # Ports 80 and 443, only on a server that serves the web.
     flatten([
-      for rule in var.web ? local.web_ports : [] :
+      for rule in var.web ? local.web_rules : [] :
       [for cidr in local.http_ipv4 : merge(rule, { cidr = cidr })]
     ]),
     [{ name = "Ping", protocol = "ICMP", port = null, cidr = "0.0.0.0/0" }],
@@ -95,14 +108,7 @@ resource "ionoscloud_server" "this" {
     name      = var.name
     size      = local.size.disk_gb
     disk_type = "ESSENTIAL"
-
-    # The provider passes user_data to IONOS as it is, and IONOS takes it base64-encoded. The
-    # scheduled check's key goes in as a second authorized key (YAML-quoted); none without it.
-    user_data = base64encode(templatefile("${path.module}/cloud-init.yaml.tftpl", {
-      ssh_public_key  = var.ssh_public_key
-      check_key_entry = var.check_key_line == "" ? "" : "\n      - ${jsonencode(var.check_key_line)}"
-      web             = var.web
-    }))
+    user_data = local.user_data
   }
 
   # The reserved address on the public LAN. The firewall is on from the start with no rule, which
