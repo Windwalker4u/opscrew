@@ -105,8 +105,11 @@ describe("034 each worker is an ECS service of its own (#87)", () => {
     it(`${name}: one service per worker, no load balancer, no port, its copies`, () => {
       const { compute } = rendered(target([...sets]));
       const workers = block(compute, "locals {\n  workers = {");
-      expect(workers).toMatch(/queue = \{\n\s+count\s+= 2\n\s+single = false\n\s+\}/);
-      expect(workers).toMatch(/beat = \{\n\s+count\s+= 1\n\s+single = true\n\s+\}/);
+      // Without a size of their own, the web task's; ECS's default stop timeout.
+      expect(workers).toMatch(
+        /queue = \{\n\s+count\s+= 2\n\s+single\s+= false\n\s+cpu\s+= "256"\n\s+memory\s+= "512"\n\s+stop_timeout = 30\n\s+\}/,
+      );
+      expect(workers).toMatch(/beat = \{\n\s+count\s+= 1\n\s+single\s+= true\n/);
 
       const service = block(compute, 'resource "aws_ecs_service" "worker"');
       expect(attr(service, "for_each")).toBe("local.workers");
@@ -123,6 +126,9 @@ describe("034 each worker is an ECS service of its own (#87)", () => {
       const td = block(compute, 'resource "aws_ecs_task_definition" "worker"');
       expect(attr(td, "for_each")).toBe("local.workers");
       expect(attr(td, "family")).toBe('"opscrew-${var.app_name}-${var.environment}-${each.key}"');
+      expect(attr(td, "cpu")).toBe("each.value.cpu");
+      expect(attr(td, "memory")).toBe("each.value.memory");
+      expect(attr(td, "stopTimeout")).toBe("each.value.stop_timeout");
       expect(td).not.toContain("portMappings");
       expect(td).toMatch(/name\s+= each\.key/);
       expect(td).toContain('"awslogs-stream-prefix" = each.key');
@@ -282,6 +288,83 @@ describe("034 the deploy rolls the release out to every worker (#87)", () => {
         { name: "queue", command: "run ${{ secrets.X }}", count: 1, single: false },
       ]),
     ).toThrow(/worker queue's command[\s\S]*GitHub Actions would evaluate/);
+  });
+});
+
+describe("034 a worker runs at its own memory and stop grace (#87)", () => {
+  const sized: readonly ManagedCloudWorker[] = [
+    { name: "queue", command: "run queue", count: 1, single: false, memoryMb: 256 },
+    {
+      name: "horizon",
+      command: "php artisan horizon",
+      count: 1,
+      single: false,
+      memoryMb: 768,
+      stopGraceSeconds: 90,
+    },
+    { name: "export", command: "run export", count: 1, single: false, memoryMb: 3000 },
+    { name: "drain", command: "run drain", count: 1, single: false, stopGraceSeconds: 600 },
+  ];
+  const sizes = (workflow: string) =>
+    Object.fromEntries(
+      Object.entries(workerTaskDefinitions(workflow)).map(([name, td]) => {
+        const [container] = (td.containerDefinitions ?? []) as Array<Record<string, unknown>>;
+        return [name, [td.cpu, td.memory, container?.stopTimeout]];
+      }),
+    );
+
+  it("Fargate: the smallest size AWS allows that holds the worker's memory, at the web task's CPU or more", () => {
+    const { workflow, compute } = rendered(target(), sized);
+    expect(sizes(workflow)).toEqual({
+      // 0.25 vCPU takes 512 MiB at least.
+      queue: ["256", "512", 30],
+      horizon: ["256", "1024", 90],
+      // 0.25 vCPU takes 2 GB at most, so 0.5 vCPU with 3 GB.
+      export: ["512", "3072", 30],
+      // ECS waits at most 120 seconds before it kills a container.
+      drain: ["256", "512", 120],
+    });
+    // The HCL's task definitions have the same sizes.
+    expect(block(compute, "locals {\n  workers = {")).toMatch(
+      /export = \{\n[^}]*cpu\s+= "512"\n\s+memory\s+= "3072"\n\s+stop_timeout = 30\n/,
+    );
+  });
+
+  it("ECS on EC2: the worker's own memory, at the web task's CPU", () => {
+    const { workflow } = rendered(
+      target([
+        "compute.service=ecs-ec2",
+        "compute.desiredCount=4",
+        "compute.instanceType=t4g.large",
+      ]),
+      sized,
+    );
+    expect(sizes(workflow)).toEqual({
+      queue: ["256", "256", 30],
+      horizon: ["256", "768", 90],
+      export: ["256", "3000", 30],
+      drain: ["256", "512", 120],
+    });
+  });
+
+  it("the fit check counts each worker's own memory", () => {
+    const ec2 = target(["compute.service=ecs-ec2", "compute.desiredCount=2"]);
+    // Six small workers: 1 web (512) + 3 × 256 per instance, twice over, is 2560 MB.
+    expect(() =>
+      rendered(ec2, [{ name: "small", command: "run", count: 6, single: false, memoryMb: 256 }]),
+    ).not.toThrow();
+    // Two large ones: 1 web + 1 × 1536 per instance, twice over, is 4096 MB of about 3686.
+    expect(() =>
+      rendered(ec2, [{ name: "large", command: "run", count: 2, single: false, memoryMb: 1536 }]),
+    ).toThrow(/Two copies of the ECS tasks[\s\S]*4096 MB[\s\S]*the workers' memoryMb/);
+  });
+
+  it("refuses a worker memory Fargate can't run", () => {
+    expect(() =>
+      rendered(target(), [
+        { name: "huge", command: "run", count: 1, single: false, memoryMb: 200_000 },
+      ]),
+    ).toThrow(/worker huge[\s\S]*Fargate/);
   });
 });
 

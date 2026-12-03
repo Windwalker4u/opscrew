@@ -83,8 +83,21 @@ describe("034 AWS compute pricing follows the architecture (#87)", () => {
       preset: "balanced",
     }).target;
     expect(withWorkers.components.compute?.config.workerTasks).toBe(2);
+    // Without a NAT Gateway each worker task has its own public IPv4 address too.
     expect(computeUsd(withWorkers) - computeUsd(designed("balanced"))).toBeCloseTo(
-      2 * fargateTaskUsd("arm64", 0.25, 0.5),
+      2 * (fargateTaskUsd("arm64", 0.25, 0.5) + IPV4_MONTH),
+      1,
+    );
+  });
+
+  it("Fargate behind a NAT Gateway: the tasks have no public IPv4 address to pay for (#87)", () => {
+    const ha = designed("production-ha");
+    expect(ha.components.network?.config.natGateway).toBe(true);
+    // Two 0.5 vCPU / 1 GB tasks + the ALB ($18) + the one address every estimate counts.
+    expect(computeUsd(ha)).toBeCloseTo(2 * fargateTaskUsd("arm64", 0.5, 1) + 18 + IPV4_MONTH, 1);
+    const noNat = applyAwsOverrides(ha, ["network.natGateway=false"]);
+    expect(noNat.deltaMonthlyUsd).toBeCloseTo(
+      2 * IPV4_MONTH - (ha.components.network?.monthlyCostUsd ?? 0),
       1,
     );
   });

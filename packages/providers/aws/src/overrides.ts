@@ -212,8 +212,7 @@ export function applyAwsOverrides(
   // Refuses an architecture AWS doesn't run, or one the compute's hardware doesn't, at --set time.
   awsComputeArchitecture(parsed.data);
   // And an ECS on EC2 task size two copies of which don't fit one instance.
-  const workerTasks = parsed.data.components.compute?.config.workerTasks;
-  checkEcsEc2Fit(parsed.data, typeof workerTasks === "number" ? workerTasks : 0);
+  checkEcsEc2Fit(parsed.data);
   // Reprices the compute once all its fields are set: its architecture, instance type or size.
   const compute = parsed.data.components.compute;
   const repriced = computeChanged ? awsComputeMonthlyPrice(parsed.data) : undefined;

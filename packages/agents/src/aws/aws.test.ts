@@ -1566,10 +1566,14 @@ describe("AWS runs the app's workers on ECS (#87)", () => {
     });
     const compute = await readFile(path.join(root, designed.plan.infra.dir, "compute.tf"), "utf8");
     expect(compute).toContain('resource "aws_ecs_service" "worker"');
-    expect(compute).toMatch(/workers = \{\n\s+worker = \{\n\s+count\s+= 1\n\s+single = false/);
+    // The plan's 256 MB on Fargate's smallest size (0.25 vCPU, 512 MiB) and its 30 s stop grace.
+    expect(compute).toMatch(
+      /workers = \{\n\s+worker = \{\n\s+count\s+= 1\n\s+single\s+= false\n\s+cpu\s+= "256"\n\s+memory\s+= "512"\n\s+stop_timeout = 30\n/,
+    );
     const workflowPath = result.renderedFiles.find((f) => f.startsWith(".github/workflows/"));
     const workflow = await readFile(path.join(root, workflowPath ?? ""), "utf8");
     expect(workflow).toContain('\\"command\\":[\\"node\\",\\"dist/worker.js\\"]');
+    expect(workflow).toContain('\\"stopTimeout\\":30');
 
     const drift = await runAwsDrift(deps, {
       plan: designed.plan,
@@ -1642,6 +1646,54 @@ describe("AWS runs the app's workers on ECS (#87)", () => {
     });
     expect(designed.plan.processes.workers).toEqual([]);
     expect(designed.target.components.compute?.config).not.toHaveProperty("workerTasks");
+  });
+
+  it("on ECS on EC2, design checks the instances hold the workers at their own memory", async () => {
+    const { deps } = await createTestDeps();
+    await withWorkers(deps);
+    const ec2 = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      setFlags: ["compute.service=ecs-ec2", "compute.desiredCount=2"],
+      allowWorkspaceFallback: true,
+    });
+    expect(ec2.target.components.compute?.config).toMatchObject({
+      workerTasks: 1,
+      workerMemoryMb: 256,
+    });
+    // Many small workers fit where the web task's size wouldn't: 1 web (512) + 3 × 256 per
+    // instance, twice over, is 2560 MB of a t4g.medium's about 3686; at 512 each, 4096.
+    const facts = sampleFacts();
+    await writeArtifact("architecture", deps.paths.files.architecture, {
+      ...sampleArchitecture(),
+      facts: {
+        ...facts,
+        workers: [
+          {
+            name: "worker",
+            command: "node dist/worker.js",
+            source: "procfile",
+            single: false,
+            evidence: ["Procfile"],
+          },
+        ],
+      },
+    });
+    const [worker] = ec2.plan.processes.workers;
+    if (worker === undefined) throw new Error("no worker designed");
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...ec2.plan,
+      processes: { ...ec2.plan.processes, workers: [{ ...worker, count: 6 }] },
+      updatedAt: "2026-11-27T13:00:00.000Z",
+    });
+    const many = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      setFlags: ["compute.service=ecs-ec2", "compute.desiredCount=2"],
+      allowWorkspaceFallback: true,
+    });
+    expect(many.target.components.compute?.config).toMatchObject({
+      workerTasks: 6,
+      workerMemoryMb: 256,
+    });
   });
 
   it("steers an app with workers away from Lambda, and refuses a compute that runs only the web process", async () => {

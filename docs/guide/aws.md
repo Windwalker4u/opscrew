@@ -119,12 +119,14 @@ your app's address, and the `CNAME` target for your domain. A worker app with no
 load balancer.
 
 Each of your app's workers (`processes.workers` in `opscrew/plan.yaml`) runs on ECS as its own
-service: your app's image with the worker's command, the web task's size and secrets, no load
-balancer and no port, as many copies as its `count`. Design adds the workers it finds with their
-command, keeps your edits on a re-design, and prices a task for each copy that runs. A worker
-marked `single` (a scheduler) stops its old copy before the new one starts, so it never runs
-twice. Lambda and Lightsail run only the web process, so design refuses them for an app with
-workers.
+service: your app's image with the worker's command and the web task's secrets, no load balancer
+and no port, as many copies as its `count`. It gets its own `memoryMb` (on Fargate, the smallest
+size AWS allows that holds it, at the web task's CPU or more) and waits `stopGraceSeconds` for a
+stopping copy, at most 120 seconds, ECS's limit. Design adds the workers it finds with their
+command, keeps your edits on a re-design, and prices a task for each copy that runs, at the web
+task's size. A worker marked `single` (a scheduler) stops its old copy before the new one starts,
+so it never runs twice. Lambda and Lightsail run only the web process, so design refuses them for
+an app with workers.
 
 Until the first deploy, ECS runs a small placeholder (busybox from Amazon ECR Public) that answers
 on your app's port and health route, so the service is healthy from the first apply. The first
@@ -144,11 +146,12 @@ nothing else: there is no SSH. The group keeps exactly that count; to run more, 
 `compute.desiredCount`, which reprices the design.
 
 Each instance must hold two copies of the tasks it runs (its web task and its share of the
-workers'), since a deploy starts each new copy beside the old one. Design refuses a
-`compute.memoryMb` or `compute.cpu` that doesn't fit, counting about 10% of the instance's memory
-as the system's, and says what to change. When AWS publishes a newer ECS-optimized image, the next
-`opscrew provision` shows it in its plan, and its apply replaces the instances, keeping at least
-half of them in service while ECS moves their tasks onto the others.
+workers', at their own memory), since a deploy starts each new copy beside the old one. Design
+refuses a `compute.memoryMb`, `compute.cpu` or worker memory that doesn't fit, counting about 10%
+of the instance's memory as the system's, and says what to change. When AWS publishes a newer
+ECS-optimized image, the next `opscrew provision` shows it in its plan, and its apply replaces the
+instances while ECS moves their tasks onto the others: one instance's replacement starts before
+it stops, and with more, at least half of them stay in service.
 
 With `pins.existingVpcId`, OpsCrew uses your VPC's subnets: a subnet is public when its route table
 (its own, or the VPC's main route table when it has none) has a `0.0.0.0/0` route to an internet
@@ -211,8 +214,8 @@ price follows the architecture: Fargate and Lambda event functions at their x86_
 and EC2 at the instance type's own price (OpsCrew knows the t4g, t3 and t3a types; for any other
 type the design says it has no price and leaves the instance out of the estimate). ECS on EC2 is
 priced per instance: the instance, its 30 GiB root volume and, without a NAT Gateway, its public
-IPv4 address. Lightsail is
-priced by its power (nano, micro or small) times its scale.
+IPv4 address. On Fargate each web and worker task has a public IPv4 address without a NAT Gateway,
+and none behind one. Lightsail is priced by its power (nano, micro or small) times its scale.
 
 The deploy workflow builds the image on GitHub's standard runner with Docker Buildx, for the
 compute's architecture: an arm64 image through QEMU emulation, which makes the build slower than a

@@ -32,22 +32,35 @@ const PRESETS: readonly AwsPreset[] = ["lean", "balanced", "production-ha"];
 /** The AWS computes on which OpsCrew runs only the app's web process, never a worker (#87). */
 const WEB_ONLY_COMPUTES: readonly string[] = ["lambda-web", "lambda-event", "lightsail-containers"];
 
+/** The copies and the largest memory of the plan's enabled workers. */
+interface WorkerLoad {
+  readonly tasks: number;
+  readonly largestMemoryMb: number;
+}
+
 /**
- * `target` with a worker task priced for each of the `workerTasks` copies of the plan's enabled
- * workers, on ECS, where each worker runs as its own service (#87); the plugin reprices it.
+ * `target` with a worker task priced for each copy of the plan's enabled workers, on ECS, where
+ * each worker runs as its own service (#87), and the largest worker's memory, which the plugin's
+ * check that ECS on EC2's instances hold them reads (kept on Fargate too, so a `--set` to ECS on
+ * EC2 is checked with it); the plugin reprices it.
  */
 function withWorkerTasks(
   plugin: LoadedAwsPlugin,
   target: AwsTarget,
-  workerTasks: number,
+  load: WorkerLoad,
 ): { target: AwsTarget; afterMonthlyUsd?: number } {
   if (target.compute !== "ecs-fargate" && target.compute !== "ecs-ec2") return { target };
-  const priced = target.components.compute?.config.workerTasks;
-  if ((typeof priced === "number" ? priced : 0) === workerTasks) return { target };
-  const repriced = plugin.applyOverrides({
-    target,
-    setFlags: [`compute.workerTasks=${workerTasks}`],
-  });
+  const config = target.components.compute?.config ?? {};
+  const setFlags = [
+    ...((typeof config.workerTasks === "number" ? config.workerTasks : 0) === load.tasks
+      ? []
+      : [`compute.workerTasks=${load.tasks}`]),
+    ...(load.tasks > 0 && config.workerMemoryMb !== load.largestMemoryMb
+      ? [`compute.workerMemoryMb=${load.largestMemoryMb}`]
+      : []),
+  ];
+  if (setFlags.length === 0) return { target };
+  const repriced = plugin.applyOverrides({ target, setFlags });
   return {
     target: AwsTargetSchema.parse(repriced.target),
     afterMonthlyUsd: repriced.afterMonthlyUsd,
@@ -158,9 +171,11 @@ export async function runAwsDesign(
   // The app's workers (#87): those the analysis found with a command, the previous plan's edits
   // and the user's own; a worker task priced for each copy of those that run.
   const designed = designWorkers({ facts, requirements, previous });
-  const workerTasks = designed.workers
-    .filter((worker) => worker.enabled)
-    .reduce((sum, worker) => sum + worker.count, 0);
+  const running = designed.workers.filter((worker) => worker.enabled);
+  const workerLoad: WorkerLoad = {
+    tasks: running.reduce((sum, worker) => sum + worker.count, 0),
+    largestMemoryMb: Math.max(0, ...running.map((worker) => worker.memoryMb)),
+  };
 
   const recommendedPreset = defaultPresetFor(requirements);
   const designedByPreset = new Map<
@@ -179,7 +194,7 @@ export async function runAwsDesign(
     const { target, afterMonthlyUsd } = withWorkerTasks(
       plugin,
       AwsTargetSchema.parse(raw.target),
-      workerTasks,
+      workerLoad,
     );
     designedByPreset.set(preset, {
       target,
@@ -271,13 +286,13 @@ export async function runAwsDesign(
       `Applied ${overridden.applied.length} override(s): monthly estimate $${overridden.beforeMonthlyUsd.toFixed(2)} -> $${overridden.afterMonthlyUsd.toFixed(2)} (${sign}$${overridden.deltaMonthlyUsd.toFixed(2)}/mo).`,
     );
     // A --set may have moved the app to ECS, or set compute.workerTasks: the plan's workers decide.
-    finalTarget = withWorkerTasks(plugin, finalTarget, workerTasks).target;
+    finalTarget = withWorkerTasks(plugin, finalTarget, workerLoad).target;
   }
-  const running = designed.workers.filter((worker) => worker.enabled).map((w) => w.name);
-  if (running.length > 0 && WEB_ONLY_COMPUTES.includes(finalTarget.compute)) {
+  const names = running.map((worker) => worker.name);
+  if (names.length > 0 && WEB_ONLY_COMPUTES.includes(finalTarget.compute)) {
     throw new OpsCrewError(
       "INVALID_INPUT",
-      `The app's workers (${running.join(", ")}) would never run: OpsCrew runs only the web process on ${finalTarget.compute}.`,
+      `The app's workers (${names.join(", ")}) would never run: OpsCrew runs only the web process on ${finalTarget.compute}.`,
       {
         hint: "Pick a compute that runs them (--set compute.service=ecs-fargate), or turn them off with enabled: false in processes.workers of opscrew/plan.yaml, then run opscrew design again.",
       },

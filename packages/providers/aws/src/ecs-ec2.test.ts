@@ -277,6 +277,11 @@ describe("034 ECS on EC2 refuses a task two copies of which don't fit one instan
       /web and 3 worker tasks per instance[\s\S]*4096 MB/,
     );
     expect(ec2Target(["compute.workerTasks=4"])).toBeDefined();
+    // The workers' own memory (compute.workerMemoryMb, the largest), when design knows it.
+    expect(ec2Target(["compute.workerTasks=6", "compute.workerMemoryMb=256"])).toBeDefined();
+    expect(() => ec2Target(["compute.workerTasks=2", "compute.workerMemoryMb=1536"])).toThrow(
+      /web and 1 worker task per instance[\s\S]*4096 MB/,
+    );
   });
 
   it("the HCL refuses what the plan's workers add up to, as design does", () => {
@@ -309,10 +314,22 @@ describe("034 ECS on EC2 instances take each new ECS-optimized AMI (#87)", () =>
     // ECS's managed termination protection keeps every instance with tasks scale-in protected:
     // Refresh replaces them, where the default would wait an hour and fail.
     expect(attr(asg, "scale_in_protected_instances")).toBe('"Refresh"');
+    // Two or more instances: terminate first, keeping at least half in service.
     expect(attr(asg, "min_healthy_percentage")).toBe("50");
     expect(attr(asg, "max_healthy_percentage")).toBe("100");
     // Not max_instance_lifetime: Auto Scaling never ends a scale-in protected instance's life.
     expect(attr(asg, "max_instance_lifetime")).toBeUndefined();
+  });
+
+  it("one instance: the refresh launches its replacement first, so there is always one", () => {
+    const asg = block(
+      compute(ec2Target(["compute.desiredCount=1"])),
+      'resource "aws_autoscaling_group" "ecs"',
+    );
+    expect(attr(asg, "min_size")).toBe("1");
+    expect(attr(asg, "scale_in_protected_instances")).toBe('"Refresh"');
+    expect(attr(asg, "min_healthy_percentage")).toBe("100");
+    expect(attr(asg, "max_healthy_percentage")).toBe("200");
   });
 
   it("ECS drains each replaced instance's tasks onto the others first", () => {

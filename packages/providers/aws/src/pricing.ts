@@ -212,7 +212,7 @@ const LIGHTSAIL_POWER_MONTHLY_USD: Readonly<Record<string, number>> = {
  * `undefined` for a compute OpsCrew has no price model for.
  *
  * - `ecs-fargate`: the web and worker tasks at the architecture's Fargate rate, the ALB (`alb`)
- *   and a public IPv4 address per web task plus one.
+ *   and a public IPv4 address per task (none behind the NAT Gateway) plus one.
  * - `ecs-ec2`: the instances of `ecsEc2Capacity` (each with its root volume, and its public IPv4
  *   address unless it sits behind the NAT Gateway, `awsBehindNat`), and the ALB.
  * - `ec2-compose`: one `instanceType` host with its disk and public IPv4 address.
@@ -242,13 +242,13 @@ export function awsComputeMonthlyPrice(
 
   switch (compute) {
     case "ecs-fargate": {
-      const replicas = num("desiredCount", 1);
-      const tasks = replicas + num("workerTasks", 0);
+      const tasks = num("desiredCount", 1) + num("workerTasks", 0);
       const task = fargateTaskMonthlyUsd(num("cpu", 256), num("memoryMb", 512), arch);
+      // A public IPv4 address per task, web and worker alike (assign_public_ip), unless the tasks
+      // sit behind the NAT Gateway with none (#87); and one more, as every estimate counts.
+      const addresses = (awsBehindNat(target) ? 0 : tasks) + 1;
       return withNote(
-        regionalUsd(task * tasks, region) +
-          alb +
-          AWS_UNIT_RATES_USD.publicIpv4Monthly * (replicas + 1),
+        regionalUsd(task * tasks, region) + alb + AWS_UNIT_RATES_USD.publicIpv4Monthly * addresses,
         undefined,
       );
     }

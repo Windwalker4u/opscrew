@@ -74,6 +74,10 @@ export interface ManagedCloudWorker {
   readonly count: number;
   /** A scheduler that must never run twice, not even for a moment during a deploy. */
   readonly single: boolean;
+  /** Its memory in MB; absent: the web process's. */
+  readonly memoryMb?: number;
+  /** Seconds a stopping copy gets to finish its job; absent: the platform's default. */
+  readonly stopGraceSeconds?: number;
 }
 
 /** Out-of-band secret write performed after plan-hash approval (never embedded in Terraform state). */

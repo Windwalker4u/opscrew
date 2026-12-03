@@ -542,7 +542,7 @@ export function designAwsTarget(input: DesignAwsInput): DesignAwsResult {
     },
   });
 
-  checkEcsEc2Fit(target, workerTasks);
+  checkEcsEc2Fit(target);
   const estimate = estimateAwsMonthlyCost(target);
   return {
     target,

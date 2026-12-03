@@ -55,7 +55,12 @@ const VARIANTS: ReadonlyArray<{
   {
     name: "ecs-ec2 with workers, HTTPS",
     preset: "balanced",
-    sets: ["compute.service=ecs-ec2", "compute.desiredCount=2", "edge.httpsListener=true"],
+    sets: [
+      "compute.service=ecs-ec2",
+      "compute.desiredCount=2",
+      "compute.instanceType=t4g.large",
+      "edge.httpsListener=true",
+    ],
     workers: true,
   },
   {
@@ -64,10 +69,24 @@ const VARIANTS: ReadonlyArray<{
     sets: [
       "compute.service=ecs-ec2",
       "compute.desiredCount=2",
+      "compute.instanceType=t4g.large",
       "pins.existingVpcId=vpc-0123456789abcdef0",
       "pins.noNat=true",
     ],
     appKind: "worker",
+    workers: true,
+  },
+  {
+    name: "existing VPC, ecs-fargate worker, no NAT",
+    preset: "balanced",
+    sets: ["pins.existingVpcId=vpc-0123456789abcdef0", "pins.noNat=true"],
+    appKind: "worker",
+    workers: true,
+  },
+  {
+    name: "ecs-ec2 with workers, one instance",
+    preset: "balanced",
+    sets: ["compute.service=ecs-ec2", "compute.desiredCount=1", "compute.instanceType=t4g.large"],
     workers: true,
   },
   {
@@ -135,7 +154,14 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
         ...(variant.workers === true
           ? {
               workers: [
-                { name: "queue", command: "celery -A shop worker", count: 2, single: false },
+                {
+                  name: "queue",
+                  command: "celery -A shop worker",
+                  count: 2,
+                  single: false,
+                  memoryMb: 768,
+                  stopGraceSeconds: 300,
+                },
                 { name: "beat", command: "celery -A shop beat", count: 1, single: true },
               ],
             }

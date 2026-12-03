@@ -82,7 +82,14 @@ export function awsSecretNames(plan: DeployPlan): string[] {
 export function awsWorkers(plan: DeployPlan): ManagedCloudWorker[] {
   return plan.processes.workers
     .filter((worker) => worker.enabled)
-    .map(({ name, command, count, single }) => ({ name, command, count, single }));
+    .map(({ name, command, count, single, memoryMb, stopGraceSeconds }) => ({
+      name,
+      command,
+      count,
+      single,
+      memoryMb,
+      stopGraceSeconds,
+    }));
 }
 
 /** Whether the target keeps the app's secrets together in one Secrets Manager secret. */

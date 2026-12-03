@@ -15,11 +15,14 @@ import { type AwsAppSecrets, awsAppSecrets } from "./app-secrets";
 import { awsComputeArchitecture } from "./architecture";
 import { AwsProviderError } from "./connector";
 import {
+  type AwsEcsTaskSettings,
   checkedWorkers,
   type EcsContainerRefs,
   ecsAppContainer,
   ecsTaskSettings,
   ecsWorkerCommand,
+  ecsWorkerStopTimeout,
+  ecsWorkerTaskSettings,
 } from "./ecs-task";
 
 /** Commit-pinned official GitHub Actions (avoiding mutable tags). */
@@ -213,16 +216,24 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): string {
     secretValueFrom: (name) =>
       secrets.store === "secrets-manager" ? `:${name}::` : `parameter${secrets.ssmPath}/${name}`,
   };
-  const taskDefinitionOf = (family: string, container: ReturnType<typeof ecsAppContainer>) => ({
+  const taskDefinitionOf = (
+    family: string,
+    settings: AwsEcsTaskSettings,
+    container: ReturnType<typeof ecsAppContainer>,
+  ) => ({
     family,
-    networkMode: task.networkMode,
-    requiresCompatibilities: [task.launchType],
-    cpu: String(task.cpu),
-    memory: String(task.memoryMb),
-    runtimePlatform: { cpuArchitecture: task.cpuArchitecture, operatingSystemFamily: "LINUX" },
+    networkMode: settings.networkMode,
+    requiresCompatibilities: [settings.launchType],
+    cpu: String(settings.cpu),
+    memory: String(settings.memoryMb),
+    runtimePlatform: { cpuArchitecture: settings.cpuArchitecture, operatingSystemFamily: "LINUX" },
     containerDefinitions: [container],
   });
-  const taskDefinition = taskDefinitionOf(serviceName, ecsAppContainer(task, refs, secrets.names));
+  const taskDefinition = taskDefinitionOf(
+    serviceName,
+    task,
+    ecsAppContainer(task, refs, secrets.names),
+  );
   const workers = checkedWorkers(input.workers);
   for (const worker of workers) {
     // GitHub evaluates `${{ … }}` anywhere in a workflow, `env:` values included.
@@ -234,16 +245,21 @@ function ecsDeployStep(input: RenderAwsWorkflowInput): string {
     }
   }
   const workerTaskDefinitions = Object.fromEntries(
-    workers.map((worker) => [
-      worker.name,
-      taskDefinitionOf(
-        `${serviceName}-${worker.name}`,
-        ecsAppContainer({ ...task, port: undefined }, refs, secrets.names, {
-          command: ecsWorkerCommand(worker.command),
-          name: worker.name,
-        }),
-      ),
-    ]),
+    workers.map((worker) => {
+      const settings = ecsWorkerTaskSettings(task, worker);
+      return [
+        worker.name,
+        taskDefinitionOf(
+          `${serviceName}-${worker.name}`,
+          settings,
+          ecsAppContainer(settings, refs, secrets.names, {
+            command: ecsWorkerCommand(worker.command),
+            name: worker.name,
+            stopTimeout: ecsWorkerStopTimeout(worker),
+          }),
+        ),
+      ];
+    }),
   );
   // A parameter's ARN is built from the account; the secret's ends in six characters AWS picked,
   // so the job reads it (the secret's metadata, never its value).

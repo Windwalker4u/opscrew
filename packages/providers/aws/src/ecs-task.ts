@@ -139,59 +139,68 @@ function ecsAvailableMemoryMib(memoryGib: number): number {
   return mib - Math.max(256, Math.ceil(mib * 0.1));
 }
 
-/** Whether an instance of `size` holds `copies` tasks of `cpu` units and `memoryMb`. */
-function ecsEc2Holds(
-  size: { readonly vcpus: number; readonly memoryGib: number },
-  copies: number,
-  cpu: number,
-  memoryMb: number,
-): boolean {
-  // ECS registers 1,024 CPU units per vCPU
-  // (https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_definition_parameters.html).
-  return (
-    copies * memoryMb <= ecsAvailableMemoryMib(size.memoryGib) && copies * cpu <= size.vcpus * 1024
-  );
-}
-
 /**
  * Refuses an `ecs-ec2` task size two copies of which don't fit one instance (#87). A rolling
  * deploy (minimum 100%, maximum 200%) starts each new copy beside the old one, and the instance
  * refresh that brings a new AMI moves one instance's tasks onto another, so each instance must
  * hold two copies of what it runs: its web task (there are as many as instances) and its share of
- * the `workerTasks` worker tasks, which ECS spreads across the instances' zones. Every task has
- * the same size (`compute.cpu`, `compute.memoryMb`). An instance type of unknown size is not
- * checked: its price already says OpsCrew doesn't know it.
+ * the worker tasks, which ECS spreads across the instances' zones; the largest worker copies count
+ * as that share. Workers run at the web task's CPU (`compute.cpu`).
+ *
+ * `workerCopiesMb`: each worker copy's memory, one entry per copy (render knows the workers).
+ * Absent, design's `compute.workerTasks` copies at `compute.workerMemoryMb` (the largest worker's,
+ * which the design writes), else at the web task's `compute.memoryMb`. An instance type of unknown
+ * size is not checked: its price already says OpsCrew doesn't know it.
  */
-export function checkEcsEc2Fit(target: AwsComputeShape, workerTasks: number): void {
+export function checkEcsEc2Fit(target: AwsComputeShape, workerCopiesMb?: readonly number[]): void {
   if (target.compute !== "ecs-ec2") return;
   const { instanceType, instances } = ecsEc2Capacity(target);
   const size = AWS_EC2_INSTANCE_SIZES[instanceType];
   if (size === undefined || instances < 1) return;
   const cfg = target.components.compute?.config ?? {};
-  const cpu = typeof cfg.cpu === "number" ? cfg.cpu : 256;
-  const memoryMb = typeof cfg.memoryMb === "number" ? cfg.memoryMb : 512;
-  const workersEach = Math.ceil(Math.max(0, workerTasks) / instances);
-  const copies = 2 * (1 + workersEach);
-  if (ecsEc2Holds(size, copies, cpu, memoryMb)) return;
+  const num = (key: string, fallback: number) =>
+    typeof cfg[key] === "number" ? (cfg[key] as number) : fallback;
+  const cpu = num("cpu", 256);
+  const memoryMb = num("memoryMb", 512);
+  const copiesMb =
+    workerCopiesMb ??
+    Array.from({ length: Math.max(0, num("workerTasks", 0)) }, () =>
+      num("workerMemoryMb", memoryMb),
+    );
+  const workersEach = Math.ceil(copiesMb.length / instances);
+  const share = [...copiesMb]
+    .sort((a, b) => b - a)
+    .slice(0, workersEach)
+    .reduce((sum, mb) => sum + mb, 0);
+  const needMb = 2 * (memoryMb + share);
+  const needCpu = 2 * (1 + workersEach) * cpu;
+  // ECS registers 1,024 CPU units per vCPU
+  // (https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_definition_parameters.html).
+  const holds = (s: { readonly vcpus: number; readonly memoryGib: number }) =>
+    needMb <= ecsAvailableMemoryMib(s.memoryGib) && needCpu <= s.vcpus * 1024;
+  if (holds(size)) return;
 
   const available = ecsAvailableMemoryMib(size.memoryGib);
   const units = size.vcpus * 1024;
   const family = instanceType.split(".")[0];
   const larger = Object.entries(AWS_EC2_INSTANCE_SIZES)
-    .filter(([type, s]) => type.split(".")[0] === family && ecsEc2Holds(s, copies, cpu, memoryMb))
+    .filter(([type, s]) => type.split(".")[0] === family && holds(s))
     .sort(([, a], [, b]) => a.memoryGib - b.memoryGib || a.vcpus - b.vcpus)[0]?.[0];
   const tasks =
     workersEach === 0
-      ? "one task per instance"
-      : `the web and ${workersEach} worker task${workersEach === 1 ? "" : "s"} per instance`;
-  const smaller = [
-    ...(copies * memoryMb > available
-      ? [`compute.memoryMb to at most ${Math.floor(available / copies)}`]
-      : []),
-    ...(copies * cpu > units ? [`compute.cpu to at most ${Math.floor(units / copies)}`] : []),
-  ].join(" and ");
+      ? `one task per instance, ${cpu} CPU units and ${memoryMb} MB`
+      : `the web and ${workersEach} worker task${workersEach === 1 ? "" : "s"} per instance, ${cpu} CPU units each and ${memoryMb + share} MB in all`;
+  const webMaxMb = Math.floor(available / 2 - share);
   const options = [
-    `set ${smaller}`,
+    ...(needMb > available && webMaxMb >= 128
+      ? [`set compute.memoryMb to at most ${webMaxMb}`]
+      : []),
+    ...(needMb > available && workersEach > 0
+      ? ["lower the workers' memoryMb in processes.workers"]
+      : []),
+    ...(needCpu > units
+      ? [`set compute.cpu to at most ${Math.floor(units / (2 * (1 + workersEach)))}`]
+      : []),
     ...(larger === undefined
       ? []
       : [`pick a larger instance type (--set compute.instanceType=${larger})`]),
@@ -199,8 +208,62 @@ export function checkEcsEc2Fit(target: AwsComputeShape, workerTasks: number): vo
   ];
   throw new AwsProviderError(
     "INVALID_INPUT",
-    `Two copies of the ECS tasks (${tasks}, ${cpu} CPU units and ${memoryMb} MB each) need ${copies * memoryMb} MB and ${copies * cpu} CPU units on one ${instanceType}, which gives ECS about ${available} MB and ${units} CPU units. A rolling deploy starts each new copy beside the old one, so it could never place them. To fix it, ${options.slice(0, -1).join(", ")}${options.length > 1 ? `, or ${options.at(-1)}` : options[0]}.`,
+    `Two copies of the ECS tasks (${tasks}) need ${needMb} MB and ${needCpu} CPU units on one ${instanceType}, which gives ECS about ${available} MB and ${units} CPU units. A rolling deploy starts each new copy beside the old one, so it could never place them. To fix it, ${options.slice(0, -1).join(", ")}${options.length > 1 ? `, or ${options.at(-1)}` : options[0]}.`,
   );
+}
+
+/** `from` to `to` MiB in steps of `step`. */
+function mibRange(from: number, to: number, step: number): number[] {
+  return Array.from({ length: (to - from) / step + 1 }, (_, i) => from + i * step);
+}
+
+/**
+ * Fargate's Linux task sizes, up to 16 vCPU: each CPU value and the memory (MiB) it takes, from
+ * https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-tasks-services.html#fargate-tasks-size
+ * (read 2026-12-03).
+ */
+const FARGATE_TASK_SIZES: ReadonlyArray<readonly [cpu: number, memoryMb: readonly number[]]> = [
+  [256, [512, 1024, 2048]],
+  [512, mibRange(1024, 4096, 1024)],
+  [1024, mibRange(2048, 8192, 1024)],
+  [2048, mibRange(4096, 16384, 1024)],
+  [4096, mibRange(8192, 30720, 1024)],
+  [8192, mibRange(16384, 61440, 4096)],
+  [16384, mibRange(32768, 122880, 8192)],
+];
+
+/**
+ * A worker's task settings (#87): the web task's, with no port and the worker's own memory when it
+ * has one. On EC2 that memory as it is; on Fargate the smallest size AWS allows that holds it, at
+ * the web task's CPU or, when that CPU takes too little memory, the next CPU that takes enough.
+ */
+export function ecsWorkerTaskSettings(
+  task: AwsEcsTaskSettings,
+  worker: ManagedCloudWorker,
+): AwsEcsTaskSettings {
+  const base = { ...task, port: undefined };
+  const wanted = worker.memoryMb;
+  if (wanted === undefined) return base;
+  if (task.launchType === "EC2") return { ...base, memoryMb: wanted };
+  for (const [cpu, memories] of FARGATE_TASK_SIZES) {
+    const memoryMb = cpu < task.cpu ? undefined : memories.find((mb) => mb >= wanted);
+    if (memoryMb !== undefined) return { ...base, cpu, memoryMb };
+  }
+  throw new AwsProviderError(
+    "INVALID_INPUT",
+    `The worker ${worker.name} asks for ${wanted} MB, more than OpsCrew runs a Fargate task with (120 GB at 16 vCPU). Lower its memoryMb in processes.workers of opscrew/plan.yaml, or run it on ECS on EC2 (--set compute.service=ecs-ec2).`,
+  );
+}
+
+/**
+ * ECS waits at most 120 seconds for a container to stop after SIGTERM before it kills it, 30 by
+ * default (`stopTimeout`, task_definition_parameters.html), so a longer stop grace is cut to 120.
+ */
+const ECS_MAX_STOP_TIMEOUT_SECONDS = 120;
+
+/** The seconds ECS gives a stopping worker copy to finish its job (`stopTimeout`) (#87). */
+export function ecsWorkerStopTimeout(worker: ManagedCloudWorker): number {
+  return Math.min(worker.stopGraceSeconds ?? 30, ECS_MAX_STOP_TIMEOUT_SECONDS);
 }
 
 /** A worker's name: an ECS service and task definition family suffix, and an HCL map key. */
@@ -240,6 +303,17 @@ export function checkedWorkers(
         "INVALID_INPUT",
         `The worker ${worker.name}'s command must be one shell command on a single line. ${fix}`,
       );
+    }
+    for (const [field, value] of [
+      ["memoryMb", worker.memoryMb],
+      ["stopGraceSeconds", worker.stopGraceSeconds],
+    ] as const) {
+      if (value !== undefined && (!Number.isInteger(value) || value < 1)) {
+        throw new AwsProviderError(
+          "INVALID_INPUT",
+          `The worker ${worker.name}'s ${field} is ${value}, and it must be a whole number above 0. ${fix}`,
+        );
+      }
     }
   }
   return workers ?? [];
@@ -300,14 +374,20 @@ export function ecsAppContainer<T>(
   task: AwsEcsTaskSettings,
   refs: EcsContainerRefs<T>,
   secretNames: readonly string[],
-  options: { readonly command?: readonly string[]; readonly name?: string | T } = {},
+  options: {
+    readonly command?: readonly string[];
+    readonly name?: string | T;
+    /** A worker's `ecsWorkerStopTimeout`; the web task keeps ECS's default. */
+    readonly stopTimeout?: number | T;
+  } = {},
 ): { readonly [key: string]: EcsContainerValue<T> } {
-  const { command, name = "app" } = options;
+  const { command, name = "app", stopTimeout } = options;
   return {
     name,
     image: refs.image,
     essential: true,
     ...(command === undefined ? {} : { command }),
+    ...(stopTimeout === undefined ? {} : { stopTimeout }),
     ...(task.port === undefined
       ? {}
       : { portMappings: [{ containerPort: task.port, protocol: "tcp" }] }),

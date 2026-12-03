@@ -35,6 +35,8 @@ import {
   ecsEc2Capacity,
   ecsTaskSettings,
   ecsWeb,
+  ecsWorkerStopTimeout,
+  ecsWorkerTaskSettings,
 } from "../ecs-task";
 
 /** Pinned AWS Terraform provider constraint (verified v6.74.0 in `specs/034-aws/research.md` R5). */
@@ -746,6 +748,29 @@ function existingVpcPrecondition(
 `;
 }
 
+/**
+ * In a VPC the user pins, a plan-time stop in plain words when ECS's `who` (its instances on EC2,
+ * its tasks on Fargate) would get no subnet of the list they use (#87): a load balancer has its
+ * own check (two public subnets), but a worker app has none. The `precondition` block, for a
+ * `lifecycle`; empty for the VPC OpsCrew creates.
+ */
+function ecsSubnetPrecondition(
+  ctx: RenderAwsHclContext,
+  useNat: boolean,
+  who: "instances" | "tasks",
+): string {
+  const vpcId = ctx.target.pins.existingVpcId;
+  if (vpcId === undefined) return "";
+  const kind = useNat
+    ? `private subnets (no 0.0.0.0/0 route to an internet gateway), and the ECS ${who} need one: behind the NAT Gateway they have no public IP`
+    : `public subnets (a 0.0.0.0/0 route to an internet gateway), and the ECS ${who} need one: without a NAT Gateway they reach ECS and ECR through a public IP`;
+  return `    precondition {
+      condition     = length(local.${useNat ? "private" : "public"}_subnet_ids) >= 1
+      error_message = "The VPC ${hclString(vpcId)} has no ${kind}. Add one, or remove pins.existingVpcId to let OpsCrew create the VPC."
+    }
+`;
+}
+
 /** The internet-facing Application Load Balancer in front of the ECS web tasks. */
 function renderEcsLoadBalancer(ctx: RenderAwsHclContext, port: number): string {
   const targets = ecsTargetPorts(ctx, port);
@@ -873,24 +898,10 @@ function renderEcsEc2Capacity(ctx: RenderAwsHclContext, useNat: boolean): string
       ? "/aws/service/ecs/optimized-ami/amazon-linux-2023/arm64/recommended/image_id"
       : "/aws/service/ecs/optimized-ami/amazon-linux-2023/recommended/image_id";
   const subnets = useNat ? "private" : "public";
-  const vpcId = ctx.target.pins.existingVpcId;
-  // In a VPC the user pins, a plan-time stop when the instances would get no subnet (#87); with a
-  // load balancer its own check (two public subnets) comes first, but a worker app has none.
-  const subnetCheck =
-    vpcId === undefined
-      ? ""
-      : `
-  lifecycle {
-    precondition {
-      condition     = length(local.${subnets}_subnet_ids) >= 1
-      error_message = "The VPC ${hclString(vpcId)} has no ${
-        useNat
-          ? "private subnets (no 0.0.0.0/0 route to an internet gateway), and the ECS instances need one: behind the NAT Gateway they have no public IP"
-          : "public subnets (a 0.0.0.0/0 route to an internet gateway), and the ECS instances need one: without a NAT Gateway they reach ECS and ECR through a public IP"
-      }. Add one, or remove pins.existingVpcId to let OpsCrew create the VPC."
-    }
-  }
-`;
+  const subnetCheck = ecsSubnetPrecondition(ctx, useNat, "instances");
+  // One instance: launch its replacement first, so there is never a moment without one. More:
+  // terminate first, at least half kept in service, so the group never runs more than priced.
+  const [minHealthy, maxHealthy] = instances === 1 ? [100, 200] : [50, 100];
   return `
 # The ECS-optimized Amazon Linux 2023 AMI for the instance type's architecture, from AWS's public
 # parameter, read at each plan. A newer one goes into a new launch template version, and the apply
@@ -982,10 +993,15 @@ resource "aws_autoscaling_group" "ecs" {
     version = aws_launch_template.ecs.latest_version
   }
 
-  # A new launch template version (a newer AMI) replaces the instances, at least half of them kept
-  # in service: terminate first, so the group never runs more than the priced instances, and ECS's
-  # managed draining moves the instance's tasks onto the others, which hold two copies of each
-  # (OpsCrew's design checks it).
+  # A new launch template version (a newer AMI) replaces the instances, and ECS's managed draining
+  # moves each one's tasks first. ${
+    instances === 1
+      ? `With one instance its replacement launches first (100-200%), so there is
+  # always an instance for the tasks to move to.`
+      : `At least half stay in service (50-100%, terminate first, so the group
+  # never runs more than the priced instances), and they hold two copies of each task (OpsCrew's
+  # design checks it).`
+  }
   # scale_in_protected_instances = "Refresh": the capacity provider's managed termination
   # protection keeps every instance with tasks scale-in protected, so Wait (the API's default) would
   # fail the refresh after an hour and Ignore would skip them. Not max_instance_lifetime: Auto
@@ -997,8 +1013,8 @@ resource "aws_autoscaling_group" "ecs" {
     strategy = "Rolling"
 
     preferences {
-      min_healthy_percentage       = 50
-      max_healthy_percentage       = 100
+      min_healthy_percentage       = ${minHealthy}
+      max_healthy_percentage       = ${maxHealthy}
       scale_in_protected_instances = "Refresh"
     }
   }
@@ -1009,7 +1025,14 @@ resource "aws_autoscaling_group" "ecs" {
     value               = "true"
     propagate_at_launch = true
   }
-${subnetCheck}}
+${
+  subnetCheck === ""
+    ? ""
+    : `
+  lifecycle {
+${subnetCheck}  }
+`
+}}
 
 resource "aws_ecs_capacity_provider" "ec2" {
   name = "opscrew-\${var.app_name}-\${var.environment}-ec2"
@@ -1043,17 +1066,21 @@ function ecsServiceAttr(key: string, value: string | number): string {
   return `  ${key.padEnd(34)} = ${value}\n`;
 }
 
-/** An `aws_ecs_task_definition`'s body: the web task's and each worker's. */
+/**
+ * An `aws_ecs_task_definition`'s body: the web task's and each worker's (`size`: its CPU and
+ * memory as HCL expressions, the task's own by default).
+ */
 function ecsTaskDefinitionBody(
   family: string,
   task: AwsEcsTaskSettings,
   container: { readonly [key: string]: EcsContainerValue<HclExpr> },
+  size = { cpu: `"${task.cpu}"`, memory: `"${task.memoryMb}"` },
 ): string {
   return `  family                   = ${family}
   network_mode             = "${task.networkMode}"
   requires_compatibilities = ["${task.launchType}"]
-  cpu                      = "${task.cpu}"
-  memory                   = "${task.memoryMb}"
+  cpu                      = ${size.cpu}
+  memory                   = ${size.memory}
   execution_role_arn       = aws_iam_role.ecs_task_execution.arn
 
   runtime_platform {
@@ -1068,11 +1095,12 @@ function ecsTaskDefinitionBody(
 }
 
 /**
- * The app's workers on ECS (#87): a service each of the app's image at the web task's size, with
- * no load balancer and no port, placed as the web tasks are (`placement`), reading the same
- * secrets. Until the first deploy each runs the placeholder, which only stays up; each deploy
- * registers the release's image with the worker's command (the workflow), which a later apply
- * keeps. A scheduler (`single`) stops its old copy before the new one starts: it never runs twice.
+ * The app's workers on ECS (#87): a service each of the app's image at the worker's own size
+ * (`ecsWorkerTaskSettings`) and stop grace (`ecsWorkerStopTimeout`), with no load balancer and no
+ * port, placed as the web tasks are (`placement`), reading the same secrets. Until the first
+ * deploy each runs the placeholder, which only stays up; each deploy registers the release's image
+ * with the worker's command (the workflow), which a later apply keeps. A scheduler (`single`)
+ * stops its old copy before the new one starts: it never runs twice.
  */
 function renderEcsWorkers(
   workers: readonly ManagedCloudWorker[],
@@ -1084,11 +1112,24 @@ function renderEcsWorkers(
 ): string {
   if (workers.length === 0) return "";
   const byName = Object.fromEntries(
-    workers.map((worker) => [worker.name, { count: worker.count, single: worker.single }]),
+    workers.map((worker) => {
+      const size = ecsWorkerTaskSettings(task, worker);
+      return [
+        worker.name,
+        {
+          count: worker.count,
+          single: worker.single,
+          cpu: String(size.cpu),
+          memory: String(size.memoryMb),
+          stop_timeout: ecsWorkerStopTimeout(worker),
+        },
+      ];
+    }),
   );
   const container = ecsAppContainer({ ...task, port: undefined }, refs, secretNames, {
     command: placeholderCommand(undefined, ""),
     name: new HclExpr("each.key"),
+    stopTimeout: new HclExpr("each.value.stop_timeout"),
   });
   const attr = ecsServiceAttr;
   const serviceAttrs = [
@@ -1111,7 +1152,7 @@ locals {
 resource "aws_ecs_task_definition" "worker" {
   for_each = local.workers
 
-${ecsTaskDefinitionBody(`"opscrew-\${var.app_name}-\${var.environment}-\${each.key}"`, task, container)}}
+${ecsTaskDefinitionBody(`"opscrew-\${var.app_name}-\${var.environment}-\${each.key}"`, task, container, { cpu: "each.value.cpu", memory: "each.value.memory" })}}
 
 resource "aws_ecs_service" "worker" {
   for_each = local.workers
@@ -1387,10 +1428,12 @@ resource "aws_lambda_function_url" "app" {
     const port = task.port ?? 0;
     const secrets = contextSecrets(ctx);
     const workers = checkedWorkers(ctx.workers);
-    // What the plan's workers add up to, which design checked as compute.workerTasks.
+    // The plan's worker copies at their own sizes, which design checked as compute.workerTasks.
     checkEcsEc2Fit(
       ctx.target,
-      workers.reduce((sum, worker) => sum + worker.count, 0),
+      workers.flatMap((worker) =>
+        Array.from({ length: worker.count }, () => ecsWorkerTaskSettings(task, worker).memoryMb),
+      ),
     );
     const refs: EcsContainerRefs<HclExpr> = {
       image: new HclExpr("var.app_image"),
@@ -1477,6 +1520,9 @@ ${hclSecretsReadStatement(secrets, "ReadAppSecrets")}
     ];
     const dependsOn =
       dependencies.length > 0 ? `\n  depends_on = [${dependencies.join(", ")}]\n` : "";
+    // On EC2 the Auto Scaling group has this check; the workers' services use the same subnets.
+    const subnetCheck = ec2 ? "" : ecsSubnetPrecondition(ctx, useNat, "tasks");
+    const fargateSubnetCheck = subnetCheck === "" ? "" : `\n${subnetCheck}`;
 
     return `resource "aws_ecs_cluster" "app" {
   name = "opscrew-\${var.app_name}-\${var.environment}"
@@ -1513,7 +1559,7 @@ ${serviceAttrs}${placement}${loadBalancer}
   lifecycle {
     # The deploy workflow registers each release's task definition; a later apply keeps it.
     ignore_changes = [task_definition]
-  }
+${fargateSubnetCheck}  }
 ${dependsOn}}
 ${renderEcsWorkers(workers, task, refs, secrets.names, placement, ec2)}`;
   }
