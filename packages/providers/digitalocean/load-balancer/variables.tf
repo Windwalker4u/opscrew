@@ -26,8 +26,13 @@ variable "droplet_ids" {
 }
 
 variable "domains" {
-  description = "Hostnames covered by the DigitalOcean-managed Let's Encrypt certificate."
+  description = "Hostnames served by the load balancer."
   type        = list(string)
+}
+
+variable "certificate_name" {
+  description = "Name of the pre-uploaded Cloudflare Origin CA certificate in DigitalOcean."
+  type        = string
 }
 
 variable "target_port" {

@@ -173,6 +173,7 @@ export const definition: CloudProviderDefinition = {
           ["algorithm", JSON.stringify(algo)],
           ["droplet_ids", dropletIds],
           ["domains", domains],
+          ["certificate_name", JSON.stringify(call.certificateName)],
           ["target_port", String(call.targetPort)],
           ["health_path", JSON.stringify(call.healthPath)],
           ["health_interval_seconds", String(call.healthIntervalSeconds)],

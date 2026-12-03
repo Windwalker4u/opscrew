@@ -329,9 +329,30 @@ export interface LoadBalancerHealth {
   targets: readonly LoadBalancerTargetHealth[];
 }
 
-/** Read-only managed load balancer health API on a cloud provider connector. */
+/** An uploaded TLS certificate stored at a cloud provider for a managed load balancer. */
+export interface LoadBalancerCertificate {
+  /** Provider certificate id as a string. */
+  id: string;
+  /** Unique certificate name referenced by Terraform data sources (never holds the private key). */
+  name: string;
+}
+
+/** Managed load balancer health and TLS certificate API on a cloud provider connector. */
 export interface LoadBalancerApi {
   health(loadBalancerId: string): Promise<LoadBalancerHealth>;
+  /**
+   * Uploads (or reuses/replaces by name) the Cloudflare Origin CA certificate and private key
+   * directly through the provider API so the private key never enters OpenTofu/Terraform state.
+   * Mutating: called only after explicit user approval.
+   */
+  uploadCertificate?(input: {
+    name: string;
+    certificate: string;
+    privateKey: string;
+    labels?: Record<string, string>;
+  }): Promise<LoadBalancerCertificate>;
+  /** Deletes an uploaded certificate by provider id or name; returns false when already absent. */
+  deleteCertificate?(idOrName: string): Promise<boolean>;
 }
 
 /** A VPS provider connector: credentials, price catalogue and server API. */

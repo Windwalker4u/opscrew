@@ -295,6 +295,28 @@ function loadBalancerApi(client: DigitalOceanClient): LoadBalancerApi {
         targets,
       };
     },
+    async uploadCertificate(input) {
+      const existing = await client.listCertificatesByName(input.name);
+      const match = existing.find((c) => c.name === input.name);
+      if (match !== undefined) {
+        return { id: match.id, name: match.name };
+      }
+      const created = await client.createCustomCertificate(input);
+      return { id: created.id, name: created.name };
+    },
+    async deleteCertificate(idOrName: string) {
+      let id = idOrName;
+      const existing = await client.listCertificatesByName(idOrName);
+      const match = existing.find((c) => c.name === idOrName || c.id === idOrName);
+      if (match !== undefined) id = match.id;
+      try {
+        await client.deleteCertificate(id);
+        return true;
+      } catch (error) {
+        if (error instanceof Error && error.message.includes("HTTP 404")) return false;
+        throw error;
+      }
+    },
   };
 }
 

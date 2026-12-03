@@ -662,7 +662,12 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
         if (!plan.dns?.domain) {
           issue(
             ["scaling", "loadBalancer", "kind"],
-            'is "provider", which terminates TLS with a provider-managed certificate and requires dns.domain; set a domain or use kind "edge"',
+            'is "provider", which terminates TLS with a Cloudflare Origin CA certificate behind Cloudflare\'s proxy and requires dns.domain; set a domain on Cloudflare or use kind "edge"',
+          );
+        } else if (plan.dns.provider !== "cloudflare" || plan.dns.proxied !== true) {
+          issue(
+            ["scaling", "loadBalancer", "kind"],
+            'is "provider", which requires dns.provider "cloudflare" with dns.proxied: true so the load balancer terminates TLS with Cloudflare\'s origin certificate behind Cloudflare\'s proxy; enable Cloudflare proxy or use kind "edge"',
           );
         }
         if (lb?.size !== undefined && !cap.sizes.includes(lb.size)) {

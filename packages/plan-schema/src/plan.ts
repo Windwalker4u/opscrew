@@ -2707,6 +2707,16 @@ const DeployPlanFieldsSchema = z.strictObject({
           size: z.string().min(1).optional(),
           policy: LoadBalancerPolicySchema.optional(),
           healthCheckIntervalSeconds: z.number().int().min(5).max(300).optional(),
+          /** Public IPv4 of the load balancer, used for direct HTTPS origin probing before DNS cutover. */
+          ipv4: z.ipv4().optional(),
+          /** Provider certificate id for the uploaded Cloudflare Origin CA certificate (never the key). */
+          certificateId: z.string().min(1).optional(),
+          /** Provider certificate name referenced by Terraform data sources. */
+          certificateName: z.string().min(1).optional(),
+          /** Stable provider-private IPv4 assigned to each web server (e.g. Hetzner `10.10.1.10+`). */
+          serverPrivateIps: z.record(z.string(), z.ipv4()).optional(),
+          /** ISO 8601 time when `rollback` moved DNS back to the front server (step 2 waits >= 1 DNS TTL). */
+          rollbackAt: IsoDateTimeSchema.optional(),
         })
         .optional(),
       /**

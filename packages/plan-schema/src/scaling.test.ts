@@ -263,9 +263,10 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
       network: networkFor(["web-2"]),
     };
 
-    // 1. Supported provider ("hetzner") accepts kind: "provider" with domain, optional size, health interval & deployment.loadBalancer.
+    // 1. Supported provider ("hetzner") accepts kind: "provider" with Cloudflare proxied domain, optional size, health interval & deployment.loadBalancer.
     const hetznerLb = DeployPlanSchema.parse({
       ...withCopy,
+      dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true, www: false },
       scaling: {
         loadBalancer: {
           kind: "provider",
@@ -276,7 +277,16 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
       },
       deployment: {
         ...withCopy.deployment,
-        loadBalancer: { id: "42", stage: "prepare", size: "lb11", policy: "least_conn" },
+        loadBalancer: {
+          id: "42",
+          stage: "prepare",
+          size: "lb11",
+          policy: "least_conn",
+          ipv4: "198.51.100.88",
+          certificateId: "9001",
+          certificateName: "shop-lb-origin",
+          serverPrivateIps: { app: "10.10.1.10", "web-2": "10.10.1.11" },
+        },
       },
     });
     expect(hetznerLb.scaling?.loadBalancer).toEqual({
@@ -290,6 +300,10 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
       stage: "prepare",
       size: "lb11",
       policy: "least_conn",
+      ipv4: "198.51.100.88",
+      certificateId: "9001",
+      certificateName: "shop-lb-origin",
+      serverPrivateIps: { app: "10.10.1.10", "web-2": "10.10.1.11" },
     });
 
     // 2. Providers without a working managed LB module ("contabo", "ovhcloud") are refused naming hetzner and digitalocean.
@@ -360,7 +374,7 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
       ).toBe(true);
     }
 
-    // 4. kind: "provider" requires dns.domain so the provider can issue a managed TLS certificate.
+    // 4. kind: "provider" requires dns.provider "cloudflare" with dns.domain and dns.proxied: true.
     const noDomain = DeployPlanSchema.safeParse({
       ...withCopy,
       dns: { provider: "none", proxied: false, www: false },
@@ -371,6 +385,18 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
       expect(noDomain.error.issues.some((i) => i.message.includes("requires dns.domain"))).toBe(
         true,
       );
+    }
+
+    const unproxied = DeployPlanSchema.safeParse({
+      ...withCopy,
+      dns: { provider: "cloudflare", domain: "shop.example.com", proxied: false, www: false },
+      scaling: { loadBalancer: { kind: "provider" } },
+    });
+    expect(unproxied.success).toBe(false);
+    if (!unproxied.success) {
+      expect(
+        unproxied.error.issues.some((i) => i.message.includes('dns.provider "cloudflare" with dns.proxied: true')),
+      ).toBe(true);
     }
 
     // 5. kind: "cloudflare" is refused cleanly for now.

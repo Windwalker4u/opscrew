@@ -164,10 +164,10 @@ export const definition: CloudProviderDefinition = {
       arguments: (call) => {
         const algo = call.policy === "least_conn" ? "least_connections" : "round_robin";
         const serverTargets = `{ ${call.webServerModules
-          .map(
-            (s, index) =>
-              `${JSON.stringify(s.name)} = { server_id = tonumber(module.${s.module}.server_id), private_ip = ${JSON.stringify(`10.10.1.${10 + index}`)} }`,
-          )
+          .map((s, index) => {
+            const ip = call.serverPrivateIps?.[s.name] ?? `10.10.1.${10 + index}`;
+            return `${JSON.stringify(s.name)} = { server_id = tonumber(module.${s.module}.server_id), private_ip = ${JSON.stringify(ip)} }`;
+          })
           .join(", ")} }`;
         const domains = `[${call.domains.map((d) => JSON.stringify(d)).join(", ")}]`;
         return [
@@ -178,6 +178,7 @@ export const definition: CloudProviderDefinition = {
           ["server_targets", serverTargets],
           ["load_balancer_private_ip", JSON.stringify("10.10.1.2")],
           ["domains", domains],
+          ["certificate_name", JSON.stringify(call.certificateName)],
           ["target_port", String(call.targetPort)],
           ["health_path", JSON.stringify(call.healthPath)],
           ["health_interval_seconds", String(call.healthIntervalSeconds)],

@@ -1,5 +1,6 @@
-# Managed by OpsCrew (Feature 058): Hetzner Cloud Load Balancer terminating TLS with a
-# Hetzner-managed Let's Encrypt certificate and forwarding plain HTTP over a private
+# Managed by OpsCrew (Feature 058): Hetzner Cloud Load Balancer terminating TLS with the app's
+# Cloudflare Origin CA certificate (uploaded via Hetzner's API and looked up by data source so no
+# private key ever enters Terraform/OpenTofu state) and forwarding plain HTTP over a private
 # hcloud_network to each web server's app-proxy (:18090). Copies open no public web ports.
 locals {
   network_zone = (
@@ -10,13 +11,8 @@ locals {
   )
 }
 
-resource "hcloud_managed_certificate" "app" {
-  name         = "${var.app_name}-lb-cert"
-  domain_names = var.domains
-  labels = {
-    managed_by = "opscrew"
-    app        = var.app_name
-  }
+data "hcloud_certificate" "app" {
+  name = var.certificate_name
 }
 
 resource "hcloud_network" "lb" {
@@ -82,8 +78,8 @@ resource "hcloud_load_balancer_service" "https" {
   proxyprotocol    = false
 
   http {
-    certificates  = [hcloud_managed_certificate.app.id]
-    redirect_http = true
+    certificates  = [data.hcloud_certificate.app.id]
+    redirect_http = false
   }
 
   health_check {

@@ -35,8 +35,13 @@ variable "load_balancer_private_ip" {
 }
 
 variable "domains" {
-  description = "Hostnames covered by the Hetzner-managed Let's Encrypt certificate."
+  description = "Hostnames served by the load balancer (used for HTTP health check Host header)."
   type        = list(string)
+}
+
+variable "certificate_name" {
+  description = "Name of the pre-uploaded Cloudflare Origin CA certificate in Hetzner Cloud."
+  type        = string
 }
 
 variable "target_port" {

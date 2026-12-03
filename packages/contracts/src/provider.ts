@@ -468,8 +468,18 @@ export interface ProviderLoadBalancerCall {
   healthPath: string;
   /** Health check interval in seconds. */
   healthIntervalSeconds: number;
-  /** App hostnames for the provider-managed TLS certificate (`[domain]` or `[domain, "www." + domain]`). */
+  /** App hostnames served by the load balancer (`[domain]` or `[domain, "www." + domain]`). */
   domains: readonly string[];
+  /**
+   * Deterministic name of the pre-uploaded Cloudflare Origin CA certificate looked up via a
+   * Terraform `data` source so no private key ever enters HCL or state.
+   */
+  certificateName: string;
+  /**
+   * Stable provider-private IPv4 per web server name (Hetzner `10.10.1.10+`), preserved across
+   * scale-in/copy removal so removing a middle copy never renumbers remaining servers.
+   */
+  serverPrivateIps?: Readonly<Record<string, string>>;
   /** Private HTTP port on each web server's `app-proxy` (18090). */
   targetPort: number;
 }

@@ -95,6 +95,12 @@ const linksSchema = z
   .nullable()
   .optional();
 
+const certificateSchema = z.looseObject({
+  id: z.string(),
+  name: z.string(),
+});
+export type DigitalOceanCertificate = z.infer<typeof certificateSchema>;
+
 const loadBalancerSchema = z.looseObject({
   id: z.string(),
   name: z.string(),
@@ -448,6 +454,42 @@ export class DigitalOceanClient {
       z.looseObject({ load_balancer: loadBalancerSchema }),
     );
     return body.load_balancer;
+  }
+
+  /** Lists DigitalOcean certificates matching `name`. */
+  listCertificatesByName(name: string): Promise<DigitalOceanCertificate[]> {
+    return this.#listAll("/v2/certificates", "certificates", certificateSchema, { name });
+  }
+
+  /** Uploads a custom TLS certificate + private key directly to DigitalOcean (never Terraform state). */
+  async createCustomCertificate(input: {
+    name: string;
+    certificate: string;
+    privateKey: string;
+  }): Promise<DigitalOceanCertificate> {
+    const body = await this.#request(
+      "/v2/certificates",
+      z.looseObject({ certificate: certificateSchema }),
+      {},
+      {
+        method: "POST",
+        body: {
+          name: input.name,
+          type: "custom",
+          private_key: input.privateKey,
+          leaf_certificate: input.certificate,
+        },
+      },
+    );
+    return body.certificate;
+  }
+
+  /** Deletes an uploaded DigitalOcean certificate by id. */
+  async deleteCertificate(id: string): Promise<void> {
+    if (!/^[a-z0-9-]+$/i.test(id)) {
+      throw new OpsCrewError("INVALID_INPUT", `Not a DigitalOcean certificate id: ${id}.`);
+    }
+    await this.#request(`/v2/certificates/${id}`, z.undefined(), {}, { method: "DELETE" });
   }
 
   #request<S extends z.ZodType>(
