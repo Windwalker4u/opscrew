@@ -39,6 +39,18 @@ describe("NonInteractiveApprovalHandler", () => {
     });
   });
 
+  it("refuses a kind no hash approves without offering --approve, even with a matching hash", async () => {
+    const request = apply({
+      kind: "remote-exec",
+      title: "Copy db to its standby on server standby",
+    });
+    const decision = await handler(HASH).request(request);
+    expect(decision.approved).toBe(false);
+    expect(decision.reason).toBe(
+      '"Copy db to its standby on server standby" needs a human approval and this run is not interactive. Run the command in an interactive terminal to review and approve it.',
+    );
+  });
+
   it("approves only the exact online Postgres restore rehearsal and its hash", async () => {
     const request = apply({
       kind: "remote-exec",
@@ -101,7 +113,7 @@ describe("NonInteractiveApprovalHandler", () => {
       const decision = await handler(HASH).request({ kind, title: "Push", details: "" });
       expect(decision.approved).toBe(false);
       expect(decision.reason).toMatch(/interactive terminal/);
-      expect(decision.reason).toMatch(/--approve <hash>/);
+      expect(decision.reason).not.toMatch(/--approve/);
     }
   });
 });
