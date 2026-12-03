@@ -294,7 +294,7 @@ and "design N." for its Design sections), [research.md](research.md). Issue #83.
 
 ## The lead's wave
 
-- [ ] T5790 (lead) A fresh review of the merged waves (an Opus subagent per AGENTS.md).
+- [x] T5790 (lead) A fresh review of the merged waves (an Opus subagent per AGENTS.md).
   - **Also (from T5706):** a drift test in `packages/agents/src/drift/` showing that a standby's
     container on its server is no "not a component" difference (the fix is in `status/components.ts`).
 - [ ] T5791 (lead) The live pass, its steps in the pull request for the founder.
