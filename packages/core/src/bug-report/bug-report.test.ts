@@ -297,4 +297,75 @@ describe("bug-report user settings persistence", () => {
       redactBugReportQuery("ssh allowlist 198.51.100.42/32 2001:db8:cafe::", { personal }),
     ).not.toMatch(/198\.51\.100\.42|2001:db8:cafe::/);
   });
+
+  it("strips UTF-8 BOM from server.json, collects own.user / own.shares.root, masks addresses inside sshFrom CIDRs, and masks arbitrary public IPs as <ip>", async () => {
+    const repoDir = path.join(tempRoot, "bom-and-public-ip-repo");
+    await mkdir(path.join(repoDir, ".opscrew"), { recursive: true });
+    await writeFile(
+      path.join(repoDir, ".opscrew", "server.json"),
+      `\uFEFF${JSON.stringify({
+        own: {
+          host: "bom-host.internal.example",
+          user: "aliceops",
+          shares: { root: "/home/aliceops/shared-srv" },
+          home: {
+            sshFrom: ["198.51.100.0/24", "2001:db8:abcd::/48"],
+          },
+        },
+        deployment: { ipv4: "203.0.113.77" },
+      })}`,
+      "utf8",
+    );
+
+    const personal = await collectBugReportPersonalRedactions({ cwd: repoDir });
+    expect(personal.names).toEqual(
+      expect.arrayContaining([
+        "bom-host.internal.example",
+        "aliceops",
+        "/home/aliceops/shared-srv",
+        "203.0.113.77",
+      ]),
+    );
+
+    const prepared = prepareBugReport(
+      sampleDraft({
+        actual:
+          "Failed for aliceops on bom-host.internal.example (203.0.113.77), sshFrom member 198.51.100.42 and 2001:db8:abcd::9, unstored public IPv4 93.184.216.34 and IPv6 2606:2800:220:1:248:1893:25c8:1946; kept private 10.200.4.1, 192.168.1.5, loopback 127.0.0.1 / ::1, link-local 169.254.1.2 / fe80::1, doc 192.0.2.9 / 2001:db8:ffff::1.",
+      }),
+      { personal },
+    );
+
+    expect(prepared.hadRedactions).toBe(true);
+    for (const leaked of [
+      "aliceops",
+      "bom-host.internal.example",
+      "203.0.113.77",
+      "198.51.100.42",
+      "2001:db8:abcd::9",
+      "93.184.216.34",
+      "2606:2800:220:1:248:1893:25c8:1946",
+    ]) {
+      expect(prepared.body).not.toContain(leaked);
+    }
+    expect(prepared.body).toContain("<ip>");
+    // Private, loopback, link-local, and unreferenced documentation ranges stay readable.
+    for (const kept of [
+      "10.200.4.1",
+      "192.168.1.5",
+      "127.0.0.1",
+      "::1",
+      "169.254.1.2",
+      "fe80::1",
+      "192.0.2.9",
+      "2001:db8:ffff::1",
+    ]) {
+      expect(prepared.body).toContain(kept);
+    }
+
+    const query = redactBugReportQuery(
+      "connect failed 93.184.216.34 198.51.100.42 2606:2800:220:1:248:1893:25c8:1946 127.0.0.1",
+      { personal },
+    );
+    expect(query).toBe("connect failed <ip> <ip> <ip> 127.0.0.1");
+  });
 });

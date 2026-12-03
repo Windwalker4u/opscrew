@@ -1,4 +1,5 @@
 import { readdir, stat } from "node:fs/promises";
+import { isIPv4, isIPv6 } from "node:net";
 import { homedir as osHomedir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
@@ -81,6 +82,8 @@ export interface CollectedPersonalRedactions {
   paths: string[];
   /** Private identifiers (git remote owner/repo, `.opscrew/server.json` addresses) masked as names/literals. */
   names: string[];
+  /** CIDR ranges (e.g. `own.home.sshFrom`) whose contained IP addresses must also be masked. */
+  cidrs?: string[];
 }
 
 function normalizeTitle(title: string): string {
@@ -159,6 +162,10 @@ function parseRemoteOwnerAndRepo(url: string): { owner: string; repo: string } |
 
 const SERVER_ADDRESS_KEYS = new Set(["host", "ipv4", "ipv6", "publicIpv4", "publicIpv6", "url"]);
 
+function stripBom(raw: string): string {
+  return raw.startsWith("\uFEFF") ? raw.slice(1) : raw;
+}
+
 function pushAddressValue(out: Set<string>, key: string, val: unknown): void {
   if (typeof val !== "string") return;
   const trimmed = val.trim();
@@ -177,24 +184,38 @@ function pushAddressValue(out: Set<string>, key: string, val: unknown): void {
   }
 }
 
-function pushCidrOrAddress(out: Set<string>, val: unknown): void {
+function pushCidrOrAddress(out: Set<string>, cidrs: Set<string>, val: unknown): void {
   if (typeof val !== "string") return;
   const trimmed = val.trim();
   if (trimmed.length < 3) return;
   out.add(trimmed);
   const slash = trimmed.indexOf("/");
   if (slash > 0) {
+    cidrs.add(trimmed);
     const base = trimmed.slice(0, slash).trim();
     if (base.length >= 3) out.add(base);
   }
 }
 
-function walkServerJson(value: unknown, out: Set<string>, seen: Set<object>): void {
+function pushPlainValue(out: Set<string>, val: unknown): void {
+  if (typeof val !== "string") return;
+  const trimmed = val.trim();
+  if (trimmed.length < 3) return;
+  out.add(trimmed);
+}
+
+function walkServerJson(
+  value: unknown,
+  out: Set<string>,
+  cidrs: Set<string>,
+  seen: Set<object>,
+  parentKey?: string,
+): void {
   if (!value || typeof value !== "object") return;
   if (seen.has(value)) return;
   seen.add(value);
   if (Array.isArray(value)) {
-    for (const item of value) walkServerJson(item, out, seen);
+    for (const item of value) walkServerJson(item, out, cidrs, seen, parentKey);
     return;
   }
   for (const [key, nested] of Object.entries(value)) {
@@ -202,27 +223,178 @@ function walkServerJson(value: unknown, out: Set<string>, seen: Set<object>): vo
       pushAddressValue(out, key, nested);
     } else if (key === "sshFrom") {
       if (Array.isArray(nested)) {
-        for (const entry of nested) pushCidrOrAddress(out, entry);
+        for (const entry of nested) pushCidrOrAddress(out, cidrs, entry);
       } else {
-        pushCidrOrAddress(out, nested);
+        pushCidrOrAddress(out, cidrs, nested);
       }
+    } else if (parentKey === "own" && key === "user") {
+      pushPlainValue(out, nested);
+    } else if (parentKey === "shares" && key === "root") {
+      pushPlainValue(out, nested);
     }
     if (nested && typeof nested === "object") {
-      walkServerJson(nested, out, seen);
+      walkServerJson(nested, out, cidrs, seen, key);
     }
   }
 }
 
-function extractServerJsonAddresses(raw: string): string[] {
+function extractServerJsonDetails(raw: string): { names: string[]; cidrs: string[] } {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(stripBom(raw));
   } catch {
-    return [];
+    return { names: [], cidrs: [] };
   }
   const out = new Set<string>();
-  walkServerJson(parsed, out, new Set());
-  return [...out];
+  const cidrs = new Set<string>();
+  walkServerJson(parsed, out, cidrs, new Set());
+  return { names: [...out], cidrs: [...cidrs] };
+}
+
+function ipv4ToUint32(ip: string): number | undefined {
+  if (!isIPv4(ip)) return undefined;
+  const parts = ip.split(".").map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return undefined;
+  }
+  const [a = 0, b = 0, c = 0, d = 0] = parts;
+  return (((a << 24) >>> 0) + (b << 16) + (c << 8) + d) >>> 0;
+}
+
+function expandIpv6ToBigInt(ip: string): bigint | undefined {
+  const bare = ip.replace(/%.*$/, "").toLowerCase();
+  if (!isIPv6(bare)) return undefined;
+  // Handle IPv4-mapped suffix like ::ffff:192.0.2.1
+  let normalized = bare;
+  const lastColon = normalized.lastIndexOf(":");
+  const tail = lastColon >= 0 ? normalized.slice(lastColon + 1) : "";
+  if (tail.includes(".")) {
+    const v4 = ipv4ToUint32(tail);
+    if (v4 === undefined) return undefined;
+    const hi = ((v4 >>> 16) & 0xffff).toString(16);
+    const lo = (v4 & 0xffff).toString(16);
+    normalized = `${normalized.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+  const halves = normalized.split("::");
+  if (halves.length > 2) return undefined;
+  const left = halves[0] ? halves[0].split(":").filter(Boolean) : [];
+  const right = halves[1] ? halves[1].split(":").filter(Boolean) : [];
+  const missing = halves.length === 2 ? 8 - (left.length + right.length) : 0;
+  if (missing < 0 || (halves.length === 1 && left.length !== 8)) return undefined;
+  const groups = [...left, ...Array<string>(missing).fill("0"), ...right];
+  if (groups.length !== 8) return undefined;
+  let value = 0n;
+  for (const g of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) return undefined;
+    value = (value << 16n) | BigInt(Number.parseInt(g, 16));
+  }
+  return value;
+}
+
+interface ParsedCidr {
+  family: 4 | 6;
+  network: bigint;
+  prefix: number;
+}
+
+function parseCidr(raw: string): ParsedCidr | undefined {
+  const slash = raw.indexOf("/");
+  if (slash <= 0) return undefined;
+  const addr = raw.slice(0, slash).trim();
+  const prefix = Number.parseInt(raw.slice(slash + 1).trim(), 10);
+  if (!Number.isInteger(prefix) || prefix < 0) return undefined;
+  const v4 = ipv4ToUint32(addr);
+  if (v4 !== undefined && prefix <= 32) {
+    const shift = BigInt(32 - prefix);
+    return { family: 4, network: (BigInt(v4) >> shift) << shift, prefix };
+  }
+  const v6 = expandIpv6ToBigInt(addr);
+  if (v6 !== undefined && prefix <= 128) {
+    const shift = BigInt(128 - prefix);
+    return { family: 6, network: (v6 >> shift) << shift, prefix };
+  }
+  return undefined;
+}
+
+function inCidrs(family: 4 | 6, value: bigint, cidrs: readonly ParsedCidr[]): boolean {
+  const bits = family === 4 ? 32 : 128;
+  for (const cidr of cidrs) {
+    if (cidr.family !== family) continue;
+    const shift = BigInt(bits - cidr.prefix);
+    if ((value >> shift) << shift === cidr.network) return true;
+  }
+  return false;
+}
+
+/** True for a routable public IPv4 address (not private, loopback, link-local, CGNAT, or RFC 5737 docs). */
+function isPublicIpv4(ip: string): boolean {
+  const n = ipv4ToUint32(ip);
+  if (n === undefined) return false;
+  const a = (n >>> 24) & 0xff;
+  const b = (n >>> 16) & 0xff;
+  const c = (n >>> 8) & 0xff;
+  if (
+    a === 0 || // 0.0.0.0/8 ("this" network)
+    a === 10 || // 10.0.0.0/8 (private)
+    a === 127 || // 127.0.0.0/8 (loopback)
+    (a === 100 && b >= 64 && b <= 127) || // 100.64.0.0/10 (CGNAT / shared)
+    (a === 169 && b === 254) || // 169.254.0.0/16 (link-local)
+    (a === 172 && b >= 16 && b <= 31) || // 172.16.0.0/12 (private)
+    (a === 192 && b === 0 && c === 2) || // 192.0.2.0/24 (TEST-NET-1 documentation)
+    (a === 192 && b === 168) || // 192.168.0.0/16 (private)
+    (a === 198 && b === 51 && c === 100) || // 198.51.100.0/24 (TEST-NET-2 documentation)
+    (a === 203 && b === 0 && c === 113) || // 203.0.113.0/24 (TEST-NET-3 documentation)
+    a >= 224 // multicast & reserved
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/** True for a public IPv6 address (not unspecified, loopback, ULA, link-local, multicast, or RFC 3849 docs). */
+function isPublicIpv6(ip: string): boolean {
+  const value = expandIpv6ToBigInt(ip);
+  if (value === undefined) return false;
+  if (value === 0n || value === 1n) return false; // :: and ::1
+  // IPv4-mapped ::ffff:0:0/96
+  if (value >> 32n === 0xffffn) {
+    const v4 = Number(value & 0xffffffffn);
+    const dotted = `${(v4 >>> 24) & 0xff}.${(v4 >>> 16) & 0xff}.${(v4 >>> 8) & 0xff}.${v4 & 0xff}`;
+    return isPublicIpv4(dotted);
+  }
+  const top16 = Number((value >> 112n) & 0xffffn);
+  const top32 = Number((value >> 96n) & 0xffffffffn);
+  if ((top16 & 0xfe00) === 0xfc00) return false; // fc00::/7 (ULA private)
+  if ((top16 & 0xffc0) === 0xfe80) return false; // fe80::/10 (link-local)
+  if ((top16 & 0xff00) === 0xff00) return false; // ff00::/8 (multicast)
+  if (top32 === 0x20010db8) return false; // 2001:db8::/32 (documentation)
+  return true;
+}
+
+const IPV4_CANDIDATE_RE = /(?<![0-9.])(\d{1,3}(?:\.\d{1,3}){3})(?![0-9.])/g;
+const IPV6_CANDIDATE_RE =
+  /(?<![0-9A-Fa-f:])([0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?:\.\d{1,3}){0,3}(?:%[A-Za-z0-9_.-]+)?)(?![0-9A-Fa-f:])/g;
+
+/**
+ * Replaces every public IPv4/IPv6 address (and any address inside a collected `sshFrom` CIDR
+ * range) with `<ip>`. Private, loopback, link-local, and unreferenced documentation ranges stay.
+ */
+function maskPublicIpAddresses(text: string, rawCidrs: readonly string[] = []): string {
+  const cidrs = rawCidrs.map(parseCidr).filter((c): c is ParsedCidr => c !== undefined);
+  let out = text.replace(IPV6_CANDIDATE_RE, (match) => {
+    const bare = match.replace(/%.*$/, "");
+    const value = expandIpv6ToBigInt(bare);
+    if (value === undefined) return match;
+    if (isPublicIpv6(bare) || inCidrs(6, value, cidrs)) return "<ip>";
+    return match;
+  });
+  out = out.replace(IPV4_CANDIDATE_RE, (match) => {
+    const v4 = ipv4ToUint32(match);
+    if (v4 === undefined) return match;
+    if (isPublicIpv4(match) || inCidrs(4, BigInt(v4), cidrs)) return "<ip>";
+    return match;
+  });
+  return out;
 }
 
 async function findServerJsonFiles(dir: string, visitedDirs: Set<string>): Promise<string[]> {
@@ -266,6 +438,7 @@ export async function collectBugReportPersonalRedactions(
 ): Promise<CollectedPersonalRedactions> {
   const pathSet = new Set<string>();
   const nameSet = new Set<string>();
+  const cidrSet = new Set<string>();
 
   const home = context.homedir ?? osHomedir();
   if (home) addPathVariants(pathSet, home);
@@ -309,15 +482,16 @@ export async function collectBugReportPersonalRedactions(
     for (const candidate of serverJsonFiles) {
       const raw = await readTextIfExists(candidate);
       if (!raw) continue;
-      for (const addr of extractServerJsonAddresses(raw)) {
-        nameSet.add(addr);
-      }
+      const details = extractServerJsonDetails(raw);
+      for (const addr of details.names) nameSet.add(addr);
+      for (const cidr of details.cidrs) cidrSet.add(cidr);
     }
   }
 
   return {
     paths: [...pathSet],
     names: [...nameSet],
+    ...(cidrSet.size > 0 ? { cidrs: [...cidrSet] } : {}),
   };
 }
 
@@ -354,7 +528,7 @@ export function redactBugReportQuery(
 ): string {
   const redactor = options.redactor ?? new Redactor();
   registerBugReportPrivateValues(redactor, options.privateValues, options.personal);
-  return redactor.redact(query).trim();
+  return maskPublicIpAddresses(redactor.redact(query), options.personal?.cidrs).trim();
 }
 
 /**
@@ -372,7 +546,7 @@ export function prepareBugReport(
 
   let hadRedactions = false;
   const scrub = (value: string): string => {
-    const redacted = redactor.redact(value);
+    const redacted = maskPublicIpAddresses(redactor.redact(value), options.personal?.cidrs);
     if (redacted !== value) hadRedactions = true;
     return redacted;
   };

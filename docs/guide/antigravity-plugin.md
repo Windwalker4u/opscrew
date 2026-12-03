@@ -1,7 +1,8 @@
 # OpsCrew in Google Antigravity: the plugin
 
 The OpsCrew plugin lets you run OpsCrew from [Google Antigravity](https://antigravity.google/) — in
-the Antigravity App, the Antigravity CLI (`agy`), or Antigravity IDE: the security scan, the
+the Antigravity App, the Antigravity CLI (`agy`), Antigravity IDE, or the Antigravity VS Code
+extension (`google.google-antigravity`): the security scan, the
 interview, the design with live prices, the code changes and the deploy. Antigravity does the
 reasoning and talks to you. OpsCrew's deterministic MCP server supplies the tools and never calls a
 model itself, so the plugin needs no extra AI API key.
@@ -33,8 +34,13 @@ agy plugin list
 ```
 
 `agy plugin install` copies the plugin into `~/.gemini/config/plugins/opscrew/`, where it syncs
-automatically across the Antigravity App, Antigravity CLI, and Antigravity IDE. You can also place
-the `plugin/` folder directly under `<workspace>/.agents/plugins/opscrew/` for a single workspace.
+automatically across the Antigravity App, Antigravity CLI, Antigravity IDE, and the Antigravity VS
+Code extension (`google.google-antigravity`). You can also place the `plugin/` folder directly
+under `<workspace>/.agents/plugins/opscrew/` for a single workspace. A plugin folder must hold
+**both** `plugin.json` (or `.antigravity-plugin/plugin.json`) and `mcp_config.json` — the VS Code
+extension does not read a workspace `.agents/mcp_config.json` on its own; it reads only the global
+`~/.gemini/config/mcp_config.json` or a plugin folder that contains both files. After installing
+in VS Code, reload the VS Code window.
 
 > **Multi-tool repository warnings:** Because `plugin/` also ships manifests for Claude Code
 > (`.claude-plugin/plugin.json`, `.mcp.json`) and Codex (`.codex-plugin/plugin.json`),
@@ -144,8 +150,10 @@ redacted bug report to `opscrew-hub/opscrew` using `.github/ISSUE_TEMPLATE/bug-r
   silently switches accounts.
 - **Automatic personal redaction, permission-gated publish, and identity recheck:** Before posting,
   OpsCrew automatically redacts tokens as well as local personal details (your home directory,
-  repository path, git remote owner/repo, and every `server.json` address under `.opscrew/`,
-  including `deployment.ipv4`/`ipv6`, retarget records, environments, and further apps) from both
+  repository path, git remote owner/repo, every `server.json` address, `own.home.sshFrom`,
+  `own.user`, and `own.shares.root` under `.opscrew/`, including `deployment.ipv4`/`ipv6`, retarget
+  records, environments, and further apps, plus any remaining public IPv4/IPv6 addresses replaced
+  with `<ip>`) from both
   duplicate-issue searches and the report draft. It shows the selected `@username`, the complete
   redacted report, its SHA-256 `reviewHash`, and the public destination (`opscrew-hub/opscrew`) with
   options to change accounts or sign in to another account. From an AI agent, publishing goes **only**
