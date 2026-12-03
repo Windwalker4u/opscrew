@@ -4,11 +4,10 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { findExecutable } from "@opscrew/core";
-import { APP_SERVER, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parseAllDocuments } from "yaml";
 import { testContext, testPlan, testServices } from "../__fixtures__/plans";
-import { standbyStart } from "../catalog/replica";
 import { IMAGES } from "../pins";
 import { splitPlan } from "./__fixtures__/plans";
 import { renderGitLabPipeline } from "./gitlab";
@@ -1089,43 +1088,24 @@ describe("GitLab CI: one pipeline per project (#126)", () => {
   );
 });
 
-describe("GitLab's deploy with a PostgreSQL standby (057, T5711)", () => {
-  /** {@link splitPlan} on GitLab CI with `db`'s standby on `server` (none without). */
-  const withStandby = (server?: string) => {
+describe("GitLab with a PostgreSQL standby (057)", () => {
+  // GitLab's pipeline deploys the app's server only, so a plan with extra servers (where a primary
+  // or its standby runs) is refused (059's close); a replica needs GitHub Actions there.
+  it("refuses a split plan, standby or not", () => {
     const plan = splitPlan();
-    return DeployPlanSchema.parse({
-      ...plan,
-      cicd: {
-        ...plan.cicd,
-        provider: "gitlab-ci",
-        registry: "gitlab-registry",
-        workflowPath: undefined,
-      },
-      services: plan.services.map((s) =>
-        s.name === "db" && server !== undefined ? { ...s, replica: { server } } : s,
-      ),
-    });
-  };
-  const deployScript = (plan: DeployPlan) =>
-    scriptOf(jobsOf(renderGitLabPipeline(plan, testContext()).content), "deploy");
-
-  it("starts a standby on the app's server by the same rule as GitHub's, before the services' up", () => {
-    const plan = withStandby("app");
-    const script = deployScript(plan);
-    const rule = standbyStart(plan, APP_SERVER).join("\n");
-    expect(script).toContain(
-      `docker compose pull\n${rule}\ndocker compose up -d --no-deps --wait `,
-    );
-    // The rollback runs the same start script.
-    expect(
-      scriptOf(jobsOf(renderGitLabPipeline(plan, testContext()).content), "rollback"),
-    ).toContain(rule);
-  });
-
-  it("renders as before while the standby is on another server, or without one", () => {
-    expect(deployScript(withStandby("box-2"))).not.toContain("standby.signal");
-    expect(renderGitLabPipeline(withStandby("box-2"), testContext()).content).toEqual(
-      renderGitLabPipeline(withStandby(), testContext()).content,
-    );
+    for (const replica of [undefined, { server: "app" }]) {
+      expect(() =>
+        DeployPlanSchema.parse({
+          ...plan,
+          cicd: {
+            ...plan.cicd,
+            provider: "gitlab-ci",
+            registry: "gitlab-registry",
+            workflowPath: undefined,
+          },
+          services: plan.services.map((s) => (s.name === "db" && replica ? { ...s, replica } : s)),
+        }),
+      ).toThrow(/servers/);
+    }
   });
 });
