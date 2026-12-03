@@ -41,6 +41,7 @@ import {
 } from "./publish";
 import { withCloudflareZone } from "./render";
 import { deploySecretsStoredFor } from "./secrets";
+import { withPlacement } from "./servers";
 import type { ProvisionOptions } from "./types";
 
 /** The phases that run the provision flow. */
@@ -186,7 +187,8 @@ export function deploymentRecord(
 ): (otherApplied: boolean) => DeployPlan {
   const now = deps.clock.now().toISOString();
   const { plan, url, iac, approvals, setupFee } = input;
-  const { destroyedAt: _destroyedAt, url: _url, ...previous } = plan.deployment;
+  const { destroyedAt, url: _url, ...previous } = plan.deployment;
+  const first = previous.lastApplyAt === undefined || destroyedAt !== undefined;
   return (otherApplied) => {
     const deployment = {
       ...previous,
@@ -195,12 +197,16 @@ export function deploymentRecord(
       ...(iac.applied || otherApplied ? { lastApplyAt: now } : {}),
     };
     const running = deployment.lastApplyAt === undefined ? plan.cost : startBilling(plan.cost, now);
-    return {
+    const recorded = {
       ...plan,
       approvals: [...plan.approvals, ...approvals],
       cost: setupFee === undefined ? running : withOneTime(running, setupFee),
       deployment,
     };
+    // The deployment's first apply: nothing runs anywhere yet, so each service's place is the
+    // plan's. Recorded now, a run that stops for another approval leaves no service seeming to
+    // run on the app's server, which the next run would refuse as an unplanned move.
+    return first && deployment.lastApplyAt !== undefined ? withPlacement(recorded) : recorded;
   };
 }
 
