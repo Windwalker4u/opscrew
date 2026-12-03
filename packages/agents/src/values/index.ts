@@ -10,6 +10,7 @@ import {
   DEPLOY_SECRETS,
   deploySecretName,
   deploySecretNamesFor,
+  gitlabEnvironmentName,
   isBuildValue,
   isClientExposedEnvName,
   providerBucket,
@@ -25,6 +26,7 @@ import type { PhaseDeps } from "../context";
 import { followsBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import type { GitHubSetup } from "../provision/credentials";
+import type { GitPlatformSetup } from "../provision/git-platform";
 import { requireNoMoveInProgress } from "../provision/guard";
 import {
   deleteSecretAt,
@@ -482,6 +484,166 @@ export async function changeAppValues(
   );
   deps.reporter.success(`Started the deploy of ${environment}: ${run.url}`);
   return { plan: nextPlan, planChanged, runUrl: run.url };
+}
+
+/**
+ * Same as {@link changeAppValues} for non-GitHub git platforms (GitLab, Forgejo, Gitea; #126 C2):
+ * writes/deletes secrets directly through `setup.client` (GitLab masked, hidden, protected, raw
+ * CI/CD variables after turning off pipeline variables; Forgejo/Gitea repository Actions secrets
+ * API) instead of sealing them into GitHub's `report.json` `secrets[]`.
+ */
+export async function changePlatformAppValues(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  checked: CheckedChange,
+  values: Readonly<Record<string, string>>,
+  setup: Pick<GitPlatformSetup, "platform" | "remote" | "client" | "defaultBranch">,
+): Promise<ChangedValues> {
+  for (const value of Object.values(values)) deps.redactor.addLiteral(value, "app-env");
+  const { names, kind, record, flags } = checked;
+  if ([...names.set].sort().join() !== Object.keys(values).sort().join()) {
+    throw new Error(
+      "changePlatformAppValues needs one value for each name checkValueChange checked.",
+    );
+  }
+  for (const [name, value] of Object.entries(values)) {
+    if (isBuildValue(variableOf(plan, name) ?? { name }) && /[\r\n]/.test(value)) {
+      throw refuse(`${name} is a build value and must be a single line.`);
+    }
+  }
+  const { environment } = deps.paths;
+  const repository = setup.remote.fullPath;
+  const next = record === undefined ? undefined : changedRecord(plan, record, values, names.unset);
+  const secrets =
+    kind === "site"
+      ? siteSecrets(plan, values, names.unset)
+      : serverSecrets(
+          plan,
+          withBucketKey(plan, record as RecordedValues, checked.storage),
+          withBucketKey(plan, next as RecordedValues, checked.storage),
+        );
+  const nextPlan = changedPlan(plan, names);
+  const added = nextPlan.app.env.filter((v) => variableOf(plan, v.name) === undefined);
+  const removed = plan.app.env.filter((v) => names.unset.includes(v.name));
+  const planChanged = added.length > 0 || removed.length > 0;
+  if (secrets.length === 0 && !planChanged) {
+    deps.reporter.info(
+      `The ${environment} environment has these values already; nothing was changed.`,
+    );
+    return { plan, planChanged: false };
+  }
+  const branch = workflowBranch(plan, setup.defaultBranch);
+  const capability = await setup.client.environmentCapability(setup.remote, { branch });
+  const envScope = capability.available ? gitlabEnvironmentName(plan) : undefined;
+  const setNames = [...names.set].sort();
+  const stored = secrets.filter((secret) => secret.value !== undefined);
+  const deleted = secrets.filter((secret) => secret.value === undefined);
+  const approval = await deps.approvals.request({
+    kind: "github-secrets",
+    title: `Change the app's values of ${environment} in ${setup.platform.displayName} ${setup.platform.texts.pipelineNoun} for ${repository}`,
+    details: [
+      ...(setNames.length > 0 ? [`Set: ${listText(setNames)}.`] : []),
+      ...(names.unset.length > 0 ? [`Removed: ${listText([...names.unset].sort())}.`] : []),
+      ...(stored.length > 0
+        ? [
+            `Secrets${envScope ? ` in environment ${envScope}` : ""} (names only; values are never shown):`,
+            ...stored.map((s) => `  ${s.name}`),
+          ]
+        : []),
+      ...(deleted.length > 0
+        ? ["Deleted (names only):", ...deleted.map((s) => `  ${s.name}`)]
+        : []),
+      ...(stored.length > 0 && setup.client.restrictPipelineVariables !== undefined
+        ? [
+            `Turns off pipeline variables in the project holding ${repository} before storing secrets.`,
+          ]
+        : []),
+      ...(added.length > 0
+        ? [
+            `opscrew/plan.yaml lists ${listText(added.map((v) => `${v.name} (${v.secret ? "secret" : "plain"})`))} among the app's values from now on.`,
+          ]
+        : []),
+      ...(removed.length > 0
+        ? [`opscrew/plan.yaml no longer lists ${listText(removed.map((v) => v.name))}.`]
+        : []),
+      names.redeploy === true
+        ? `Then ${plan.cicd.workflowPath} is started on ${branch}, which deploys the app with them.`
+        : "The app gets them at its next deploy.",
+      "No infrastructure, Cloudflare, DNS or server change.",
+    ].join("\n"),
+  });
+  if (!approval.approved) {
+    throw new OpsCrewError(
+      "APPROVAL_REFUSED",
+      nothing(`The app's values of ${environment} were not changed.`),
+      { hint: "Run the command again when you are ready." },
+    );
+  }
+  if (stored.length > 0 && setup.client.restrictPipelineVariables !== undefined) {
+    await setup.client.restrictPipelineVariables(setup.remote);
+  }
+  if (stored.length > 0 && envScope !== undefined) {
+    await setup.client.ensureEnvironment(setup.remote, envScope);
+  }
+  const protect = envScope !== undefined || capability.protectedAvailable;
+  for (const secret of secrets) {
+    if (secret.value === undefined) {
+      await setup.client.deleteSecret(setup.remote, secret.name, {
+        ...(envScope !== undefined ? { environment: envScope } : {}),
+      });
+      await deps.audit.append({
+        kind: "secret-set",
+        actor: "opscrew",
+        action: "delete",
+        target: repository,
+        decision: "approved",
+        detail: envScope ? `${secret.name} (${envScope})` : secret.name,
+      });
+    } else {
+      await setup.client.setSecret(setup.remote, secret.name, secret.value, {
+        ...(envScope !== undefined ? { environment: envScope } : {}),
+        ...(protect ? { protected: true } : {}),
+      });
+      await deps.audit.append({
+        kind: "secret-set",
+        actor: "opscrew",
+        action: "set",
+        target: repository,
+        decision: "approved",
+        detail: envScope ? `${secret.name} (${envScope})` : secret.name,
+      });
+    }
+  }
+  if (next !== undefined) await writeAppValues(deps, plan, next);
+  if (planChanged) await writePlanIfChanged(deps, nextPlan);
+  const changed = listText([...setNames, ...names.unset]);
+  deps.reporter.success(`Changed ${changed} in ${environment}.`);
+  if (names.redeploy !== true) {
+    deps.reporter.info(
+      followsBranch(plan)
+        ? `The app gets the new values at its next deploy: a push to ${branch}, or \`opscrew values set${flags} --redeploy\` next time.`
+        : `The app gets the new values at its next promotion to ${environment}.`,
+    );
+    return { plan: nextPlan, planChanged };
+  }
+  deps.reporter.step(
+    `Starting ${plan.cicd.workflowPath} on ${branch}, which deploys the app with them`,
+  );
+  const run = await setup.client.triggerPipeline(setup.remote, {
+    ref: branch,
+    workflowFile: plan.cicd.workflowPath,
+  });
+  await deps.audit.append({
+    kind: "provider-call",
+    actor: "opscrew",
+    action: "trigger pipeline",
+    target: repository,
+    detail: `${plan.cicd.workflowPath} on ${branch}: the deploy of the app's changed values`,
+  });
+  if (run !== undefined) {
+    deps.reporter.success(`Started the deploy of ${environment}: ${run.url}`);
+  }
+  return { plan: nextPlan, planChanged, ...(run !== undefined ? { runUrl: run.url } : {}) };
 }
 
 /** One line of `opscrew values list`: a name, whether it is secret, and where its value comes from. */

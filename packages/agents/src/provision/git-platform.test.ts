@@ -2,18 +2,20 @@ import { execFileSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
-import type { GitPlatformClient } from "@opscrew/contracts";
-import { findExecutable, OpsCrewError } from "@opscrew/core";
+import type { GitPlatformClient, SealedSecretSink } from "@opscrew/contracts";
+import { ageRecipientOf, findExecutable, OpsCrewError } from "@opscrew/core";
 import { fakeFetch, fakeSecret } from "@opscrew/core/testing";
 import { EDGE_PROVIDERS } from "@opscrew/edge-providers";
 import { gitPlatform } from "@opscrew/git-platforms";
 import { gitlabEnvironmentName, usesSharedOriginHeader } from "@opscrew/iac-templates";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { FAKE_SOPS, FakeSops } from "../secrets/__fixtures__/fake-sops";
 import { repositoryPrivate } from "../shared/github";
 import {
   createProject,
   createTestPhaseDeps,
+  DEPLOYED_AT,
   FakeEngine,
   fakeSharedCloudflare,
   projectRunner,
@@ -22,11 +24,15 @@ import {
   testPlan,
 } from "../testing";
 import { noOtherApps } from "../testing/other-apps";
+import { changePlatformAppValues, checkValueChange } from "../values";
+import { writeAppValues } from "../values/record";
 import {
   publishPlatformChangeRequest,
+  RECOVERY_KEY_SECRET,
   registryLoginSecrets,
   setPlatformDeploySecrets,
   setupGitPlatform,
+  storePlatformRecoveryKey,
 } from "./git-platform";
 import { DEPLOY_SETUP_BRANCH } from "./publish";
 import { runProvision } from "./run";
@@ -1023,4 +1029,417 @@ describe("git-platform agents integration (Azure DevOps, 059)", () => {
       expect(pipeline).not.toContain(registryToken);
     },
   );
+});
+
+describe("Actions-style secret delivery on GitLab and Forgejo/Gitea (#126 C2)", () => {
+  function unusedSealedSink(): { sink: SealedSecretSink; calls: string[] } {
+    const calls: string[] = [];
+    const sink: SealedSecretSink = {
+      async seal(name) {
+        calls.push(`seal:${name}`);
+        throw new Error(`Non-GitHub run must never seal ${name} into GitHub report.json`);
+      },
+      recordDelete(name) {
+        calls.push(`delete:${name}`);
+        throw new Error(`Non-GitHub run must never record GitHub delete for ${name}`);
+      },
+      entries: () => [],
+      deletedEntries: () => [],
+    };
+    return { sink, calls };
+  }
+
+  it("refuses storePlatformRecoveryKey cleanly on approval denial with zero mutations", async () => {
+    const calls: string[] = [];
+    const client = {
+      restrictPipelineVariables: async () => {
+        calls.push("restrict");
+      },
+      setSecret: async () => {
+        calls.push("setSecret");
+      },
+    } as unknown as GitPlatformClient;
+    const setup = {
+      platform: gitPlatform("gitlab"),
+      remote: { host: "gitlab.com", owner: "acme", repo: "shop", fullPath: "acme/shop" },
+      client,
+    };
+    const identity = "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ";
+    const handler = new ScriptedApprovalHandler(() => false);
+    const deps = await createTestPhaseDeps({ approvalHandler: handler });
+
+    await expect(
+      storePlatformRecoveryKey(deps, setup, identity, "provision"),
+    ).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
+    expect(calls).toEqual([]);
+    expect(handler.requests[0]?.details).toContain(RECOVERY_KEY_SECRET);
+    expect(handler.requests[0]?.details).not.toContain(identity);
+  });
+
+  it.skipIf(!findExecutable("git"))(
+    "writes GitLab deploy variables (masked, hidden, protected, raw) and OPSCREW_RECOVERY_KEY via GitLab API in Actions-style runs without sealing to GitHub",
+    async () => {
+      const token = fakeSecret("gitlab-token", "c2-gitlab");
+      const hcloud = fakeSecret("hcloud-token", "c2-gitlab");
+      const stripe = fakeSecret("stripe-live-key", "c2-gitlab");
+      const plan = gitlabPlan();
+      const project = await createProject(plan);
+      await writeFile(join(project.root, "production.env"), `STRIPE_SECRET_KEY=${stripe}\n`);
+      execFileSync("git", [
+        "-C",
+        project.root,
+        "remote",
+        "set-url",
+        "origin",
+        "https://gitlab.com/acme/shop.git",
+      ]);
+      execFileSync("git", [
+        "-C",
+        project.root,
+        "remote",
+        "set-url",
+        "--push",
+        "origin",
+        project.bare,
+      ]);
+
+      const createdPayloads = new Map<string, Record<string, unknown>>();
+      const { fetch } = fakeFetch(
+        {
+          "PUT /projects/acme%2Fshop": {
+            body: { id: 42, ci_pipeline_variables_minimum_override_role: "no_one_allowed" },
+          },
+          "GET /projects/acme%2Fshop": {
+            body: {
+              id: 42,
+              path_with_namespace: "acme/shop",
+              default_branch: "main",
+              visibility: "private",
+              web_url: "https://gitlab.com/acme/shop",
+            },
+          },
+          "GET /projects/acme%2Fshop/protected_environments": {
+            status: 403,
+            body: { message: "403 Forbidden" },
+          },
+          "GET /projects/acme%2Fshop/environments": { body: [] },
+          "POST /projects/acme%2Fshop/environments": {
+            status: 201,
+            body: { id: 1, name: "production" },
+          },
+          "GET /projects/acme%2Fshop/merge_requests": { body: [] },
+          "POST /projects/acme%2Fshop/merge_requests": {
+            status: 201,
+            body: {
+              iid: 21,
+              web_url: "https://gitlab.com/acme/shop/-/merge_requests/21",
+              title: "Add OpsCrew deployment setup for shop",
+              source_branch: DEPLOY_SETUP_BRANCH,
+              target_branch: "main",
+            },
+          },
+        },
+        { base: "https://gitlab.com/api/v4" },
+      );
+
+      const gitlabFetch: typeof fetch = async (input, init) => {
+        const url = String(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (method === "POST" && /\/projects\/acme%2Fshop\/variables(?:$|\?)/.test(url)) {
+          const payload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+          createdPayloads.set(String(payload.key), payload);
+          return new Response(JSON.stringify({ key: payload.key }), { status: 201 });
+        }
+        const match = /\/projects\/acme%2Fshop\/variables\/([^/?]+)/.exec(url);
+        if (match && (method === "GET" || method === "PUT")) {
+          const key = decodeURIComponent(match[1] as string);
+          if (method === "GET") {
+            return new Response(
+              JSON.stringify(createdPayloads.has(key) ? { key } : { message: "404" }),
+              { status: createdPayloads.has(key) ? 200 : 404 },
+            );
+          }
+          return new Response(JSON.stringify({ message: "404" }), { status: 404 });
+        }
+        return fetch(input, init);
+      };
+
+      const sops = new FakeSops();
+      const { sink, calls: sealedCalls } = unusedSealedSink();
+      const handler = new ScriptedApprovalHandler(() => true);
+      const zone = new FakeZone();
+      const deps = await createTestPhaseDeps({
+        root: project.root,
+        env: {
+          ...process.env,
+          OPSCREW_ACTIONS_RUN: "1",
+          OPSCREW_SOPS_BIN: FAKE_SOPS,
+          OPSCREW_HOME: join(project.root, ".home-opscrew"),
+          HCLOUD_TOKEN: hcloud,
+          GITLAB_TOKEN: token,
+          OPSCREW_APP_ENV_FILE: "production.env",
+        },
+        runner: sops.runner(projectRunner()),
+        approvalHandler: handler,
+        fetch: gitlabFetch,
+        sealedSecrets: sink,
+      });
+
+      const result = await runProvision(deps, {
+        services: {
+          otherApps: { inspect: noOtherApps },
+          engine: async () => new FakeEngine(),
+          provider: { configured: true, verify: async () => ({ ok: true, message: "ok" }) },
+          tcpConnect: async () => true,
+          remote: readyRemote,
+          sleep: async () => undefined,
+          sharedCloudflare: fakeSharedCloudflare(zone),
+        },
+      });
+
+      expect(result.applied).toBe(true);
+      expect(sealedCalls).toEqual([]);
+      expect(sink.entries()).toEqual([]);
+
+      // Single-line deploy variable: masked, hidden, protected, raw, scoped to production.
+      expect(createdPayloads.get("OPSCREW_HOST")).toMatchObject({
+        key: "OPSCREW_HOST",
+        variable_type: "env_var",
+        masked: true,
+        masked_and_hidden: true,
+        protected: true,
+        raw: true,
+        environment_scope: "production",
+      });
+      // Multi-line deploy secrets: file variable, protected, raw (GitLab forbids masking multi-line).
+      expect(createdPayloads.get("OPSCREW_SSH_PRIVATE_KEY")).toMatchObject({
+        key: "OPSCREW_SSH_PRIVATE_KEY",
+        variable_type: "file",
+        masked: false,
+        protected: true,
+        raw: true,
+        environment_scope: "production",
+      });
+      expect(createdPayloads.get("OPSCREW_APP_ENV")).toMatchObject({
+        key: "OPSCREW_APP_ENV",
+        variable_type: "file",
+        masked: false,
+        protected: true,
+        raw: true,
+        environment_scope: "production",
+      });
+
+      // Recovery key stored directly on GitLab as masked, hidden, protected, raw project variable.
+      const recoveryVar = createdPayloads.get(RECOVERY_KEY_SECRET);
+      expect(recoveryVar).toMatchObject({
+        key: RECOVERY_KEY_SECRET,
+        variable_type: "env_var",
+        masked: true,
+        masked_and_hidden: true,
+        protected: true,
+        raw: true,
+        environment_scope: "*",
+      });
+      const recoveryIdentity = String(recoveryVar?.value ?? "");
+      expect(recoveryIdentity.startsWith("AGE-SECRET-KEY-1")).toBe(true);
+
+      // Recovery copy files were encrypted to that age key's recipient and written to the repo.
+      const sopsYaml = await readFile(join(project.root, "opscrew/.sops.yaml"), "utf8");
+      expect(sopsYaml).toContain(ageRecipientOf(recoveryIdentity));
+      const encryptedCopy = await readFile(join(project.root, "opscrew/secrets.sops.json"), "utf8");
+      expect(encryptedCopy).not.toContain(recoveryIdentity);
+      expect(encryptedCopy).not.toContain(stripe);
+
+      // Zero plaintext leakage in reporter, approvals, or audit log.
+      const visible = [
+        deps.reporter.text(),
+        JSON.stringify(handler.requests),
+        JSON.stringify(deps.audit.entries),
+      ].join("\n");
+      expect(visible).not.toContain(recoveryIdentity);
+      expect(visible).not.toContain(stripe);
+    },
+  );
+
+  it.skipIf(!findExecutable("git"))(
+    "writes Forgejo Actions secrets and OPSCREW_RECOVERY_KEY via the Actions secrets API in Actions-style runs without sealing to GitHub",
+    async () => {
+      const token = fakeSecret("forgejo-token", "c2-forgejo");
+      const hcloud = fakeSecret("hcloud-token", "c2-forgejo");
+      const stripe = fakeSecret("stripe-live-key", "c2-forgejo");
+      const plan = DeployPlanSchema.parse({
+        ...testPlan(),
+        dns: { provider: "none", proxied: false },
+        cicd: {
+          provider: "forgejo-actions",
+          registry: "forgejo-registry",
+          branch: "main",
+          workflowPath: undefined,
+        },
+      });
+      const project = await createProject(plan);
+      await writeFile(join(project.root, "production.env"), `STRIPE_SECRET_KEY=${stripe}\n`);
+      execFileSync("git", [
+        "-C",
+        project.root,
+        "remote",
+        "set-url",
+        "origin",
+        "https://codeberg.org/alice/shop.git",
+      ]);
+      execFileSync("git", [
+        "-C",
+        project.root,
+        "remote",
+        "set-url",
+        "--push",
+        "origin",
+        project.bare,
+      ]);
+
+      const storedSecrets = new Map<string, string>();
+      const { fetch } = fakeFetch(
+        {
+          "GET /repos/alice/shop": {
+            body: {
+              id: 77,
+              full_name: "alice/shop",
+              default_branch: "main",
+              private: true,
+              html_url: "https://codeberg.org/alice/shop",
+            },
+          },
+          "GET /repos/alice/shop/pulls": { body: [] },
+          "POST /repos/alice/shop/pulls": {
+            status: 201,
+            body: {
+              number: 19,
+              html_url: "https://codeberg.org/alice/shop/pulls/19",
+              title: "Add OpsCrew deployment setup for shop",
+              head: { ref: DEPLOY_SETUP_BRANCH },
+              base: { ref: "main" },
+            },
+          },
+        },
+        { base: "https://codeberg.org/api/v1" },
+      );
+
+      const forgejoFetch: typeof fetch = async (input, init) => {
+        const url = String(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (method === "GET" && /\/repos\/alice\/shop\/actions\/secrets\?/.test(url)) {
+          return new Response(JSON.stringify([...storedSecrets.keys()].map((name) => ({ name }))), {
+            status: 200,
+          });
+        }
+        const putMatch = /\/repos\/alice\/shop\/actions\/secrets\/([^/?]+)/.exec(url);
+        if (method === "PUT" && putMatch) {
+          const name = decodeURIComponent(putMatch[1] as string);
+          const payload = JSON.parse(String(init?.body ?? "{}")) as { data: string };
+          storedSecrets.set(name, payload.data);
+          return new Response(null, { status: 204 });
+        }
+        return fetch(input, init);
+      };
+
+      const sops = new FakeSops();
+      const { sink, calls: sealedCalls } = unusedSealedSink();
+      const handler = new ScriptedApprovalHandler(() => true);
+      const zone = new FakeZone();
+      const deps = await createTestPhaseDeps({
+        root: project.root,
+        env: {
+          ...process.env,
+          OPSCREW_ACTIONS_RUN: "1",
+          OPSCREW_SOPS_BIN: FAKE_SOPS,
+          OPSCREW_HOME: join(project.root, ".home-opscrew"),
+          HCLOUD_TOKEN: hcloud,
+          FORGEJO_TOKEN: token,
+          OPSCREW_APP_ENV_FILE: "production.env",
+        },
+        runner: sops.runner(projectRunner()),
+        approvalHandler: handler,
+        fetch: forgejoFetch,
+        sealedSecrets: sink,
+      });
+
+      const result = await runProvision(deps, {
+        services: {
+          otherApps: { inspect: noOtherApps },
+          engine: async () => new FakeEngine(),
+          provider: { configured: true, verify: async () => ({ ok: true, message: "ok" }) },
+          tcpConnect: async () => true,
+          remote: readyRemote,
+          sleep: async () => undefined,
+          sharedCloudflare: fakeSharedCloudflare(zone),
+        },
+      });
+
+      expect(result.applied).toBe(true);
+      expect(sealedCalls).toEqual([]);
+      expect(sink.entries()).toEqual([]);
+      expect(storedSecrets.has("OPSCREW_HOST")).toBe(true);
+      expect(storedSecrets.has("OPSCREW_SSH_PRIVATE_KEY")).toBe(true);
+      expect(storedSecrets.has("OPSCREW_APP_ENV")).toBe(true);
+      const recoveryIdentity = storedSecrets.get(RECOVERY_KEY_SECRET) ?? "";
+      expect(recoveryIdentity.startsWith("AGE-SECRET-KEY-1")).toBe(true);
+
+      const sopsYaml = await readFile(join(project.root, "opscrew/.sops.yaml"), "utf8");
+      expect(sopsYaml).toContain(ageRecipientOf(recoveryIdentity));
+      const visible = [
+        deps.reporter.text(),
+        JSON.stringify(handler.requests),
+        JSON.stringify(deps.audit.entries),
+      ].join("\n");
+      expect(visible).not.toContain(recoveryIdentity);
+      expect(visible).not.toContain(stripe);
+    },
+  );
+
+  it("updates app values directly through GitLab and Forgejo APIs via changePlatformAppValues without sealing to GitHub", async () => {
+    const base = gitlabPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      deployment: { ...base.deployment, lastApplyAt: DEPLOYED_AT },
+    });
+    const newSecret = fakeSecret("stripe-live-key", "c2-values");
+    const { sink, calls: sealedCalls } = unusedSealedSink();
+    const deps = await createTestPhaseDeps({
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+      sealedSecrets: sink,
+    });
+    await writeAppValues(deps, plan, { app: { STRIPE_SECRET_KEY: "old" }, build: {} });
+
+    const calls: Array<{ name: string; value: string; options: unknown }> = [];
+    const client = {
+      environmentCapability: async () => ({ available: true, protectedAvailable: false }),
+      ensureEnvironment: async () => {},
+      restrictPipelineVariables: async () => {
+        calls.push({ name: "restrict", value: "", options: undefined });
+      },
+      setSecret: async (_r: unknown, name: string, value: string, options?: unknown) => {
+        calls.push({ name, value, options });
+      },
+      deleteSecret: async () => {},
+      triggerPipeline: async () => undefined,
+    } as unknown as GitPlatformClient;
+    const setup = {
+      platform: gitPlatform("gitlab"),
+      remote: { host: "gitlab.com", owner: "acme", repo: "shop", fullPath: "acme/shop" },
+      client,
+      defaultBranch: "main",
+    };
+
+    const checked = await checkValueChange(deps, plan, { set: ["STRIPE_SECRET_KEY"], unset: [] });
+    await changePlatformAppValues(deps, plan, checked, { STRIPE_SECRET_KEY: newSecret }, setup);
+
+    expect(sealedCalls).toEqual([]);
+    expect(calls[0]?.name).toBe("restrict");
+    expect(calls[1]).toMatchObject({
+      name: "OPSCREW_APP_ENV",
+      options: { environment: "production", protected: true },
+    });
+    expect(calls[1]?.value).toContain(`STRIPE_SECRET_KEY=${newSecret}`);
+    expect(JSON.stringify(deps.audit.entries)).not.toContain(newSecret);
+  });
 });

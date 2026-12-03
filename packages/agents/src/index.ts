@@ -178,6 +178,7 @@ export {
   type ChangedValues,
   type CheckedChange,
   changeAppValues,
+  changePlatformAppValues,
   checkValueChange,
   type ValueNames,
 } from "./values";

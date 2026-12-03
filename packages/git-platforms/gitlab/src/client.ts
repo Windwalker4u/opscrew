@@ -363,8 +363,13 @@ export class GitLabClient implements GitPlatformClient {
     const scope = options?.environment ?? "*";
     const asFile = /[\r\n]/.test(value);
     const storedValue = asFile && !value.endsWith("\n") ? `${value}\n` : value;
+    this.#redactor.addLiteral(storedValue, `secret:${name}`);
     const masked = !asFile && isGitLabMaskable(storedValue);
-    const payload = {
+    // GitLab 17.4+ (OpsCrew requires 17.11+) supports `masked_and_hidden: true` on creation so
+    // single-line maskable secrets are both masked in job logs and permanently hidden in the UI.
+    // On PUT, GitLab forbids changing a non-hidden variable to hidden (and preserves hidden status
+    // on already-hidden variables), so only POST includes `masked_and_hidden`.
+    const updatePayload = {
       key: name,
       value: storedValue,
       variable_type: asFile ? "file" : "env_var",
@@ -373,19 +378,20 @@ export class GitLabClient implements GitPlatformClient {
       raw: true,
       environment_scope: scope,
     };
+    const createPayload = masked ? { ...updatePayload, masked_and_hidden: true } : updatePayload;
     const filter = new URLSearchParams({ "filter[environment_scope]": scope });
     const { status } = await this.#request(
       "PUT",
       `/projects/${this.#project(remote)}/variables/${encodeURIComponent(name)}?${filter}`,
       `update CI/CD variable ${name}`,
-      { host: remote.host, body: payload, ok: [404] },
+      { host: remote.host, body: updatePayload, ok: [404] },
     );
     if (status === 404) {
       await this.#request(
         "POST",
         `/projects/${this.#project(remote)}/variables`,
         `create CI/CD variable ${name}`,
-        { host: remote.host, body: payload },
+        { host: remote.host, body: createPayload },
       );
     }
   }

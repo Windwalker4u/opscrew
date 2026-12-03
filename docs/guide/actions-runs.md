@@ -59,6 +59,23 @@ GitHub Environments) are supplied:
   because every non-ciphertext field is redacted and only GitHub's private key can open
   `encryptedValue`.
 
+### GitLab, Forgejo, and Gitea runs
+
+GitLab, Forgejo, and Gitea do not use GitHub's sealed-box Actions public key. When running an
+Actions-style job (`OPSCREW_ACTIONS_RUN=1`) on those hosts, OpsCrew writes generated secrets
+(deploy secrets, updated app values, and first-run `OPSCREW_RECOVERY_KEY`) directly through the
+host's API and leaves `report.json`'s `secrets[]` empty:
+
+- **GitLab:** turns off project pipeline variables (`no_one_allowed`) first, then stores
+  single-line maskable secrets (including `OPSCREW_RECOVERY_KEY`) as masked, hidden
+  (`masked_and_hidden: true`), protected, and raw CI/CD variables, and multi-line secrets (such as
+  SSH keys and `.env` files) as protected, raw `file` variables.
+- **Forgejo and Gitea:** stores secrets directly via the repository Actions secrets API
+  (`PUT /api/v1/repos/{owner}/{repo}/actions/secrets/{name}`).
+
+Every secret write remains gated behind a `github-secrets` approval listing only secret names,
+and zero plaintext secret values appear in `report.json`, logs, or audit entries.
+
 ## State across ephemeral runners (`OPSCREW_RECOVERY_KEY`)
 
 GitHub-hosted runners start with an empty `~/.opscrew`. OpsCrew keeps its persistent state

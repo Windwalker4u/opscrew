@@ -176,7 +176,10 @@ describe("GitLabClient REST API v4", () => {
 
     const dbPass = fakeSecret("generic-password", "gitlab-db");
     expect(isGitLabMaskable(dbPass)).toBe(true);
-    await client.setSecret(remote, "DB_PASSWORD", dbPass, { environment: "production" });
+    await client.setSecret(remote, "DB_PASSWORD", dbPass, {
+      environment: "production",
+      protected: true,
+    });
     const dbPost = calls.find(
       (c) => c.method === "POST" && (c.body as { key?: string })?.key === "DB_PASSWORD",
     );
@@ -184,8 +187,77 @@ describe("GitLabClient REST API v4", () => {
       key: "DB_PASSWORD",
       variable_type: "env_var",
       masked: true,
+      masked_and_hidden: true,
+      protected: true,
       raw: true,
       environment_scope: "production",
+    });
+    // Multi-line file variables cannot be masked_and_hidden on GitLab.
+    expect(
+      (sshPost?.body as Record<string, unknown> | undefined)?.masked_and_hidden,
+    ).toBeUndefined();
+    // PUT update omits masked_and_hidden (GitLab forbids toggling hidden on update).
+    const dbPut = calls.find(
+      (c) => c.method === "PUT" && c.path.includes("/variables/DB_PASSWORD"),
+    );
+    expect(dbPut?.body).toMatchObject({
+      key: "DB_PASSWORD",
+      variable_type: "env_var",
+      masked: true,
+      protected: true,
+      raw: true,
+      environment_scope: "production",
+    });
+    expect((dbPut?.body as Record<string, unknown> | undefined)?.masked_and_hidden).toBeUndefined();
+  });
+
+  it("stores OPSCREW_RECOVERY_KEY as a masked, hidden, protected, raw variable and redacts secret values on error (#126 C2)", async () => {
+    const ageKey = "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ";
+    expect(isGitLabMaskable(ageKey)).toBe(true);
+    const { fetch, calls } = fakeFetch(
+      {
+        "PUT /projects/acme%2Fsub%2Fshop/variables/OPSCREW_RECOVERY_KEY": { status: 404, body: {} },
+        "POST /projects/acme%2Fsub%2Fshop/variables": {
+          status: 201,
+          body: { key: "OPSCREW_RECOVERY_KEY" },
+        },
+      },
+      { base: "https://gitlab.com/api/v4" },
+    );
+    const client = new GitLabClient({ token, fetch });
+    await client.setSecret(remote, "OPSCREW_RECOVERY_KEY", ageKey, { protected: true });
+    const created = calls.find((c) => c.method === "POST");
+    expect(created?.body).toEqual({
+      key: "OPSCREW_RECOVERY_KEY",
+      value: ageKey,
+      variable_type: "env_var",
+      protected: true,
+      masked: true,
+      masked_and_hidden: true,
+      raw: true,
+      environment_scope: "*",
+    });
+
+    // If GitLab echoes the secret value in a 400 error, it is redacted before throwing.
+    const leakedSecret = fakeSecret("generic-password", "gitlab-err-leak");
+    const errFetch = fakeFetch(
+      {
+        "PUT /projects/acme%2Fsub%2Fshop/variables/MY_SECRET": {
+          status: 400,
+          body: { message: `Invalid value ${leakedSecret}` },
+        },
+      },
+      { base: "https://gitlab.com/api/v4" },
+    );
+    await expect(
+      new GitLabClient({ token, fetch: errFetch.fetch }).setSecret(
+        remote,
+        "MY_SECRET",
+        leakedSecret,
+      ),
+    ).rejects.toSatisfy((error: unknown) => {
+      const text = error instanceof Error ? error.message : String(error);
+      return !text.includes(leakedSecret);
     });
   });
 

@@ -2011,6 +2011,7 @@ async function provisionFlow(
           variableNames: environment.names,
           environment: gitlabEnvironmentName(plan),
           branch: plan.cicd.branch,
+          protected: true,
           phase,
         });
       } else {
@@ -2092,6 +2093,8 @@ async function provisionFlow(
           push: options.push !== false,
           secretsStored,
           phase,
+          ...(recovery !== undefined ? { recovery } : {}),
+          ...(recoveryCopy !== undefined ? { recoveryCopy } : {}),
         })
       : await publishDeployment(deps, {
           git,
