@@ -252,7 +252,7 @@ export async function vpnAdd(
   const endpoints = await publicEndpoints(deps, plan);
   const monitoring = await sharedMonitoringServer(deps, plan, services);
   const keys = services.keys ?? x25519KeyPair;
-  const created = plan.network === undefined;
+  const created = plan.network === undefined || plan.network.members.length === 0;
   if (created) {
     const facts = Object.fromEntries(servers.map((server) => [server.name, server.facts]));
     const allocated = allocateNetwork(plan, facts, keys);

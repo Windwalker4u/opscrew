@@ -28,3 +28,11 @@ export {
   readNetwork,
 } from "./read";
 export { networkFilterRules, networkRemovalSteps, networkSteps } from "./steps";
+export {
+  type TailscaleOAuthCredentials,
+  type TailscalePolicyApi,
+  TailscalePolicyClient,
+  type TailscalePolicyClientOptions,
+  type TailscalePolicySnapshot,
+  tailscaleOAuthFromEnv,
+} from "./tailscale-api";

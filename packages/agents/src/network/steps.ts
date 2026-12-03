@@ -177,7 +177,7 @@ export function networkSteps(
   return {
     network: {
       interface: iface,
-      address: `${self.address}/${network.range.split("/")[1]}`,
+      address: `${self.address}/${(network.range ?? "10.200.0.0/24").split("/")[1]}`,
       port: self.port,
       publicKey: self.publicKey,
       peers: [...servers, ...devices],

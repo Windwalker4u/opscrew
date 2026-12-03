@@ -53,7 +53,7 @@ export async function applyNetworkPlans(
 ): Promise<Map<string, HostPlanOutcome>> {
   const { plan, command } = input;
   const outcomes = new Map<string, HostPlanOutcome>();
-  if (plan.network === undefined) return outcomes;
+  if (plan.network === undefined || plan.network.members.length === 0) return outcomes;
   const inputs = await networkPlanInputs(deps, plan);
   for (const server of input.servers) {
     const step = networkPlanStep(deps, plan, server, inputs, {

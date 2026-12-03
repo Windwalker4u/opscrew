@@ -3022,6 +3022,7 @@
           "pattern": "^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\\/([0-9]|[1-2][0-9]|3[0-2])$"
         },
         "members": {
+          "default": [],
           "type": "array",
           "items": {
             "type": "object",
@@ -3130,11 +3131,6 @@
                   "type": "string",
                   "const": "tailscale"
                 },
-                "tailnet": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 128
-                },
                 "tags": {
                   "minItems": 1,
                   "maxItems": 16,
@@ -3151,6 +3147,30 @@
                 "acceptDns": {
                   "default": false,
                   "type": "boolean"
+                },
+                "nodes": {
+                  "default": [],
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "address": {
+                        "type": "string",
+                        "format": "ipv4",
+                        "pattern": "^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])$"
+                      },
+                      "dnsName": {
+                        "type": "string",
+                        "maxLength": 253,
+                        "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+                      }
+                    },
+                    "required": ["name", "address"],
+                    "additionalProperties": false
+                  }
                 }
               },
               "required": ["provider", "tags"],
@@ -3165,12 +3185,7 @@
                 },
                 "controlUrl": {
                   "type": "string",
-                  "format": "uri"
-                },
-                "version": {
-                  "default": "v0.28.0",
-                  "type": "string",
-                  "pattern": "^v?\\d+\\.\\d+\\.\\d+$"
+                  "maxLength": 253
                 },
                 "tags": {
                   "minItems": 1,
@@ -3188,6 +3203,30 @@
                 "acceptDns": {
                   "default": false,
                   "type": "boolean"
+                },
+                "nodes": {
+                  "default": [],
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "address": {
+                        "type": "string",
+                        "format": "ipv4",
+                        "pattern": "^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])$"
+                      },
+                      "dnsName": {
+                        "type": "string",
+                        "maxLength": 253,
+                        "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+                      }
+                    },
+                    "required": ["name", "address"],
+                    "additionalProperties": false
+                  }
                 }
               },
               "required": ["provider", "controlUrl", "tags"],
@@ -3196,7 +3235,6 @@
           ]
         }
       },
-      "required": ["range", "members"],
       "additionalProperties": false
     },
     "supplyChain": {

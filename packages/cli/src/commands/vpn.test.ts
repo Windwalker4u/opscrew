@@ -14,6 +14,7 @@ import type {
   RemoteExec,
 } from "@opscrew/contracts";
 import { resolveProjectPaths } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { readArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { writeProjectPlan } from "../ui/__fixtures__/deploy";
@@ -180,10 +181,17 @@ describe("opscrew vpn", () => {
   });
 
   it("configures a Headscale mesh via vpn mesh, prints policy/config, and never leaks the auth key", async () => {
-    const authKey = `tskey-auth-${"FAKE".repeat(8)}`;
+    const authKey = fakeSecret("headscale-key");
     const approvals = new ApproveAll();
     const { ctx, paths, applies, project } = await setup({ approvals });
     ctx.env.OPSCREW_MESH_AUTHKEY = authKey;
+
+    expect(await run(ctx, "vpn", "mesh", "--help")).toBe(0);
+    const helpText = ctx.output.replace(/\s+/g, " ");
+    expect(helpText).toContain("without saving plan.yaml or applying changes");
+    expect(helpText).toContain("tag:opscrew-app-operator");
+    expect(helpText).not.toContain("tag:opscrew-ops");
+
     expect(
       await run(
         ctx,
@@ -201,8 +209,9 @@ describe("opscrew vpn", () => {
     expect(applies).toHaveLength(1);
     expect(applies[0]?.options.secrets?.tailscaleAuthKey).toBe(authKey);
     expect(ctx.output).toContain("Least-privilege mesh ACL policy");
+    expect(ctx.output).not.toContain("autogroup:admin");
     expect(ctx.output).toContain("server_url: https://headscale.example.com");
-    expect(ctx.output).toContain("ghcr.io/juanfont/headscale:v0.28.0");
+    expect(ctx.output).toContain("ghcr.io/juanfont/headscale:v0.29.8");
     expect(`${ctx.output}${ctx.errors}`).not.toContain(authKey);
     expect(await auditText(project)).not.toContain(authKey);
     expect(await readFile(paths.files.plan, "utf8")).not.toContain(authKey);

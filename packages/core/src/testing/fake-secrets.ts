@@ -24,6 +24,7 @@ export const FAKE_SECRET_KINDS = [
   "slack-bot-token",
   "google-api-key",
   "tailscale-key",
+  "headscale-key",
   "supabase-service-role-jwt",
   "supabase-anon-jwt",
   "private-key-pem",
@@ -117,6 +118,8 @@ export function fakeSecret(kind: FakeSecretKind, seed = "opscrew"): string {
       return `AIza${filler(s, 35, BASE64URL)}`;
     case "tailscale-key":
       return `tskey-auth-${filler(`${s}:a`, 14)}-${filler(`${s}:b`, 24)}`;
+    case "headscale-key":
+      return `hskey-auth-${filler(`${s}:a`, 12)}-${filler(`${s}:b`, 32)}`;
     case "supabase-service-role-jwt":
       return fakeJwt("service_role", s);
     case "supabase-anon-jwt":

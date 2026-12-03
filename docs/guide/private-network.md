@@ -130,36 +130,71 @@ OpsCrew keeps no copy of a device's key, so it can't show an old configuration a
 ## Optional mesh network: Tailscale and self-hosted Headscale
 
 If your servers sit behind NAT/CGNAT or you already manage laptops and phones in a Tailscale
-tailnet or a self-hosted [Headscale](https://headscale.net/) (`v0.28.0`, BSD-3-Clause) control
-plane, OpsCrew can join your servers to that mesh while keeping the same hash-approved host plans
-and least-privilege boundaries:
+tailnet or a self-hosted [Headscale](https://headscale.net/) (`v0.29.8`, BSD-3-Clause) control
+plane, OpsCrew can use that mesh as a standalone private network (with no WireGuard port or keys)
+or add it beside an existing WireGuard network:
 
 ```bash
-# Tailscale (export a tagged, ephemeral/single-use auth key first)
+# Tailscale (export a reusable, pre-authorised, non-ephemeral tagged auth key first)
 export OPSCREW_MESH_AUTHKEY="tskey-auth-..."
+# Optional: let OpsCrew merge, validate, and apply ACLs via Tailscale Policy API v2
+# (create an OAuth client with ONLY the `policy_file` scope)
+export OPSCREW_TAILSCALE_OAUTH_CLIENT_ID="..."
+export OPSCREW_TAILSCALE_OAUTH_CLIENT_SECRET="tskey-client-..."
 npx opscrew vpn mesh tailscale --policy
 
 # Self-hosted Headscale (no third-party SaaS account)
-export OPSCREW_MESH_AUTHKEY="..."
+export OPSCREW_MESH_AUTHKEY="hskey-auth-..."
 npx opscrew vpn mesh headscale --control-url https://headscale.example.com --policy --headscale-config
 ```
 
+- **Mesh-only mode (no WireGuard):** running `npx opscrew vpn mesh` on an app without a WireGuard
+  network keeps your app mesh-only — OpsCrew opens no WireGuard UDP port and runs no WireGuard
+  host plans. Servers and private services (Portainer, extra-server databases, monitoring) bind to
+  each server's private tailnet address recorded in `opscrew/plan.yaml`. An app that already has a
+  WireGuard network keeps it and adds the mesh beside it.
+- **Reusable, pre-authorised, non-ephemeral tagged auth keys:** always create a short-lived key
+  that is **reusable**, **pre-authorised**, **non-ephemeral**, and tagged with your app's server
+  tag (`tag:opscrew-<app>`). A single-use key fails on the second server of a multi-server app, and
+  an ephemeral key removes a server from the tailnet whenever it restarts or goes offline.
 - **Tailscale Personal plan notice:** Tailscale's free Personal plan is for non-commercial use only.
   Commercial or team deployments require a paid Tailscale plan or self-hosted Headscale.
-- **Self-hosted Headscale (`v0.28.0`, BSD-3-Clause):** runs on your own HTTPS control plane URL,
-  uses pinned `ghcr.io/juanfont/headscale:v0.28.0`, and works with the official Tailscale apps on
-  Linux, macOS, Windows, iOS, and Android by pointing them at your custom login server
-  (`--login-server=https://headscale.example.com` or **Use an alternate server** in the mobile app).
-- **Auth key hygiene:** OpsCrew never accepts an auth key as a CLI flag and never writes it to
-  `opscrew/plan.yaml`, cloud-init, Terraform state, host plans, or logs. The key is read from
-  `OPSCREW_MESH_AUTHKEY`, `TS_AUTHKEY`, or a hidden prompt only after you approve the host plan
-  hash, delivered over SSH stdin into a root-only temporary file (`/run/opscrew-tailscale.key`),
-  passed via `tailscale up --auth-key=file:...`, and deleted immediately on exit.
-- **Closing public SSH:** once your servers are on `tailscale0` and your computer can reach them
-  over the mesh, `npx opscrew secure --close-public-ssh` keeps SSH open on `tailscale0` while
-  closing public SSH ports.
+- **Automatic least-privilege ACLs:**
+  - **Tailscale:** when `OPSCREW_TAILSCALE_OAUTH_CLIENT_ID` and
+    `OPSCREW_TAILSCALE_OAUTH_CLIENT_SECRET` (scoped only to `policy_file`) are set, OpsCrew reads
+    your existing tailnet policy, merges only OpsCrew's `tagOwners` and tagged rules without
+    replacing your other rules, validates the result via Tailscale's API, shows the exact diff for
+    hash approval, and writes it with `If-Match` concurrency protection.
+  - **Headscale:** Headscale does not support Tailscale's `autogroup:admin` (it supports only
+    `internet`, `member`, `tagged`, `self`, `nonroot`, and `danger-all`), so OpsCrew renders an
+    explicit `group:opscrew-admins` group (customize with `--admin-user`) and applies the merged
+    policy through Headscale's CLI (`headscale check policy` + `headscale policy set` / reload)
+    inside the hash-approved host plan when `headscale` is present on the server (or with
+    `--apply-policy`).
+- **Self-hosted Headscale (`v0.29.8`, BSD-3-Clause):** until OpsCrew adds automatic Headscale
+  deployment behind Caddy in a follow-up update, run `npx opscrew vpn mesh headscale
+  --control-url https://headscale.example.com --headscale-config --plan-only` to print the
+  hardened `config.yaml` and `compose.yaml` (`ghcr.io/juanfont/headscale:v0.29.8`, behind your
+  HTTPS reverse proxy). Mint a reusable server key with `headscale preauthkeys create --user <user>
+  --reusable --expiration 1h --tags tag:opscrew-<app>`, and connect desktop/mobile clients with the
+  official Tailscale apps using your custom login server
+  (`--login-server=https://headscale.example.com` or **Use an alternate server** on Android/iOS).
+  When upgrading Headscale later, upgrade one minor version at a time (for example `0.28` ->
+  `0.29`) and back up its database first.
+- **Auth key hygiene:** OpsCrew never accepts an auth key or OAuth secret as a CLI flag and never
+  writes them to `opscrew/plan.yaml`, cloud-init, Terraform state, host plans, or logs. The auth
+  key is read from `OPSCREW_MESH_AUTHKEY`, `TS_AUTHKEY`, or a hidden prompt only after you approve
+  the host plan hash, delivered over SSH stdin into a root-only temporary file
+  (`/run/opscrew-tailscale.key`), passed via `tailscale up --auth-key=file:...`, and deleted
+  immediately on exit.
+- **Closing public SSH:** once your servers are on `tailscale0` and this computer is connected to
+  the same tailnet, `npx opscrew secure --close-public-ssh` checks this computer's tailnet
+  connection, keeps SSH open on `tailscale0`, closes public SSH ports, and connects OpsCrew to each
+  server's tailnet address.
 - **Leaving the mesh:** run `npx opscrew vpn mesh tailscale --remove` (or `headscale --remove`) to
-  run a hash-approved removal plan and clear `network.mesh` from `opscrew/plan.yaml`.
+  run a hash-approved removal plan and clear `network.mesh` from `opscrew/plan.yaml`. If public
+  SSH is closed and the mesh is the only private path, OpsCrew refuses until you run
+  `npx opscrew secure --open-public-ssh` first.
 
 ## From Claude Code
 

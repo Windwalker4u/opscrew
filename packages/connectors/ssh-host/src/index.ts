@@ -219,15 +219,19 @@ export {
   serverFirewallRulesFile,
 } from "./server-firewall";
 export {
+  DEFAULT_HEADSCALE_POLICY_PATH,
+  MeshControlUrlSchema,
+  MeshTagSchema,
+  parseTailscaleInspect,
   parseTailscaleStatus,
+  readHeadscalePolicy,
   readTailscaleStatus,
-  TAILSCALE_MESH_INTERFACE,
-  TailscaleControlUrlSchema,
+  TAILSCALE_INTERFACE,
+  type TailscaleFacts,
   type TailscaleMeshParams,
   TailscaleMeshParamsSchema,
   type TailscalePeerStatus,
   type TailscaleStatus,
-  TailscaleTagSchema,
   tailscaleMeshFields,
   tailscaleMeshStepScripts,
 } from "./tailscale";

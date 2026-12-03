@@ -25,7 +25,7 @@ import {
 } from "@opscrew/iac-templates";
 import { APP_SERVER, appCopyServers, type DeployPlan, servicesOn } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { networkHostPlan, publicEndpoints } from "../network";
+import { networkHostPlan, publicEndpoints, tailscaleMeshHostPlan } from "../network";
 import type { ProvisionServices } from "../provision/types";
 import { committedText } from "../shared";
 import { networkSshPort } from "../shared/server-address";
@@ -37,6 +37,7 @@ import {
   type ExpectedRuntimeFiles,
   type HostDifference,
   runtimeFileDetails,
+  tailscaleMeshDetails,
 } from "./host";
 
 /** What {@link serversDrift} reads the servers with (fakes in tests). */
@@ -113,6 +114,46 @@ function networkDifferences(
       restoredByProvision: false,
     })),
   ];
+}
+
+function meshDifferences(
+  plan: DeployPlan,
+  name: string,
+  facts: HostFacts,
+  sshPort: number,
+): HostDifference[] {
+  const mesh = plan.network?.mesh;
+  if (mesh === undefined) return [];
+  const hostPlan = tailscaleMeshHostPlan(
+    plan,
+    name,
+    facts,
+    { sshPort },
+    `opscrew vpn mesh ${mesh.provider}`,
+  );
+  const out: HostDifference[] = [];
+  for (const step of hostPlan.steps) {
+    if (step.state !== "change") continue;
+    const details = tailscaleMeshDetails(facts, step);
+    const shown = details.length > 0 ? details : [step.reason ?? "differs from the planned mesh."];
+    for (const detail of shown) {
+      out.push({
+        area: step.id,
+        title: AREA_TITLES[step.id],
+        detail,
+        restoredByProvision: false,
+      });
+    }
+  }
+  for (const finding of hostPlan.findings) {
+    out.push({
+      area: "server" as const,
+      title: "What OpsCrew found",
+      detail: `${finding.message} ${finding.hint}`,
+      restoredByProvision: false,
+    });
+  }
+  return out;
 }
 
 /**
@@ -192,13 +233,16 @@ export async function serversDrift(
 ): Promise<HostDifference[]> {
   if (plan.network === undefined) return [];
   const inspect = options.inspect ?? inspectHost;
-  let endpoints: Record<string, string>;
-  try {
-    endpoints = await publicEndpoints(deps, plan);
-  } catch (error) {
-    if (!isUserFacingError(error)) throw error;
-    notes.push(`OpsCrew could not compare the app's servers. ${errorText(error)}`);
-    return [];
+  const hasWireGuard = plan.network.members.length > 0;
+  let endpoints: Record<string, string> = {};
+  if (hasWireGuard) {
+    try {
+      endpoints = await publicEndpoints(deps, plan);
+    } catch (error) {
+      if (!isUserFacingError(error)) throw error;
+      notes.push(`OpsCrew could not compare the app's servers. ${errorText(error)}`);
+      return [];
+    }
   }
   const differences: HostDifference[] = [];
   for (const name of appServers(plan)) {
@@ -207,19 +251,21 @@ export async function serversDrift(
       deps.reporter.step(`Comparing server ${name} with what OpsCrew set up`);
       const own = shell.login.own;
       const facts = await inspect(shell.remote, own ? {} : { rootImage: IMAGES.caddy.ref });
-      if (facts.network === null) {
+      const sshPort = networkSshPort(facts, shell.login.port);
+      if (hasWireGuard && facts.network === null) {
         notes.push(
           `OpsCrew could not read the private network's state on server ${name} (its login does not become root without a password), so its WireGuard interface and filter were not compared.`,
         );
       }
       const found = [
-        ...(facts.network === null
-          ? []
-          : networkDifferences(plan, name, facts, {
+        ...(hasWireGuard && facts.network !== null
+          ? networkDifferences(plan, name, facts, {
               endpoints,
-              sshPort: networkSshPort(facts, shell.login.port),
+              sshPort,
               own,
-            })),
+            })
+          : []),
+        ...meshDifferences(plan, name, facts, sshPort),
         ...(name === APP_SERVER ? [] : await extraServerFiles(deps, plan, name, facts)),
       ];
       differences.push(...namedDifferences(plan, name, found));

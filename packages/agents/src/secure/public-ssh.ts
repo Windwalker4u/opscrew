@@ -6,9 +6,20 @@
  * delivered in the deploy-setup pull request, as provision does), and a `public-ssh` host plan per
  * server, under the host adapter's automatic undo of SSH and firewall changes.
  */
+import {
+  parseTailscaleStatus,
+  readTailscaleStatus,
+  type TailscaleStatus,
+} from "@opscrew/connector-ssh-host";
 import type { CommandResult } from "@opscrew/contracts";
 import { listText, OpsCrewError, upperFirst } from "@opscrew/core";
-import { APP_SERVER, type DeployPlan, readArtifact } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  type DeployPlan,
+  isMeshOnlyNetwork,
+  networkMemberAddress,
+  readArtifact,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { publicSshHostPlan, readNetwork } from "../network";
@@ -40,7 +51,7 @@ const PHASE = "secure";
 export interface PublicSshServices
   extends Pick<
     VpnServices,
-    "remote" | "host" | "readWireGuard" | "readTailscaleStatus" | "otherApps"
+    "remote" | "host" | "readWireGuard" | "readTailscaleStatus" | "readLocalTailscale" | "otherApps"
   > {
   /**
    * The infrastructure plan, the workflow and the check rendered again, and the deploy-setup pull
@@ -86,11 +97,42 @@ async function networkDevice(deps: PhaseDeps, plan: DeployPlan): Promise<string 
   return plan.network?.devices.some((d) => d.name === device) === true ? device : undefined;
 }
 
+/** Reads this computer's local Tailscale/Headscale daemon status (read-only). */
+async function localTailscaleStatus(
+  deps: Pick<PhaseDeps, "runner">,
+  services: Pick<PublicSshServices, "readLocalTailscale">,
+): Promise<TailscaleStatus | undefined> {
+  if (services.readLocalTailscale !== undefined) {
+    return services.readLocalTailscale();
+  }
+  const result = await deps.runner
+    .run("tailscale", ["status", "--json"], { timeoutMs: 15_000 })
+    .catch(() => undefined);
+  if (result === undefined || result.exitCode !== 0) return undefined;
+  try {
+    return parseTailscaleStatus(result.stdout);
+  } catch {
+    return undefined;
+  }
+}
+
+/** True when this computer is connected to a Tailscale/Headscale tailnet (`BackendState: Running`). */
+async function localMeshConnected(
+  deps: Pick<PhaseDeps, "runner">,
+  services: Pick<PublicSshServices, "readLocalTailscale">,
+): Promise<boolean> {
+  const local = await localTailscaleStatus(deps, services);
+  return local?.backendState === "Running";
+}
+
 /**
- * The conditions of closing public SSH that are not met (FR-1815): the environment's deploys run
- * on the server's own runner (or this computer's, when it is a device), this computer is a device
- * on the app's network, and its device's link had a handshake in the last three minutes on every
- * server with a public address (`readNetwork`).
+ * The conditions of closing public SSH that are not met (FR-1815 / FR-5605): the environment's
+ * deploys run on the server's own runner (or this computer's, when it is a device), and either:
+ * - in mesh mode (`network.mesh` without WireGuard, or when this computer is on the tailnet):
+ *   this computer is connected to the tailnet (`tailscale status --json` -> `Running`), every
+ *   server with a public address has a recorded tailnet address and is connected to the mesh;
+ * - in WireGuard mode: this computer is a device on the app's network with a handshake in the last
+ *   three minutes on every server with a public address (`readNetwork`).
  */
 async function missingConditions(
   deps: PhaseDeps,
@@ -109,7 +151,54 @@ async function missingConditions(
       fix: `Run them on the server's own runner: \`opscrew env set ${environment} --runner server\`, then \`opscrew provision\`.`,
     });
   }
+  const mesh = plan.network?.mesh;
   const device = await networkDevice(deps, plan);
+  if (mesh !== undefined && (isMeshOnlyNetwork(plan.network) || device === undefined)) {
+    const providerLabel = mesh.provider === "headscale" ? "Headscale" : "Tailscale";
+    const connectFix =
+      mesh.provider === "headscale"
+        ? `Connect this computer to Headscale (\`tailscale up --login-server=${mesh.controlUrl}\`) and confirm \`tailscale status\` shows it connected.`
+        : "Sign in to the same tailnet with the Tailscale app and confirm `tailscale status` shows this computer connected.";
+    deps.reporter.step(`Checking this computer's ${providerLabel} mesh connection (read-only)`);
+    if (!(await localMeshConnected(deps, services))) {
+      missing.push({
+        condition: `this computer is not connected to the app's ${providerLabel} mesh network, so OpsCrew could not reach the servers once public SSH is closed`,
+        fix: connectFix,
+      });
+      return missing;
+    }
+    const readStatus = services.readTailscaleStatus ?? readTailscaleStatus;
+    const remoteOf = services.remote ?? ((server: string) => serverRemote(deps, plan, server));
+    const missingAddresses: string[] = [];
+    const disconnected: string[] = [];
+    for (const server of deviceServers(plan)) {
+      if (networkMemberAddress(plan.network, server) === undefined) {
+        missingAddresses.push(`server ${server}`);
+        continue;
+      }
+      const status = await remoteOf(server)
+        .then((remote) => readStatus(remote))
+        .catch(() => undefined);
+      if (status?.backendState !== "Running") {
+        disconnected.push(
+          `server ${server}: ${status === undefined ? "not read" : status.backendState}`,
+        );
+      }
+    }
+    if (missingAddresses.length > 0) {
+      missing.push({
+        condition: `${listText(missingAddresses)} has no recorded tailnet address in opscrew/plan.yaml`,
+        fix: `Run \`opscrew vpn mesh ${mesh.provider}${mesh.provider === "headscale" ? ` --control-url ${mesh.controlUrl}` : ""}\` to join the servers and record their tailnet addresses.`,
+      });
+    }
+    if (disconnected.length > 0) {
+      missing.push({
+        condition: `not every server is connected to the ${providerLabel} mesh (${disconnected.join("; ")})`,
+        fix: `Re-join the servers with \`opscrew vpn mesh ${mesh.provider}${mesh.provider === "headscale" ? ` --control-url ${mesh.controlUrl}` : ""}\` and verify \`tailscale status\`.`,
+      });
+    }
+    return missing;
+  }
   if (device === undefined) {
     missing.push({
       condition:
@@ -159,14 +248,19 @@ async function freshLogin(
 async function requireNetworkSsh(deps: PhaseDeps, closed: DeployPlan): Promise<void> {
   const silent: string[] = [];
   for (const name of deviceServers(closed)) {
-    if ((await freshLogin(deps, closed, name))?.exitCode !== 0) silent.push(`server ${name}`);
+    if ((await freshLogin(deps, closed, name))?.exitCode !== 0) {
+      silent.push(`server ${name}`);
+    }
   }
   if (silent.length === 0) return;
+  const meshOnly = isMeshOnlyNetwork(closed.network);
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `OpsCrew could not log in to ${listText(silent)} over the app's private network, so closing public SSH would cut this computer off. Nothing was changed.`,
     {
-      hint: `${TUNNEL_DOWN_HINT} If the tunnel is on, run \`opscrew provision\` first: it lets SSH in on the network's interface on each server.`,
+      hint: meshOnly
+        ? "Check that this computer and the servers are connected to the Tailscale/Headscale tailnet (`tailscale status`) and that ACLs allow SSH to the servers, then try again."
+        : `${TUNNEL_DOWN_HINT} If the tunnel is on, run \`opscrew provision\` first: it lets SSH in on the network's interface on each server.`,
     },
   );
 }
@@ -311,12 +405,15 @@ async function openingReach(
     }
   }
   if (lost.length === 0) return reach;
+  const meshOnly = isMeshOnlyNetwork(closed.network);
   const device = (await readServerAddresses(deps.paths)).thisDevice ?? "<name>";
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `OpsCrew could not reach ${listText(lost)}: not over the app's private network (this computer's tunnel looks down), and not at the public address, where SSH is closed. Nothing was changed.`,
+    `OpsCrew could not reach ${listText(lost)}: not over the app's private network (${meshOnly ? "this computer's mesh connection looks down" : "this computer's tunnel looks down"}), and not at the public address, where SSH is closed. Nothing was changed.`,
     {
-      hint: `Get back in one of two ways: from another device on the network, run \`opscrew vpn add ${device} --again\` and import the new configuration into this computer's WireGuard app; or, from the provider's console, run \`sudo ufw allow 22/tcp\` on the server and allow port 22 in its cloud firewall. Then run \`${command}\` again.`,
+      hint: meshOnly
+        ? `Get back in one of two ways: reconnect this computer to the Tailscale/Headscale tailnet (\`tailscale status\`), or, from the provider's console, run \`sudo ufw allow 22/tcp\` on the server and allow port 22 in its cloud firewall. Then run \`${command}\` again.`
+        : `Get back in one of two ways: from another device on the network, run \`opscrew vpn add ${device} --again\` and import the new configuration into this computer's WireGuard app; or, from the provider's console, run \`sudo ufw allow 22/tcp\` on the server and allow port 22 in its cloud firewall. Then run \`${command}\` again.`,
     },
   );
 }
@@ -435,8 +532,11 @@ export async function openPublicSsh(
     // An earlier run may have stopped before the cloud firewalls opened: this computer on the
     // network reaches the servers there until provision opens them.
     const closed = closedPlan(plan);
+    const hasPrivatePath =
+      (await networkDevice(deps, plan)) !== undefined ||
+      (plan.network?.mesh !== undefined && (await localMeshConnected(deps, services)));
     const privately =
-      (await networkDevice(deps, plan)) !== undefined &&
+      hasPrivatePath &&
       (await openingReach(deps, closed, plan, await commandOf(deps, "--open-public-ssh"))).get(
         APP_SERVER,
       ) === closed;

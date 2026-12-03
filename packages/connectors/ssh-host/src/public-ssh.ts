@@ -6,6 +6,7 @@
  * one) and keeps the rule on the interface; opening puts them back from the allowed sources. The
  * change runs under the dead-man switch the `ufw` step uses, so a lost connection undoes it.
  */
+import { TAILSCALE_INTERFACE } from "@opscrew/core";
 import { z } from "zod";
 import { NetworkInterfaceSchema } from "./network";
 import { canonicalSshSource } from "./parse";
@@ -26,7 +27,10 @@ const SourceSchema = z
  * The network interface on which SSH stays reachable when public SSH is closed: either OpsCrew's
  * WireGuard interface (`wg-opscrew<N>`) or the Tailscale/Headscale mesh interface (`tailscale0`).
  */
-export const PublicSshInterfaceSchema = z.union([NetworkInterfaceSchema, z.literal("tailscale0")]);
+export const PublicSshInterfaceSchema = z.union([
+  NetworkInterfaceSchema,
+  z.literal(TAILSCALE_INTERFACE),
+]);
 
 /**
  * The `public-ssh` step's parameters (contracts/split-placement.md "ssh-host"): open or close

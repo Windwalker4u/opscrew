@@ -710,6 +710,19 @@ export const HostFactsSchema = z.object({
   dnsUpdaterFiles: DnsUpdaterFilesSchema.optional(),
   /** The uptime report's script, units and instances (read as root: partial without it). */
   uptimeReport: UptimeReportFactsSchema.optional(),
+  /** Tailscale/Headscale daemon and self-node state, read without root (feature 056). */
+  tailscale: z
+    .object({
+      installed: z.boolean(),
+      running: z.boolean(),
+      backendState: z.string().nullable(),
+      hostname: z.string().nullable(),
+      ips: z.array(z.string()),
+      dnsName: z.string().nullable(),
+      tags: z.array(z.string()),
+      headscaleInstalled: z.boolean().default(false),
+    })
+    .optional(),
 });
 
 export type HostFacts = z.infer<typeof HostFactsSchema>;

@@ -8,6 +8,7 @@ import {
   vpnRemove,
   vpnRevoke,
 } from "@opscrew/agents";
+import { approvalDecision, isPlanHash } from "@opscrew/core";
 import { readArtifact } from "@opscrew/plan-schema";
 import type { Command } from "commander";
 import { renderUnicodeCompact } from "uqr";
@@ -45,6 +46,22 @@ async function vpnDeps(ctx: CliContext, flags: VpnFlags, command: string): Promi
     app,
     environment: name,
     approveHashes: hashes,
+    ...(hashes.length > 0
+      ? {
+          wrapApprovals: (inner, clock) => ({
+            request(request) {
+              if (
+                request.kind === "remote-exec" &&
+                isPlanHash(request.planHash) &&
+                hashes.some((h) => h.toLowerCase() === request.planHash?.toLowerCase())
+              ) {
+                return Promise.resolve(approvalDecision(clock, "--approve flag", true));
+              }
+              return inner.request(request);
+            },
+          }),
+        }
+      : {}),
   });
   requireServer(
     await readArtifact("plan", deps.paths.files.plan),
@@ -101,7 +118,9 @@ interface MeshFlags extends VpnFlags {
   controlUrl?: string;
   tag?: string[];
   operatorTag?: string[];
+  adminUser?: string[];
   acceptDns?: boolean;
+  applyPolicy?: boolean;
   policy?: boolean;
   headscaleConfig?: boolean;
   planOnly?: boolean;
@@ -221,16 +240,28 @@ export function register(program: Command, ctx: CliContext): void {
       .option("--tag <tag>", "Server ACL tag such as tag:opscrew-app (repeatable)", collect)
       .option(
         "--operator-tag <tag>",
-        "Operator device ACL tag such as tag:opscrew-ops (repeatable)",
+        "Operator device ACL tag such as tag:opscrew-app-operator (repeatable)",
+        collect,
+      )
+      .option(
+        "--admin-user <user>",
+        "Headscale admin user for group:opscrew-admins (repeatable, default admin@)",
         collect,
       )
       .option("--accept-dns", "Allow servers to accept mesh DNS settings (default off)")
+      .option(
+        "--apply-policy",
+        "Merge, validate, and apply ACLs via Tailscale Policy API v2 (OAuth policy_file scope) or Headscale CLI",
+      )
       .option("--policy", "Print the generated least-privilege HuJSON ACL policy")
       .option(
         "--headscale-config",
         "Print the generated self-hosted Headscale config.yaml and compose.yaml",
       )
-      .option("--plan-only", "Save mesh settings and show host plans without applying them")
+      .option(
+        "--plan-only",
+        "Show mesh host plans and ACL policy diff without saving plan.yaml or applying changes",
+      )
       .option("--remove", "Leave the mesh network on every server and clear network.mesh"),
   ).action(async (provider: string, flags: MeshFlags) => {
     if (provider !== "tailscale" && provider !== "headscale") {
@@ -245,7 +276,11 @@ export function register(program: Command, ctx: CliContext): void {
       ...(flags.operatorTag !== undefined && flags.operatorTag.length > 0
         ? { operatorTags: flags.operatorTag }
         : {}),
+      ...(flags.adminUser !== undefined && flags.adminUser.length > 0
+        ? { headscaleAdminUsers: flags.adminUser }
+        : {}),
       ...(flags.acceptDns === true ? { acceptDns: true } : {}),
+      ...(flags.applyPolicy === true ? { applyPolicy: true } : {}),
       ...(flags.planOnly === true ? { planOnly: true } : {}),
       ...(flags.remove === true ? { remove: true } : {}),
       readAuthKey: async () => {
@@ -253,7 +288,7 @@ export function register(program: Command, ctx: CliContext): void {
         if (fromEnv !== undefined && fromEnv.trim() !== "") return fromEnv;
         if (!ctx.isInteractive) return undefined;
         const entered = await prompts.password({
-          message: `Pre-auth key for ${provider === "headscale" ? "Headscale" : "Tailscale"} (never saved to disk)`,
+          message: `Reusable, pre-authorised, non-ephemeral tagged pre-auth key for ${provider === "headscale" ? "Headscale" : "Tailscale"} (never saved to disk)`,
         });
         return prompts.isCancel(entered) ? undefined : String(entered);
       },

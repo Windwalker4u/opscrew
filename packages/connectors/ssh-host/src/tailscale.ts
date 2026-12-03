@@ -4,60 +4,63 @@
  * - `tailscale-mesh` host step: installs `tailscale` from Tailscale's official apt repository when
  *   absent, reads the pre-auth key exclusively from stdin into a root-only `/run/opscrew-tailscale.key`
  *   file (removed on exit), runs `tailscale up --auth-key=file:...` with tag-based server identity
- *   (and `--login-server=<url>` for Headscale), and allows SSH on `tailscale0` in ufw.
+ *   (and `--login-server=<url>` for Headscale), allows SSH on `tailscale0` in ufw, and optionally
+ *   validates and applies a merged Headscale ACL policy via Headscale's CLI.
  * - `readTailscaleStatus`: read-only `tailscale status --json` inspection validated with zod.
+ * - `readHeadscalePolicy`: read-only Headscale policy fetch (`headscale policy get` or file read).
  *
  * Auth keys never appear in host plans, command lines (`ps aux`), cloud-init, or logs.
  */
 import type { RemoteExec } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import {
+  MeshControlUrlSchema,
+  MeshTagSchema,
+  OpsCrewError,
+  sha256Hex,
+  TAILSCALE_INTERFACE,
+} from "@opscrew/core";
 import { z } from "zod";
 import { UFW_NETWORK_SSH_COMMENT } from "./constants";
 import { APT_FUNCTIONS, buildScript } from "./shell";
 import type { HostStep, SecretName } from "./types";
 import { spaceList } from "./types";
 
-/** The Linux network interface created by `tailscaled`. */
-export const TAILSCALE_MESH_INTERFACE = "tailscale0";
+export { MeshControlUrlSchema, MeshTagSchema, TAILSCALE_INTERFACE };
 
-/** A Tailscale/Headscale ACL tag (`tag:<name>`). */
-export const TailscaleTagSchema = z.string().regex(/^tag:[a-z0-9][a-z0-9-]{0,48}$/, {
-  message: "must be tag:<name> using lower-case letters, digits and hyphens",
-});
+/** Default Headscale policy file path when Headscale runs in `policy.mode: file`. */
+export const DEFAULT_HEADSCALE_POLICY_PATH = "/etc/headscale/policy.hujson";
 
-/** HTTPS control plane URL for self-hosted Headscale (never plaintext HTTP or embedded credentials). */
-export const TailscaleControlUrlSchema = z
+/** Safe absolute path for a Headscale policy file (no whitespace or shell metacharacters). */
+const HeadscalePolicyPathSchema = z
   .string()
-  .max(253)
-  .refine(
-    (value) => {
-      try {
-        const parsed = new URL(value);
-        return (
-          parsed.protocol === "https:" &&
-          parsed.username === "" &&
-          parsed.password === "" &&
-          parsed.hostname.length > 0
-        );
-      } catch {
-        return false;
-      }
-    },
-    { message: "must be an HTTPS URL without embedded credentials" },
-  );
+  .regex(/^\/[A-Za-z0-9_./-]{1,200}$/, {
+    message: "must be an absolute path without spaces or shell metacharacters",
+  })
+  .refine((p) => !p.includes(".."), { message: "must not contain .." });
 
 /** Parameters for the `tailscale-mesh` host step (never includes an auth key). */
 export const TailscaleMeshParamsSchema = z
   .strictObject({
     provider: z.enum(["tailscale", "headscale"]),
-    controlUrl: TailscaleControlUrlSchema.optional(),
+    controlUrl: MeshControlUrlSchema.optional(),
     hostname: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/, {
       message: "must be a lower-case hostname (letters, digits and hyphens)",
     }),
-    tags: z.array(TailscaleTagSchema).min(1).max(8),
+    tags: z.array(MeshTagSchema).min(1).max(16),
     sshPort: z.number().int().min(1).max(65535),
     acceptDns: z.boolean(),
     remove: z.literal(true).optional(),
+    /**
+     * Optional merged Headscale ACL policy JSON/HuJSON (non-secret) to validate with
+     * `headscale check policy` and apply via `headscale policy set` or policy file + reload.
+     */
+    headscalePolicy: z
+      .string()
+      .min(2)
+      .max(65_536)
+      .refine((text) => !text.includes("\0"), { message: "must not contain NUL bytes" })
+      .optional(),
+    headscalePolicyPath: HeadscalePolicyPathSchema.optional(),
   })
   .refine((p) => p.provider !== "headscale" || p.controlUrl !== undefined, {
     path: ["controlUrl"],
@@ -66,6 +69,10 @@ export const TailscaleMeshParamsSchema = z
   .refine((p) => p.provider !== "tailscale" || p.controlUrl === undefined, {
     path: ["controlUrl"],
     message: "Tailscale uses its default control plane and does not accept controlUrl",
+  })
+  .refine((p) => p.provider === "headscale" || p.headscalePolicy === undefined, {
+    path: ["headscalePolicy"],
+    message: "headscalePolicy is only valid when provider is headscale",
   });
 export type TailscaleMeshParams = z.infer<typeof TailscaleMeshParamsSchema>;
 
@@ -81,6 +88,10 @@ export function tailscaleMeshFields(
     sshPort: params.sshPort,
     acceptDns: params.acceptDns,
     ...(params.remove === true ? { remove: true } : {}),
+    ...(params.headscalePolicy !== undefined ? { headscalePolicy: params.headscalePolicy } : {}),
+    ...(params.headscalePolicyPath !== undefined
+      ? { headscalePolicyPath: params.headscalePolicyPath }
+      : {}),
   };
 }
 
@@ -94,10 +105,61 @@ export const TailscaleMeshFieldsSchema = z
     sshPort: z.number(),
     acceptDns: z.boolean(),
     remove: z.literal(true).optional(),
+    headscalePolicy: z.string().optional(),
+    headscalePolicyPath: z.string().optional(),
   })
   .pipe(TailscaleMeshParamsSchema);
 
 const MINUTE = 60_000;
+
+/**
+ * POSIX shell helper that returns 0 ONLY when `tailscale status --json` reports
+ * `BackendState == "Running"` AND `Self.HostName == "$HOSTNAME"` (never matching a peer's
+ * `HostName` inside `"Peer"`). Uses `jq` when present, else extracts only the `"Self": { ... }`
+ * object with `awk` (tracking JSON string & brace depth).
+ */
+export const SELF_HOSTNAME_CHECK_HELPER = `self_hostname_matches() {
+  if command -v jq >/dev/null 2>&1; then
+    printf '%s' "$1" | jq -e --arg h "$2" '.BackendState == "Running" and .Self.HostName == $h' >/dev/null 2>&1
+    return $?
+  fi
+  printf '%s' "$1" | grep -q '"BackendState"[[:space:]]*:[[:space:]]*"Running"' || return 1
+  self_json=$(printf '%s' "$1" | awk '
+    BEGIN { in_self = 0; depth = 0; in_str = 0; esc = 0; buf = "" }
+    {
+      line = $0
+      if (!in_self) {
+        pos = index(line, "\\"Self\\"")
+        if (pos == 0) next
+        line = substr(line, pos + 6)
+        brace = index(line, "{")
+        if (brace == 0) next
+        in_self = 1
+        line = substr(line, brace)
+      }
+      n = length(line)
+      for (i = 1; i <= n; i++) {
+        c = substr(line, i, 1)
+        buf = buf c
+        if (in_str) {
+          if (esc) esc = 0
+          else if (c == "\\\\") esc = 1
+          else if (c == "\\"") in_str = 0
+        } else {
+          if (c == "\\"") in_str = 1
+          else if (c == "{") depth++
+          else if (c == "}") {
+            depth--
+            if (depth == 0) { print buf; exit 0 }
+          }
+        }
+      }
+      buf = buf "\\n"
+    }
+  ')
+  [ -n "$self_json" ] || return 1
+  printf '%s' "$self_json" | grep -q '"HostName"[[:space:]]*:[[:space:]]*"'"$2"'"'
+}`;
 
 /**
  * Generates check, apply, and verify shell scripts for the `tailscale-mesh` host step.
@@ -123,6 +185,11 @@ export function tailscaleMeshStepScripts(step: HostStep): {
   }
   const p = parsed.data;
   const tagsCsv = [...new Set(p.tags)].sort().join(",");
+  const policyText = p.headscalePolicy ?? "";
+  const policyPath = p.headscalePolicyPath ?? DEFAULT_HEADSCALE_POLICY_PATH;
+  const policyB64 = policyText !== "" ? Buffer.from(policyText, "utf8").toString("base64") : "";
+  const policySha256 = policyText !== "" ? sha256Hex(policyText) : "";
+
   const scriptParams = {
     PROVIDER: p.provider,
     CONTROL_URL: p.controlUrl ?? "",
@@ -130,8 +197,11 @@ export function tailscaleMeshStepScripts(step: HostStep): {
     TAGS_CSV: tagsCsv,
     SSH_PORT: p.sshPort,
     ACCEPT_DNS: p.acceptDns ? "true" : "false",
-    IFACE: TAILSCALE_MESH_INTERFACE,
+    IFACE: TAILSCALE_INTERFACE,
     SSH_COMMENT: UFW_NETWORK_SSH_COMMENT,
+    HEADSCALE_POLICY_B64: policyB64,
+    HEADSCALE_POLICY_SHA256: policySha256,
+    HEADSCALE_POLICY_PATH: policyPath,
   };
 
   if (p.remove === true) {
@@ -139,8 +209,9 @@ export function tailscaleMeshStepScripts(step: HostStep): {
     st=$(tailscale status --json 2>/dev/null || true)
     if printf '%s' "$st" | grep -q '"BackendState"[[:space:]]*:[[:space:]]*"Running"'; then return 1; fi
   fi
-  if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "in on $IFACE to any port $SSH_PORT proto tcp"; then
-    return 1
+  if command -v ufw >/dev/null 2>&1; then
+    if ufw status 2>/dev/null | grep -qE "(^|[[:space:]])$SSH_PORT/tcp[[:space:]]+on[[:space:]]+$IFACE([[:space:]]|$)"; then return 1; fi
+    if ufw show added 2>/dev/null | grep -q "in on $IFACE to any port $SSH_PORT proto tcp"; then return 1; fi
   fi`;
     return {
       check: buildScript(
@@ -179,23 +250,50 @@ verify_state || fail 'Tailscale is still connected or its ufw SSH rule is still 
     };
   }
 
+  const policyCheckSnippet = `  if [ -n "$HEADSCALE_POLICY_SHA256" ]; then
+    command -v headscale >/dev/null 2>&1 || return 1
+    live_sum=''
+    if [ -f "$HEADSCALE_POLICY_PATH" ]; then
+      live_sum=$(sha256sum "$HEADSCALE_POLICY_PATH" | cut -d ' ' -f 1)
+    else
+      live_sum=$(headscale policy get 2>/dev/null | sha256sum | cut -d ' ' -f 1)
+    fi
+    [ "$live_sum" = "$HEADSCALE_POLICY_SHA256" ] || return 1
+  fi`;
+
   const verifyBody = `  command -v tailscale >/dev/null 2>&1 || return 1
   systemctl is-active --quiet tailscaled || return 1
   st=$(tailscale status --json 2>/dev/null) || return 1
-  printf '%s' "$st" | grep -q '"BackendState"[[:space:]]*:[[:space:]]*"Running"' || return 1
-  printf '%s' "$st" | grep -q '"HostName"[[:space:]]*:[[:space:]]*"'"$HOSTNAME"'"' || return 1
+  self_hostname_matches "$st" "$HOSTNAME" || return 1
   if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | head -n 1 | grep -q 'Status: active'; then
-    ufw status 2>/dev/null | grep -q "$SSH_PORT/tcp on $IFACE" || ufw show added 2>/dev/null | grep -q "in on $IFACE to any port $SSH_PORT proto tcp" || return 1
-  fi`;
+    ufw status 2>/dev/null | grep -qE "(^|[[:space:]])$SSH_PORT/tcp[[:space:]]+on[[:space:]]+$IFACE([[:space:]]|$)" || ufw show added 2>/dev/null | grep -q "in on $IFACE to any port $SSH_PORT proto tcp" || return 1
+  fi
+${policyCheckSnippet}`;
 
   const applyBody = `trap '' HUP PIPE
 ${APT_FUNCTIONS}
+${SELF_HOSTNAME_CHECK_HELPER}
 umask 077
 IFS= read -r AUTH_KEY || true
 [ -n "$AUTH_KEY" ] || fail 'Missing Tailscale/Headscale auth key on standard input.'
 KEY_FILE=/run/opscrew-tailscale.key
-cleanup_key() { rm -f "$KEY_FILE"; }
-trap cleanup_key EXIT INT TERM
+POLICY_TMP=/run/opscrew-headscale-policy.hujson
+cleanup_temp() { rm -f "$KEY_FILE" "$POLICY_TMP"; }
+trap cleanup_temp EXIT INT TERM
+if [ -n "$HEADSCALE_POLICY_B64" ]; then
+  command -v headscale >/dev/null 2>&1 || fail 'headscale CLI is not installed on this server, so OpsCrew cannot apply the Headscale ACL policy here.'
+  printf '%s' "$HEADSCALE_POLICY_B64" | base64 -d > "$POLICY_TMP"
+  chmod 0644 "$POLICY_TMP"
+  headscale check policy --file "$POLICY_TMP" >/dev/null || fail 'Headscale rejected the merged ACL policy (headscale check policy failed); nothing was changed.'
+  if headscale policy set --file "$POLICY_TMP" >/dev/null 2>&1; then
+    :
+  else
+    install -d -m 0755 "$(dirname "$HEADSCALE_POLICY_PATH")"
+    install -m 0644 "$POLICY_TMP" "$HEADSCALE_POLICY_PATH"
+    systemctl reload headscale >/dev/null 2>&1 || pkill -HUP -x headscale >/dev/null 2>&1 || true
+  fi
+  rm -f "$POLICY_TMP"
+fi
 if ! command -v tailscale >/dev/null 2>&1; then
   . /etc/os-release
   distro="\${ID:-ubuntu}"
@@ -233,6 +331,7 @@ fi`;
       "tailscale-mesh.check",
       scriptParams,
       `${APT_FUNCTIONS}
+${SELF_HOSTNAME_CHECK_HELPER}
 verify_state() {
 ${verifyBody}
 }
@@ -245,6 +344,7 @@ if verify_state >/dev/null 2>&1; then echo state=in-place; else echo state=chang
       "tailscale-mesh.verify",
       scriptParams,
       `${APT_FUNCTIONS}
+${SELF_HOSTNAME_CHECK_HELPER}
 verify_state() {
 ${verifyBody}
 }
@@ -355,4 +455,107 @@ export async function readTailscaleStatus(remote: RemoteExec): Promise<Tailscale
     );
   }
   return parseTailscaleStatus(result.stdout);
+}
+
+/**
+ * Reads the current Headscale policy on `remote` (read-only): prefers `headscale policy get`
+ * (database mode), falling back to reading `policyPath` (file mode). Returns `""` when no policy
+ * is present yet.
+ */
+export async function readHeadscalePolicy(
+  remote: RemoteExec,
+  policyPath: string = DEFAULT_HEADSCALE_POLICY_PATH,
+): Promise<string> {
+  const parsed = HeadscalePolicyPathSchema.safeParse(policyPath);
+  if (!parsed.success) {
+    throw new OpsCrewError("INVALID_INPUT", `Invalid Headscale policy path: ${policyPath}.`);
+  }
+  const script = buildScript(
+    "headscale-policy.read",
+    { POLICY_PATH: parsed.data },
+    `if command -v headscale >/dev/null 2>&1; then
+  if out=$(headscale policy get 2>/dev/null) && [ -n "$out" ]; then
+    printf '%s\\n' "$out"
+    exit 0
+  fi
+fi
+if [ -f "$POLICY_PATH" ] && [ ! -L "$POLICY_PATH" ]; then
+  cat "$POLICY_PATH"
+fi`,
+    { tolerant: true },
+  );
+  const result = await remote.run(script, { timeoutMs: 30_000 });
+  if (result.exitCode !== 0) return "";
+  return result.stdout;
+}
+
+/**
+ * Read-only inspection snippet for `INSPECT_SECTIONS` ("tailscale"): reports whether `tailscale`
+ * and `headscale` are installed, whether `tailscaled` is active, and `tailscale status --json`
+ * (single line). Never reads any auth key or private key.
+ */
+export const TAILSCALE_INSPECT_SNIPPET = `if command -v tailscale >/dev/null 2>&1; then echo installed=yes; else echo installed=no; fi
+if command -v headscale >/dev/null 2>&1; then echo headscale=yes; else echo headscale=no; fi
+if systemctl is-active --quiet tailscaled 2>/dev/null; then echo running=yes; else echo running=no; fi
+if command -v tailscale >/dev/null 2>&1; then
+  st=$(tailscale status --json 2>/dev/null | tr '\\r\\n' '  ') || st=''
+  if [ -n "$st" ]; then printf 'status=%s\\n' "$st"; fi
+fi`;
+
+/** Read-only mesh state parsed from {@link TAILSCALE_INSPECT_SNIPPET}. */
+export interface TailscaleFacts {
+  installed: boolean;
+  running: boolean;
+  backendState: string | null;
+  hostname: string | null;
+  ips: string[];
+  dnsName: string | null;
+  tags: string[];
+  headscaleInstalled: boolean;
+}
+
+/** Parses the output of {@link TAILSCALE_INSPECT_SNIPPET}; undefined when the section was absent. */
+export function parseTailscaleInspect(text: string): TailscaleFacts | undefined {
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return undefined;
+  let installed = false;
+  let running = false;
+  let headscaleInstalled = false;
+  let statusJson: string | undefined;
+  for (const line of lines) {
+    if (line === "installed=yes") installed = true;
+    else if (line === "running=yes") running = true;
+    else if (line === "headscale=yes") headscaleInstalled = true;
+    else if (line.startsWith("status=")) statusJson = line.slice("status=".length);
+  }
+  let backendState: string | null = null;
+  let hostname: string | null = null;
+  let ips: string[] = [];
+  let dnsName: string | null = null;
+  let tags: string[] = [];
+  if (statusJson !== undefined && statusJson !== "") {
+    try {
+      const parsed = parseTailscaleStatus(statusJson);
+      backendState = parsed.backendState;
+      hostname = parsed.self?.hostname || null;
+      ips = parsed.self?.tailscaleIps ?? [];
+      dnsName = parsed.self?.dnsName ?? null;
+      tags = parsed.self?.tags ?? [];
+    } catch {
+      // Malformed or partial output leaves fields null; drift treats it as not connected.
+    }
+  }
+  return {
+    installed,
+    running,
+    backendState,
+    hostname,
+    ips,
+    dnsName,
+    tags,
+    headscaleInstalled,
+  };
 }

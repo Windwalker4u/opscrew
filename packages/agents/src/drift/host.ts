@@ -19,6 +19,7 @@ import {
   type RuntimeFileName,
   runtimeFilePath,
   SHARED_DIRS,
+  TAILSCALE_INTERFACE,
   tunnelDir,
   tunnelOf,
   UFW_SSH_COMMENT,
@@ -783,6 +784,50 @@ function portainerDetails(facts: HostFacts, step: HostStep): string[] {
   return out;
 }
 
+/** What differs in the `tailscale-mesh` step on a server, from its inspected facts. */
+export function tailscaleMeshDetails(facts: HostFacts, step: HostStep): string[] {
+  const provider = step.params.provider === "headscale" ? "Headscale" : "Tailscale";
+  const hostname = String(step.params.hostname ?? "");
+  const sshPort = Number(step.params.sshPort ?? 22);
+  const ts = facts.tailscale;
+  const hasUfwSsh = facts.firewall.ufwRules.some(
+    (item) => item.rule === `allow in on ${TAILSCALE_INTERFACE} to any port ${sshPort} proto tcp`,
+  );
+  if (step.params.remove === true) {
+    const out: string[] = [];
+    if (ts?.running === true && ts.backendState === "Running") {
+      out.push(`This server is still connected to the ${provider} mesh network.`);
+    }
+    if (hasUfwSsh) {
+      out.push(
+        `ufw still allows SSH on port ${sshPort} over ${TAILSCALE_INTERFACE} after leaving the mesh.`,
+      );
+    }
+    return out;
+  }
+  if (ts === undefined || !ts.installed) {
+    return [
+      `Tailscale is not installed on this server, so it is not on the ${provider} mesh network. Run \`opscrew vpn mesh ${String(step.params.provider ?? "tailscale")}\` to join it.`,
+    ];
+  }
+  const out: string[] = [];
+  if (!ts.running) {
+    out.push(`The tailscaled service is not running, so this server is off the ${provider} mesh.`);
+  } else if (ts.backendState !== "Running") {
+    out.push(
+      `This server left the ${provider} mesh network (state: ${ts.backendState ?? "unknown"}). Run \`opscrew vpn mesh ${String(step.params.provider ?? "tailscale")}\` to rejoin it.`,
+    );
+  } else if (hostname !== "" && ts.hostname !== hostname) {
+    out.push(
+      `This server's ${provider} mesh hostname is "${ts.hostname ?? "(none)"}"; OpsCrew planned "${hostname}".`,
+    );
+  }
+  if (facts.firewall.ufw === "active" && !hasUfwSsh) {
+    out.push(`ufw no longer allows SSH on port ${sshPort} over ${TAILSCALE_INTERFACE}.`);
+  }
+  return out;
+}
+
 /** What differs for one step of `app`'s setup plan that is not in place, in plain English. */
 function stepDetails(facts: HostFacts, step: HostStep, app: string, applied?: HostPlan): string[] {
   switch (step.id) {
@@ -845,6 +890,8 @@ function stepDetails(facts: HostFacts, step: HostStep, app: string, applied?: Ho
     case "server-firewall":
     case "grant":
       return [];
+    case "tailscale-mesh":
+      return tailscaleMeshDetails(facts, step);
     // Planned by planAddon and planUptimeReport, never in the setup plan drift compares with.
     case "check-key":
     case "postgres-cold-fence":
@@ -854,7 +901,6 @@ function stepDetails(facts: HostFacts, step: HostStep, app: string, applied?: Ho
     case "monitoring":
     case "gitea":
     case "previews":
-    case "tailscale-mesh":
       return [];
   }
 }

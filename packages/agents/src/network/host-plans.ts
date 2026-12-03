@@ -58,7 +58,9 @@ export function publicSshHostPlan(
   },
 ): HostPlan {
   const member = plan.network?.members.find((m) => m.name === name);
-  if (member === undefined) throw new Error(`Server "${name}" is not on the private network.`);
+  if (member === undefined && plan.network?.mesh === undefined) {
+    throw new Error(`Server "${name}" is not on the private network.`);
+  }
   const { open, allowedCidrs, sshPort, cloudServer, command } = input;
   return planPublicSsh(
     facts,
@@ -86,7 +88,12 @@ export function tailscaleMeshHostPlan(
   plan: Pick<DeployPlan, "app" | "network">,
   name: string,
   facts: HostFacts,
-  input: { sshPort: number; remove?: true },
+  input: {
+    sshPort: number;
+    remove?: true;
+    headscalePolicy?: string;
+    headscalePolicyPath?: string;
+  },
   command: string,
 ): HostPlan {
   const mesh = plan.network?.mesh;
@@ -109,6 +116,10 @@ export function tailscaleMeshHostPlan(
         sshPort: input.sshPort,
         acceptDns: mesh.acceptDns ?? false,
         ...(input.remove === true ? { remove: true } : {}),
+        ...(input.headscalePolicy !== undefined ? { headscalePolicy: input.headscalePolicy } : {}),
+        ...(input.headscalePolicyPath !== undefined
+          ? { headscalePolicyPath: input.headscalePolicyPath }
+          : {}),
       },
     },
     command,

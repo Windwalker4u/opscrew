@@ -165,7 +165,7 @@ import {
   stepScripts,
 } from "./steps";
 import {
-  TAILSCALE_MESH_INTERFACE,
+  TAILSCALE_INTERFACE,
   type TailscaleMeshParams,
   TailscaleMeshParamsSchema,
   tailscaleMeshFields,
@@ -3464,22 +3464,43 @@ export function planTailscaleMesh(
   if (found.length === 0) found.push(...platformFindings(f, findings));
   const providerName = p.provider === "headscale" ? "Headscale" : "Tailscale";
   const tagsText = [...new Set(p.tags)].sort().join(", ");
+  const hasUfwSshRule = f.firewall.ufwRules.some(
+    (item) => item.rule === `allow in on ${TAILSCALE_INTERFACE} to any port ${p.sshPort} proto tcp`,
+  );
+  const ts = f.tailscale;
+  const ufwOk = f.firewall.ufw !== "active" || hasUfwSshRule;
+  const inPlace =
+    p.remove === true
+      ? ts !== undefined && (!ts.running || ts.backendState !== "Running") && !hasUfwSshRule
+      : p.headscalePolicy === undefined &&
+        ts !== undefined &&
+        ts.installed &&
+        ts.running &&
+        ts.backendState === "Running" &&
+        ts.hostname === p.hostname &&
+        ufwOk;
   const title =
     p.remove === true
-      ? `Leave the ${providerName} mesh network (${TAILSCALE_MESH_INTERFACE}) and remove its ufw SSH rule`
-      : `Join the ${providerName} mesh network as ${p.hostname} (${tagsText}) and allow SSH on ${TAILSCALE_MESH_INTERFACE}`;
+      ? `Leave the ${providerName} mesh network (${TAILSCALE_INTERFACE}) and remove its ufw SSH rule`
+      : p.headscalePolicy !== undefined
+        ? `Join the ${providerName} mesh network as ${p.hostname} (${tagsText}), apply Headscale ACL policy via CLI, and allow SSH on ${TAILSCALE_INTERFACE}`
+        : `Join the ${providerName} mesh network as ${p.hostname} (${tagsText}) and allow SSH on ${TAILSCALE_INTERFACE}`;
   const reason =
     p.remove === true
-      ? `Logs out of ${providerName} (tailscale logout) and removes the ufw SSH rule for port ${p.sshPort} on ${TAILSCALE_MESH_INTERFACE}.`
+      ? `Logs out of ${providerName} (tailscale logout) and removes the ufw SSH rule for port ${p.sshPort} on ${TAILSCALE_INTERFACE}.`
       : `Installs tailscale from Tailscale's official apt repository when missing, joins ${
           p.provider === "headscale" ? `Headscale (${p.controlUrl})` : "Tailscale"
-        } as ${p.hostname} with tags ${tagsText} using a pre-auth key supplied on standard input at apply time (never in this plan, logs, or command lines), and allows SSH (port ${p.sshPort}) on ${TAILSCALE_MESH_INTERFACE} in ufw.`;
+        } as ${p.hostname} with tags ${tagsText} using a pre-auth key supplied on standard input at apply time (never in this plan, logs, or command lines),${
+          p.headscalePolicy !== undefined
+            ? " validates and applies the merged Headscale ACL policy via Headscale's CLI,"
+            : ""
+        } and allows SSH (port ${p.sshPort}) on ${TAILSCALE_INTERFACE} in ufw.`;
   const item = networkStep(
     "tailscale-mesh",
     title,
     tailscaleMeshFields(p),
     found[0],
-    false,
+    inPlace,
     reason,
   );
   return networkPlan(input.app, [item], found);

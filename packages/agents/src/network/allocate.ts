@@ -60,9 +60,12 @@ export interface NetworkHostFacts {
   wireguardInterfaces: readonly string[];
 }
 
+/** A WireGuard network allocated by {@link allocateNetwork}, always carrying its `/24` `range`. */
+export type WireGuardNetwork = Network & { range: string };
+
 /** {@link allocateNetwork}'s result: the plan's network, and the private keys it made. */
 export interface AllocatedNetwork {
-  network: Network;
+  network: WireGuardNetwork;
   /** The new members' private keys by member name, for the generated values' `network`. */
   privateKeys: Record<string, string>;
 }
@@ -173,6 +176,7 @@ export function allocateNetwork(
       ...(current?.publicSshAllowedCidrs !== undefined
         ? { publicSshAllowedCidrs: current.publicSshAllowedCidrs }
         : {}),
+      ...(current?.mesh !== undefined ? { mesh: current.mesh } : {}),
     },
     privateKeys,
   };
@@ -189,13 +193,17 @@ export function moveAppMember(
   facts: NetworkHostFacts | undefined,
   keys: KeyMaker = x25519KeyPair,
 ): { member: NetworkMember; privateKey: string } {
+  const range = network.range;
+  if (range === undefined) {
+    throw new Error("A WireGuard network range is required to allocate a WireGuard member.");
+  }
   const taken = new Set(network.members.map((m) => hostOf(m.address)));
-  const host = freeServerHost(network.range, taken, FIRST_SERVER, APP_SERVER);
+  const host = freeServerHost(range, taken, FIRST_SERVER, APP_SERVER);
   const pair = keys();
   return {
     member: {
       name: APP_SERVER,
-      address: hostAddress(network.range, host),
+      address: hostAddress(range, host),
       port: facts === undefined ? FIRST_PORT : freePort(facts),
       publicKey: pair.publicKey,
     },
@@ -208,13 +216,17 @@ export function moveAppMember(
  * @throws OpsCrewError `PHASE_PRECONDITION` when all of them are taken.
  */
 export function nextDeviceAddress(network: Pick<Network, "range" | "devices">): string {
+  const range = network.range;
+  if (range === undefined) {
+    throw new Error("A WireGuard network range is required to allocate a device address.");
+  }
   const taken = new Set(network.devices.map((d) => hostOf(d.address)));
   for (let host = FIRST_DEVICE; host <= LAST_HOST; host += 1) {
-    if (!taken.has(host)) return hostAddress(network.range, host);
+    if (!taken.has(host)) return hostAddress(range, host);
   }
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `The private network ${network.range} has no free address for another device: devices use .100 to .254.`,
+    `The private network ${range} has no free address for another device: devices use .100 to .254.`,
     { hint: "Remove a device you no longer use with `opscrew vpn remove <name>`, then try again." },
   );
 }

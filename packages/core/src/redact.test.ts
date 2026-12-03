@@ -178,21 +178,29 @@ describe("Redactor", () => {
     ["stripe-secret-key", fake("rk_live_", "FAKE".repeat(6))],
     ["slack-token", fake("xoxa-", "FAKE-".repeat(4))],
     ["google-api-key", fake("AIza", `${"FAKE".repeat(8)}0_-`)],
-    ["tailscale-key", fake("tskey-auth-", "FAKE".repeat(6))],
-    ["tailscale-key", fake("tskey-api-", "FAKE".repeat(6))],
-    ["tailscale-key", fake("tskey-client-", "FAKE".repeat(6))],
+    ["tailscale-key", fakeSecret("tailscale-key")],
+    ["tailscale-key", fakeSecret("tailscale-key", "api").replace("tskey-auth-", "tskey-api-")],
+    [
+      "tailscale-key",
+      fakeSecret("tailscale-key", "client").replace("tskey-auth-", "tskey-client-"),
+    ],
+    ["tailscale-key", fakeSecret("headscale-key")],
     ["jwt", fakeSecret("supabase-anon-jwt")],
   ])("labels %s matches", (id, secret) => {
     expect(new Redactor().redact(`value ${secret} end`)).toBe(`value [REDACTED:${id}] end`);
   });
 
-  it("masks Tailscale auth, API and OAuth client keys without false positives", () => {
+  it("masks Tailscale and Headscale auth, API and OAuth client keys without false positives", () => {
     const r = new Redactor();
-    const auth = fake("tskey-auth-", "kFAKE0123456789CNTRL-abcdef0123456789");
+    const auth = fakeSecret("tailscale-key");
+    const hs = fakeSecret("headscale-key");
     expect(r.redact(`tailscale up --auth-key=${auth}`)).toBe(
       "tailscale up --auth-key=[REDACTED:tailscale-key]",
     );
-    const benign = "tskey-auth-short tskey-other-abcdefghijklmnopqrstuvwxyz";
+    expect(r.redact(`tailscale up --auth-key=${hs}`)).toBe(
+      "tailscale up --auth-key=[REDACTED:tailscale-key]",
+    );
+    const benign = "tskey-auth-short tskey-other-abcdefghijklmnopqrstuvwxyz hskey-auth-short";
     expect(r.redact(benign)).toBe(benign);
   });
 

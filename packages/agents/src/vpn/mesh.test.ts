@@ -6,17 +6,35 @@ import {
   type HostPlan,
   hostPlanHash,
 } from "@opscrew/connector-ssh-host";
-import type { RemoteExec } from "@opscrew/contracts";
+import type { FetchLike, RemoteExec } from "@opscrew/contracts";
+import { Redactor } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { HEADSCALE_PINNED_VERSION, TAILSCALE_PERSONAL_NOTICE } from "@opscrew/iac-templates";
-import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import {
+  HEADSCALE_PINNED_VERSION,
+  renderInfra,
+  renderPortainerCompose,
+  TAILSCALE_PERSONAL_NOTICE,
+} from "@opscrew/iac-templates";
+import {
+  type DeployPlan,
+  isMeshOnlyNetwork,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
+import { serversDrift } from "../drift/servers";
 import { readNetwork } from "../network/read";
+import { TailscalePolicyClient } from "../network/tailscale-api";
+import { applyNetworkPlans } from "../provision/network";
+import { closePublicSsh, openPublicSsh } from "../secure/public-ssh";
+import { privateReach } from "../shared/server-address";
 import { updateServerAddresses } from "../shared/server-record";
+import { writeKnownHost } from "../shared/wait";
 import { networkStatusLines } from "../status/network";
 import {
   createTestPhaseDeps,
   DEPLOYED_AT,
+  firstAppLook,
   freshFacts,
   ScriptedApprovalHandler,
   testKeyMaker,
@@ -34,77 +52,202 @@ afterEach(async () => {
   }
 });
 
-async function setup(env: Record<string, string> = {}) {
+interface SetupOptions {
+  env?: Record<string, string>;
+  extraServers?: boolean;
+  runner?: "github" | "server";
+  headscaleInstalled?: boolean;
+  tailscaleConnected?: boolean;
+}
+
+async function setup(options: SetupOptions = {}) {
+  const approvals = new ScriptedApprovalHandler(() => true);
   const deps = await createTestPhaseDeps({
-    approvalHandler: new ScriptedApprovalHandler(() => true),
-    env,
+    approvalHandler: approvals,
+    env: options.env ?? {},
   });
   tempRoot = deps.paths.root;
   const base = testPlan();
-  const plan = {
+  const extraTarget =
+    base.target.provider === "hetzner"
+      ? {
+          provider: base.target.provider,
+          mode: base.target.mode,
+          location: base.target.location,
+          serverType: base.target.serverType,
+          backups: base.target.backups,
+        }
+      : {
+          provider: "hetzner" as const,
+          mode: "vps-compose" as const,
+          location: "nbg1",
+          serverType: "cpx22",
+          backups: true,
+        };
+  const plan: DeployPlan = {
     ...base,
     app: { ...base.app, name: "demo" },
+    ...(options.runner !== undefined
+      ? { environment: { deploySource: { from: "main" as const }, runner: options.runner } }
+      : {}),
+    ...(options.extraServers === true
+      ? {
+          servers: [{ name: "data", target: extraTarget }],
+          services: base.services.map((s) => (s.name === "db" ? { ...s, server: "data" } : s)),
+          network: {
+            members: [],
+            devices: [],
+            grants: [],
+            publicSsh: true,
+            mesh: {
+              provider: "tailscale" as const,
+              tags: ["tag:opscrew-demo"],
+              acceptDns: false,
+              nodes: [],
+            },
+          },
+        }
+      : {}),
     deployment: { ...base.deployment, lastApplyAt: DEPLOYED_AT },
   };
   await writeArtifact("plan", deps.paths.files.plan, plan);
   await updateServerAddresses(deps.paths, (current) => ({
     ...current,
     deployment: { ipv4: "203.0.113.10" },
+    ...(options.extraServers === true ? { servers: { data: { ipv4: "203.0.113.11" } } } : {}),
   }));
+  const hostKey = {
+    type: "ssh-ed25519",
+    key: "AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyOfTheMeshServersForTests",
+  };
+  await writeKnownHost(deps.paths.files.knownHosts, "203.0.113.10", [hostKey]);
+  if (options.extraServers === true) {
+    await writeKnownHost(deps.paths.files.knownHosts, "203.0.113.11", [hostKey]);
+  }
+
   const applies: Array<{ server: string; plan: HostPlan; options: ApplyOptions }> = [];
+  const connected = new Map<string, boolean>([
+    ["app", options.tailscaleConnected === true],
+    ["data", options.tailscaleConnected === true],
+  ]);
+  const publicSshOpen = new Map<string, boolean>([
+    ["app", true],
+    ["data", true],
+  ]);
+  const serverIps: Record<string, string> = {
+    app: "100.64.0.10",
+    data: "100.64.0.11",
+  };
+  const otherApps = await firstAppLook(deps.paths);
   const services: VpnServices = {
+    otherApps,
     remote: async (server): Promise<RemoteExec> => ({
       host: server,
       run: async () => ({ exitCode: 0, stdout: "docker\n", stderr: "" }),
     }),
     host: {
-      inspect: async () =>
-        HostFactsSchema.parse(freshFacts({ user: "deploy", privilege: "docker" })),
-      async apply(remote: RemoteExec, plan: HostPlan, options: ApplyOptions): Promise<ApplyResult> {
-        if (options.approvedHash !== hostPlanHash(plan)) throw new Error("hash mismatch");
-        applies.push({ server: remote.host, plan, options });
+      inspect: async (remote) => {
+        const isUp = connected.get(remote.host) === true;
+        const isPublicOpen = publicSshOpen.get(remote.host) !== false;
+        const baseFacts = freshFacts({ user: "deploy", privilege: "docker" });
+        return HostFactsSchema.parse({
+          ...baseFacts,
+          firewall: {
+            ...baseFacts.firewall,
+            ufw: "active",
+            ufwRules: [
+              ...(isPublicOpen ? [{ rule: "allow 22/tcp", comment: null }] : []),
+              ...(isUp
+                ? [
+                    {
+                      rule: "allow in on tailscale0 to any port 22 proto tcp",
+                      comment: "opscrew-network-ssh",
+                    },
+                  ]
+                : []),
+            ],
+          },
+          tailscale: {
+            installed: true,
+            running: isUp,
+            backendState: isUp ? "Running" : "Stopped",
+            hostname: `demo-${remote.host}`,
+            ips: isUp ? [serverIps[remote.host] ?? "100.64.0.10"] : [],
+            dnsName: isUp ? `demo-${remote.host}.tailnet.ts.net` : null,
+            tags: ["tag:opscrew-demo"],
+            headscaleInstalled: options.headscaleInstalled === true,
+          },
+        });
+      },
+      async apply(
+        remote: RemoteExec,
+        hostPlan: HostPlan,
+        opts: ApplyOptions,
+      ): Promise<ApplyResult> {
+        if (opts.approvedHash !== hostPlanHash(hostPlan)) throw new Error("hash mismatch");
+        applies.push({ server: remote.host, plan: hostPlan, options: opts });
+        const meshStep = hostPlan.steps.find((s) => s.id === "tailscale-mesh");
+        if (meshStep !== undefined) {
+          connected.set(remote.host, meshStep.params.remove !== true);
+        }
+        const sshStep = hostPlan.steps.find((s) => s.id === "public-ssh");
+        if (sshStep !== undefined) {
+          publicSshOpen.set(remote.host, sshStep.params.open === true);
+        }
         return {
-          applied: plan.steps.filter((s) => s.state === "change").map((s) => s.id),
+          applied: hostPlan.steps.filter((s) => s.state === "change").map((s) => s.id),
           skipped: [],
         };
       },
     },
     keys: testKeyMaker("mesh"),
-    readTailscaleStatus: async () => ({
+    readTailscaleStatus: async (remote) => {
+      const ip = serverIps[remote.host] ?? "100.64.0.10";
+      return {
+        backendState: "Running",
+        self: {
+          hostname: `demo-${remote.host}`,
+          dnsName: `demo-${remote.host}.tailnet.ts.net`,
+          tailscaleIps: [ip],
+          online: true,
+          tags: ["tag:opscrew-demo"],
+        },
+        peers: [
+          {
+            hostname: remote.host === "app" ? "demo-data" : "demo-app",
+            dnsName: remote.host === "app" ? "demo-data.tailnet.ts.net" : "demo-app.tailnet.ts.net",
+            tailscaleIps: [remote.host === "app" ? "100.64.0.11" : "100.64.0.10"],
+            online: true,
+            lastHandshake: new Date("2026-10-11T11:59:50.000Z"),
+            tags: ["tag:opscrew-demo"],
+          },
+        ],
+      };
+    },
+    readLocalTailscale: async () => ({
       backendState: "Running",
       self: {
-        hostname: "demo-app",
-        tailscaleIps: ["100.64.0.1"],
+        hostname: "operator-laptop",
+        tailscaleIps: ["100.64.0.99"],
         online: true,
-        tags: ["tag:opscrew-demo"],
+        tags: ["tag:opscrew-demo-operator"],
       },
-      peers: [
-        {
-          hostname: "laptop",
-          tailscaleIps: ["100.64.0.2"],
-          online: true,
-          lastHandshake: new Date("2026-10-11T11:59:50.000Z"),
-          tags: ["tag:opscrew-demo-ops"],
-        },
-      ],
+      peers: [],
     }),
   };
-  return { deps, applies, services };
+  return { deps, approvals, applies, services };
 }
 
 describe("056 vpnMesh (Tailscale & Headscale)", () => {
-  it("configures Tailscale, prints Personal non-commercial notice, passes auth key via stdin only, and never persists it", async () => {
+  it("runs mesh-only mode without adding WireGuard range, members, keys, wireguard_port, or WireGuard host plans", async () => {
     const authKey = fakeSecret("tailscale-key");
-    const { deps, applies, services } = await setup({ OPSCREW_MESH_AUTHKEY: authKey });
+    const { deps, applies, services } = await setup({ env: { OPSCREW_MESH_AUTHKEY: authKey } });
 
     const result = await vpnMesh(deps, { provider: "tailscale", services });
     expect(result.provider).toBe("tailscale");
     expect(result.notice).toBe(TAILSCALE_PERSONAL_NOTICE);
     expect(result.applied).toBe(true);
     expect(result.hostPlanHashes).toHaveLength(1);
-    expect(result.aclPolicy).toContain("tag:opscrew-demo");
-    expect(result.headscaleConfig).toBeUndefined();
-    expect(applies).toHaveLength(1);
     expect(applies[0]?.options.secrets?.tailscaleAuthKey).toBe(authKey);
 
     // Zero secret leakage in plan.yaml or host plan JSON
@@ -112,73 +255,407 @@ describe("056 vpnMesh (Tailscale & Headscale)", () => {
     expect(planText).not.toContain(authKey);
     expect(JSON.stringify(applies[0]?.plan)).not.toContain(authKey);
 
+    // Real mesh-only mode: NO WireGuard range, NO WireGuard members!
     const plan = await readArtifact("plan", deps.paths.files.plan);
-    expect(plan.network?.mesh?.provider).toBe("tailscale");
-    expect(networkStatusLines(plan, [], []).join("\n")).toContain("Mesh: Tailscale");
+    expect(isMeshOnlyNetwork(plan.network)).toBe(true);
+    expect(plan.network?.range).toBeUndefined();
+    expect(plan.network?.members).toEqual([]);
+    expect(plan.network?.mesh?.nodes).toEqual([
+      { name: "app", address: "100.64.0.10", dnsName: "demo-app.tailnet.ts.net" },
+    ]);
+
+    // Provision's rendered root main.tf has NO wireguard_port and NO WireGuard host plans!
+    const infraFiles = renderInfra(plan, {
+      opscrewVersion: "0.1.0",
+      github: { owner: "acme", repo: "demo" },
+      deploySshPublicKey: "ssh-ed25519 AAAA test",
+    });
+    const mainTf = infraFiles.find((f) => f.path === "main.tf")?.content ?? "";
+    expect(mainTf).not.toContain("wireguard_port");
+
+    const wgOutcomes = await applyNetworkPlans(deps, {
+      plan,
+      servers: [],
+      command: "opscrew provision",
+      phase: "provision",
+    });
+    expect(wgOutcomes.size).toBe(0);
+
+    // Portainer binds to the tailnet IPv4 when dashboardsOnNetwork is enabled
+    const withPortainer: DeployPlan = {
+      ...plan,
+      portainer: { enabled: true, version: "2.33.1", access: "local" },
+    };
+    const portainerCompose = renderPortainerCompose(withPortainer, {
+      initialAdmin: false,
+      dashboardsOnNetwork: true,
+    });
+    expect(portainerCompose.content).toContain("100.64.0.10:9443:9443");
+
+    // Status lines never print a WireGuard range in mesh-only mode
+    const statusText = networkStatusLines(plan, [], []).join("\n");
+    expect(statusText).toContain("Private network (Tailscale):");
+    expect(statusText).toContain("Server app: 100.64.0.10 (demo-app.tailnet.ts.net)");
+    expect(statusText).not.toContain("10.200.");
+    expect(statusText).not.toContain("undefined");
   });
 
-  it("configures Headscale with pinned v0.28.0 config, compose, and mobile/desktop guidance", async () => {
-    const authKey = `hs-preauth-${"FAKE".repeat(8)}`;
-    const { deps, applies, services } = await setup({ TS_AUTHKEY: authKey });
+  it("joins two servers (app + data) with a reusable non-ephemeral tagged key and records both tailnet addresses", async () => {
+    const authKey = fakeSecret("tailscale-key", "multi-server");
+    const { deps, applies, services } = await setup({
+      env: { OPSCREW_MESH_AUTHKEY: authKey },
+      extraServers: true,
+    });
+
+    const result = await vpnMesh(deps, { provider: "tailscale", services });
+    expect(result.applied).toBe(true);
+    expect(applies.map((a) => a.server)).toEqual(["app", "data"]);
+    expect(applies[0]?.options.secrets?.tailscaleAuthKey).toBe(authKey);
+    expect(applies[1]?.options.secrets?.tailscaleAuthKey).toBe(authKey);
+
+    const plan = await readArtifact("plan", deps.paths.files.plan);
+    expect(plan.network?.members).toEqual([]);
+    expect(plan.network?.mesh?.nodes).toEqual([
+      { name: "app", address: "100.64.0.10", dnsName: "demo-app.tailnet.ts.net" },
+      { name: "data", address: "100.64.0.11", dnsName: "demo-data.tailnet.ts.net" },
+    ]);
+
+    const links = await readNetwork(deps, plan, services);
+    expect(links).toEqual([
+      expect.objectContaining({ from: "app", to: "data", kind: "server", up: true }),
+      expect.objectContaining({ from: "data", to: "app", kind: "server", up: true }),
+    ]);
+
+    const planText = await readFile(deps.paths.files.plan, "utf8");
+    expect(planText).not.toContain(authKey);
+  });
+
+  it("merges, validates, approves by hash, and writes Tailscale ACLs via Policy API v2 without replacing user rules", async () => {
+    const authKey = fakeSecret("tailscale-key", "policy-api");
+    const oauthSecret = fakeSecret("tailscale-key", "oauth").replace(
+      "tskey-auth-",
+      "tskey-client-",
+    );
+    const accessToken = "tskey-api-FAKEaccessToken0123456789abcdef";
+
+    const calls: Array<{
+      method: string;
+      url: string;
+      headers?: Record<string, string>;
+      body?: string;
+    }> = [];
+    let storedPolicy = JSON.stringify({
+      hosts: { "office-nas": "100.64.0.50" },
+      tagOwners: { "tag:existing": ["autogroup:admin"] },
+      acls: [{ action: "accept", src: ["group:eng"], dst: ["office-nas:*"] }],
+    });
+
+    const fakeFetch: FetchLike = async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      const body = typeof init?.body === "string" ? init.body : undefined;
+      calls.push({ method, url, headers, ...(body !== undefined ? { body } : {}) });
+
+      if (url.endsWith("/oauth/token")) {
+        return new Response(JSON.stringify({ access_token: accessToken, token_type: "Bearer" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/acl") && method === "GET") {
+        return new Response(storedPolicy, {
+          status: 200,
+          headers: { ETag: '"etag-v1"' },
+        });
+      }
+      if (url.endsWith("/acl/validate") && method === "POST") {
+        return new Response("{}", { status: 200 });
+      }
+      if (url.endsWith("/acl") && method === "POST") {
+        if (headers["If-Match"] !== '"etag-v1"') {
+          return new Response("etag mismatch", { status: 412 });
+        }
+        storedPolicy = body ?? storedPolicy;
+        return new Response(storedPolicy, { status: 200 });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const redactor = new Redactor();
+    const policyClient = new TailscalePolicyClient({
+      credentials: { clientId: "kClientId123", clientSecret: oauthSecret },
+      fetch: fakeFetch,
+      redactor,
+    });
+
+    const { deps, approvals, services } = await setup({
+      env: { OPSCREW_MESH_AUTHKEY: authKey },
+    });
+    const result = await vpnMesh(deps, {
+      provider: "tailscale",
+      services: { ...services, tailscalePolicy: policyClient },
+    });
+
+    expect(result.policyApplied).toBe(true);
+    expect(result.policyPlanHash).toMatch(/^[0-9a-f]{64}$/);
+    // Validate ran BEFORE writing, and POST carried If-Match ETag
+    expect(calls.map((c) => `${c.method} ${c.url.split("/api/v2")[1]}`)).toEqual([
+      "POST /oauth/token",
+      "GET /tailnet/-/acl",
+      "POST /tailnet/-/acl/validate",
+      "POST /tailnet/-/acl",
+    ]);
+    expect(calls[3]?.headers?.["If-Match"]).toBe('"etag-v1"');
+
+    // User's existing rules and hosts were preserved alongside OpsCrew's tags
+    const written = JSON.parse(storedPolicy) as {
+      hosts: Record<string, string>;
+      tagOwners: Record<string, string[]>;
+      acls: Array<{ src: string[]; dst: string[] }>;
+    };
+    expect(written.hosts).toEqual({ "office-nas": "100.64.0.50" });
+    expect(written.tagOwners["tag:existing"]).toEqual(["autogroup:admin"]);
+    expect(written.tagOwners["tag:opscrew-demo"]).toEqual(["autogroup:admin"]);
+    expect(written.acls.some((r) => r.dst.includes("office-nas:*"))).toBe(true);
+
+    // Approval showed diff and bound the SHA-256 hash; secrets are redacted
+    const policyApproval = approvals.requests.find((r) => r.planHash === result.policyPlanHash);
+    expect(policyApproval?.details).toContain("+");
+    expect(policyApproval?.details).toContain("tag:opscrew-demo");
+    expect(redactor.redact(`secret=${oauthSecret} token=${accessToken}`)).not.toContain(
+      oauthSecret,
+    );
+    expect(redactor.redact(`secret=${oauthSecret} token=${accessToken}`)).not.toContain(
+      accessToken,
+    );
+
+    // 412 conflict produces a clear error
+    await expect(policyClient.setPolicy(storedPolicy, '"stale-etag"')).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: /412/,
+    });
+  });
+
+  it("configures Headscale v0.29.8, merges and applies Headscale ACL via CLI without autogroup:admin, and cleans up on --remove", async () => {
+    const authKey = fakeSecret("headscale-key");
+    const { deps, applies, services } = await setup({
+      env: { TS_AUTHKEY: authKey },
+      headscaleInstalled: true,
+    });
 
     const result = await vpnMesh(deps, {
       provider: "headscale",
       controlUrl: "https://headscale.example.com",
-      services,
+      headscaleAdminUsers: ["ops@"],
+      services: {
+        ...services,
+        readHeadscalePolicy: async () =>
+          JSON.stringify({
+            acls: [{ action: "accept", src: ["alice@"], dst: ["alice@:*"] }],
+          }),
+      },
     });
     expect(result.provider).toBe("headscale");
     expect(result.controlUrl).toBe("https://headscale.example.com");
     expect(result.headscaleConfig).toContain("server_url: https://headscale.example.com");
     expect(result.headscaleCompose).toContain(HEADSCALE_PINNED_VERSION);
-    expect(result.joinGuidance.join("\n")).toContain("https://headscale.example.com");
-    expect(result.joinGuidance.join("\n")).toContain("Android & iOS");
+    expect(result.aclPolicy).not.toContain("autogroup:admin");
+    expect(result.aclPolicy).toContain("group:opscrew-admins");
+    expect(result.policyApplied).toBe(true);
     expect(applies[0]?.options.secrets?.tailscaleAuthKey).toBe(authKey);
+    // Merged Headscale policy in host plan preserves existing user rule and has no autogroup:admin
+    const appliedPolicy = String(applies[0]?.plan.steps[0]?.params.headscalePolicy ?? "");
+    expect(appliedPolicy).toContain("alice@:*");
+    expect(appliedPolicy).toContain("group:opscrew-admins");
+    expect(appliedPolicy).not.toContain("autogroup:admin");
 
     const plan = await readArtifact("plan", deps.paths.files.plan);
     expect(networkStatusLines(plan, [], []).join("\n")).toContain(
-      `Mesh: Headscale ${HEADSCALE_PINNED_VERSION} (https://headscale.example.com`,
+      "Private network (Headscale (https://headscale.example.com)):",
     );
 
-    // vpn list surfaces mesh guidance even before WireGuard devices exist
     const listed = await vpnList(deps, { services });
     expect(listed.devices).toEqual([]);
 
-    // readNetwork reads Tailscale status when plan.network.mesh is set
-    const withDevice = {
-      ...plan,
-      network: {
-        ...(plan.network as NonNullable<typeof plan.network>),
-        devices: [
-          {
-            name: "laptop",
-            address: "10.200.4.100",
-            publicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-            addedAt: "2026-10-11T12:00:00.000Z",
-          },
-        ],
-      },
-    };
-    const links = await readNetwork(deps, withDevice, services);
-    expect(links).toEqual([
-      expect.objectContaining({ from: "app", to: "laptop", kind: "device", up: true }),
-    ]);
-
-    // Removing the mesh clears plan.network.mesh without needing an auth key
+    // Removing the mesh clears plan.network cleanly in mesh-only mode
     const removed = await vpnMesh(deps, { provider: "headscale", remove: true, services });
     expect(removed.removed).toBe(true);
     expect(removed.applied).toBe(true);
     const afterRemove = await readArtifact("plan", deps.paths.files.plan);
-    expect(afterRemove.network?.mesh).toBeUndefined();
+    expect(afterRemove.network).toBeUndefined();
   });
 
-  it("refuses Headscale without HTTPS controlUrl and refuses missing auth key cleanly", async () => {
+  it("closes and opens public SSH on a mesh-only app using tailnet addresses and refuses vpn mesh --remove while closed", async () => {
+    const authKey = fakeSecret("tailscale-key", "public-ssh");
+    const { deps, applies, services } = await setup({
+      env: { OPSCREW_MESH_AUTHKEY: authKey },
+      runner: "server",
+    });
+
+    await vpnMesh(deps, { provider: "tailscale", services });
+    const afterJoin = await readArtifact("plan", deps.paths.files.plan);
+
+    // privateReach resolves the tailnet address once publicSsh is closed
+    const reach = await privateReach(
+      deps,
+      {
+        ...afterJoin,
+        network: { ...(afterJoin.network as NonNullable<DeployPlan["network"]>), publicSsh: false },
+      },
+      "app",
+      { port: 22, own: false },
+    );
+    expect(reach).toEqual({ host: "100.64.0.10", port: 22 });
+
+    // Refuses closing public SSH when this computer is NOT connected to the tailnet
+    await expect(
+      closePublicSsh(deps, {
+        services: {
+          ...services,
+          readLocalTailscale: async () => undefined,
+          provision: async () => ({
+            applied: true,
+            planHash: "a".repeat(64),
+            files: [],
+            hostPlanHashes: [],
+            hostApplied: false,
+            outputs: {},
+          }),
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: /not connected to the app's Tailscale mesh network/,
+    });
+
+    // Closing public SSH succeeds when this computer IS on the tailnet
+    const closed = await closePublicSsh(deps, {
+      services: {
+        ...services,
+        provision: async () => ({
+          applied: true,
+          planHash: "a".repeat(64),
+          files: [],
+          hostPlanHashes: [],
+          hostApplied: false,
+          outputs: {},
+        }),
+      },
+    });
+    expect(closed.open).toBe(false);
+    expect(closed.hostApplied).toBe(true);
+    const closePlan = applies.at(-1)?.plan;
+    expect(closePlan?.steps[0]?.id).toBe("public-ssh");
+    expect(closePlan?.steps[0]?.params.interface).toBe("tailscale0");
+
+    // Refuses `vpn mesh --remove` while public SSH is closed on a mesh-only app
+    await expect(
+      vpnMesh(deps, { provider: "tailscale", remove: true, services }),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: /Public SSH is closed and this mesh network is the only private path/,
+      hint: /opscrew secure --open-public-ssh/,
+    });
+
+    // Opening public SSH restores public SSH and then allows --remove
+    const opened = await openPublicSsh(deps, {
+      services: {
+        ...services,
+        provision: async () => ({
+          applied: true,
+          planHash: "b".repeat(64),
+          files: [],
+          hostPlanHashes: [],
+          hostApplied: false,
+          outputs: {},
+        }),
+      },
+    });
+    expect(opened.open).toBe(true);
+
+    const removed = await vpnMesh(deps, { provider: "tailscale", remove: true, services });
+    expect(removed.removed).toBe(true);
+  });
+
+  it("reports tailscale-mesh drift when a server leaves the mesh and zero drift when connected", async () => {
+    const authKey = fakeSecret("tailscale-key", "drift");
+    const { deps, services } = await setup({ env: { OPSCREW_MESH_AUTHKEY: authKey } });
+    await vpnMesh(deps, { provider: "tailscale", services });
+    const plan = await readArtifact("plan", deps.paths.files.plan);
+
+    const connectedFacts = HostFactsSchema.parse({
+      ...freshFacts({ user: "deploy", privilege: "docker" }),
+      firewall: {
+        ufw: "active",
+        ufwRules: [
+          {
+            rule: "allow in on tailscale0 to any port 22 proto tcp",
+            comment: "opscrew-network-ssh",
+          },
+        ],
+        ufwDefaults: { incoming: "deny", outgoing: "allow", routed: "deny" },
+        foreign: [],
+      },
+      tailscale: {
+        installed: true,
+        running: true,
+        backendState: "Running",
+        hostname: "demo-app",
+        ips: ["100.64.0.10"],
+        dnsName: "demo-app.tailnet.ts.net",
+        tags: ["tag:opscrew-demo"],
+        headscaleInstalled: false,
+      },
+    });
+
+    const notes: string[] = [];
+    const clean = await serversDrift(deps, plan, notes, {
+      services: {
+        remote: () => ({ host: "app", run: async () => ({ exitCode: 0, stdout: "", stderr: "" }) }),
+      },
+      inspect: async () => connectedFacts,
+    });
+    expect(clean).toEqual([]);
+
+    // Server left the mesh (BackendState: NeedsLogin)
+    const leftFacts = HostFactsSchema.parse({
+      ...connectedFacts,
+      tailscale: {
+        ...connectedFacts.tailscale,
+        backendState: "NeedsLogin",
+        ips: [],
+      },
+    });
+    const drifted = await serversDrift(deps, plan, notes, {
+      services: {
+        remote: () => ({ host: "app", run: async () => ({ exitCode: 0, stdout: "", stderr: "" }) }),
+      },
+      inspect: async () => leftFacts,
+    });
+    expect(drifted).toHaveLength(1);
+    expect(drifted[0]).toMatchObject({
+      area: "tailscale-mesh",
+      detail: expect.stringMatching(/left the Tailscale mesh network \(state: NeedsLogin\)/),
+    });
+  });
+
+  it("refuses Headscale without HTTPS controlUrl or with embedded login, and refuses missing auth key cleanly", async () => {
     const { deps, services } = await setup();
     await expect(
       vpnMesh(deps, { provider: "headscale", controlUrl: "http://insecure.example.com", services }),
     ).rejects.toThrow(/https/i);
 
+    await expect(
+      vpnMesh(deps, {
+        provider: "headscale",
+        controlUrl: "https://user:pass@headscale.example.com",
+        services,
+      }),
+    ).rejects.toThrow(/embedded credentials/i);
+
     await expect(vpnMesh(deps, { provider: "tailscale", services })).rejects.toMatchObject({
-      message: /pre-auth key/,
+      message: /reusable, pre-authorised, non-ephemeral/,
       hint: /OPSCREW_MESH_AUTHKEY/,
     });
   });

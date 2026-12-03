@@ -1,11 +1,13 @@
 /**
  * Where the app's services and dashboards are published on the private network (ADR 0022): each
- * server's private address is its member's in `plan.network`.
+ * server's private address is its WireGuard member address or its Tailscale/Headscale tailnet
+ * address in `plan.network`.
  */
 import {
   APP_SERVER,
   type DeployPlan,
   hasRemoteAppCopies,
+  networkMemberAddress,
   type PlanService,
 } from "@opscrew/plan-schema";
 import type { RenderContext } from "../types";
@@ -13,15 +15,15 @@ import { placedReplica } from "./move";
 
 /**
  * The private address of `server` ({@link APP_SERVER} or an extra server's name) on the plan's
- * network.
- * @throws Error when the plan's network has no such member (a plan the schema refuses).
+ * network (WireGuard member address, or Tailscale/Headscale tailnet address in mesh-only mode).
+ * @throws Error when the plan's network has no such member or mesh node (a plan the schema refuses).
  */
 export function privateAddress(plan: DeployPlan, server: string): string {
-  const member = plan.network?.members.find((m) => m.name === server);
-  if (member === undefined) {
+  const address = networkMemberAddress(plan.network, server);
+  if (address === undefined) {
     throw new Error(`The plan's network has no member ${server} with a private address.`);
   }
-  return member.address;
+  return address;
 }
 
 /**

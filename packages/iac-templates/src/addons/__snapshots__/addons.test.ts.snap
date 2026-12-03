@@ -404,7 +404,7 @@ loki.process "mask" {
     replace    = "<opscrew:slack-token>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_-])(tskey-(?:auth|api|client)-[A-Za-z0-9_-]{16,})"
+    expression = "(?:^|[^A-Za-z0-9_-])((?:tskey-(?:auth|api|client)|hskey-(?:auth|api))-[A-Za-z0-9_-]{16,})"
     replace    = "<opscrew:tailscale-key>"
   }
   stage.replace {
@@ -670,7 +670,7 @@ loki.process "mask" {
     replace    = "<opscrew:slack-token>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_-])(tskey-(?:auth|api|client)-[A-Za-z0-9_-]{16,})"
+    expression = "(?:^|[^A-Za-z0-9_-])((?:tskey-(?:auth|api|client)|hskey-(?:auth|api))-[A-Za-z0-9_-]{16,})"
     replace    = "<opscrew:tailscale-key>"
   }
   stage.replace {

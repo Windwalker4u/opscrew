@@ -1,19 +1,23 @@
 import { describe, expect, it } from "vitest";
 import { testPlan, testServices } from "../__fixtures__/plans";
 import {
+  buildMeshAclPolicy,
   defaultMeshOperatorTag,
   defaultMeshServerTag,
+  HEADSCALE_ADMIN_GROUP,
   HEADSCALE_IMAGE,
   HEADSCALE_PINNED_VERSION,
+  mergeMeshAclPolicy,
   renderHeadscaleCompose,
   renderHeadscaleConfig,
   renderMeshAclPolicy,
   renderMeshJoinGuidance,
+  stripHujson,
   TAILSCALE_PERSONAL_NOTICE,
 } from "./index";
 
 describe("Tailscale and Headscale mesh renderers (Feature 056)", () => {
-  it("renders a least-privilege ACL policy with tagOwners, inter-server ports, and operator SSH/dashboards", () => {
+  it("renders a least-privilege Tailscale ACL policy with tagOwners, inter-server ports, and operator SSH/dashboards", () => {
     const base = testPlan({ domain: "example.com", portainer: {} });
     const plan = {
       ...base,
@@ -30,6 +34,7 @@ describe("Tailscale and Headscale mesh renderers (Feature 056)", () => {
           tags: [defaultMeshServerTag("shop")],
           operatorTag: defaultMeshOperatorTag("shop"),
           acceptDns: false,
+          nodes: [],
         },
       },
     };
@@ -59,7 +64,132 @@ describe("Tailscale and Headscale mesh renderers (Feature 056)", () => {
     ]);
   });
 
-  it("renders pinned Headscale v0.28.0 config and hardened compose with zero secrets", () => {
+  it("renders Headscale ACL policy with explicit groups and NEVER emits autogroup:admin", () => {
+    const base = testPlan({ domain: "example.com", portainer: {} });
+    const plan = {
+      ...base,
+      app: { ...base.app, name: "shop" },
+      services: testServices({ postgres: true }),
+      network: {
+        members: [],
+        devices: [],
+        grants: [],
+        publicSsh: true,
+        mesh: {
+          provider: "headscale" as const,
+          controlUrl: "https://hs.example.com",
+          tags: [defaultMeshServerTag("shop")],
+          acceptDns: false,
+          nodes: [{ name: "app", address: "100.64.0.10" }],
+        },
+      },
+    };
+
+    const raw = renderMeshAclPolicy(plan, {
+      sshPort: 22,
+      headscaleAdminUsers: ["alice@", "bob@"],
+    });
+    expect(raw).not.toContain("autogroup:admin");
+
+    const parsed = JSON.parse(raw) as {
+      groups: Record<string, string[]>;
+      tagOwners: Record<string, string[]>;
+      acls: Array<{ action: string; src: string[]; dst: string[] }>;
+    };
+    expect(parsed.groups).toEqual({ [HEADSCALE_ADMIN_GROUP]: ["alice@", "bob@"] });
+    expect(parsed.tagOwners).toEqual({ "tag:opscrew-shop": [HEADSCALE_ADMIN_GROUP] });
+    expect(parsed.acls).toEqual([
+      {
+        action: "accept",
+        src: ["tag:opscrew-shop"],
+        dst: ["tag:opscrew-shop:5432"],
+      },
+      {
+        action: "accept",
+        src: [HEADSCALE_ADMIN_GROUP],
+        dst: ["tag:opscrew-shop:22", "tag:opscrew-shop:9443"],
+      },
+    ]);
+  });
+
+  it("merges OpsCrew's tagged ACL section into existing HuJSON while preserving user rules, hosts, and grants", () => {
+    const existingHujson = `{
+      // Existing tailnet policy with comments and trailing commas
+      "hosts": {
+        "office-nas": "100.64.0.50",
+      },
+      "tagOwners": {
+        "tag:ci": ["autogroup:admin"],
+      },
+      /* User-managed ACLs must stay intact */
+      "acls": [
+        { "action": "accept", "src": ["group:eng"], "dst": ["office-nas:*"] },
+      ],
+      "ssh": [
+        { "action": "check", "src": ["autogroup:member"], "dst": ["autogroup:self"], "users": ["autogroup:nonroot"] },
+      ],
+    }`;
+
+    expect(() => JSON.parse(stripHujson(existingHujson))).not.toThrow();
+
+    const base = testPlan({ domain: "example.com" });
+    const plan = {
+      ...base,
+      app: { ...base.app, name: "shop" },
+      services: testServices({ postgres: true }),
+      network: {
+        members: [],
+        devices: [],
+        grants: [],
+        publicSsh: true,
+        mesh: {
+          provider: "tailscale" as const,
+          tags: ["tag:opscrew-shop"],
+          operatorTag: "tag:opscrew-shop-operator",
+          acceptDns: false,
+          nodes: [],
+        },
+      },
+    };
+    const desired = buildMeshAclPolicy(plan, { sshPort: 22 });
+    const merged = mergeMeshAclPolicy(existingHujson, desired, {
+      serverTags: ["tag:opscrew-shop"],
+      operatorSources: ["tag:opscrew-shop-operator", "autogroup:admin"],
+    });
+
+    expect(merged.changed).toBe(true);
+    expect(merged.diffLines.some((l) => l.startsWith("+ "))).toBe(true);
+    const out = JSON.parse(merged.afterJson) as {
+      hosts: Record<string, string>;
+      tagOwners: Record<string, string[]>;
+      acls: Array<{ action: string; src: string[]; dst: string[] }>;
+      ssh: unknown[];
+    };
+    // Preserved user sections:
+    expect(out.hosts).toEqual({ "office-nas": "100.64.0.50" });
+    expect(out.tagOwners["tag:ci"]).toEqual(["autogroup:admin"]);
+    expect(out.acls[0]).toEqual({
+      action: "accept",
+      src: ["group:eng"],
+      dst: ["office-nas:*"],
+    });
+    expect(out.ssh).toHaveLength(1);
+    // Added OpsCrew section:
+    expect(out.tagOwners["tag:opscrew-shop"]).toEqual(["autogroup:admin"]);
+    expect(out.tagOwners["tag:opscrew-shop-operator"]).toEqual(["autogroup:admin"]);
+    expect(out.acls).toHaveLength(3);
+
+    // Re-merging is idempotent (changed === false)
+    const second = mergeMeshAclPolicy(merged.afterJson, desired, {
+      serverTags: ["tag:opscrew-shop"],
+      operatorSources: ["tag:opscrew-shop-operator", "autogroup:admin"],
+    });
+    expect(second.changed).toBe(false);
+    expect(second.diffLines).toEqual([]);
+  });
+
+  it("renders pinned Headscale v0.29.8 config and hardened compose with zero secrets", () => {
+    expect(HEADSCALE_PINNED_VERSION).toBe("v0.29.8");
     const config = renderHeadscaleConfig({
       serverUrl: "https://hs.example.com/",
       baseDomain: "tail.example.internal",
@@ -71,32 +201,36 @@ describe("Tailscale and Headscale mesh renderers (Feature 056)", () => {
 
     const compose = renderHeadscaleCompose();
     expect(compose).toContain(`image: ${HEADSCALE_IMAGE}`);
-    expect(compose).toContain(HEADSCALE_PINNED_VERSION);
+    expect(compose).toContain("v0.29.8");
     expect(compose).toContain("read_only: true");
     expect(compose).toContain("- ALL");
     expect(compose).toContain("127.0.0.1:8080:8080");
   });
 
-  it("surfaces the Tailscale Personal non-commercial notice and Headscale mobile/desktop custom-server steps", () => {
+  it("surfaces Tailscale Personal notice, reusable non-ephemeral key advice, and Headscale custom-server steps", () => {
     const tsGuidance = renderMeshJoinGuidance({
       provider: "tailscale",
       tags: ["tag:opscrew-shop"],
       acceptDns: false,
+      nodes: [],
     });
     expect(tsGuidance).toContain(TAILSCALE_PERSONAL_NOTICE);
     expect(tsGuidance).toContain("non-commercial");
+    expect(tsGuidance).toContain("reusable, pre-authorised, non-ephemeral");
     expect(tsGuidance).toContain("OPSCREW_MESH_AUTHKEY");
+    expect(tsGuidance).toContain("policy_file");
 
     const hsGuidance = renderMeshJoinGuidance({
       provider: "headscale",
       controlUrl: "https://hs.example.com",
-      version: HEADSCALE_PINNED_VERSION,
       tags: ["tag:opscrew-shop"],
       acceptDns: false,
+      nodes: [],
     });
     expect(hsGuidance).toContain("BSD-3-Clause");
+    expect(hsGuidance).toContain("v0.29.8");
     expect(hsGuidance).toContain("https://hs.example.com");
-    expect(hsGuidance).toContain("headscale preauthkeys create");
+    expect(hsGuidance).toContain("--reusable");
     expect(hsGuidance).toContain("Android & iOS");
   });
 });

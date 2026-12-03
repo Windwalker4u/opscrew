@@ -85,7 +85,7 @@ export async function vpnList(
   deps.reporter.step("Reading the private network on each server (read-only)");
   const links = await readNetwork(deps, plan, services);
   const thisDevice = (await readServerAddresses(deps.paths)).thisDevice;
-  const lines = [`Devices on the app's private network (${network.range}):`];
+  const lines = [`Devices on the app's private network (${network.range ?? "WireGuard"}):`];
   const devices = network.devices.map((device): VpnDevice => {
     const own = links.filter((link) => link.to === device.name);
     const connected = own.some((link) => link.up);

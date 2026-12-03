@@ -21,8 +21,9 @@ export function serverNetworkInputs(
   published: ReturnType<typeof publishedOnNetwork>;
   localPorts: number[];
 } {
+  const hasMeshApp = plan.network?.mesh?.nodes.some((node) => node.name === APP_SERVER) === true;
   const dashboardsOnNetwork =
-    server === APP_SERVER && (plan.network?.devices.length ?? 0) > 0 && alone;
+    server === APP_SERVER && ((plan.network?.devices.length ?? 0) > 0 || hasMeshApp) && alone;
   const published: ReturnType<typeof publishedOnNetwork> = [
     ...publishedOnNetwork(plan, server, { dashboardsOnNetwork }),
     ...standbysPublished(plan, server),

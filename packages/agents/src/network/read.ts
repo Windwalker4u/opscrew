@@ -10,6 +10,7 @@ import { IMAGES } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, networkInterface, readArtifact } from "@opscrew/plan-schema";
 import type { EngineDeps } from "../shared/engine";
 import { serverRemote } from "../shared/server-address";
+import { appServers } from "../shared/servers";
 import { hasPublicAddress } from "./endpoints";
 import { monitoringOwner } from "./owner";
 
@@ -109,21 +110,23 @@ async function readMeshLinks(
   const remoteOf = services.remote ?? ((server: string) => memberRemote(deps, plan, server));
   const readStatus = services.readTailscaleStatus ?? readTailscaleStatus;
   const now = deps.clock.now().getTime();
+  const serverNames =
+    network.members.length > 0 ? network.members.map((m) => m.name) : appServers(plan);
   const links: NetworkLink[] = [];
-  for (const member of network.members) {
+  for (const name of serverNames) {
     let status: TailscaleStatus | undefined;
     try {
-      const remote = await remoteOf(member.name);
+      const remote = await remoteOf(name);
       status = await readStatus(remote);
     } catch {
       status = undefined;
     }
     const expected = [
-      ...network.members
-        .filter((m) => m.name !== member.name)
-        .map((m) => ({
-          name: m.name,
-          hostnames: new Set([`${plan.app.name}-${m.name}`, m.name]),
+      ...serverNames
+        .filter((other) => other !== name)
+        .map((other) => ({
+          name: other,
+          hostnames: new Set([`${plan.app.name}-${other}`, other]),
           kind: "server" as const,
         })),
       ...network.devices.map((d) => ({
@@ -135,7 +138,7 @@ async function readMeshLinks(
     for (const peer of expected) {
       if (status === undefined) {
         links.push({
-          from: member.name,
+          from: name,
           to: peer.name,
           kind: peer.kind,
           up: false,
@@ -152,7 +155,7 @@ async function readMeshLinks(
         status.backendState === "Running" &&
         (match?.online === true || (age !== undefined && age < HANDSHAKE_FRESH_SECONDS));
       links.push({
-        from: member.name,
+        from: name,
         to: peer.name,
         kind: peer.kind,
         up,

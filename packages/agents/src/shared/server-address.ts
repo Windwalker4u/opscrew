@@ -13,6 +13,8 @@ import {
   APP_SERVER,
   type DeployPlan,
   isCloudProvider,
+  isMeshOnlyNetwork,
+  networkMemberAddress,
   readOptionalArtifact,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
@@ -260,28 +262,46 @@ const SSH_UNREACHABLE =
 export const TUNNEL_DOWN_HINT =
   "Check that the WireGuard tunnel is on: your WireGuard app, or `sudo wg show` in a terminal, should list it with a recent handshake. Turn it on, then run the command again.";
 
-/** Server `server` did not answer at its private `address`: this computer's tunnel looks down. */
-function tunnelDown(server: string, address: string, device: string): OpsCrewError {
+/** How to check this computer's Tailscale/Headscale mesh connection when a private connection fails. */
+export const MESH_DOWN_HINT =
+  "Check that this computer is connected to the tailnet (`tailscale status` should show BackendState Running and the server online), then run the command again.";
+
+/** Server `server` did not answer at its private `address`: this computer's tunnel or mesh looks down. */
+function tunnelDown(
+  server: string,
+  address: string,
+  device: string | undefined,
+  meshProvider?: "tailscale" | "headscale",
+): OpsCrewError {
+  if (meshProvider !== undefined && device === undefined) {
+    const label = meshProvider === "headscale" ? "Headscale" : "Tailscale";
+    return new OpsCrewError(
+      "COMMAND_FAILED",
+      `OpsCrew could not reach server ${server} at its ${label} tailnet address ${address}. Public SSH is closed, so OpsCrew connects over the mesh network, and this computer's ${label} connection looks down.`,
+      { hint: MESH_DOWN_HINT },
+    );
+  }
   return new OpsCrewError(
     "COMMAND_FAILED",
-    `OpsCrew could not reach server ${server} at its private address ${address}. Public SSH is closed, so OpsCrew connects over the app's private network, and this computer's tunnel (device ${device}) looks down.`,
+    `OpsCrew could not reach server ${server} at its private address ${address}. Public SSH is closed, so OpsCrew connects over the app's private network, and this computer's tunnel (device ${device ?? "this computer"}) looks down.`,
     { hint: TUNNEL_DOWN_HINT },
   );
 }
 
-/** A connection over the private network that says when this computer's tunnel looks down. */
+/** A connection over the private network that says when this computer's tunnel or mesh looks down. */
 function throughTunnel(
   remote: RemoteExec,
   server: string,
   address: string,
-  device: string,
+  device: string | undefined,
+  meshProvider?: "tailscale" | "headscale",
 ): RemoteExec {
   return {
     host: remote.host,
     async run(command, options) {
       const result = await remote.run(command, options);
       if (result.exitCode === 255 && SSH_UNREACHABLE.test(result.stderr)) {
-        throw tunnelDown(server, address, device);
+        throw tunnelDown(server, address, device, meshProvider);
       }
       return result;
     },
@@ -357,9 +377,9 @@ export async function privateReach(
   login: Pick<ServerLogin, "port" | "own">,
 ): Promise<SshReach | undefined> {
   if (plan.network?.publicSsh !== false || !hasPublicAddress(plan, name)) return undefined;
-  const member = plan.network.members.find((m) => m.name === name);
-  if (member === undefined) return undefined;
-  return { host: member.address, port: await privateSshPort(deps, plan, name, login) };
+  const host = networkMemberAddress(plan.network, name);
+  if (host === undefined) return undefined;
+  return { host, port: await privateSshPort(deps, plan, name, login) };
 }
 
 /**
@@ -543,17 +563,21 @@ export async function networkReach(
     name,
   );
   const device = (await readServerAddresses(deps.paths)).thisDevice;
+  const meshProvider = isMeshOnlyNetwork(plan.network) ? plan.network?.mesh?.provider : undefined;
   return {
     ...reach,
     remote: shell,
-    ...(device !== undefined ? { unreachable: tunnelDown(name, reach.host, device) } : {}),
+    ...(device !== undefined || meshProvider !== undefined
+      ? { unreachable: tunnelDown(name, reach.host, device, meshProvider) }
+      : {}),
   };
 }
 
 /**
  * The shell `ssh` opens on the server `name` at `login`, or, once public SSH is closed, at its
  * private address ({@link privateReach}) with the host key pinned there too; then, when this
- * computer is a device on the network, a connection that fails says its tunnel looks down.
+ * computer is a device on the network (or on a mesh-only tailnet), a connection that fails says
+ * its tunnel or mesh looks down.
  */
 async function remoteAt(
   deps: Pick<EngineDeps, "paths">,
@@ -572,7 +596,10 @@ async function remoteAt(
   );
   const remote = ssh(reach);
   const device = (await readServerAddresses(deps.paths)).thisDevice;
-  return device === undefined ? remote : throughTunnel(remote, name, reach.host, device);
+  const meshProvider = isMeshOnlyNetwork(plan.network) ? plan.network?.mesh?.provider : undefined;
+  return device === undefined && meshProvider === undefined
+    ? remote
+    : throughTunnel(remote, name, reach.host, device, meshProvider);
 }
 
 /**
