@@ -176,6 +176,7 @@ Give `GITHUB_TOKEN` (or `GH_TOKEN`) a fine-grained token for your app's reposito
   an app), for moving an app to another target, and for [`opscrew rollback`](rollback.md) (it
   pauses an environment's deploys after a rollback)
 - [Dependabot](https://docs.github.com/en/code-security/dependabot) alerts: Read (optional, for [`opscrew advise`](advise.md#the-permissions-it-uses))
+- Checks: Read (optional, for test-gated [`opscrew promote`](previews.md#gating-opscrew-promote-on-passing-checks))
 
 GitHub's container registry may not accept a fine-grained token. Where OpsCrew reads it
 ([`opscrew promote`](environments.md#the-registry-token-for-promote) and

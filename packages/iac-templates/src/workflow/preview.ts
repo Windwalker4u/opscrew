@@ -1,6 +1,7 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are bash and GitHub Actions syntax, not JavaScript templates.
 import { OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, type Previews, previewWorkflowPathFor } from "@opscrew/plan-schema";
+import { ACTIONS } from "../pins";
 import type { RenderContext, RenderedFile } from "../types";
 import { buildJob, buildReads } from "./build";
 import { checkSshPort, sshKeySetup, sshOptsLine } from "./index";
@@ -47,6 +48,17 @@ function previewsOf(plan: DeployPlan): Previews {
     );
   }
   return previews;
+}
+
+/** File name inside the preview URL artifact uploaded by `deploy`. */
+export const PREVIEW_ARTIFACT_FILE = "opscrew-preview.json";
+
+/**
+ * Name of the GitHub Actions artifact holding {@link PREVIEW_ARTIFACT_FILE} (`opscrew-preview-url`,
+ * or `opscrew-preview-url-<appKey>` for a further app) so downstream E2E workflows can download it.
+ */
+export function previewArtifactName(appKey?: string): string {
+  return appKey === undefined ? "opscrew-preview-url" : `opscrew-preview-url-${appKey}`;
 }
 
 /**
@@ -136,7 +148,11 @@ function deployJob(plan: DeployPlan, previews: Previews, ctx: RenderContext): st
       ? {}
       : { environment: { name: environment, url: "${{ steps.up.outputs.url }}" } }),
     permissions: ["contents: read", "packages: read"],
-    outputs: ["state: ${{ steps.up.outputs.state }}", "detail: ${{ steps.up.outputs.detail }}"],
+    outputs: [
+      "state: ${{ steps.up.outputs.state }}",
+      "detail: ${{ steps.up.outputs.detail }}",
+      "url: ${{ steps.up.outputs.url }}",
+    ],
     steps: [
       ...sshKeySetup(plan, false),
       "- id: up",
@@ -181,6 +197,26 @@ function deployJob(plan: DeployPlan, previews: Previews, ctx: RenderContext): st
         'echo "::error::The preview did not start ($STATE); the pull request\'s comment says why."',
         "exit 1",
       ]),
+      "- name: Write preview metadata artifact",
+      "  if: steps.up.outputs.url != ''",
+      "  env:",
+      "    PREVIEW_URL: ${{ steps.up.outputs.url }}",
+      "    PREVIEW_STATE: ${{ steps.up.outputs.state }}",
+      `    PREVIEW_PR: ${NUMBER}`,
+      `    PREVIEW_COMMIT: ${HEAD_COMMIT}`,
+      `    PREVIEW_APP: ${plan.app.name}`,
+      ...run([
+        "set -euo pipefail",
+        `node -e 'const fs=require("node:fs");fs.writeFileSync(process.env.RUNNER_TEMP+"/${PREVIEW_ARTIFACT_FILE}",JSON.stringify({url:process.env.PREVIEW_URL,state:process.env.PREVIEW_STATE,pr:Number(process.env.PREVIEW_PR),commit:process.env.PREVIEW_COMMIT,app:process.env.PREVIEW_APP},null,2)+"\\n");'`,
+      ]),
+      "- name: Publish preview URL artifact",
+      "  if: steps.up.outputs.url != ''",
+      `  uses: ${ACTIONS.uploadArtifact}`,
+      "  with:",
+      `    name: ${previewArtifactName(plan.app.key)}`,
+      `    path: \${{ runner.temp }}/${PREVIEW_ARTIFACT_FILE}`,
+      `    retention-days: ${previews.lifetimeDays}`,
+      "    if-no-files-found: error",
     ],
   });
 }

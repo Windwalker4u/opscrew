@@ -4,6 +4,7 @@ export type { ImageFacts, ImagePlatform, ImageProvenance, RegistryCredential } f
 export { GitClient, type GitStatusEntry, parseGitHubRepo } from "./git";
 export {
   type BranchPolicy,
+  type CheckRun,
   type CheckWorkflowState,
   type DependabotAlert,
   type DependabotAlerts,

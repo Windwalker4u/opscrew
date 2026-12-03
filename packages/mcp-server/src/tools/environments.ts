@@ -11,6 +11,7 @@ import {
   promotedText,
   removeEnvironment,
   setEnvironment,
+  shellWord,
   WORKER_SECRET_NAME,
 } from "@opscrew/agents";
 import type { ApprovalHandler, ComputeCatalog } from "@opscrew/contracts";
@@ -329,6 +330,15 @@ export function registerEnvironmentTools(
           .describe(
             "Only after a refused rollback, once the user confirmed: the secret names listed.",
           ),
+        requireChecks: z
+          .array(z.string().min(1))
+          .min(1)
+          .optional()
+          .describe("GitHub Actions check-run names required on the promoted commit."),
+        overrideCheck: z
+          .boolean()
+          .optional()
+          .describe("Only when the user explicitly asked to bypass failing checks."),
       }),
       annotations: {
         readOnlyHint: false,
@@ -338,13 +348,20 @@ export function registerEnvironmentTools(
       },
       _meta: REQUIRES_USER,
     },
-    ({ projectDir, app, to, digest, version, allowOldSecrets }, ctx: CallExtra) =>
+    (
+      { projectDir, app, to, digest, version, allowOldSecrets, requireChecks, overrideCheck },
+      ctx: CallExtra,
+    ) =>
       runTool(deps, "opscrew_promote", projectDir, async (call) => {
         const appKey = await toolApp(call.projectDir, app);
         const flag = await appFlag(call.projectDir, appKey);
+        const checkFlags = [
+          ...(requireChecks ?? []).map((name) => ` --require-check ${shellWord(name)}`),
+          ...(overrideCheck === true ? [" --override-check"] : []),
+        ].join("");
         requireDialogs(
           ctx,
-          `npx opscrew promote${flag} --to ${to}${digest === undefined ? "" : ` --digest ${digest}`}${version === undefined ? "" : ` --version ${version}`}${allowOldSecrets === undefined ? "" : ` --allow-old-secrets ${allowOldSecrets.join(",")}`}`,
+          `npx opscrew promote${flag} --to ${to}${digest === undefined ? "" : ` --digest ${digest}`}${version === undefined ? "" : ` --version ${version}`}${allowOldSecrets === undefined ? "" : ` --allow-old-secrets ${allowOldSecrets.join(",")}`}${checkFlags}`,
         );
         const dialogs = dialogHandler(deps, ctx);
         // The hash the user's dialog shows, for the result.
@@ -367,6 +384,8 @@ export function registerEnvironmentTools(
             ...(digest === undefined ? {} : { digest }),
             ...(version === undefined ? {} : { version }),
             ...(allowOldSecrets === undefined ? {} : { allowOldSecrets }),
+            ...(requireChecks === undefined ? {} : { requireChecks }),
+            ...(overrideCheck === true ? { overrideCheck: true } : {}),
             ...(options.promote === undefined ? {} : { services: options.promote }),
           });
         } catch (error) {

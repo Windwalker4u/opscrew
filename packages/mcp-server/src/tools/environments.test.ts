@@ -120,6 +120,10 @@ class FakePromoteGitHub implements PromoteGitHubApi {
   async runArtifacts() {
     return [];
   }
+  checkRuns: Awaited<ReturnType<PromoteGitHubApi["listCheckRuns"]>> = [];
+  async listCheckRuns() {
+    return this.checkRuns;
+  }
   async getRepoVariable() {
     return undefined;
   }
@@ -226,7 +230,16 @@ describe("the environment tools", () => {
     const promote = byName.get("opscrew_promote");
     expect(promote?.inputSchema.required).toContain("to");
     expect(Object.keys(promote?.inputSchema.properties ?? {}).sort()).toEqual(
-      ["allowOldSecrets", "app", "digest", "projectDir", "to", "version"].sort(),
+      [
+        "allowOldSecrets",
+        "app",
+        "digest",
+        "overrideCheck",
+        "projectDir",
+        "requireChecks",
+        "to",
+        "version",
+      ].sort(),
     );
     expect(promote?._meta).toMatchObject({ "anthropic/requiresUserInteraction": true });
     expect(byName.get("opscrew_env_list")?.annotations?.readOnlyHint).toBe(true);
@@ -439,6 +452,35 @@ describe("opscrew_promote", () => {
       "waits in GitHub for a required reviewer: https://github.com/acme/shop/actions/runs/777",
     );
     expect(textOf(result)).toContain("The deploy goes on once the reviewer approves it in GitHub.");
+  });
+
+  it("enforces requireChecks and supports audited overrideCheck through opscrew_promote", async () => {
+    const h = await connect({ dialogs: true });
+    h.github.checkRuns = [
+      {
+        id: 1,
+        name: "e2e",
+        status: "completed",
+        conclusion: "failure",
+        appSlug: "github-actions",
+        checkSuiteId: 1,
+      },
+    ];
+
+    const refused = await h.call("opscrew_promote", { to: "prod", requireChecks: ["e2e"] });
+    expect(refused.isError).toBe(true);
+    expect(textOf(refused)).toContain('"e2e" (failure)');
+    expect(h.elicited).toEqual([]);
+    expect(h.github.dispatches).toEqual([]);
+
+    const overridden = await h.call("opscrew_promote", {
+      to: "prod",
+      requireChecks: ["e2e"],
+      overrideCheck: true,
+    });
+    expect(overridden.isError, textOf(overridden)).toBeFalsy();
+    expect(h.elicited[0]).toContain("Checks (--override-check): OVERRIDDEN");
+    expect(h.github.dispatches).toEqual(["opscrew-deploy.yml"]);
   });
 });
 

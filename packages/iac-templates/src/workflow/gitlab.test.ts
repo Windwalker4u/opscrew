@@ -337,9 +337,103 @@ describe("GitLab CI pipeline rendering (042)", () => {
     expect(upScript).toContain("OPSCREW_PREVIEW_HOST");
     expect(upScript).toContain("OPSCREW_PREVIEW_SSH_PRIVATE_KEY");
     expect(upScript).toContain("up $CI_MERGE_REQUEST_IID $PREVIEW_IMAGE $CI_COMMIT_SHA");
+    expect(upScript).toContain("PREVIEW_URL=");
+    expect(upScript).toContain("opscrew-preview.json");
+    expect(up?.artifacts).toEqual({
+      reports: { dotenv: "preview.env" },
+      paths: ["opscrew-preview.json"],
+      expire_in: "7 days",
+    });
     const downScript = ((down?.script as string[] | undefined) ?? []).join("\n");
     expect(downScript).toContain("down $CI_MERGE_REQUEST_IID");
   });
+
+  it.skipIf(!SH_BIN)(
+    "executes GitLab preview_up capture snippet for running, seed-failed, and rejects spoofed hostnames",
+    () => {
+      const sh = SH_BIN as string;
+      const base = testPlan();
+      const plan = gitlabPlan({
+        app: { ...base.app, name: "shop-preview" },
+        dns: { provider: "cloudflare", zone: "example.com", proxied: true },
+        environment: {
+          name: "preview",
+          previews: { domain: "preview.example.com", lifetimeDays: 7 },
+        },
+      });
+      const file = renderWorkflow(plan, testContext());
+      const parsed = jobsOf(file.content);
+      const upLines = (parsed["preview_up-preview"]?.script as string[] | undefined) ?? [];
+      const captureSnippet = upLines.find((line) => line.includes("PREVIEW_HOST_RE="));
+      expect(captureSnippet).toBeDefined();
+
+      const runCase = (sshBody: string) => {
+        const dir = mkdtempSync(join(tmpdir(), "opscrew-gl-preview-"));
+        try {
+          const script = [
+            "set -eu",
+            "ssh() {",
+            "  cat >/dev/null",
+            sshBody,
+            "}",
+            captureSnippet,
+          ].join("\n");
+          const res = spawnSync(sh, ["-c", script], {
+            cwd: dir,
+            env: {
+              ...process.env,
+              CI_JOB_TOKEN: "tok",
+              SSH_OPTS: "",
+              DEPLOY_HOST: "preview.host",
+              CI_MERGE_REQUEST_IID: "42",
+              PREVIEW_IMAGE: "registry.gitlab.com/acme/shop@sha256:abc",
+              CI_COMMIT_SHA: "0123456789abcdef0123456789abcdef01234567",
+            },
+            encoding: "utf8",
+          });
+          const dotenv = existsSync(join(dir, "preview.env"))
+            ? readFileSync(join(dir, "preview.env"), "utf8")
+            : undefined;
+          const json = existsSync(join(dir, "opscrew-preview.json"))
+            ? readFileSync(join(dir, "opscrew-preview.json"), "utf8")
+            : undefined;
+          return { status: res.status, stdout: res.stdout, stderr: res.stderr, dotenv, json };
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      };
+
+      const running = runCase(
+        'echo "starting..."\necho "opscrew-preview: running pr-42-k3x9q7m2ab.preview.example.com"\nexit 0',
+      );
+      expect(running.status, running.stderr).toBe(0);
+      expect(running.stdout).toContain("starting...");
+      expect(running.dotenv).toContain("PREVIEW_URL=https://pr-42-k3x9q7m2ab.preview.example.com");
+      expect(running.dotenv).toContain("PREVIEW_STATE=running");
+      expect(JSON.parse(running.json ?? "{}")).toMatchObject({
+        url: "https://pr-42-k3x9q7m2ab.preview.example.com",
+        state: "running",
+        mr: 42,
+        app: "shop-preview",
+      });
+
+      const seedFailed = runCase(
+        'echo "seed error"\necho "opscrew-preview: seed-failed pr-42-k3x9q7m2ab.preview.example.com"\nexit 1',
+      );
+      expect(seedFailed.status, seedFailed.stderr).toBe(0);
+      expect(seedFailed.stdout).toContain("seed error");
+      expect(seedFailed.dotenv).toContain("PREVIEW_STATE=seed-failed");
+      expect(JSON.parse(seedFailed.json ?? "{}")).toMatchObject({
+        url: "https://pr-42-k3x9q7m2ab.preview.example.com",
+        state: "seed-failed",
+      });
+
+      const spoofed = runCase('echo "opscrew-preview: running evil.attacker.test"\nexit 0');
+      expect(spoofed.status).not.toBe(0);
+      expect(spoofed.dotenv).toBeUndefined();
+      expect(spoofed.json).toBeUndefined();
+    },
+  );
 
   it("refuses non-VPS targets if renderGitLabPipeline is invoked directly", () => {
     const plan = {

@@ -12,15 +12,30 @@ export interface PromotionParts {
   digest: string;
   /** SHA-256 of the target plan's canonical JSON. */
   targetPlanHash: string;
+  /** Required check-run names explicitly overridden via `--override-check` (sorted). */
+  overriddenChecks?: string[];
 }
 
 /**
  * The `promote` approval's hash: SHA-256 of the canonical `{ target, source, digest,
- * targetPlanHash }`, so a change of any of the four needs a new approval.
+ * targetPlanHash }` (plus sorted `overriddenChecks` when a check gate was overridden), so a change
+ * of any part needs a new approval.
  */
 export function promotionHash(parts: PromotionParts): string {
-  const { target, source, digest, targetPlanHash } = parts;
-  return sha256Hex(canonicalJson({ target, source, digest, targetPlanHash }));
+  const { target, source, digest, targetPlanHash, overriddenChecks } = parts;
+  const checks =
+    overriddenChecks !== undefined && overriddenChecks.length > 0
+      ? [...overriddenChecks].sort()
+      : undefined;
+  return sha256Hex(
+    canonicalJson({
+      target,
+      source,
+      digest,
+      targetPlanHash,
+      ...(checks !== undefined ? { overriddenChecks: checks } : {}),
+    }),
+  );
 }
 
 /** What the `promote` approval of a site's promotion on Cloudflare's hosting binds. */
@@ -33,15 +48,31 @@ export interface BuildPromotionParts {
   sha256: string;
   /** SHA-256 of the target plan's canonical JSON. */
   targetPlanHash: string;
+  /** Required check-run names explicitly overridden via `--override-check` (sorted). */
+  overriddenChecks?: string[];
 }
 
 /**
  * The `promote` approval's hash of a site's promotion: SHA-256 of the canonical `{ target, source,
- * runId, sha256, targetPlanHash }`, so a change of any of them needs a new approval.
+ * runId, sha256, targetPlanHash }` (plus sorted `overriddenChecks` when a check gate was
+ * overridden), so a change of any of them needs a new approval.
  */
 export function buildPromotionHash(parts: BuildPromotionParts): string {
-  const { target, source, runId, sha256, targetPlanHash } = parts;
-  return sha256Hex(canonicalJson({ target, source, runId, sha256, targetPlanHash }));
+  const { target, source, runId, sha256, targetPlanHash, overriddenChecks } = parts;
+  const checks =
+    overriddenChecks !== undefined && overriddenChecks.length > 0
+      ? [...overriddenChecks].sort()
+      : undefined;
+  return sha256Hex(
+    canonicalJson({
+      target,
+      source,
+      runId,
+      sha256,
+      targetPlanHash,
+      ...(checks !== undefined ? { overriddenChecks: checks } : {}),
+    }),
+  );
 }
 
 /** What the `promote` approval of a rollback on a server-less target binds. */

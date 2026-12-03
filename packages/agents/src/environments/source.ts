@@ -27,6 +27,7 @@ export async function withDeploySource(
   const { root, app, environment } = paths;
   const ofApp = app === undefined ? {} : { app };
   const own = await resolveEnvironmentPaths(root, environment, { env: {}, ...ofApp });
+  const before = plan.environment?.deploySource ?? { from: "main" };
   let deploySource: DeploySource = { from: "main" };
   if (from !== "main") {
     if (from === environment) {
@@ -52,9 +53,14 @@ export async function withDeploySource(
         );
       }
     }
-    deploySource = { from: "promote", source: from };
+    deploySource = {
+      from: "promote",
+      source: from,
+      ...(before.from === "promote" && before.requiredChecks !== undefined
+        ? { requiredChecks: before.requiredChecks }
+        : {}),
+    };
   }
-  const before = plan.environment?.deploySource ?? { from: "main" };
   if (canonicalJson(before) === canonicalJson(deploySource)) return plan;
   // Built from main again, it follows the branch its plan kept: no other environment's.
   if (deploySource.from === "main") await requireBranchFree(own, plan.cicd.branch);

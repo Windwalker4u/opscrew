@@ -19,6 +19,7 @@ export type PromoteGitHubApi = Pick<
   | "runAttemptJobs"
   | "rerunWorkflowRun"
   | "runArtifacts"
+  | "listCheckRuns"
   // Whether the target's deploys are paused (`OPSCREW_DEPLOY_PAUSED`).
   | "getRepoVariable"
 >;
@@ -64,6 +65,18 @@ export interface PromoteOptions {
    * Only then is the version activated anyway (Cloudflare's `force`); it runs with those values.
    */
   allowOldSecrets?: string[];
+  /**
+   * `--require-check <name>`: additional GitHub Actions check-run names (merged with
+   * `environment.deploySource.requiredChecks` in `plan.yaml`) that must succeed on the promoted
+   * commit before deploying. Ignored for rollbacks.
+   */
+  requireChecks?: string[];
+  /**
+   * `--override-check`: explicitly bypass missing, pending, or failed required check runs on a
+   * forward promotion. Still requires hash-bound `promote` approval and is recorded in the audit
+   * log.
+   */
+  overrideCheck?: boolean;
   /**
    * `--approve <hash>`: the promotion hash the user reviewed. The promotion stops before asking
    * when its hash is now another one (the image, an environment or the target's plan changed).

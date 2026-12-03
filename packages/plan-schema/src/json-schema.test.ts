@@ -102,7 +102,13 @@ describe("JSON Schema export", () => {
             deploySource: {
               oneOf: [
                 { properties: { from: { const: "main" } } },
-                { properties: { from: { const: "promote" }, source: { type: "string" } } },
+                {
+                  properties: {
+                    from: { const: "promote" },
+                    source: { type: "string" },
+                    requiredChecks: { type: "array", items: { type: "string" } },
+                  },
+                },
               ],
             },
             runner: { enum: ["github", "server", "local", "host"], default: "github" },

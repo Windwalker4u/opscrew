@@ -13,13 +13,19 @@ import { ACTIONS } from "../pins";
 import { APP_ZONE_BASE, previewPlan } from "../previews/__fixtures__/plans";
 import { withBuild } from "./__fixtures__/plans";
 import { pushPaths } from "./paths";
-import { previewWorkflowPath, renderPreviewWorkflow } from "./preview";
+import {
+  PREVIEW_ARTIFACT_FILE,
+  previewArtifactName,
+  previewWorkflowPath,
+  renderPreviewWorkflow,
+} from "./preview";
 
 interface Step {
   id?: string;
   name?: string;
   if?: string;
   uses?: string;
+  with?: Record<string, string | number>;
   shell?: string;
   env?: Record<string, string>;
   run?: string;
@@ -242,6 +248,39 @@ describe("renderPreviewWorkflow", () => {
     expect(() =>
       renderPreviewWorkflow({ ...plan, environment } as DeployPlan, testContext()),
     ).toThrow("which has no previews");
+  });
+
+  it("exposes deploy.outputs.url and uploads a machine-readable preview URL artifact for downstream E2E workflows", () => {
+    expect(flow.jobs.deploy?.outputs).toEqual({
+      state: "${{ steps.up.outputs.state }}",
+      detail: "${{ steps.up.outputs.detail }}",
+      url: "${{ steps.up.outputs.url }}",
+    });
+    const write = step(flow.jobs.deploy, "Write preview metadata artifact");
+    expect(write.if).toBe("steps.up.outputs.url != ''");
+    expect(write.env).toEqual({
+      PREVIEW_URL: "${{ steps.up.outputs.url }}",
+      PREVIEW_STATE: "${{ steps.up.outputs.state }}",
+      PREVIEW_PR: "${{ github.event.pull_request.number }}",
+      PREVIEW_COMMIT: "${{ github.event.pull_request.head.sha }}",
+      PREVIEW_APP: "shop-preview",
+    });
+    expect(write.run).toContain(PREVIEW_ARTIFACT_FILE);
+
+    const upload = step(flow.jobs.deploy, "Publish preview URL artifact");
+    expect(upload.if).toBe("steps.up.outputs.url != ''");
+    expect(upload.uses).toBe(ACTIONS.uploadArtifact.split(" ")[0]);
+    expect(upload.with).toEqual({
+      name: previewArtifactName(),
+      path: `\${{ runner.temp }}/${PREVIEW_ARTIFACT_FILE}`,
+      "retention-days": 7,
+      "if-no-files-found": "error",
+    });
+
+    const docs = workflow(previewPlan({ key: "docs", secrets: "environment" }));
+    expect(step(docs.jobs.deploy, "Publish preview URL artifact").with?.name).toBe(
+      previewArtifactName("docs"),
+    );
   });
 
   it("matches the snapshot", () => {

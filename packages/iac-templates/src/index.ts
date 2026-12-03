@@ -111,7 +111,12 @@ export {
   type OutsideCheckJob,
   renderOutsideCheckWorkflow,
 } from "./workflow/outside-check";
-export { previewWorkflowPath, renderPreviewWorkflow } from "./workflow/preview";
+export {
+  PREVIEW_ARTIFACT_FILE,
+  previewArtifactName,
+  previewWorkflowPath,
+  renderPreviewWorkflow,
+} from "./workflow/preview";
 export {
   inContainer,
   ROTATE_APPROVAL_FILE,

@@ -84,6 +84,7 @@ function pagesGitHub(): PromoteGitHubApi & { reruns: number[] } {
     workflowRun: unused,
     dispatchWorkflow: unused,
     runArtifacts: unused,
+    listCheckRuns: async () => [],
     // No deploy pause.
     getRepoVariable: async () => undefined,
   };
@@ -263,6 +264,7 @@ describe("opscrew promote on Cloudflare's hosting", () => {
       getWorkflowRun: unused,
       pagesRuns: unused,
       rerunWorkflowRun: unused,
+      listCheckRuns: async () => [],
       getRepoVariable: async () => undefined,
     };
     const drift = async (): Promise<DriftReport> => ({
@@ -292,5 +294,136 @@ describe("opscrew promote on Cloudflare's hosting", () => {
     expect(ctx.output).toContain(`with the SHA-256 ${sha256}`);
     expect(ctx.output).toContain(`prod now runs the build staging runs (${runUrl}).`);
     expect(ctx.output).not.toContain("sha256:");
+  });
+
+  it("enforces --require-check and supports audited --override-check on Cloudflare's hosting", async () => {
+    project = await tempProject();
+    const site = sitePlan("cloudflare-workers");
+    const staging = inEnvironment(site, "staging");
+    const stagingPlan = DeployPlanSchema.parse({
+      ...staging,
+      target: { ...staging.target, worker: "example-app-staging" },
+    });
+    const prod = DeployPlanSchema.parse({
+      ...site,
+      environment: {
+        deploySource: { from: "promote", source: "staging", requiredChecks: ["e2e"] },
+      },
+    });
+    await writeArtifact("plan", planFile(project.root, "prod"), prod);
+    await writeArtifact("plan", planFile(project.root, "staging"), stagingPlan);
+    const tfvars = path.join(project.root, stagingPlan.infra.dir, "terraform.tfvars.json");
+    await mkdir(path.dirname(tfvars), { recursive: true });
+    await writeFile(tfvars, JSON.stringify({ cloudflare_account_id: FAKE_ACCOUNT_ID }));
+
+    const sha256 = "d".repeat(64);
+    const commit = "e".repeat(40);
+    const zone = new FakeZone();
+    zone.workers.set("example-app-staging", {
+      versions: [
+        { id: "v-8", created_on: "2026-10-23T10:00:00Z", message: `opscrew 502 ${sha256}` },
+      ],
+      deployments: [
+        {
+          id: "d-8",
+          created_on: "2026-10-23T10:01:00Z",
+          source: "wrangler",
+          strategy: "percentage" as const,
+          versions: [{ version_id: "v-8", percentage: 100 }],
+        },
+      ],
+    });
+    const workflow = renderCloudflareWorkersWorkflow(prod, {
+      builderBranch: stagingPlan.cicd.branch,
+      builderWorkflowPath: stagingPlan.cicd.workflowPath,
+    }).content.replace(/\r\n/g, "\n");
+    const bytes = Buffer.from(workflow, "utf8");
+    const blob = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+    const runUrl = "https://github.com/example-org/example-app/actions/runs/901";
+    const unused = async () => {
+      throw new Error("not used");
+    };
+    const github: PromoteGitHubApi = {
+      getRepo: async () => ({ defaultBranch: "main", private: false, canPush: true }),
+      fileSha: async () => blob,
+      getEnvironment: async () => undefined,
+      runArtifacts: async () => [{ name: SITE_ARTIFACT, expired: false }],
+      runAttemptJobs: unused,
+      dispatchWorkflow: async () => ({ runId: 901, url: runUrl }),
+      waitForWorkflowRun: async () => ({
+        id: 901,
+        status: "completed",
+        conclusion: "success",
+        htmlUrl: runUrl,
+        headSha: commit,
+      }),
+      taggedDigest: unused,
+      imageFacts: unused,
+      workflowRun: async () => ({
+        repository: "example-org/example-app",
+        headRepository: "example-org/example-app",
+        event: "push",
+        headBranch: "main",
+        headSha: commit,
+        path: ".github/workflows/opscrew-deploy-staging.yml",
+        createdAt: "2026-10-23T10:00:00Z",
+      }),
+      getWorkflowRun: unused,
+      pagesRuns: unused,
+      rerunWorkflowRun: unused,
+      listCheckRuns: async () => [
+        {
+          id: 77,
+          name: "e2e",
+          status: "completed",
+          conclusion: "failure",
+          appSlug: "github-actions",
+          checkSuiteId: 1,
+        },
+      ],
+      getRepoVariable: async () => undefined,
+    };
+    const drift = async (): Promise<DriftReport> => ({
+      drift: [],
+      pending: [],
+      files: { changed: [], created: [] },
+      foreignDnsRecords: [],
+      clean: true,
+      checkedAt: "2026-10-24T12:00:00.000Z",
+      provider: "cloudflare-workers",
+    });
+
+    // Without --override-check: refused with exit code 1 before approval.
+    const refusedCtx = projectContext(project, {
+      interactive: true,
+      services: {
+        runner: new RemoteOnlyRunner(),
+        promote: { github, drift, sharedCloudflare: fakeSharedCloudflare(zone) },
+      },
+    });
+    expect(await run(refusedCtx, "promote", "--to", "prod", "--require-check", "smoke")).toBe(1);
+    expect(refusedCtx.errors).toContain('"e2e" (failure)');
+    expect(refusedCtx.errors).toContain('"smoke" (missing');
+
+    // With --override-check and approval: succeeds and shows override in approval details.
+    const approvalDetails: string[] = [];
+    const overrideCtx = projectContext(project, {
+      interactive: true,
+      services: {
+        runner: new RemoteOnlyRunner(),
+        promote: { github, drift, sharedCloudflare: fakeSharedCloudflare(zone) },
+        approvalHandler: {
+          request: async (req) => {
+            approvalDetails.push(req.details ?? "");
+            return { approved: true, approver: "test", decidedAt: "2026-10-24T12:00:00.000Z" };
+          },
+        },
+      },
+    });
+    expect(
+      await run(overrideCtx, "promote", "--to", "prod", "--override-check"),
+      overrideCtx.errors,
+    ).toBe(0);
+    expect(approvalDetails.join("\n")).toContain("Checks (--override-check): OVERRIDDEN");
   });
 });

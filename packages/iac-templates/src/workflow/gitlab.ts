@@ -359,8 +359,25 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
         'docker push "${APP_IMAGE_BASE}:mr-$CI_MERGE_REQUEST_IID"',
         'PREVIEW_IMAGE="$(docker inspect --format=\'{{index .RepoDigests 0}}\' "${APP_IMAGE_BASE}:mr-$CI_MERGE_REQUEST_IID")"',
         'image_digest PREVIEW_IMAGE "$PREVIEW_IMAGE" "$APP_IMAGE_BASE"',
-        'printf \'%s\\n\' "$CI_JOB_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "up $CI_MERGE_REQUEST_IID $PREVIEW_IMAGE $CI_COMMIT_SHA"',
+        [
+          "code=0",
+          'OUT="$(printf \'%s\\n\' "$CI_JOB_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "up $CI_MERGE_REQUEST_IID $PREVIEW_IMAGE $CI_COMMIT_SHA")" || code=$?',
+          "printf '%s\\n' \"$OUT\"",
+          'LAST="$(printf \'%s\\n\' "$OUT" | tail -n 1)"',
+          "PREVIEW_STATE=\"$(printf '%s\\n' \"$LAST\" | sed -n 's/^opscrew-preview: \\(running\\|seed-failed\\) .*$/\\1/p')\"",
+          "PREVIEW_HOST=\"$(printf '%s\\n' \"$LAST\" | sed -n 's/^opscrew-preview: \\(running\\|seed-failed\\) \\([^[:space:]]*\\)$/\\2/p')\"",
+          `PREVIEW_HOST_RE="^pr-$CI_MERGE_REQUEST_IID-[a-z0-9]{10}\\.${previews.domain.replace(/\./g, "\\\\.")}$"`,
+          'if [ -z "$PREVIEW_STATE" ] || ! printf \'%s\\n\' "$PREVIEW_HOST" | grep -Eq "$PREVIEW_HOST_RE"; then echo "Preview did not start: $LAST" >&2; if [ "$code" -ne 0 ]; then exit "$code"; else exit 1; fi; fi',
+          'PREVIEW_URL="https://$PREVIEW_HOST"',
+          'printf \'PREVIEW_URL=%s\\nPREVIEW_STATE=%s\\n\' "$PREVIEW_URL" "$PREVIEW_STATE" > preview.env',
+          `printf '{"url":"%s","state":"%s","mr":%s,"commit":"%s","app":"%s"}\\n' "$PREVIEW_URL" "$PREVIEW_STATE" "$CI_MERGE_REQUEST_IID" "$CI_COMMIT_SHA" "${app}" > opscrew-preview.json`,
+        ].join("\n"),
       ],
+      artifacts: {
+        reports: { dotenv: "preview.env" },
+        paths: ["opscrew-preview.json"],
+        expire_in: `${previews.lifetimeDays} days`,
+      },
     };
 
     pipeline[jobId("preview_down")] = {
