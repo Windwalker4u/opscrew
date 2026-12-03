@@ -34,6 +34,15 @@ function replicaPlan(replica: "standby" | "app" | false = "standby"): DeployPlan
     services: base.services.map((s) =>
       s.name === "db" && replica !== false ? { ...s, replica: { server: replica } } : s,
     ),
+    // A standby on the app's server only follows a promotion, which deployment.replicas records.
+    ...(replica === "app"
+      ? {
+          deployment: {
+            ...base.deployment,
+            replicas: { db: { server: "app", major: 17, fencedAt: "2026-12-01T00:00:00.000Z" } },
+          },
+        }
+      : {}),
   };
   return networked(plan).plan;
 }

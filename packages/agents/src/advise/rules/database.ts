@@ -6,6 +6,7 @@
  * read in full that may miss an index (named, never an index to apply).
  */
 import { plural } from "@opscrew/core";
+import { REBUILD_COMMAND } from "../../replica/commands";
 import { sizeText } from "../../retarget/texts";
 import { databaseWords, STATEMENT_TIMEOUT_MS } from "../database";
 import {
@@ -363,7 +364,7 @@ function replicaFindings(replica: ReplicaReading, flags: string): Proposal[] {
             "The primary no longer keeps the changes the standby needs, so the standby can no longer catch up and must be copied again. The primary itself keeps running",
           ),
         ],
-        apply: { kind: "command", command: `npx opscrew db replica rebuild${flags}` },
+        apply: { kind: "command", command: `${REBUILD_COMMAND}${flags}` },
       },
     ];
   }

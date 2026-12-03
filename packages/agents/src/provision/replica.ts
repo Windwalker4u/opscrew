@@ -10,6 +10,7 @@
  */
 import type { ComputeCatalog, RemoteExec } from "@opscrew/contracts";
 import { canonicalJson, realSleep, sha256Hex } from "@opscrew/core";
+import { DEFAULT_MAX_SLOT_WAL_KEEP_GB } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type CloudProvider,
@@ -56,8 +57,7 @@ import type { ProvisionServices } from "./types";
 const PROVISION_COMMAND = "opscrew provision";
 
 /** The most changes, in GB, the primary keeps for its standby, whatever its disk. */
-// TODO(lead): replace with plan-schema's DEFAULT_MAX_SLOT_WAL_KEEP_GB (057-fixB) at merge.
-const MAX_CAP_GB = 10;
+const MAX_CAP_GB = DEFAULT_MAX_SLOT_WAL_KEEP_GB;
 
 /** The share of the primary's disk the kept changes may take. */
 const CAP_SHARE = 0.2;
