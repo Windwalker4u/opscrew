@@ -199,39 +199,61 @@ price line in `plan.cost` before you approve any plan):
   - **DigitalOcean:** `$12/mo` per node for sizes `"1"` through `"6"` (`$12`–`$72/mo`, published
     rates as of 2026-12-03, excl. tax, from
     https://docs.digitalocean.com/products/networking/load-balancers/details/pricing/).
-- **Refused clearly elsewhere:** All web copies must be on the same provider, and `dns.domain` must
-  be set so the provider can issue a managed TLS certificate. Providers without a working managed
-  load balancer module in OpsCrew (such as Contabo), unknown sizes, and `kind: cloudflare` are
-  refused by `opscrew/plan.yaml` validation with a plain-English message.
+- **Refused clearly elsewhere:** All web copies must be on the same provider, `dns.provider` must
+  be `cloudflare` with `dns.domain` set and `dns.proxied: true` (so Cloudflare terminates public
+  TLS and OpsCrew uploads a Cloudflare Origin CA certificate to the load balancer), and the server
+  must not be shared with another OpsCrew app. Providers without a working managed load balancer
+  module in OpsCrew (such as Contabo), unproxied DNS, unknown sizes, and `kind: cloudflare` are
+  refused with a plain-English message.
 
 **How traffic, TLS and cutover work:**
 
-- **TLS ends at the load balancer with a provider-managed Let's Encrypt certificate:** Hetzner
-  provisions an `hcloud_managed_certificate` and DigitalOcean provisions a `lets_encrypt`
-  `digitalocean_certificate` for your domain (and `www.<domain>` when `dns.www` is true), with
-  automatic HTTP-to-HTTPS redirection on port 80.
+- **TLS ends at the load balancer with your Cloudflare Origin CA certificate:** During `prepare`,
+  OpsCrew uploads the app's Cloudflare Origin CA certificate directly through your cloud provider's
+  API (its private key stays only in your local `generated_values.json` and is never written to
+  Terraform files, Terraform state, logs or approvals). Terraform references the uploaded
+  certificate by read-only data source (`hcloud_certificate` on Hetzner, `digitalocean_certificate`
+  on DigitalOcean), and HTTPS runs end-to-end from Cloudflare's edge to the load balancer without
+  opening a public port-80 redirect loop.
 - **Plain HTTP over the provider's private network to every web server's `app-proxy:18090`:** The
   front server (`app`) and every web copy in `app.servers` publish their per-app `app-proxy`
   (`kamal-proxy`) on port `18090` bound to their provider-private address — never on public ports
   80 or 443 on copies:
   - **Hetzner:** creates a private `hcloud_network` (`10.10.0.0/16`, subnet `10.10.1.0/24`) with
-    `use_private_ip = true` (`10.10.1.2` for the load balancer, `10.10.1.10+` for web servers) and
-    HTTP health checks on `app.healthPath` over port `18090` expecting `2xx`.
-  - **DigitalOcean:** routes over the region's VPC to each Droplet's private IP (`OPSCREW_PRIVATE_IPV4`)
-    on port `18090`, with the cloud firewall admitting TCP `18090` strictly from
-    `source_load_balancer_uids` and HTTP health checks on `app.healthPath`.
-- **Ordered, reversible cutover in `opscrew provision`:**
-  1. **Moving to `kind: provider` (`prepare` → health gate → `active`):** `opscrew provision`
-     defaults to `prepare` when no load balancer is active yet. Step 1 (hash-approved plan) creates
-     the load balancer, certificate, and private-network/firewall attachments while DNS and
-     front-server edge balancing stay on `app`. OpsCrew then reads live target health from your
-     provider's API and stops before moving DNS if any target is unhealthy. Once every target is
-     healthy, Step 2 (a second hash-approved plan) moves DNS to the load balancer and retires the
-     front server's edge upstream pool.
-  2. **Moving back to `kind: edge` (`rollback` → `edge`):** Step 1 (hash-approved plan) restores
-     front-server edge balancing and points DNS back to `app` while keeping the load balancer alive
-     during DNS propagation. Step 2 (a second hash-approved plan with destroy confirmation) removes
-     the idle load balancer resources.
+    `use_private_ip = true` (`10.10.1.2` for the load balancer, stable `10.10.1.10+` addresses
+    persisted per web server in `deployment.loadBalancer.serverPrivateIps` so removing a middle
+    copy never renumbers surviving servers), installs OpsCrew's fail-closed `DOCKER-USER` filter
+    (`OPSCREW-lb-private`) on every web server admitting TCP `18090` strictly from `10.10.1.2`, and
+    runs HTTP health checks on `app.healthPath` over port `18090`.
+  - **DigitalOcean:** routes over the region's VPC to each Droplet's private IP
+    (`OPSCREW_PRIVATE_IPV4`, discovered from DigitalOcean's metadata service during deploy and
+    persisted into `.env` so plain `docker compose ps` works on the server) on port `18090`, with
+    the cloud firewall admitting TCP `18090` strictly from `source_load_balancer_uids` and HTTP
+    health checks on `app.healthPath`.
+- **Two-run, reversible cutover in `opscrew provision`:** Each `opscrew provision` executes at most
+  one cutover stage, and `opscrew status` shows the current stage (`prepare`, `active`, or
+  `rollback`):
+  1. **Moving to `kind: provider` (Run 1 `prepare` → deploy → Run 2 `active`):**
+     - **Run 1 (`prepare`):** uploads the Cloudflare Origin CA certificate via the provider API
+       (hash-approved), creates the load balancer and private-network/firewall attachments while
+       DNS and front-server edge balancing stay on `app`, installs Hetzner's `lb-private`
+       `DOCKER-USER` filter on every web server, and pushes Compose files publishing port `18090`.
+     - **Wait for your deploy workflow** to finish binding `app-proxy` on port `18090` on every web
+       server.
+     - **Run 2 (`active`):** polls provider target health through startup `"unknown"` states AND
+       verifies 3 consecutive `2xx` HTTPS responses directly from the load balancer's IPv4 (with
+       `Host` + TLS SNI pinned against the Cloudflare Origin CA certificate) before moving DNS to
+       the load balancer and retiring the front server's edge upstream pool.
+  2. **Moving back to `kind: edge` (Run 1 `rollback` → deploy + DNS TTL → Run 2 `edge`):**
+     - **Run 1 (`rollback`):** restores front-server edge balancing and points DNS back to `app`
+       while keeping the load balancer alive during DNS propagation, and pushes Compose files
+       without port `18090` so the next deploy unbinds it cleanly.
+     - **Wait for your deploy workflow** to finish unbinding port `18090` and for at least one DNS
+       TTL (5 minutes) to elapse.
+     - **Run 2 (`edge`):** verifies the 5-minute drain window has elapsed and port `18090` is no
+       longer bound on any web server, destroys the idle load balancer (with destroy confirmation),
+       removes Hetzner's `lb-private` filter, and deletes the uploaded origin certificate from your
+       provider.
 
 ```yaml
 scaling:
