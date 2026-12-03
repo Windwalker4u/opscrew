@@ -46,6 +46,7 @@ describe("opscrew program", () => {
       "rollback",
       "snapshot",
       "restore",
+      "db",
       "dns",
       "domain",
       "secure",
@@ -70,7 +71,7 @@ describe("opscrew program", () => {
     ]) {
       expect(ctx.output).toMatch(new RegExp(`^\\s+${name}\\b`, "m"));
     }
-    expect(ALL_COMMANDS).toHaveLength(36);
+    expect(ALL_COMMANDS).toHaveLength(37);
   });
 
   it("exits 2 for an unknown command", async () => {
