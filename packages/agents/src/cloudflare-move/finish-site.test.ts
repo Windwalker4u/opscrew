@@ -226,6 +226,7 @@ describe.skipIf(!findExecutable("git"))("adoptSite", () => {
       dns: { ...w.environment.plan.dns, zone: ZONE, proxied: true, www: true },
       portainer: {
         enabled: true,
+        version: "2.27.3",
         access: "subdomain",
         hostname: `portainer.${ZONE}`,
         allowedEmails: ["ops@example.com"],
