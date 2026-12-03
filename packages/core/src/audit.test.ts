@@ -85,6 +85,38 @@ describe("JsonlAuditLog", () => {
     expect(entry.detail).toBe("token=[REDACTED:github-token]");
   });
 
+  it("keeps a commit's artifacts and approval id, with their paths redacted (061)", async () => {
+    const log = new JsonlAuditLog({
+      dir: root,
+      redact: fakeRedact,
+      clock: fixedClock("2026-10-11T10:00:00.000Z"),
+    });
+    const digest = `sha256:${"a".repeat(64)}`;
+    await log.append({
+      kind: "git",
+      actor: "opscrew",
+      action: "commit",
+      artifacts: [
+        {
+          path: ".github/workflows/opscrew-deploy.yml",
+          digest,
+          template: "gha-deploy",
+          revision: 2,
+        },
+        { path: `x/${FAKE_TOKEN}`, digest },
+      ],
+      approvalId: "id-7",
+    });
+    const text = await readFile(join(root, "2026-10-11.jsonl"), "utf8");
+    expect(text).not.toContain(FAKE_TOKEN);
+    const entry = JSON.parse(text) as AuditEntry;
+    expect(entry.approvalId).toBe("id-7");
+    expect(entry.artifacts).toEqual([
+      { path: ".github/workflows/opscrew-deploy.yml", digest, template: "gha-deploy", revision: 2 },
+      { path: "x/[REDACTED:github-token]", digest },
+    ]);
+  });
+
   it("drops fields that are not part of AuditEntry", async () => {
     const log = new JsonlAuditLog({
       dir: root,

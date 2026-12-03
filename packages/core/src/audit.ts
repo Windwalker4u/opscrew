@@ -102,6 +102,14 @@ function toEntry(input: AuditInput, at: string, redact: (text: string) => string
   if (input.target !== undefined) entry.target = redact(input.target);
   if (input.decision !== undefined) entry.decision = input.decision;
   if (input.detail !== undefined) entry.detail = redact(input.detail);
+  if (input.artifacts !== undefined && input.artifacts.length > 0) {
+    entry.artifacts = input.artifacts.map((a) => ({
+      ...a,
+      path: redact(a.path),
+      ...(a.template === undefined ? {} : { template: redact(a.template) }),
+    }));
+  }
+  if (input.approvalId !== undefined) entry.approvalId = redact(input.approvalId);
   return entry;
 }
 

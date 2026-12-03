@@ -213,6 +213,48 @@ describe("ApprovalGate.request", () => {
     planHash: HASH_C_UPPER,
   };
 
+  it("copies a repository write's artifacts into its record (061)", async () => {
+    const { gate, store } = makeGate();
+    const artifacts = [
+      {
+        path: ".github/workflows/opscrew-deploy.yml",
+        digest: `sha256:${"b".repeat(64)}`,
+        template: "gha-deploy",
+        revision: 1,
+      },
+    ];
+    const result = await gate.request({
+      kind: "repo-write",
+      title: "Write 1 file",
+      details: "changed .github/workflows/opscrew-deploy.yml",
+      artifacts,
+    });
+    expect(result.artifacts).toEqual(artifacts);
+    expect(await store.list()).toEqual([result]);
+    const empty = await gate.request({
+      kind: "repo-write",
+      title: "t",
+      details: "d",
+      artifacts: [],
+    });
+    expect(empty).not.toHaveProperty("artifacts");
+  });
+
+  it("reads artifacts back from the JSONL store (061)", async () => {
+    const store = new JsonlApprovalStore(join(root, "approvals.jsonl"));
+    const record = {
+      id: "r1",
+      kind: "repo-write" as const,
+      title: "t",
+      approved: true,
+      approver: "u",
+      decidedAt: "2026-10-11T12:00:00.000Z",
+      artifacts: [{ path: "a.yml", digest: `sha256:${"c".repeat(64)}` }],
+    };
+    await store.append(record);
+    expect(await store.list()).toEqual([record]);
+  });
+
   it("records an approved decision in the store and the audit log, lower-casing the hash", async () => {
     const { gate, handler, store, audit } = makeGate();
     const result = await gate.request(applyRequest);

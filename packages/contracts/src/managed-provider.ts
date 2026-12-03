@@ -265,6 +265,11 @@ export interface ManagedCloudProviderDefinition {
     readonly tenantIdVar?: string;
     readonly subscriptionIdVar?: string;
   }) => ManagedCloudRenderedFile;
+  /**
+   * The deploy workflow's template id and revision, written into its OpsCrew marker line
+   * (feature 061). Bump `revision` whenever `renderWorkflow`'s output changes.
+   */
+  readonly workflowTemplate?: { readonly id: string; readonly revision: number };
 }
 
 /** Provenance policy enforced by core when verifying an official plugin package from npm. */
