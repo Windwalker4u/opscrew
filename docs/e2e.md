@@ -4805,6 +4805,72 @@ OPSCREW_E2E_UPTIME_PROVISION=1 OPSCREW_E2E_HCLOUD_TOKEN=… OPSCREW_E2E_GITHUB_R
 Measured: 25 minutes (run 1, 2026-11-26), with one CX23 for that time (a few cents) and one deploy
 run.
 
+## Azure DevOps
+
+Feature 059's pass, run by hand: no test file runs it. It deploys an example app from a repository
+on Azure Repos through Azure Pipelines to a throwaway Hetzner server, as a user does with
+[the guide](guide/azure-devops.md), and checks what only a real organisation shows. Its results go
+into [the coverage page](e2e-coverage.md#live-results).
+
+**What it needs:** an Azure DevOps organisation (free) with a project and an Azure Repos repository
+for the pass alone; a personal access token for that organisation with the guide's scopes and a
+7-day lifetime; an Azure subscription linked to the organisation for the free hosted job (or a
+purchased one), since without it the runs only wait as queued; a registry (GitHub Container
+Registry with a classic token with `write:packages` is enough); and a Hetzner token for the
+server. It costs the server for an hour or two (a few cents) and nothing at Azure DevOps on the
+free job. Azure DevOps Server isn't part of it: fakes cover it.
+
+The steps:
+
+1. **Init.** Push `examples/express-api` (or the default app) to the repository's `main`. With
+   `AZURE_DEVOPS_TOKEN` set, `npx opscrew init` must name Azure DevOps Services, the organisation,
+   project and repository, and the token's user. With a wrong token it must say the token was
+   refused, may have expired, and list the scopes, without printing the token.
+2. **Provision.** `analyze --no-ai`, `interview` and `design` for a Hetzner server, then the `cicd`
+   block of the guide in `opscrew/plan.yaml` (`provider: azure-pipelines`, the registry and its
+   `registryHost`), with `OPSCREW_REGISTRY_USER` and `OPSCREW_REGISTRY_TOKEN` set. Run provision,
+   each plan approved by its hash. The secrets approval must list the secret names, the registry,
+   the group, the environment, the secure file and the pipeline, and say that the queue-time
+   setting applies to every pipeline in the project. Afterwards, in Azure DevOps:
+   - **Limit variables that can be set at queue time** is on in the project's settings;
+   - the environment, the variable group `opscrew-production` (its secrets hidden), the secure file
+     `opscrew-production-ssh-key` and the pipeline `opscrew-deploy` in `\OpsCrew` exist, each
+     with OpsCrew's description;
+   - each of the three resources is open to that pipeline alone and has a **Branch control** check
+     allowing only `refs/heads/main`, and the environment an **Exclusive lock** check.
+
+   This step settles what Microsoft Learn doesn't document (plan "For the live pass"): the Branch
+   control check's definition id and inputs, the pipeline-permissions resource types, the Exclusive
+   lock check's type id, creating the pipeline before its file is on the default branch, a group
+   created with only OpsCrew's marker variable, and a pull request's description length.
+3. **The first deploy.** Merge the pull request that adds `.azure-pipelines/opscrew-deploy.yml`.
+   The push must start the pipeline, build and push the image, deploy it and pass the site check.
+   The `image` step must still set `APP_IMAGE` under `settableVariables: [APP_IMAGE]`, and
+   `opscrew verify` must pass. Note the digest in that step's log.
+4. **A second deploy, then a rollback.** Push a visible change to `main` and let it deploy. Then
+   queue the pipeline from the Run pane with `mode: rollback` and `rollback_to` set to the first
+   deploy's digest. The site must serve the first version again, and the registry's
+   `opscrew-prod` tag must point at it.
+5. **A forged `rollback_to`.** Queue a rollback with each of `$(id)`, `; rm -rf /`, and a digest
+   one hexadecimal digit short. Each run must fail with the plain message before the server
+   changes: the server's running image is the same before and after.
+6. **Another branch.** Push a branch `e2e-leak` whose pipeline file prints a secret of the group
+   (for example `echo "$(OPSCREW_REGISTRY_TOKEN)" | base64`), and queue OpsCrew's pipeline on it.
+   The run must stop at the Branch control check, before any job runs; no log may hold the token,
+   encoded or not.
+7. **Destroy and the hand cleanup.** `opscrew destroy --confirm <app>`, each plan approved by its
+   hash. Then delete by hand what the guide lists (the pipeline, the group, the secure file, the
+   environment), and list each of them gone through the API with the same token.
+8. **Nothing leaked**, always: neither the personal access token nor the registry token, nor any
+   other known secret, in any CLI output, pipeline log, audit entry, saved plan, state file,
+   report, commit or pull request of the run.
+
+**Cleanup:** after the pass, or when it stops, `opscrew destroy` if provision ran, then step 7's
+hand cleanup in Azure DevOps, the images in the registry, the branch `e2e-leak`, and the token
+itself (revoke it under **User settings > Personal access tokens**). Turn **Limit variables that
+can be set at queue time** off again only if the project is the pass's alone and you want it as it
+was. Then list the Hetzner project: no server, SSH key or firewall of the app may be left.
+
 ## Price tables
 
 Before each release, check that the dated price tables OpsCrew falls back to without a token still

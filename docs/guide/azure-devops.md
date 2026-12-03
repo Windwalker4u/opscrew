@@ -1,0 +1,228 @@
+# Deploy from Azure DevOps
+
+OpsCrew deploys a repository on **Azure Repos** to a server OpsCrew created or a server of yours,
+through an **Azure Pipelines** YAML pipeline. It works with **Azure DevOps Services**
+(`dev.azure.com`) and with an **Azure DevOps Server** you run. Azure DevOps has no container
+registry of its own, so the pipeline pushes the app's image to a registry you already have: Azure
+Container Registry, GitHub Container Registry or Docker Hub. Deploy secrets live in a variable group
+that only OpsCrew's pipeline may use, and only from the deploy branch.
+
+## What you need
+
+- A repository in Azure Repos, with `origin` pointing to it. OpsCrew reads these forms:
+
+  | Where | `origin` |
+  |---|---|
+  | Services | `https://dev.azure.com/<organisation>/<project>/_git/<repository>` (also with `<organisation>@` before the host) |
+  | Services, older address | `https://<organisation>.visualstudio.com/<project>/_git/<repository>`, with or without `DefaultCollection/` |
+  | Services, SSH | `git@ssh.dev.azure.com:v3/<organisation>/<project>/<repository>` (or `vs-ssh.visualstudio.com`) |
+  | Server | `https://<host>/<collection>/<project>/_git/<repository>`, or `https://<host>/tfs/<collection>/...` |
+  | Server, SSH | `ssh://<host>:22/<collection>/<project>/_git/<repository>` |
+
+  A project name with spaces works as it is. A Server remote over `http://` is refused: the token
+  would cross the network in clear text. Point `origin` at the server's `https://` address.
+- `AZURE_DEVOPS_TOKEN`, a personal access token ([below](#the-token)).
+- A container registry and a token for it ([below](#the-registry)).
+- For pipelines on Services, a hosted parallel job ([below](#the-free-hosted-job)).
+
+Run `npx opscrew init` in your repository. It says whether `origin` is on Services or Server, names
+the organisation (or collection), project and repository, and checks the token.
+
+## The token
+
+Create a personal access token in Azure DevOps under **User settings > Personal access tokens >
+New Token** (`https://dev.azure.com/<organisation>/_usersSettings/tokens`), and set it as
+`AZURE_DEVOPS_TOKEN`. OpsCrew sends it only to Azure DevOps's API.
+
+- **Organisation:** choose your repository's organisation, not **All accessible organizations**.
+  Microsoft is retiring tokens valid in every organisation (global PATs): its token page gives
+  2027-01-27 as the date they stop working, and an earlier date in another place, so don't rely on
+  one.
+- **Expiration:** keep it short, and write down the date. A token can't read its own expiry, so
+  OpsCrew can't warn you before it runs out. Once it has, OpsCrew says the token was refused, that
+  it may have expired, and which scopes to give a new one.
+- **Scopes:** choose **Custom defined**, then **Show all scopes**, and give it exactly these:
+  - Code (Read & write)
+  - Build (Read & execute)
+  - Variable Groups (Read, create & manage)
+  - Secure Files (Read, create & manage)
+  - Environment (Read & manage)
+  - Pipeline Resources (Use & manage)
+  - Project and Team (Read & write)
+
+  Several of these are marked high privilege. The token can never do more than your own account
+  can, but within that it can change your project's repositories, pipelines and their secrets, so
+  keep it out of files and shared shells. OpsCrew masks it in everything it prints.
+
+## The plan's `cicd` block
+
+`opscrew design` doesn't pick the git platform. After it, set the `cicd` block in
+`opscrew/plan.yaml`:
+
+```yaml
+cicd:
+  provider: azure-pipelines
+  registry: acr                       # acr (the default), ghcr or docker-hub
+  registryHost: acmeshop.azurecr.io   # required: where the image goes
+  branch: main                        # a push to this branch deploys
+  # pool: Linux-Docker                # Azure DevOps Server only: see below
+```
+
+Remove `workflowPath` if the plan has one, and OpsCrew fills in the pipeline file's path:
+`.azure-pipelines/opscrew-deploy.yml` for the first app's prod,
+`.azure-pipelines/opscrew-deploy-<app>.yml` for a further app and `-<env>.yml` (or
+`-<app>-<env>.yml`) for every other environment. An environment you add later with
+`opscrew env add` takes these fields from prod's plan, and a later `opscrew design` keeps them.
+
+### The registry
+
+The image is `<registryHost>/<repo>` (`-<app>` for a further app). `<repo>` is the repository's
+name in lower case, with each run of other characters than letters and digits made one `-`: a
+repository `My Web` gives `my-web`, and OpsCrew names its resources with it too.
+`registryHost` has the shape of its registry:
+
+| `registry` | `registryHost` | `OPSCREW_REGISTRY_USER` and `OPSCREW_REGISTRY_TOKEN` |
+|---|---|---|
+| `acr` | `<name>.azurecr.io`, or `<name>.azurecr.io/<namespace>` | A repository-scoped token's name and one of its passwords, allowed to read and write the app's repository only |
+| `ghcr` | `ghcr.io/<owner>` | Your GitHub user name, and a classic token with `write:packages` |
+| `docker-hub` | `docker.io/<namespace>` | Your Docker Hub user name, and an access token with read and write access |
+
+Set `OPSCREW_REGISTRY_USER` and `OPSCREW_REGISTRY_TOKEN` before `opscrew provision`. It reads them
+before it changes anything and stores both as secret variables in the deploy's variable group. The
+same token does two jobs: the pipeline's agent logs in with it to push the image, and your server
+logs in with it during a deploy or rollback only, to pull the image, and logs out when the step
+ends. Where your registry allows it, give the token access to the app's image alone.
+
+## The free hosted job
+
+On Services the pipeline runs on Microsoft-hosted agents (`ubuntu-latest`). A new organisation has
+no hosted job until you link it to an Azure subscription (**Organization settings > Billing**).
+Once it is linked, private projects get one free hosted parallel job: 1,800 minutes a month, at
+most 60 minutes a run. Without one, your runs wait as queued and nothing deploys. Buying a hosted
+parallel job also works: it has no monthly limit, and a run may take up to 360 minutes.
+
+## What provision changes in Azure DevOps
+
+`opscrew provision` shows one approval listing the deploy secrets' names (never their values), the
+registry, and each change below. Nothing changes in Azure DevOps before you approve it. Then, in
+this order:
+
+### The project's queue-time setting
+
+Provision turns on **Limit variables that can be set at queue time** (**Project settings >
+Pipelines > Settings**) before it stores any secret. Without it, anyone who may start a pipeline
+could set any variable for that run, and change what the deploy does. **This applies to every
+pipeline in the project, your own included:** a run of any pipeline can then set only the variables
+marked "Let users override this value when running this pipeline". OpsCrew's pipeline takes typed
+parameters instead, so it needs no such variable.
+
+The change needs a Project Administrator's token. When Azure DevOps refuses it, provision reads the
+setting back: if your organisation already turns it on for every project, provision goes on;
+otherwise it stops before storing anything and says where to turn it on yourself.
+
+### The environment, the pipeline and what only it may use
+
+- **The environment** `opscrew-<repo>-<environment>` under **Pipelines > Environments**, where
+  `<environment>` is `production` for the first app's prod, and `<env>`, `<app>-production` or
+  `<app>-<env>` for the others. Its deploy history is the app's.
+- **The pipeline**, registered in the folder `\OpsCrew\<repository name>` and named after its file
+  (`opscrew-deploy`, `opscrew-deploy-<env>`, ...). Pushing a YAML file to Azure Repos runs nothing
+  until a pipeline points at it, so OpsCrew registers it before the file is merged.
+- **The variable group** `opscrew-<repo>-<environment>` under **Pipelines > Library**, holding the deploy
+  secrets and the registry's user and token as secret variables.
+- **The secure file** `opscrew-<repo>-<environment>-ssh-key` under **Pipelines > Library > Secure files**,
+  holding the deploy key, which the deploy downloads for the step that uses it.
+
+The group, the secure file and the environment are open to OpsCrew's pipeline alone: open access
+is turned off, and each gets a **Branch control** check that allows only the deploy branch. A run of
+another pipeline, or of OpsCrew's pipeline on another branch, reaches none of them, even if someone
+edits the pipeline file on that branch to print a secret. The environment also gets an **Exclusive
+lock** check, so one deploy or rollback runs at a time.
+
+Everything OpsCrew creates says `Managed by OpsCrew (<its name>, repository <repository id>); do
+not edit.` in its description. If a group, secure file or environment of the same name exists
+without that line, or with another repository's id, provision leaves it unchanged and stops before
+any change, naming it. Two repositories in one project get their own resources; if their names
+differ only in other characters than letters and digits (`My Web` and `My-Web`), rename one.
+
+Then provision opens a pull request that adds the pipeline file. Once you merge it, each push to
+the deploy branch builds the image on the agent, pushes it to your registry, deploys it over SSH to
+your server, and checks the site. Deploys and rollbacks tag the running image `opscrew-<env>` in
+your registry (prod's is `opscrew-prod`), and the one before it `opscrew-<env>-previous`.
+
+### Other settings worth turning on
+
+OpsCrew changes no other project setting. Under **Project settings > Pipelines > Settings**,
+Microsoft also recommends these, which close similar gaps; check that your own pipelines still run
+after each:
+
+- **Limit job authorization scope to current project for non-release pipelines**: a run's own
+  token reaches only its project.
+- **Protect access to repositories in YAML pipelines**: a run reaches only the repositories its
+  pipeline names.
+- **Enable shell tasks arguments validation**.
+- The fork settings: forks don't build, and builds of forks get no secrets.
+
+## Azure DevOps Server
+
+- **An agent pool of yours.** Server has no Microsoft-hosted agents, so name a pool you already run
+  in `cicd.pool`. Its agents need Linux, Docker and an SSH client. Provision stops before any change
+  when a plan on Server has no `cicd.pool`. OpsCrew registers no agent. On Services, `cicd.pool` is
+  optional and replaces the hosted agents.
+- **HTTPS only.** OpsCrew talks to Server over `https://` alone. An SSH `origin` works: OpsCrew uses
+  the same host over HTTPS for the API.
+- **A current release.** OpsCrew needs Azure DevOps Server's pipeline environments API: the release
+  in support since December 2025, or a later one. On an older one, Azure DevOps Server 2022
+  included, provision stops before any change.
+
+## Roll back
+
+Start the pipeline on the deploy branch with the parameters `mode: rollback` and `rollback_to` set
+to the digest (`sha256:` and 64 hexadecimal digits) of the version to go back to. In Azure DevOps:
+**Pipelines**, the folder **OpsCrew**, then your repository's folder, your pipeline, **Run pipeline**. The run pane shows both
+parameters; `rollback_to` shows `none` until you set it. OpsCrew's dashboard starts the same run.
+
+Through the API, with the pipeline's id from its address (`definitionId=`):
+
+```bash
+curl --user ":$AZURE_DEVOPS_TOKEN" --header "Content-Type: application/json" \
+  --data '{"templateParameters": {"mode": "rollback", "rollback_to": "sha256:…"}, "resources": {"repositories": {"self": {"refName": "refs/heads/main"}}}}' \
+  "https://dev.azure.com/<organisation>/<project>/_apis/pipelines/<pipeline id>/runs?api-version=7.1"
+```
+
+**Where to find a digest:** open the deploy's run, the **Build** stage, and the step **Record the
+image's digest** (`image`). Its log has one line `OpsCrew image: <registryHost>/<repo>@sha256:…`;
+the part from `sha256:` is the digest. Your registry also shows the digest of the image tagged
+`opscrew-<env>-previous`, the one that ran before.
+
+The rollback deploys that image with the deploy's own switch, without the release command, and
+keeps the database as it is. It stops before anything changes when `rollback_to` is no image digest,
+when the server already runs that image, or when the registry no longer keeps it. `opscrew rollback`
+doesn't start this pipeline in this release, as on GitLab: roll back from Azure DevOps or the
+dashboard.
+
+## What this release doesn't do
+
+- **No previews.** Azure Repos pipelines can't start on a pull request from the pipeline file (that
+  needs a branch policy), so `environment.previews` is refused.
+- **No agents on your server.** Azure DevOps has no short-lived agent registration token, so OpsCrew
+  would have to put your personal access token on the server. `environment.runner` must be
+  `github` (the platform's hosted machines) or absent; on Server, use `cicd.pool`.
+- **No Microsoft Entra sign-in**, service principals or managed identities: a personal access token
+  only.
+- **Targets:** a server OpsCrew created or a server of yours only. The schema also refuses three
+  setups the pipeline can't deploy yet, since it reaches only the app's server, over SSH:
+  - your own server behind a tunnel (`target.access: tunnel`);
+  - extra servers (`servers`);
+  - an edge that reaches the server with OpsCrew's origin header ([Bunny.net](bunny.md) or
+    [Gcore](gcore.md) with `security.httpAllowedFrom: edge`).
+- **`opscrew destroy` removes nothing in Azure DevOps.** Delete these by hand afterwards, for each
+  environment:
+  - the pipeline in the folder `\OpsCrew\<repository name>` (**Pipelines**, the pipeline's menu, **Delete**);
+  - the variable group `opscrew-<repo>-<environment>` (**Pipelines > Library**);
+  - the secure file `opscrew-<repo>-<environment>-ssh-key` (**Pipelines > Library > Secure files**);
+  - the environment `opscrew-<repo>-<environment>` (**Pipelines > Environments**);
+  - if no other pipeline needs it, **Limit variables that can be set at queue time** (**Project
+    settings > Pipelines > Settings**). Leaving it on is the safer choice.
+
+  The pipeline file stays in your repository, and the images stay in your registry.

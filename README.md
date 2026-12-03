@@ -16,7 +16,7 @@
   <a href="https://www.opensourcealternatives.to"><img src="https://www.opensourcealternatives.to/badge-osa.svg" alt="As seen on Open Source Alternatives"></a>
 </p>
 
-**Take any GitHub, GitLab, Gitea, or Forgejo repository to a hardened, zero-downtime production deployment on your own cloud or VPS—with plain OpenTofu/Terraform, Docker, Caddy/nginx, and CI/CD workflows committed directly to your repo.**
+**Take any GitHub, GitLab, Gitea, Forgejo, or Azure DevOps repository to a hardened, zero-downtime production deployment on your own cloud or VPS—with plain OpenTofu/Terraform, Docker, Caddy/nginx, and CI/CD workflows committed directly to your repo.**
 
 > **Status: alpha.** Tested live on Hetzner Cloud and Contabo, a server you already own, an existing Portainer, Cloudflare, GitHub Pages, a cPanel account, and an SFTP-only host. The other cloud server providers, Plesk, and DirectAdmin are tested against fakes only so far. Expect breaking changes before 1.0.
 
@@ -65,6 +65,7 @@ https://github.com/user-attachments/assets/fdc8e119-b5ca-4db2-8d8d-fbdfdefa5ec2
 - **[GitHub](https://docs.opscrew.dev/when-deploys-run/)** (GitHub Actions, GHCR, PR previews)
 - **[GitLab](https://docs.opscrew.dev/gitlab/)** (GitLab.com & self-managed GitLab, `.gitlab-ci.yml`, GitLab Container Registry, merge-request previews, self-hosted GitLab Runners)
 - **[Gitea](https://docs.opscrew.dev/gitea/)** (including [self-hosted Gitea provisioning](https://docs.opscrew.dev/gitea-self-hosted/)) and **[Forgejo](https://docs.opscrew.dev/forgejo/)**
+- **[Azure DevOps](https://docs.opscrew.dev/azure-devops/)** (Azure DevOps Services & Server, Azure Pipelines, your own container registry)
 - Optional **[self-hosted runners](https://docs.opscrew.dev/runners/)** to run builds and deploys on your own server or workstation
 
 ### Edge Proxies & DNS
@@ -108,7 +109,7 @@ https://github.com/user-attachments/assets/fdc8e119-b5ca-4db2-8d8d-fbdfdefa5ec2
 
 ## Quickstart: Deploy from Git to Production
 
-**Prerequisites:** Node.js 22.9+, `git`, OpenTofu or Terraform, a Git repository (GitHub, GitLab, Gitea, or Forgejo), and your cloud provider's API token. Add `CLOUDFLARE_API_TOKEN` for custom domain DNS and a Git token (`GITHUB_TOKEN` / `gh`, or `GITLAB_TOKEN` / `glab`). An LLM key ([`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`, or an open model on your own server](https://docs.opscrew.dev/ai-models/)) is **optional**—pass `--no-ai` to `analyze` and `adapt` to run completely free without AI.
+**Prerequisites:** Node.js 22.9+, `git`, OpenTofu or Terraform, a Git repository (GitHub, GitLab, Gitea, Forgejo, or Azure DevOps), and your cloud provider's API token. Add `CLOUDFLARE_API_TOKEN` for custom domain DNS and a Git token (`GITHUB_TOKEN` / `gh`, or `GITLAB_TOKEN` / `glab`). An LLM key ([`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`, or an open model on your own server](https://docs.opscrew.dev/ai-models/)) is **optional**—pass `--no-ai` to `analyze` and `adapt` to run completely free without AI.
 
 Run these in your app's repository, in order:
 
@@ -183,7 +184,7 @@ OpsCrew runs the same approval-gated workflow directly inside your AI coding ass
 | --- | --- | --- | --- | --- |
 | **Control-plane server required** | No (runs locally / CI) | Yes (always-on UI server) | No (CLI over SSH) | Managed by vendor |
 | **Plain IaC & CI/CD in your repo** | Yes (OpenTofu + CI workflows) | Managed in panel DB | Config YAML only | Platform-managed |
-| **Clouds & Git forges** | 10 clouds + GitHub/GitLab/Gitea/Forgejo | Any VPS + Git | Any VPS | Vendor cloud |
+| **Clouds & Git forges** | 10 clouds + GitHub/GitLab/Gitea/Forgejo/Azure DevOps | Any VPS + Git | Any VPS | Vendor cloud |
 | **Zero-downtime deploys** | Built-in (`kamal-proxy` + Caddy/nginx) | Built-in | Built-in (`kamal-proxy`) | Built-in |
 | **Server hardening & secret scan** | Built-in (`opscrew scan` / `secure`) | Basic | Manual | Managed |
 | **Native Claude Code, Codex & MCP** | Yes | No | No | Partial |
@@ -212,7 +213,7 @@ See the full breakdown in the Wiki: **[OpsCrew vs Coolify, Dokploy, Kamal, Verce
 - **[Wiki Home](https://github.com/opscrew-hub/opscrew/wiki)** — Architecture overview & quick index
 - **[Getting Started & Full CLI Reference](https://github.com/opscrew-hub/opscrew/wiki/Getting-Started-and-CLI-Reference)** — 7-step workflow, all 23 CLI commands & repo layout
 - **[Cloud Providers & Hosting Targets](https://github.com/opscrew-hub/opscrew/wiki/Cloud-Providers-and-Hosting-Targets)** — Cloud VPS providers, AWS, GCP & Azure, Own VPS, Home Hosting & Portainer
-- **[Git Platforms, CI/CD & Edge Proxies](https://github.com/opscrew-hub/opscrew/wiki/Git-Platforms-CI-CD-and-Edge-Proxies)** — GitHub, GitLab, Gitea, Forgejo, runners & Cloudflare/Bunny/Gcore/Fastly
+- **[Git Platforms, CI/CD & Edge Proxies](https://github.com/opscrew-hub/opscrew/wiki/Git-Platforms-CI-CD-and-Edge-Proxies)** — GitHub, GitLab, Gitea, Forgejo, Azure DevOps, runners & Cloudflare/Bunny/Gcore/Fastly
 - **[Zero-Downtime Deployments & Rollbacks](https://github.com/opscrew-hub/opscrew/wiki/Zero-Downtime-Deployments-and-Rollbacks)** — `kamal-proxy` + Caddy/nginx switch, migrations & digest rollbacks
 - **[Security Hardening & Private Networking](https://github.com/opscrew-hub/opscrew/wiki/Security-Hardening-and-Private-Networking)** — Free `opscrew scan`, SSH/`fail2ban`, WireGuard, SOPS & credential rotation
 - **[AI Assistants: Claude Code, Codex & MCP](https://github.com/opscrew-hub/opscrew/wiki/AI-Assistants-Claude-Code-Codex-and-MCP)** — Plugins & `npx opscrew mcp install` for Claude, Codex, Cursor & VS Code
@@ -238,7 +239,7 @@ Yes. `npx opscrew scan`, `init`, `interview`, `design`, `provision`, `verify`, `
 Nothing breaks. Everything OpsCrew creates—OpenTofu/Terraform files, Docker configuration, Caddy/nginx config, and CI/CD workflows—lives as plain files in your repository on your own cloud account.
 
 **Does OpsCrew work with GitLab, Gitea, or AWS/GCP/Azure?**  
-Yes. OpsCrew supports GitHub, GitLab (cloud and self-managed), Gitea, and Forgejo natively, and supports AWS, Google Cloud, and Azure via official provider plugins (`npx opscrew plugin add aws|gcp|azure`).
+Yes. OpsCrew supports GitHub, GitLab (cloud and self-managed), Gitea, Forgejo, and Azure DevOps (Services and Server) natively, and supports AWS, Google Cloud, and Azure via official provider plugins (`npx opscrew plugin add aws|gcp|azure`).
 
 **Is OpsCrew a self-hosted PaaS like Coolify or Dokploy?**  
 No. Instead of running a permanent management server, OpsCrew generates standard infrastructure-as-code and CI/CD workflows directly in your Git repository, then uses `kamal-proxy` behind Caddy or nginx for zero-downtime releases.
