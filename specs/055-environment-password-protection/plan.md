@@ -17,18 +17,18 @@
    - Regenerate `schemas/plan.schema.json`.
 
 3. **`@opscrew/iac-templates`**
-   - Add `src/edge/basic-auth.ts`: `BASIC_AUTH_FILE`, `BasicAuthSite`, `basicAuthContainerPath`, `basicAuthServerPath`, `basicAuthSiteFor`, `basicAuthSnippet`.
-   - Update `src/runtime/services.ts` (`caddySite` / `caddyfile`), `src/edge/nginx.ts` (`nginxSite`), `src/edge/openlitespeed.ts` (`openlitespeedSite`), `src/runtime/index.ts` (`renderCaddyfile`, `renderEdgeSite`), and `src/portainer-target/stack.ts` (tmpfs entrypoint reading `OPSCREW_BASIC_AUTH`) to render Basic Auth without committing hashes.
-   - Update `src/workflow/shared.ts`, `src/workflow/index.ts`, `src/workflow/pipeline-shell.ts`, and `src/workflow/switch.ts` to upload `0600` `/srv/edge/tls/<app>/basic-auth.{caddy,htpasswd}` from `OPSCREW_BASIC_AUTH` across GitHub Actions, GitLab CI, and Azure Pipelines, and roll back cleanly on reload failure whether turning Basic Auth on or off.
-   - Extend `modules/cloudflare-access/{main.tf,variables.tf}` with `app_hostnames`, `app_allowed_emails`, and `app_health_path` (bypass application for non-root health paths).
-   - Wire `module "access"` and `ACCESS_HOLD_VARIABLES` (`access_applications`, `protected_route_records`) into `src/infra/serverless.ts` and `src/infra/tunnel.ts`.
+   - Add `src/edge/basic-auth.ts`: `BASIC_AUTH_FILE`, `BASIC_AUTH_ENTRY_ERE`, `BasicAuthSite`, `basicAuthContainerPath`, `basicAuthSiteFor`, `basicAuthShellCheck`, `basicAuthShellRender`, `basicAuthSnippet`.
+   - Update `src/runtime/services.ts` (`caddySite` / `caddyfile`), `src/edge/nginx.ts` (`nginxSite`), `src/edge/openlitespeed.ts` (`openlitespeedSite` + `OPENLITESPEED_CHECK` copying `basic-auth.htpasswd` into `0750/0640 root:nogroup` `/usr/local/lsws/conf/auth/<app>.htpasswd`), `src/runtime/index.ts` (`renderCaddyfile`, `renderEdgeSite`), and `src/portainer-target/stack.ts` (tmpfs entrypoint reading `OPSCREW_BASIC_AUTH`) to render Basic Auth without committing hashes.
+   - Update `src/workflow/shared.ts`, `src/workflow/index.ts`, `src/workflow/pipeline-shell.ts`, and `src/workflow/switch.ts` to validate `OPSCREW_BASIC_AUTH` against `BASIC_AUTH_ENTRY_ERE`, upload `0600` `/srv/edge/tls/<app>/basic-auth.{caddy,htpasswd}` across GitHub Actions, GitLab CI, and Azure Pipelines, clean up replaced proxies' `basic-auth.<ext>` files after reload, and keep non-Basic-Auth deploy scripts unchanged.
+   - Extend `modules/cloudflare-access/{main.tf,variables.tf}` with `app_hostnames`, `app_allowed_emails`, and `app_health_path` (prefix bypass application for non-root health paths).
+   - Wire `module "access"` into `src/infra/serverless.ts`, `src/infra/tunnel.ts`, `src/infra/index.ts`, `src/infra/own.ts`, and `src/infra/cloudflare.ts` with `depends_on = [module.access]` on `module "worker"` and `module "dns"`. Standalone Access roots declare only `access_applications`.
 
 4. **`@opscrew/agents` & `@opscrew/connector-ssh-host`**
    - Update `src/serverless/cloudflare/rules.ts` and `src/provision/shared-cloudflare.ts` so `security.cloudflareAccess` requests the Zero Trust org + one-time PIN IdP in the hash-approved Cloudflare plan.
    - Update `src/serverless/cloudflare/provision.ts` to run `applySharedCloudflare` before rendering/planning when Access is enabled, passing `oneTimePinIdentityProviderId` to `deploymentRenderContext`.
    - Update `src/provision/zero-trust.ts`, `src/init/checks.ts`, `src/provision/credentials.ts`, and `src/provision/plan-apply.ts` with `CLOUDFLARE_ACCESS_PERMISSIONS`.
-   - Update `src/cloudflare-move/{marks.ts,switch-access.ts,finish-site.ts}` so Cloudflare account moves preserve `security.cloudflareAccess` (`kind: "app"`).
-   - Update `src/environments/set.ts`, `src/shared/app-secrets.ts`, `src/provision/secrets.ts`, `src/provision/run.ts`, `src/provision/portainer-flow.ts`, `src/drift/portainer.ts`, and `src/previews/setup.ts` to persist, validate, and deliver `basicAuth` via private secrets.
+   - Update `src/cloudflare-move/{marks.ts,switch-access.ts,finish-site.ts}` so Cloudflare account moves preserve `security.cloudflareAccess` (grouped multi-destination Access apps, tunnel CNAMEs only for tunnel-backed entries).
+   - Update `src/environments/set.ts` (writing `plan.yaml` before `generated_values.json`), `src/shared/app-secrets.ts`, `src/provision/secrets.ts`, `src/provision/run.ts`, `src/localhost/provision.ts`, `src/retarget/steps.ts`, `src/provision/portainer-flow.ts`, `src/drift/portainer.ts`, and `src/previews/setup.ts` to persist, validate, and deliver `basicAuth` via private secrets.
 
 5. **`@opscrew/secops` (`src/policies/plan.ts`)**
    - Add `basic-auth-root-health-path`, `environment-protection-callbacks`, and `cloudflare-access-applied` policy checks.

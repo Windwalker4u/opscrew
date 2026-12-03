@@ -11,34 +11,34 @@ Let users opt in to putting HTTP Basic Auth (on server/edge targets) or Cloudfla
 ### FR-5501: Plan schema (`security.basicAuth` and `security.cloudflareAccess`)
 - `plan.yaml` accepts optional `security.basicAuth`:
   - `username`: 1–64 characters from `[A-Za-z0-9._-]`.
-  - `passwordHash`: valid bcrypt hash (`$2a$`, `$2b$`, or `$2y$`, cost >= 10, 60 characters total). Plaintext passwords and weaker hashes are refused at parse time.
   - `realm`: optional 1–64 safe ASCII characters (`[A-Za-z0-9 ._()-]`), default `"Restricted"`.
+  - No password or password hash ever enters `plan.yaml`; the `<username>:<bcrypt-hash>` entry lives only in OpsCrew's private `generated_values.json` (and SOPS recovery copy) and is delivered via `OPSCREW_BASIC_AUTH`.
 - `plan.yaml` accepts optional `security.cloudflareAccess`:
   - `allowedEmails`: non-empty list of valid email addresses allowed through Cloudflare Access one-time PIN login.
 - Target compatibility enforced by `DeployPlanSchema`:
   - `security.basicAuth` is allowed only on OpsCrew-edge targets (cloud VPS providers, `own`, `localhost`, `portainer`) and refused with actionable hints on `cloudflare-workers`, `github-pages`, `hosting`, `aws`, `azure`, and `gcp`.
-  - `security.cloudflareAccess` is allowed on `cloudflare-workers` and on Cloudflare-proxied / Cloudflare-tunnel server targets (`dns.provider: "cloudflare"` with `dns.proxied: true` or tunnel mode), and refused on `github-pages`, DNS-only servers, and non-Cloudflare DNS.
+  - `security.cloudflareAccess` is allowed on `cloudflare-workers` (with `workersDev: false` and `previewUrls: false`) and on Cloudflare-proxied / Cloudflare-tunnel server targets (`dns.provider: "cloudflare"` with `dns.proxied: true` and `security.httpAllowedFrom: "edge"` or tunnel mode), and refused on `portainer`, `github-pages`, `localhost`, DNS-only servers, and non-Cloudflare DNS.
 
 ### FR-5502: Local bcrypt password hashing
-- `@opscrew/core` provides pure-TypeScript OpenBSD `$2b$` bcrypt generation (`hashBasicAuthPassword`), verification (`verifyBcryptHash`), validation (`isBcryptHash`, `BCRYPT_HASH_PATTERN`), and htpasswd formatting (`formatHtpasswdLine`) using `node:crypto.randomBytes`.
-- Passwords are hashed locally on the user's computer; plaintext never enters `plan.yaml`, rendered files, logs, or audit records.
+- `@opscrew/core` provides `bcryptjs`-backed OpenBSD `$2b$` bcrypt generation (`hashBasicAuthPassword`, cost 10 default, enforcing >= 12 characters, <= 72 UTF-8 bytes, and rejecting NUL bytes), validation (`isBcryptHash`, `BCRYPT_HASH_PATTERN`), and htpasswd formatting (`formatHtpasswdLine`).
+- Passwords are hashed locally on the user's computer; neither plaintext passwords nor bcrypt hashes enter `plan.yaml`, committed files, logs, or audit records.
 
 ### FR-5503: HTTP Basic Auth rendered across Caddy, nginx, and OpenLiteSpeed
-- **Caddy:** renders `@opscrew_basic_auth { not path <healthPath> [/.well-known/opscrew-version] }` and `basic_auth @opscrew_basic_auth bcrypt "<realm>" { <username> <passwordHash> }`. Applies to server sites, localhost, Portainer stacks, and preview recipes.
-- **nginx:** emits `<runtimeDir>/edge/sites/<app>.htpasswd`, sets `auth_basic "<realm>";` and `auth_basic_user_file /etc/nginx/sites/<app>.htpasswd;` at server level (covering `additions.nginx`), exempts exact `location = <healthPath>` and `location /.well-known/acme-challenge/` with `auth_basic off;`, and swaps/restores/removes `<app>.htpasswd` atomically in `edgeCommands`.
-- **OpenLiteSpeed:** emits `<runtimeDir>/edge/sites/<app>.htpasswd`, renders `realm opscrew_basic_auth` with `userDB` pointing to `/usr/local/lsws/conf/sites/<app>.htpasswd`, requires `valid-user` on `context /`, leaves exact `context exp:^<escapedHealthPath>$` unauthenticated, and swaps/restores/removes `<app>.htpasswd` in `edgeCommands`.
+- **Caddy:** site config imports `/etc/caddy/tls/<app>/basic-auth.caddy` (a `0600` file written on the server from `OPSCREW_BASIC_AUTH`, into Caddy's tmpfs on Portainer, or via the host plan on previews) containing `@opscrew_basic_auth { not path <healthPath> [/.well-known/opscrew-version] }` and `basic_auth @opscrew_basic_auth bcrypt "<realm>" { <username> <bcrypt-hash> }`.
+- **nginx:** site config sets `auth_basic "<realm>";` and `auth_basic_user_file /etc/nginx/tls/<app>/basic-auth.htpasswd;` at server level (covering `additions.nginx`), exempts exact `location = <healthPath>` and `location /.well-known/acme-challenge/` with `auth_basic off;`, and swaps/restores/removes `/srv/edge/tls/<app>/basic-auth.htpasswd` atomically in `edgeCommands` when Basic Auth is active or explicitly removed.
+- **OpenLiteSpeed:** writes `0600` `/srv/edge/tls/<app>/basic-auth.htpasswd` from `OPSCREW_BASIC_AUTH`; `OPENLITESPEED_CHECK` copies it into container-only `0750`/`0640 root:nogroup` `/usr/local/lsws/conf/auth/<app>.htpasswd` so `nobody:nogroup` workers can read it without world-readable permissions; `<app>.vhconf` binds `realm opscrew_basic_auth` (`userDB` at `/usr/local/lsws/conf/auth/<app>.htpasswd`) to `context /` and leaves exact `context exp:^<escapedHealthPath>$` unauthenticated.
 
 ### FR-5504: Cloudflare Access for Cloudflare-hosted sites (Workers) and proxied environments
-- Extends `modules/cloudflare-access` with `app_hostnames` and `app_allowed_emails` creating `cloudflare_zero_trust_access_policy.app` and `cloudflare_zero_trust_access_application.app` with one-time PIN login.
-- Wires `module "access"` into `siteRootModule` (`cloudflare-workers`) with `depends_on = [module.access]` on `module "worker"`, and into cloud/own server roots (`tunnel.ts` / `index.ts` / `own.ts`) when `security.cloudflareAccess` is set.
+- Extends `modules/cloudflare-access` with `app_hostnames`, `app_allowed_emails`, and `app_health_path` creating `cloudflare_zero_trust_access_policy.app`, `cloudflare_zero_trust_access_application.app` (one-time PIN login), and an optional bypass application for non-root `app_health_path` (prefix match).
+- Wires `module "access"` into `serverless.ts` (with `depends_on = [module.access]` on `module "worker"`), and into server roots (`tunnel.ts`, `index.ts`, `own.ts`, `cloudflare.ts`) with `depends_on = [module.access]` on `module "dns"` and `module "tunnel"` so Access is created before public routes and destroyed after them. Standalone Access roots declare only `access_applications` (not `protected_route_records`).
 - `sharedDesired` / `siteRulesDesired` request the account's Zero Trust organization and one-time PIN IdP through the existing hash-approved Cloudflare plan (`cloudflare-apply`).
 - `provisionCloudflareWorkers` runs `applySharedCloudflare` before rendering/planning when Access is enabled so `oneTimePinIdentityProviderId` is available (and halts cleanly on `--plan-only` when the IdP does not exist yet).
+- Cloudflare account moves (`cloudflare-move`) group Access entries into one multi-destination application per environment (`apex` + `www` or previews wildcard) and create tunnel CNAMEs only for tunnel-backed apps.
 
 ### FR-5505: SecOps policies and webhook/OAuth callback warnings
-- Blocking (`high`) check `basic-auth-hash-format`: rejects non-bcrypt or weak-cost hashes.
 - Advisory (`medium`) check `basic-auth-root-health-path`: warns when `basicAuth` is enabled and `app.healthPath` is `"/"`.
 - Advisory (`low`) check `environment-protection-callbacks`: warns that Basic Auth / Cloudflare Access blocks webhooks, OAuth callbacks, and unauthenticated API/mobile clients.
-- Blocking (`high`) check `cloudflare-access-applied`: when `security.cloudflareAccess` is enabled, verifies the Terraform plan creates `cloudflare_zero_trust_access_policy` and `cloudflare_zero_trust_access_application` covering the environment's hostnames.
+- Blocking (`high`) check `cloudflare-access-applied`: when `security.cloudflareAccess` is enabled, verifies the Terraform plan creates `cloudflare_zero_trust_access_policy` and `cloudflare_zero_trust_access_application` covering the environment's hostnames, unless the plan intentionally holds Access back (`variables.access_applications.value === false` during a Cloudflare account move while the destination zone is pending).
 
 ### FR-5506: CLI configuration (`opscrew env set`)
 - `opscrew env set <name>` supports:

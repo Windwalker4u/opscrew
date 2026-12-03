@@ -321,9 +321,11 @@ npx opscrew provision --env preview
   is sent to the server as the deploy secret `OPSCREW_BASIC_AUTH` (or the Portainer stack variable
   `OPSCREW_BASIC_AUTH`, or the preview server's host plan). For scripts, pipe the password on stdin
   (`--basic-auth-stdin`), never as a command-line flag.
-- **Health probes keep working:** HTTP Basic Auth leaves the app's exact health check route
+- **Health probes keep working:** HTTP Basic Auth leaves only the app's exact health check route
   (`app.healthPath`) unauthenticated so deploy and uptime probes pass. Cloudflare Access adds a
-  bypass application for `app.healthPath` whenever it is not `/`.
+  bypass application at `app.healthPath` whenever it is not `/`, which covers `app.healthPath` and
+  every path under that prefix (for example `/health` also bypasses `/health/...`), so keep
+  sensitive routes outside that prefix.
 - **Cloudflare-hosted sites (Workers):** HTTP Basic Auth runs on server proxies, not on Cloudflare
   Workers; use `--access-email` (`security.cloudflareAccess`) to put a Cloudflare Access one-time
   PIN policy in front of a Cloudflare-hosted site through the hash-approved Cloudflare plan.
@@ -331,13 +333,14 @@ npx opscrew provision --env preview
   custom domain.
 - **Cloudflare Access on servers and token permissions:** on a Cloudflare-proxied server,
   Cloudflare Access requires `security.httpAllowedFrom: edge` or a Cloudflare Tunnel so visitors
-  cannot bypass Access by connecting to the server's IP directly (`httpAllowedFrom: edge` restricts
-  the firewall to Cloudflare's published IP ranges; use a Cloudflare Tunnel or origin TLS with
-  authenticated origin pulls when you want stronger origin isolation). Your `CLOUDFLARE_API_TOKEN`
-  also needs **Account → Access: Apps and Policies → Edit** and **Account → Access: Organizations,
-  Identity Providers, and Groups → Edit**. Allowed email addresses are written to the environment's
-  `plan.yaml` and `terraform.tfvars.json` in the repository, so use addresses you are comfortable
-  keeping in git (for example team or role addresses in a public repository).
+  cannot bypass Access by connecting to the server's IP directly. Note that `httpAllowedFrom: edge`
+  restricts the firewall to Cloudflare's published IP ranges, which still lets another Cloudflare
+  account's zone reach the origin around Access; use a Cloudflare Tunnel to close that gap. Your
+  `CLOUDFLARE_API_TOKEN` also needs **Account → Access: Apps and Policies → Edit** and **Account →
+  Access: Organizations, Identity Providers, and Groups → Edit**. Allowed email addresses are
+  written to the environment's `plan.yaml` and `terraform.tfvars.json` in the repository, so use
+  addresses you are comfortable keeping in git (for example team or role addresses in a public
+  repository).
 - **Webhooks and OAuth callbacks:** both HTTP Basic Auth and Cloudflare Access block
   unauthenticated automated callers — payment webhooks, GitHub webhooks, OAuth callbacks, and API
   or mobile clients. Turn protection off (`--no-basic-auth` or `--no-access`) on environments that

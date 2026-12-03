@@ -263,8 +263,14 @@ How each proxy enforces it:
   (so your `additions.nginx` locations inherit it too), and turns `auth_basic off` only for exact
   `location = <healthPath>` and certbot's `/.well-known/acme-challenge/`.
 - **OpenLiteSpeed:** writes a `0600` htpasswd file at `/srv/edge/tls/<app>/basic-auth.htpasswd` from
-  `OPSCREW_BASIC_AUTH`, binds a `realm` and `userDB` to `context /`, and adds an unauthenticated
-  exact-match regex context for `app.healthPath`.
+  `OPSCREW_BASIC_AUTH`; OpenLiteSpeed's root `check()` copies it into container-only
+  `/usr/local/lsws/conf/auth/<app>.htpasswd` (`0750`/`0640 root:nogroup`) so its `nobody` workers
+  can read it without exposing it world-readable, binds a `realm` and `userDB` to `context /`, and
+  adds an unauthenticated exact-match regex context for `app.healthPath`.
+
+HTTP Basic Auth's health-check exemption matches only the exact `app.healthPath`. (By contrast, if
+you use Cloudflare Access instead, its bypass application covers `app.healthPath` and every path
+under that prefix — see [Previews](previews.md#password-or-cloudflare-access-protection).)
 
 > **Webhooks and OAuth callbacks:** HTTP Basic Auth intercepts every unauthenticated request except
 > the health check route, which breaks payment/GitHub webhooks, OAuth callbacks, and unauthenticated
