@@ -44,6 +44,8 @@ export {
   writeEdgeOriginToken,
 } from "./provision/edge-origin-token";
 export { syncOriginMtls } from "./provision/fastly-origin-mtls";
+// `opscrew db promote` and `opscrew db replica rebuild` (057).
+export * from "./replica";
 export * from "./retarget";
 export * from "./rollback";
 export { publishRotatedKey, type RotatedKeyResult } from "./rotate/addons";

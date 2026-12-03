@@ -1,0 +1,333 @@
+/**
+ * `opscrew db promote` (057, design 7., plan 19. and 20.): one approval with the lag, then in
+ * order the pause, `fence`, `promote`, `proveWrite`, the env rewrite and restart, the health
+ * check and the plan rewritten; the second approval for an unreachable old primary; refusals and
+ * failed steps that change nothing more.
+ */
+
+import { randomBytes } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import type { ApprovalRequest } from "@opscrew/contracts";
+import { OpsCrewError } from "@opscrew/core";
+import { DEPLOY_PAUSED_VARIABLE, releaseVariables, workerVariables } from "@opscrew/iac-templates";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  type PlanService,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { appEnvText } from "../shared";
+import { generatedValuesFile } from "../shared/app-secrets";
+import { appEnvOf, dbOf, type SwitchWorld, switchWorld } from "./__fixtures__/switch";
+import { promoteReplica } from "./promote";
+import { chooseReplica } from "./rebuild";
+
+async function failure(promise: Promise<unknown>): Promise<OpsCrewError> {
+  const error = await promise.then(
+    () => undefined,
+    (caught: unknown) => caught,
+  );
+  if (!(error instanceof OpsCrewError)) throw new Error(`expected an OpsCrewError, got ${error}`);
+  return error;
+}
+
+async function planOnDisk(w: SwitchWorld): Promise<DeployPlan> {
+  return readArtifact("plan", w.deps.paths.files.plan);
+}
+
+/** Answers each approval with `answer` (approved ones type their name). */
+function answering(w: SwitchWorld, answer: (request: ApprovalRequest) => boolean) {
+  w.handler.request = async (request) => {
+    w.handler.requests.push(request);
+    const approved = answer(request);
+    return {
+      approved,
+      approver: "test-user",
+      decidedAt: "2026-10-11T12:00:00.000Z",
+      ...(approved && request.confirmPhrase !== undefined
+        ? { confirmation: request.confirmPhrase }
+        : {}),
+    };
+  };
+}
+
+/** Nothing changed: no pause, nothing run but reads, the plan as it was. */
+async function unchanged(w: SwitchWorld) {
+  expect(w.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBeUndefined();
+  expect(w.log).toEqual([]);
+  expect((await planOnDisk(w)).deployment.replicas).toEqual({
+    db: { server: "standby", major: 17 },
+  });
+}
+
+describe("opscrew db promote with the old primary reachable", () => {
+  it("asks one approval showing the lag, then runs each step in order and rewrites the plan", async () => {
+    const w = await switchWorld();
+    const plan = await promoteReplica(w.deps, { services: w.services });
+
+    expect(w.handler.requests).toHaveLength(1);
+    const [request] = w.handler.requests;
+    expect(request).toMatchObject({
+      kind: "remote-exec",
+      title: "Promote the standby of db on server standby and switch shop (shop/prod) to it",
+      allowDestroy: true,
+      confirmPhrase: "standby",
+    });
+    expect(request?.planHash).toMatch(/^[0-9a-f]{64}$/);
+    const details = request?.details ?? "";
+    expect(details).toContain(
+      "How far behind the standby was at its last reading: 1.0 KB (streaming, replay 0.3 s)",
+    );
+    expect(details).toContain("Writes it has not received are lost in the switch.");
+    expect(details).toContain("docker update --restart=no");
+    expect(details).toContain("pg_promote(wait => true, wait_seconds => 60)");
+    expect(details).toContain(
+      "On the app's server, as deploy: app.env (DATABASE_URL) get db's address on server standby",
+    );
+    expect(details).toContain(
+      "cd /srv/apps/shop && docker compose up -d --no-deps --force-recreate app",
+    );
+    expect(details).toContain("a health check of http://app:3000/api/health.");
+    expect(details).toContain(`Promotion hash: ${request?.planHash}`);
+    expect(details).toContain("Typing standby approves it.");
+
+    // In order: the pause, fence, promote, the write proven, the env and restart, the health.
+    expect(w.log).toEqual([
+      "github: pause",
+      "data: fence",
+      "standby: promote",
+      "standby: proveWrite",
+      "app: write app.env",
+      "app: restart app",
+      "app: health",
+    ]);
+    expect(w.state.data.restartOff).toBe(true);
+    expect(w.servers.data.running.has("db")).toBe(false);
+    expect(w.state.standby.inRecovery).toBe(false);
+    // The app's settings name the new primary, as the deploy renders the promoted plan.
+    const env = w.state.app.files.get("app.env") ?? "";
+    expect(env).toBe(appEnvOf(plan, w.secrets));
+    expect(env).toContain(`@${w.standbyAddress}:5432/app`);
+    expect(env).toContain("SESSION_SECRET=kept-as-it-is");
+    // The deploys stay paused until the next provision.
+    expect(JSON.parse(w.github.variables.get(DEPLOY_PAUSED_VARIABLE) ?? "{}")).toMatchObject({
+      "shop/prod": { reason: "move" },
+    });
+
+    // Plan 20.
+    const written = await planOnDisk(w);
+    expect(dbOf(written)).toMatchObject({ server: "standby", replica: { server: "data" } });
+    expect(written.deployment.replicas).toEqual({
+      db: { server: "data", major: 17, fencedAt: "2026-10-11T12:00:00.000Z" },
+    });
+    expect(written.deployment.placement?.db).toBe("standby");
+    expect(plan.deployment.replicas).toEqual(written.deployment.replicas);
+
+    const actions = w.deps.audit.entries.map((entry) => entry.action);
+    for (const action of [
+      "pause the deploys of shop/prod",
+      "fence the old primary db",
+      "promote the standby db",
+      "prove that db takes a write",
+      "point the app at db on standby",
+      "restart app",
+      "check the app's health",
+      "record the promotion of db",
+    ]) {
+      expect(actions).toContain(action);
+    }
+    const shown = [w.deps.reporter.text(), details, JSON.stringify(w.deps.audit.entries)].join(
+      "\n",
+    );
+    expect(shown).not.toContain(w.secrets.db.password);
+    expect(shown).not.toContain(w.secrets.db["replicator-password"]);
+    expect(w.deps.reporter.text()).toContain("Run `npx opscrew provision`");
+  });
+
+  it("rewrites the release's and workers' env files, and restarts the pooler before the app", async () => {
+    const w = await switchWorld();
+    const db = dbOf(w.plan);
+    const pooled = DeployPlanSchema.parse({
+      ...w.plan,
+      services: w.plan.services.map((s) =>
+        s === db ? { ...s, options: { ...s.options, pooler: "pgbouncer", logins: "separate" } } : s,
+      ),
+    });
+    await writeArtifact("plan", w.deps.paths.files.plan, pooled);
+    const services = {
+      db: {
+        ...w.secrets.db,
+        "runtime-password": randomBytes(16).toString("hex"),
+        "owner-password": randomBytes(16).toString("hex"),
+      },
+    };
+    await writeFile(
+      generatedValuesFile(w.deps),
+      JSON.stringify({ dbPassword: services.db.password, services }),
+    );
+    const secret = (_s: PlanService, name: string) => services.db[name as "password"] ?? "";
+    w.state.app.files.set("app.env", appEnvOf(pooled, services));
+    w.state.app.files.set("release.db.env", appEnvText(releaseVariables(pooled, secret)));
+    w.state.app.files.set("worker.db.env", appEnvText(workerVariables(pooled, secret)));
+    const plan = await promoteReplica(w.deps, { services: w.services });
+
+    expect(w.log).toEqual([
+      "github: pause",
+      "data: fence",
+      "standby: promote",
+      "standby: proveWrite",
+      "standby: restart pooler",
+      "app: write app.env",
+      "app: write release.db.env",
+      "app: write worker.db.env",
+      "app: restart app",
+      "app: health",
+    ]);
+    expect(w.state.app.files.get("app.env")).toBe(appEnvOf(plan, services));
+    expect(w.state.app.files.get("release.db.env")).toBe(
+      appEnvText(releaseVariables(plan, secret)),
+    );
+    expect(w.state.app.files.get("worker.db.env")).toBe(appEnvText(workerVariables(plan, secret)));
+    expect(w.state.app.files.get("worker.db.env")).toContain(`@${w.standbyAddress}:5432/app`);
+    const details = w.handler.requests[0]?.details ?? "";
+    expect(details).toContain("cd /srv/apps/shop && docker compose restart db-pooler");
+    expect(details).toContain("stops db and its pooler with the restart off");
+    expect(details).not.toContain(services.db["owner-password"]);
+  });
+});
+
+describe("opscrew db promote with the old primary unreachable", () => {
+  it("asks a second approval naming the old server, and changes nothing until it is given", async () => {
+    const w = await switchWorld();
+    w.state.data.unreachable = true;
+    answering(w, (request) => request.confirmPhrase !== "data");
+    const error = await failure(promoteReplica(w.deps, { services: w.services }));
+
+    expect(error.code).toBe("APPROVAL_REFUSED");
+    expect(w.handler.requests).toHaveLength(2);
+    const [first, second] = w.handler.requests;
+    expect(first?.details).toContain("OpsCrew can't reach server data over SSH");
+    expect(first?.details).toContain("How far behind the standby is: unknown");
+    expect(second).toMatchObject({
+      title: "Confirm that server data is off before db is promoted",
+      allowDestroy: true,
+      confirmPhrase: "data",
+      planHash: first?.planHash,
+    });
+    expect(error.hint).toContain(`--confirm data --approve ${first?.planHash}`);
+    await unchanged(w);
+  });
+
+  it("promotes once both names are typed, without the fence", async () => {
+    const w = await switchWorld();
+    w.state.data.unreachable = true;
+    await promoteReplica(w.deps, { services: w.services });
+    expect(w.handler.requests.map((r) => r.confirmPhrase)).toEqual(["standby", "data"]);
+    expect(w.log).toEqual([
+      "github: pause",
+      "standby: promote",
+      "standby: proveWrite",
+      "app: write app.env",
+      "app: restart app",
+      "app: health",
+    ]);
+    const fenced = w.deps.audit.entries.find((e) => e.action === "fence the old primary db");
+    expect(fenced?.detail).toBe("unreachable: confirmed off by the user");
+    expect((await planOnDisk(w)).deployment.replicas?.db?.fencedAt).toBeDefined();
+  });
+});
+
+describe("opscrew db promote's failures", () => {
+  it("changes nothing when the approval is refused", async () => {
+    const w = await switchWorld();
+    w.answers.approve = false;
+    const error = await failure(promoteReplica(w.deps, { services: w.services }));
+    expect(error.code).toBe("APPROVAL_REFUSED");
+    expect(error.hint).toContain("npx opscrew db promote");
+    await unchanged(w);
+    expect(w.state.standby.inRecovery).toBe(true);
+  });
+
+  it("stops at a failed fence, saying what was done, and leaves the plan as it was", async () => {
+    const w = await switchWorld();
+    w.servers.data.fail = /docker update/;
+    const error = await failure(promoteReplica(w.deps, { services: w.services }));
+    expect(error.message).toContain(
+      "The promotion of db stopped: Could not stop db on server data",
+    );
+    expect(error.message).toContain("Done so far: the app's deploys paused.");
+    expect(error.hint).toContain("Then run `npx opscrew db promote` again: it goes on from there.");
+    expect(w.state.standby.inRecovery).toBe(true);
+    expect(w.log).toEqual(["github: pause"]);
+    expect((await planOnDisk(w)).deployment.replicas).toEqual({
+      db: { server: "standby", major: 17 },
+    });
+  });
+
+  it("stops at a failed promote, then goes on from there when run again", async () => {
+    const w = await switchWorld();
+    w.servers.standby.fail = /pg_promote/;
+    const error = await failure(promoteReplica(w.deps, { services: w.services }));
+    expect(error.message).toContain("Could not promote db on server standby");
+    expect(error.message).toContain(
+      "Done so far: the app's deploys paused; db on server data stopped for good.",
+    );
+    expect(dbOf(await planOnDisk(w)).server).toBe("data");
+
+    w.servers.standby.fail = undefined;
+    await promoteReplica(w.deps, { services: w.services });
+    expect(dbOf(await planOnDisk(w)).server).toBe("standby");
+  });
+
+  it("does not promote again a standby an earlier run promoted", async () => {
+    const w = await switchWorld();
+    w.servers.app.fail = /force-recreate/;
+    await failure(promoteReplica(w.deps, { services: w.services }));
+    expect(w.state.standby.inRecovery).toBe(false);
+
+    w.servers.app.fail = undefined;
+    w.log.length = 0;
+    await promoteReplica(w.deps, { services: w.services });
+    expect(w.handler.requests[1]?.details).toContain("an earlier run promoted it");
+    expect(w.log).not.toContain("standby: promote");
+    expect(w.log).toContain("standby: proveWrite");
+  });
+
+  it("refuses a fenced replica and one never copied, before anything is read", async () => {
+    const fenced = await switchWorld({
+      record: { server: "standby", major: 17, fencedAt: "2026-10-01T00:00:00.000Z" },
+    });
+    const error = await failure(promoteReplica(fenced.deps, { services: fenced.services }));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.hint).toContain("npx opscrew db replica rebuild");
+    expect(fenced.servers.standby.calls).toEqual([]);
+
+    const fresh = await switchWorld();
+    const { replicas: _none, ...deployment } = fresh.plan.deployment;
+    await writeArtifact("plan", fresh.deps.paths.files.plan, { ...fresh.plan, deployment });
+    const never = await failure(promoteReplica(fresh.deps, { services: fresh.services }));
+    expect(never.message).toContain("has no standby that streams yet");
+    expect(fresh.servers.standby.calls).toEqual([]);
+  });
+});
+
+describe("choosing the database", () => {
+  it("infers the only one, needs a name with several, and refuses a name without a replica", async () => {
+    const w = await switchWorld();
+    expect(chooseReplica(w.plan, undefined).name).toBe("db");
+    expect(chooseReplica(w.plan, "db").name).toBe("db");
+    expect(() => chooseReplica(w.plan, "cache")).toThrow("cache is no PostgreSQL with a replica");
+    const db = dbOf(w.plan);
+    const two = { ...w.plan, services: [...w.plan.services, { ...db, name: "db2" }] } as DeployPlan;
+    expect(() => chooseReplica(two, undefined)).toThrow(
+      "More than one database has a replica (db, db2)",
+    );
+    expect(chooseReplica(two, "db2").name).toBe("db2");
+    const none = { ...w.plan, services: w.plan.services.filter((s) => s !== db) } as DeployPlan;
+    expect(() => chooseReplica(none, undefined)).toThrow(
+      "No database in opscrew/plan.yaml has a replica",
+    );
+  });
+});
