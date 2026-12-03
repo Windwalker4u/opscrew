@@ -16,6 +16,28 @@ export interface ServerCommand {
   input?: string;
 }
 
+/** The command that promotes a database's standby. */
+export const PROMOTE_COMMAND = "npx opscrew db promote";
+
+/** The command that copies a standby again, from scratch. */
+export const REBUILD_COMMAND = "npx opscrew db replica rebuild";
+
+/** A command as an approval shows it: its text, and the SQL on its standard input. */
+export function shownCommand(command: ServerCommand): string[] {
+  return [
+    `  ${command.command}`,
+    ...(command.input === undefined
+      ? []
+      : [
+          "  with this SQL on its standard input:",
+          ...command.input
+            .trimEnd()
+            .split("\n")
+            .map((line) => `    ${line}`),
+        ]),
+  ];
+}
+
 /** The app and its PostgreSQL service, as every command names them. */
 export interface ReplicaDatabase {
   /** The app's name: its folder `/srv/apps/<app>` and Compose project. */
@@ -131,6 +153,24 @@ export function copyStandby(copy: StandbyCopy): {
     onStandby: {
       command: `${inAppFolder(copy.app)} && docker compose run --rm --no-deps --entrypoint sh ${db} -c ${shellQuote(script)} && docker compose up -d --force-recreate ${db}`,
     },
+  };
+}
+
+/** What {@link standbyFolder} prints of the standby's data folder. */
+export type StandbyFolder = "copy" | "empty" | "other";
+
+/**
+ * On the standby's server, read-only: what its data folder holds, in a one-off container of its
+ * service (the folder is the `postgres` user's): `copy` when a finished copy left
+ * `standby.signal`, `empty`, or `other` (a copy that failed part way, or data of another kind).
+ * @throws OpsCrewError `INVALID_INPUT` on a name that fails its check.
+ */
+export function standbyFolder(target: ReplicaDatabase): ServerCommand {
+  checkDatabase(target);
+  const script =
+    'if [ -f "$PGDATA/standby.signal" ]; then echo copy; elif [ -z "$(ls -A "$PGDATA")" ]; then echo empty; else echo other; fi';
+  return {
+    command: `${inAppFolder(target.app)} && docker compose run --rm --no-deps -T --entrypoint sh ${shellQuote(target.db)} -c ${shellQuote(script)}`,
   };
 }
 

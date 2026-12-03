@@ -192,7 +192,11 @@ describe("opscrew db promote with the old primary reachable", () => {
     expect(w.state.app.files.get("worker.db.env")).toBe(appEnvText(workerVariables(plan, secret)));
     expect(w.state.app.files.get("worker.db.env")).toContain(`@${w.standbyAddress}:5432/app`);
     const details = w.handler.requests[0]?.details ?? "";
-    expect(details).toContain("cd /srv/apps/shop && docker compose restart db-pooler");
+    // Created again, so it reads the env file it has now (rotated values included).
+    expect(details).toContain(
+      "cd /srv/apps/shop && docker compose up -d --no-deps --force-recreate db-pooler",
+    );
+    expect(details).not.toContain("compose restart");
     expect(details).toContain("stops db and its pooler with the restart off");
     expect(details).not.toContain(services.db["owner-password"]);
   });
@@ -216,7 +220,12 @@ describe("opscrew db promote with the old primary unreachable", () => {
       confirmPhrase: "data",
       planHash: first?.planHash,
     });
-    expect(error.hint).toContain(`--confirm data --approve ${first?.planHash}`);
+    expect(error.message).toBe(
+      "db was not promoted: server data was not confirmed off. Nothing was changed.",
+    );
+    expect(error.hint).toBe(
+      `Run \`npx opscrew db promote\` again and type standby, then data (in a script: --confirm standby --confirm-off data --approve ${first?.planHash}).`,
+    );
     await unchanged(w);
   });
 
@@ -236,6 +245,61 @@ describe("opscrew db promote with the old primary unreachable", () => {
     const fenced = w.deps.audit.entries.find((e) => e.action === "fence the old primary db");
     expect(fenced?.detail).toBe("unreachable: confirmed off by the user");
     expect((await planOnDisk(w)).deployment.replicas?.db?.fencedAt).toBeDefined();
+  });
+});
+
+describe("opscrew db promote when the app's own server failed with the primary on it", () => {
+  /**
+   * `db` on the app's server (the server `data` gone), its standby on `standby`; the app's server
+   * unreachable.
+   */
+  async function appPrimaryWorld(): Promise<SwitchWorld> {
+    const w = await switchWorld();
+    const { server: _data, ...db } = dbOf(w.plan);
+    const network = w.plan.network;
+    const onApp = DeployPlanSchema.parse({
+      ...w.plan,
+      servers: w.plan.servers?.filter((s) => s.name !== "data"),
+      network: network && {
+        ...network,
+        members: network.members.filter((m) => m.name !== "data"),
+      },
+      services: w.plan.services.map((s) => (s.name === "db" ? db : s)),
+      deployment: { ...w.plan.deployment, placement: {} },
+    });
+    await writeArtifact("plan", w.deps.paths.files.plan, onApp);
+    w.state.app.unreachable = true;
+    return { ...w, plan: onApp };
+  }
+
+  it("promotes, skips the app's server, records the fence and says the app needs a server", async () => {
+    const w = await appPrimaryWorld();
+    const plan = await promoteReplica(w.deps, { services: w.services });
+
+    expect(w.handler.requests.map((r) => r.confirmPhrase)).toEqual(["standby", "app"]);
+    const details = w.handler.requests[0]?.details ?? "";
+    expect(details).toContain(
+      "The app's server, where db's old primary ran, can't be reached, so OpsCrew neither points the app there at db on server standby nor checks its health. The app has no server until you move it with `npx opscrew retarget` (https://docs.opscrew.dev/retarget/).",
+    );
+    expect(details).not.toContain("a health check of");
+    expect(details).not.toContain("On the app's server, as deploy:");
+    // Nothing reaches the app's server: no env rewrite, restart or health check.
+    expect(w.log).toEqual(["github: pause", "standby: promote", "standby: proveWrite"]);
+
+    const written = await planOnDisk(w);
+    expect(dbOf(written)).toMatchObject({ server: "standby", replica: { server: "app" } });
+    expect(written.deployment.replicas?.db).toEqual({
+      server: "app",
+      major: 17,
+      fencedAt: "2026-10-11T12:00:00.000Z",
+    });
+    expect(plan.deployment.replicas).toEqual(written.deployment.replicas);
+    expect(w.deps.audit.entries.map((e) => e.action)).toContain("record the promotion of db");
+    const text = w.deps.reporter.text();
+    expect(text).toContain(
+      "db runs on server standby now. The app has no server: its own server, where db's old primary ran, is off. Move the app to a new server with `npx opscrew retarget` (https://docs.opscrew.dev/retarget/); it gets db's address on server standby there.",
+    );
+    expect(text).not.toContain("the app answers there");
   });
 });
 

@@ -44,9 +44,9 @@ import { refusedBeforeChange } from "../previews/host";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { providerProfile, VPS_PROVIDERS, vpsConnector } from "../providers";
 import { missing } from "../provision/credentials";
-import { REBUILD_COMMAND } from "../provision/replica";
 import type { GitHubApi } from "../provision/types";
 import { primaryServer, type ReplicatedService } from "../replica/bootstrap";
+import { REBUILD_COMMAND } from "../replica/commands";
 import { planRebuild, type RebuildPlan, rebuildSteps, runRebuild } from "../replica/rebuild";
 import { MAINTENANCE_WINDOW_TITLE } from "../retarget/texts";
 import {

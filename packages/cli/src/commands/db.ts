@@ -1,6 +1,6 @@
 import { promoteReplica, type ReplicaCommandOptions, rebuildReplica } from "@opscrew/agents";
 import type { ApprovalHandler, ApprovalRequest, Clock } from "@opscrew/contracts";
-import { isPlanHash, isUserFacingError, OpsCrewError } from "@opscrew/core";
+import { isPlanHash, OpsCrewError } from "@opscrew/core";
 import type { Command } from "commander";
 import { FlagConfirmation } from "../approval";
 import type { CliContext } from "../context";
@@ -49,15 +49,6 @@ const typedRequest = (request: ApprovalRequest) =>
   request.allowDestroy === true &&
   request.confirmPhrase !== undefined;
 
-/** The names the run's typed approvals asked for, for a refusal's hint. */
-interface Asked {
-  /** The first approval's: the standby's server. */
-  confirm?: string;
-  /** The second's, when the old primary's server can't be reached. */
-  off?: string;
-  hash?: string;
-}
-
 /**
  * The run's approvals: destroy-grade, typed. In a terminal each name is typed; in a script the
  * first (the standby's server) is `--confirm <server>` and the second, asked only when a
@@ -72,7 +63,6 @@ function replicaApprovals(
     confirmOff: string | undefined;
     approve: string | undefined;
   },
-  asked: Asked,
 ): (base: ApprovalHandler, clock: Clock) => ApprovalHandler {
   return (base, clock) => {
     const typed = (name: string | undefined, what: string, print: (text: string) => void) =>
@@ -90,15 +80,15 @@ function replicaApprovals(
     const off = typed(flags.confirmOff, "confirming the old primary's server is off", (text) =>
       ctx.stdout(asConfirmOff(text)),
     );
+    /** The first typed approval (the standby's server) was asked: the next is the old server's. */
+    let typedOnce = false;
     return {
       async request(request) {
         if (!typedRequest(request)) return first.request(request);
-        if (asked.confirm === undefined) {
-          asked.confirm = request.confirmPhrase;
-          if (request.planHash !== undefined) asked.hash = request.planHash;
+        if (!typedOnce) {
+          typedOnce = true;
           return first.request(request);
         }
-        asked.off = request.confirmPhrase;
         const decision = await off.request(request);
         return decision.reason === undefined
           ? decision
@@ -140,50 +130,23 @@ async function runReplicaCommand(
   const command = `${spec.command}${db === undefined ? "" : ` ${db}`}${givenFlags(flags)}`;
   const approve = checkFlags(spec, flags, command);
   const { app, name } = await chooseEnvironment(ctx, flags, spec.command.replace(/^opscrew /, ""));
-  const asked: Asked = {};
   const deps = createPhaseDeps(ctx, {
     ai: false,
     app,
     environment: name,
     ...(flags.planOnly === true ? { planOnly: true } : {}),
-    wrapApprovals: replicaApprovals(
-      ctx,
-      spec,
-      { confirm: flags.confirm?.trim(), confirmOff: flags.confirmOff?.trim(), approve },
-      asked,
-    ),
+    wrapApprovals: replicaApprovals(ctx, spec, {
+      confirm: flags.confirm?.trim(),
+      confirmOff: flags.confirmOff?.trim(),
+      approve,
+    }),
   });
   const services = servicesOf(ctx).provision;
   const options: ReplicaCommandOptions = {
     ...(db === undefined ? {} : { db }),
     ...(services === undefined ? {} : { services }),
   };
-  try {
-    await runApprovalPlanOnly(ctx, flags.planOnly, () => spec.run(deps, options));
-  } catch (error) {
-    // The agent's hint names `--confirm` for every typed name; the old server's is --confirm-off.
-    const { confirm, off, hash } = asked;
-    if (
-      !isUserFacingError(error) ||
-      error.code !== "APPROVAL_REFUSED" ||
-      off === undefined ||
-      confirm === undefined ||
-      hash === undefined
-    ) {
-      throw error;
-    }
-    throw new OpsCrewError("APPROVAL_REFUSED", error.message, {
-      ...(error.hint === undefined
-        ? {}
-        : {
-            hint: error.hint.replace(
-              `--confirm ${off} --approve`,
-              `--confirm ${confirm} --confirm-off ${off} --approve`,
-            ),
-          }),
-      cause: error,
-    });
-  }
+  await runApprovalPlanOnly(ctx, flags.planOnly, () => spec.run(deps, options));
 }
 
 /** The command's line in `opscrew --help`, and the first line of its own help. */

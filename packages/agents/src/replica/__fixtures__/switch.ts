@@ -53,7 +53,7 @@ export function teach(server: FakeDatabaseServer, name: string, log: string[]): 
       input?.includes("pg_last_xact_replay_timestamp") ||
       input?.includes("pg_promote") ||
       input?.includes("txid_current") ||
-      /docker update --restart=no|-mindepth 1 -delete|^cat \/srv|cat > \/srv|--force-recreate app|compose restart|service=app --format|opscrew-agent/.test(
+      /docker update --restart=no|-mindepth 1 -delete|^cat \/srv|cat > \/srv|--force-recreate (app|db-pooler)|service=app --format|opscrew-agent/.test(
         command,
       );
     if (!own) {
@@ -93,6 +93,7 @@ export function teach(server: FakeDatabaseServer, name: string, log: string[]): 
     if (command.includes("-mindepth 1 -delete")) {
       seen("clear");
       server.copied = false;
+      server.partial = false;
       server.running.delete("db");
       return ok();
     }
@@ -113,7 +114,7 @@ export function teach(server: FakeDatabaseServer, name: string, log: string[]): 
       for (const each of restarted.split(" ")) server.running.add(each);
       return ok();
     }
-    if (command.includes("compose restart")) {
+    if (command.includes("--force-recreate db-pooler")) {
       seen("restart pooler");
       return ok();
     }

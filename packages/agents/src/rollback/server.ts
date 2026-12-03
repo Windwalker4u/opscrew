@@ -29,6 +29,7 @@ import { approve, guardText, reviewedEnvironment } from "../promote/site";
 import {
   type DeployPause,
   deployPauseOf,
+  promoteWindowText,
   restoreDeployPause,
   rotationPauseRefusal,
   runningDeploy,
@@ -108,6 +109,20 @@ function moveRefusal(run: RollbackRun, since: string): OpsCrewError {
     command: run.command,
     what: "rollback",
   });
+}
+
+/**
+ * The refusal while a database's promotion, since `since`, pauses the environment's deploys (057):
+ * a rollback would deploy files from before it, which point the app at the old primary.
+ */
+function promoteRefusal(run: RollbackRun, since: string): OpsCrewError {
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The deploys of ${run.environment} are paused since ${since} for ${promoteWindowText(run.flags)}, and a rollback must not deploy files from before the promotion, which point the app at the old primary. ${NOTHING_CHANGED}`,
+    {
+      hint: `Merge the promotion's pull request and run \`opscrew provision${run.flags}\`, which resumes the deploys. Then run \`${run.command}\` again.`,
+    },
+  );
 }
 
 /**
@@ -601,7 +616,8 @@ export async function rollbackServer(run: RollbackRun): Promise<RollbackResult> 
       "PHASE_PRECONDITION",
       "This environment has a PostgreSQL maintenance window. Run opscrew provision to finish or recover it before rolling back the app.",
     );
-  if (pause?.reason === "move" || pause?.reason === "promote") throw moveRefusal(run, pause.since);
+  if (pause?.reason === "move") throw moveRefusal(run, pause.since);
+  if (pause?.reason === "promote") throw promoteRefusal(run, pause.since);
   if (pause?.reason === "rotation") throw await rotationRefusal(run, pause);
   const branch = workflowBranch(plan, github.defaultBranch);
   const workflowFile = await requireApplied(deps, {
@@ -748,9 +764,11 @@ export async function rollbackServer(run: RollbackRun): Promise<RollbackResult> 
     pauseBefore?.reason === "rotation"
   ) {
     await restoreDeployPause(deps, github, plan, pauseBefore);
-    throw pauseBefore.reason === "move" || pauseBefore.reason === "promote"
+    throw pauseBefore.reason === "move"
       ? moveRefusal(run, pauseBefore.since)
-      : await rotationRefusal(run, pauseBefore);
+      : pauseBefore.reason === "promote"
+        ? promoteRefusal(run, pauseBefore.since)
+        : await rotationRefusal(run, pauseBefore);
   }
   const outcome = await dispatchRollback(run, github, {
     workflowFile,

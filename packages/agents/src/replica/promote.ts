@@ -37,7 +37,6 @@ import { failureReason } from "../destroy/deletion";
 import { failureDetail, reloadAgent, writeMask } from "../move/app-env";
 import { type MoveShell, moveShell } from "../move/shells";
 import { setupGitHub } from "../provision/credentials";
-import { REBUILD_COMMAND } from "../provision/replica";
 import { serverOps, waitAppHealthy } from "../retarget/server-ops";
 import { sizeText } from "../retarget/texts";
 import {
@@ -55,27 +54,35 @@ import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secret
 import { deployPauseOf, setDeployPause, waitForDeploys } from "../shared/deploy-pause";
 import { codeOf, hintOf } from "../shared/errors";
 import { typedApprovalRefused } from "../snapshot/restore-checks";
-import { primaryServer, type ReplicatedService, standbyCopyOf } from "./bootstrap";
-import { fence, promote, proveWrite } from "./commands";
+import {
+  primaryServer,
+  type ReplicatedService,
+  reachableHint,
+  readStandby,
+  runAudited,
+  standbyCopyOf,
+} from "./bootstrap";
+import {
+  fence,
+  PROMOTE_COMMAND,
+  promote,
+  proveWrite,
+  REBUILD_COMMAND,
+  type ServerCommand,
+  shownCommand,
+} from "./commands";
 import {
   type PrimaryReading,
   parsePrimaryReading,
-  parseStandbyReading,
   primaryScript,
   readingCommand,
   type StandbyReading,
-  standbyScript,
 } from "./readings";
-import {
-  againCommand,
-  auditedStep,
-  chooseReplica,
-  type ReplicaCommandOptions,
-  shownCommand,
-} from "./rebuild";
+import { againCommand, chooseReplica, type ReplicaCommandOptions } from "./rebuild";
 
-/** The command that promotes a database's standby. */
-export const PROMOTE_COMMAND = "npx opscrew db promote";
+/** The command that moves the app to another server, and its guide. */
+const RETARGET_COMMAND = "npx opscrew retarget";
+const RETARGET_GUIDE = "https://docs.opscrew.dev/retarget/";
 
 /** One env file on a server, with each variable whose value the promotion changes. */
 interface EnvFileChange {
@@ -223,31 +230,27 @@ function restartCommand(plan: DeployPlan, services: readonly string[]): string {
   return `cd ${appDir(plan)} && docker compose up -d --no-deps --force-recreate ${services.join(" ")}`;
 }
 
+/** {@link runAudited} as each step of the promotion runs: its hint names `again`. */
+function auditedStep(
+  deps: Pick<PhaseDeps, "audit" | "redactor">,
+  shell: MoveShell,
+  command: ServerCommand,
+  what: { action: string; failed: string; again: string },
+): Promise<void> {
+  return runAudited(deps, shell, command, {
+    action: what.action,
+    phase: "provision",
+    failed: what.failed,
+    hint: reachableHint(shell.name, what.again),
+  });
+}
+
 /** What the old primary's server answered to the primary's readings. */
 interface PrimaryProbe {
   /** False when it did not answer over SSH. */
   reachable: boolean;
   /** The readings, when its database answered them. */
   reading?: PrimaryReading;
-}
-
-/** The standby's readings; it must answer them. */
-async function readStandby(
-  shell: MoveShell,
-  target: { app: string; db: string },
-): Promise<StandbyReading> {
-  const result = await shell.remote.run(readingCommand(target), {
-    input: standbyScript(),
-    timeoutMs: 60_000,
-  });
-  if (result.exitCode === 255 || result.timedOut === true) {
-    throw new OpsCrewError(
-      "COMMAND_FAILED",
-      `OpsCrew could not reach ${serverWords(shell.name)}, where the standby of ${target.db} runs, over SSH. Nothing was changed.`,
-      { hint: "Check that it is on and reachable, then run the command again." },
-    );
-  }
-  return parseStandbyReading(result);
 }
 
 /** The old primary's readings, read-only; its server unreachable, or its database not answering. */
@@ -339,7 +342,10 @@ export async function promoteReplica(
       },
     );
   }
-  const after = promotedPlan(plan, service, record, deps.clock.now().toISOString());
+  // The promotion's time: its pause's start and the old primary's fencedAt (provision resumes the
+  // deploys once the published plan records a fence at or after the pause).
+  const at = deps.clock.now().toISOString();
+  const after = promotedPlan(plan, service, record, at);
   const switches = await serverSwitches(deps, plan, after);
   const github = await setupGitHub(deps, await requireGitRepo(deps), services);
   const pause = await deployPauseOf(github, plan);
@@ -359,12 +365,16 @@ export async function promoteReplica(
   const standbyReading = await readStandby(standby, target);
   const promoted = !standbyReading.inRecovery;
   const probe = await probePrimary(primary, standbyCopyOf(plan, service));
+  // The app's own server failed with the old primary on it: nothing reaches it, so the app is
+  // pointed at the new primary only where it runs elsewhere, and it needs a server again.
+  const appServerDown = from === APP_SERVER && !probe.reachable;
+  const reached = appServerDown ? switches.filter((s) => s.server !== APP_SERVER) : switches;
   const commands = {
     fence: fence({ ...target, pooler: postgresPooler(service) }),
     promote: promote(target),
     proveWrite: proveWrite(target),
     pooler: postgresPooler(service)
-      ? `cd ${appDir(plan)} && docker compose restart ${poolerName(service)}`
+      ? `cd ${appDir(plan)} && docker compose up -d --no-deps --force-recreate ${poolerName(service)}`
       : undefined,
   };
   const binding = {
@@ -380,11 +390,12 @@ export async function promoteReplica(
       commands.proveWrite,
       ...(commands.pooler === undefined ? [] : [commands.pooler]),
     ],
-    servers: switches.map(({ server, files, restart }) => ({
+    servers: reached.map(({ server, files, restart }) => ({
       server,
       files: files.map(({ file, changes }) => ({ file, names: [...changes.keys()] })),
       restart: restartCommand(plan, restart),
     })),
+    ...(appServerDown ? { appServer: "unreachable" } : {}),
   };
   const hash = sha256Hex(canonicalJson(binding));
   const health = `http://app:${plan.app.port}${plan.app.healthPath}`;
@@ -415,14 +426,16 @@ export async function promoteReplica(
     ...(commands.pooler === undefined
       ? []
       : [
-          `On ${newWords}, as deploy (restarts ${db}'s pooler, so it opens fresh connections):`,
+          `On ${newWords}, as deploy (creates ${db}'s pooler again, so it reads its env file as it is now and opens fresh connections):`,
           `  ${commands.pooler}`,
         ]),
-    ...switches.flatMap(({ server, files, restart }) => [
+    ...reached.flatMap(({ server, files, restart }) => [
       `On ${serverWords(server)}, as deploy: ${files.map(({ file, changes }) => `${file} (${[...changes.keys()].join(", ")})`).join(", ")} get ${db}'s address on ${newWords}, then the app's processes are created again on them:`,
       `  ${restartCommand(plan, restart)}`,
     ]),
-    `On the app's server: a health check of ${health}.`,
+    appServerDown
+      ? `The app's server, where ${db}'s old primary ran, can't be reached, so OpsCrew neither points the app there at ${db} on ${newWords} nor checks its health. The app has no server until you move it with \`${RETARGET_COMMAND}\` (${RETARGET_GUIDE}).`
+      : `On the app's server: a health check of ${health}.`,
     `Then opscrew/plan.yaml is rewritten: ${db}'s server is ${to}, its replica.server ${from}, deployment.replicas.${db} records ${from} as the old primary, stopped (fencedAt), and deployment.placement.${db} is ${to}.`,
     `Run \`npx opscrew provision\` afterwards: it publishes the files and resumes the deploys. \`${REBUILD_COMMAND}\` then makes ${oldWords} the standby again.`,
     `If a step fails, OpsCrew stops, says what it did, and \`${again}\` goes on from there; opscrew/plan.yaml changes only at the end.`,
@@ -454,12 +467,13 @@ export async function promoteReplica(
       confirmPhrase: from,
     });
     if (!off.approved) {
-      throw typedApprovalRefused(
-        `${db} was not promoted: ${oldWords} was not confirmed off`,
-        off.reason,
-        again,
-        from,
-        hash,
+      // A script types the old server with --confirm-off, beside the standby's --confirm.
+      throw new OpsCrewError(
+        "APPROVAL_REFUSED",
+        `${db} was not promoted: ${oldWords} was not confirmed off${off.reason === undefined ? "" : `: ${off.reason}`}. Nothing was changed.`,
+        {
+          hint: `Run \`${again}\` again and type ${to}, then ${from} (in a script: --confirm ${to} --confirm-off ${from} --approve ${hash}).`,
+        },
       );
     }
   }
@@ -484,10 +498,7 @@ export async function promoteReplica(
   const sleep = services.sleep ?? realSleep;
   try {
     deps.reporter.step(`Pausing the deploys of ${key}`);
-    await setDeployPause(deps, github, plan, {
-      reason: "promote",
-      since: deps.clock.now().toISOString(),
-    });
+    await setDeployPause(deps, github, plan, { reason: "promote", since: at });
     done.push("the app's deploys paused");
     await waitForDeploys(deps, github, plan, services, {
       outcome: `${db} was not promoted.`,
@@ -530,7 +541,7 @@ export async function promoteReplica(
         },
       );
     }
-    for (const { server, files, restart } of switches) {
+    for (const { server, files, restart } of reached) {
       const at = await shell(server);
       deps.reporter.step(
         `Pointing ${plan.app.name} on ${serverWords(server)} at ${db} on ${newWords}`,
@@ -553,35 +564,41 @@ export async function promoteReplica(
       );
       done.push(`the app on ${serverWords(server)} pointed at ${db} on ${newWords}`);
     }
-    deps.reporter.step("Checking that the app answers (up to 5 minutes)");
-    await waitAppHealthy((await shell(APP_SERVER)).remote, plan.app.port, plan.app.healthPath, {
-      ...serverOps(plan, deps.redactor),
-      edge: edgeProxy(plan),
-      sleep,
-      ...(services.now === undefined ? {} : { now: services.now }),
-    });
-    await audit("check the app's health", APP_SERVER, health);
+    if (!appServerDown) {
+      deps.reporter.step("Checking that the app answers (up to 5 minutes)");
+      await waitAppHealthy((await shell(APP_SERVER)).remote, plan.app.port, plan.app.healthPath, {
+        ...serverOps(plan, deps.redactor),
+        edge: edgeProxy(plan),
+        sleep,
+        ...(services.now === undefined ? {} : { now: services.now }),
+      });
+      await audit("check the app's health", APP_SERVER, health);
+    }
   } catch (error) {
     throw stopped(error);
   }
-  const fencedAt = deps.clock.now().toISOString();
-  const next = promotedPlan(plan, service, record, fencedAt);
-  await writePlanIfChanged(deps, next);
+  await writePlanIfChanged(deps, after);
   await deps.audit.append({
     kind: "phase",
     actor: "opscrew",
     action: `record the promotion of ${db}`,
     phase: "provision",
     target: `server ${to}`,
-    detail: `${db} runs on ${to}; the old primary on ${from} is fenced since ${fencedAt}`,
+    detail: `${db} runs on ${to}; the old primary on ${from} is fenced since ${at}`,
   });
-  deps.reporter.success(
-    `${db} runs on ${newWords} now, and the app answers there. Its old primary on ${oldWords} is stopped for good.`,
-  );
+  if (appServerDown) {
+    deps.reporter.warn(
+      `${db} runs on ${newWords} now. The app has no server: its own server, where ${db}'s old primary ran, is off. Move the app to a new server with \`${RETARGET_COMMAND}\` (${RETARGET_GUIDE}); it gets ${db}'s address on ${newWords} there.`,
+    );
+  } else {
+    deps.reporter.success(
+      `${db} runs on ${newWords} now, and the app answers there. Its old primary on ${oldWords} is stopped for good.`,
+    );
+  }
   deps.reporter.info(
     `Run \`npx opscrew provision\`: it publishes the rewritten files and resumes the deploys of ${key}, which stay paused until then. Then \`${REBUILD_COMMAND}\` makes ${oldWords} the standby of ${db} again.`,
   );
-  return next;
+  return after;
 }
 
 /** Rewrites `file` in the app's folder on `shell`'s server with `changes`, owner-only, in one step. */

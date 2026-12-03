@@ -16,6 +16,7 @@ import {
   replicaMajor,
   STREAMING_WAIT_MS,
   standbyCopyOf,
+  waitForStreaming,
   withReplicaRecord,
 } from "./bootstrap";
 import { copyStandby } from "./commands";
@@ -37,6 +38,7 @@ function copyRun(w: World): CopyRun {
     sizeBytes: 52_428_800,
     phase: "provision",
     again: "opscrew provision",
+    fromScratch: false,
     sleep: w.services.sleep as CopyRun["sleep"],
     now: w.services.now as CopyRun["now"],
   };
@@ -141,11 +143,18 @@ describe("copyAndWait", () => {
       code: "COMMAND_FAILED",
       message:
         "The standby of db on server standby was copied but does not stream from server data after 10 minutes (catchup).",
-      hint: expect.stringContaining(
-        "then run `opscrew provision` again: once it streams, OpsCrew records it without copying again.",
-      ),
+      hint: "Check its log (`docker compose logs db` in the app's folder on server standby), then run `opscrew provision` again: it keeps the copy, and once the standby streams it records it without copying again. If it never does, run `npx opscrew db replica rebuild`.",
     });
     expect(w.slept.reduce((sum, ms) => sum + ms, 0)).toBe(STREAMING_WAIT_MS);
+
+    // The rebuild's run copies again from scratch, and says so.
+    const rebuild = await waitForStreaming(
+      { ...copyRun(w), again: "npx opscrew db replica rebuild", fromScratch: true },
+      17,
+    ).catch((e: unknown) => e);
+    expect(rebuild).toMatchObject({
+      hint: "Check its log (`docker compose logs db` in the app's folder on server standby), then run `npx opscrew db replica rebuild` again: it empties the folder and copies again.",
+    });
   });
 
   it("stops on a failed copy with the redacted error, audited, without waiting", async () => {
@@ -161,7 +170,7 @@ describe("copyAndWait", () => {
     expect(error).toMatchObject({
       code: "COMMAND_FAILED",
       message: expect.stringMatching(/^Could not copy db to its standby on server standby: /),
-      hint: expect.stringContaining("it drops a slot the failed copy left before it copies again"),
+      hint: "Check that server standby is reachable and db runs on server data, then run `opscrew provision` again: it copies again while the standby's data folder is still empty; if the failed copy left files there, it says so, and `npx opscrew db replica rebuild` empties the folder and copies again.",
     });
     expect(String((error as Error).message)).not.toContain(secret);
     expect(w.slept).toEqual([]);

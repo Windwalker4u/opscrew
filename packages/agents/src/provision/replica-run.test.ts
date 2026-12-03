@@ -149,6 +149,20 @@ async function setup() {
 }
 
 describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL standby", () => {
+  it("with --plan-only shows the cap it computes and doesn't write it into opscrew/plan.yaml", async () => {
+    const s = await setup();
+    await runProvision(s.deps, { services: s.services, planOnly: true });
+
+    const db = (await readArtifact("plan", s.deps.paths.files.plan)).services.find(
+      (service) => service.name === "db",
+    );
+    expect(db?.replica).toEqual({ server: "standby" });
+    const cap =
+      "db's replica.maxSlotWalKeepGb is 8 in this plan: the primary keeps at most 8 GB of changes for a standby that fell behind (the smaller of 10 GB and 20 % of server data's 40 GB disk). --plan-only changes nothing, so the run that applies writes it into opscrew/plan.yaml.";
+    expect(s.deps.reporter.text()).toContain(cap);
+    expect(s.deps.reporter.text()).not.toContain("OpsCrew set db's replica.maxSlotWalKeepGb");
+  });
+
   it("fills the cap into the plan, says so in its output and approval, and waits for the deploy", async () => {
     const s = await setup();
     await runProvision(s.deps, { services: s.services });

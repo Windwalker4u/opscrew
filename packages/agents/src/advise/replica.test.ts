@@ -3,7 +3,7 @@
  * with the fixed `SELECT`s and audited, a warning at `unreserved` and an explanation at `lost`; an
  * unreachable primary is not read, with why, and the rest goes on.
  */
-import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { networked, splitPlan } from "../network/__fixtures__/plans";
 import { primaryScript, READING_MARK, readingCommand } from "../replica/readings";
@@ -29,18 +29,16 @@ function reading(walStatus: string, safeWalSize: string): string {
 /** Postgres `db` on server `data`, its standby on server `app`, recorded as streaming. */
 function replicaPlan(record: { fencedAt?: string } = {}): DeployPlan {
   const base = splitPlan();
-  const plan = deployed(
+  // Recorded before the first parse: a standby on the app's server needs its record.
+  return deployed(
     networked({
       ...base,
       services: base.services.map((s) =>
         s.name === "db" ? { ...s, replica: { server: "app", maxSlotWalKeepGb: 8 } } : s,
       ),
+      deployment: { ...base.deployment, replicas: { db: { server: "app", major: 17, ...record } } },
     }).plan,
   );
-  return DeployPlanSchema.parse({
-    ...plan,
-    deployment: { ...plan.deployment, replicas: { db: { server: "app", major: 17, ...record } } },
-  });
 }
 
 async function advise(plan: DeployPlan, data?: string) {

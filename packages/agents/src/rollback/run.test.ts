@@ -489,6 +489,27 @@ describe("opscrew rollback on a server", () => {
       expect(paused(world)).toEqual({ "shop/prod": entry });
     });
 
+    it("while a database's promotion pauses the deploys, in its own words", async () => {
+      const { world } = await prodWorld();
+      const entry = { reason: "promote", since: "2026-10-11T11:30:00.000Z" };
+      world.github.variables.set(DEPLOY_PAUSED_VARIABLE, JSON.stringify({ "shop/prod": entry }));
+      const error = await failure(world.run());
+      expect(error.code).toBe("PHASE_PRECONDITION");
+      expect(error.message).toBe(
+        "The deploys of prod are paused since 2026-10-11T11:30:00.000Z for a database's promotion: `opscrew provision --env prod` ends it once it publishes the rewritten files, and a rollback must not deploy files from before the promotion, which point the app at the old primary. Nothing was changed.",
+      );
+      expect(error.hint).toBe(
+        "Merge the promotion's pull request and run `opscrew provision --env prod`, which resumes the deploys. Then run `opscrew rollback --env prod` again.",
+      );
+      expect(error.message).not.toContain("move");
+      // Nothing changed (the database's promotion is named, so not nothingChanged's words check).
+      expect(world.handler.requests).toEqual([]);
+      expect(world.events).toEqual([]);
+      expect(world.github.dispatches).toEqual([]);
+      expect(await readRollback(world.deps.paths)).toBeUndefined();
+      expect(paused(world)).toEqual({ "shop/prod": entry });
+    });
+
     it("keeps a PostgreSQL release pause and does not dispatch an older rollback workflow", async () => {
       const { world } = await prodWorld();
       const entry = {

@@ -9,7 +9,7 @@
  * A plan without `replica` and without `deployment.replicas` makes no call and changes nothing.
  */
 import type { ComputeCatalog, RemoteExec } from "@opscrew/contracts";
-import { canonicalJson, OpsCrewError, realSleep, sha256Hex } from "@opscrew/core";
+import { canonicalJson, realSleep, sha256Hex } from "@opscrew/core";
 import {
   APP_SERVER,
   type CloudProvider,
@@ -21,46 +21,46 @@ import {
   replicaSlot,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { failureDetail } from "../move/app-env";
 import { type MoveShell, moveShell, runningServices } from "../move/shells";
 import { providerProfile } from "../providers";
 import {
+  type CopyRun,
   copyAndWait,
   primaryReady,
   primaryServer,
   type ReplicatedService,
   readPrimary,
+  readStandbyFolder,
   replicaMajor,
+  replicatedServices,
+  runAudited,
   STREAMING_WAIT_MS,
   standbyCopyOf,
+  waitForStreaming,
   withReplicaRecord,
 } from "../replica/bootstrap";
-import { copyStandby, dropSlot, type ServerCommand } from "../replica/commands";
+import {
+  copyStandby,
+  dropSlot,
+  REBUILD_COMMAND,
+  type ServerCommand,
+  shownCommand,
+} from "../replica/commands";
 import type { PrimaryReading } from "../replica/readings";
 import { sizeText } from "../retarget/texts";
 import { hasDeployment, serverWords, writePlanIfChanged } from "../shared";
 import { requestApproval } from "../shared/approvals";
 import type { ProvisionServices } from "./types";
 
-/** The command that copies a standby again, from scratch. */
-export const REBUILD_COMMAND = "npx opscrew db replica rebuild";
-
 /** The command that copies the standby the first time. */
 const PROVISION_COMMAND = "opscrew provision";
 
 /** The most changes, in GB, the primary keeps for its standby, whatever its disk. */
+// TODO(lead): replace with plan-schema's DEFAULT_MAX_SLOT_WAL_KEEP_GB (057-fixB) at merge.
 const MAX_CAP_GB = 10;
 
 /** The share of the primary's disk the kept changes may take. */
 const CAP_SHARE = 0.2;
-
-/** The plan's enabled PostgreSQLs with a standby. */
-function replicated(plan: DeployPlan): ReplicatedService[] {
-  return plan.services.filter(
-    (service): service is ReplicatedService =>
-      service.enabled && postgresReplica(service) !== undefined,
-  );
-}
 
 /** The records of standbys the plan no longer has, with the service they belong to (if any). */
 function removed(plan: DeployPlan): { db: string; record: ReplicaRecord; service?: PlanService }[] {
@@ -94,6 +94,8 @@ export interface ReplicaPlanInput {
   ownShell: (server: string) => RemoteExec | undefined;
   /** The deploy user's shell on one of the app's servers (`moveShell`). */
   shell: (server: string) => Promise<MoveShell>;
+  /** `--plan-only`: the caps are shown, and `opscrew/plan.yaml` gets them from the run that applies. */
+  planOnly?: boolean;
 }
 
 /**
@@ -147,12 +149,39 @@ async function withCaps(
       disk === undefined
         ? `OpsCrew can't tell the size of ${serverWords(primary)}'s disk, so it keeps the most, ${MAX_CAP_GB} GB`
         : `the smaller of ${MAX_CAP_GB} GB and 20 % of ${serverWords(primary)}'s ${disk} GB disk`;
+    const keeps = `the primary keeps at most ${cap} GB of changes for a standby that fell behind (${why})`;
     lines.push(
-      `OpsCrew set ${service.name}'s replica.maxSlotWalKeepGb to ${cap} in opscrew/plan.yaml: the primary keeps at most ${cap} GB of changes for a standby that fell behind (${why}).`,
+      input.planOnly === true
+        ? `${service.name}'s replica.maxSlotWalKeepGb is ${cap} in this plan: ${keeps}. --plan-only changes nothing, so the run that applies writes it into opscrew/plan.yaml.`
+        : `OpsCrew set ${service.name}'s replica.maxSlotWalKeepGb to ${cap} in opscrew/plan.yaml: ${keeps}.`,
     );
     services.push({ ...service, replica: { ...replica, maxSlotWalKeepGb: cap } });
   }
   return { plan: lines.length === 0 ? plan : { ...plan, services }, lines };
+}
+
+/**
+ * `plan` without the caps {@link planReplicas} filled in: each service whose standby had no
+ * `maxSlotWalKeepGb` in `before` has none again (what a `--plan-only` run may write).
+ */
+export function withoutFilledCaps(plan: DeployPlan, before: DeployPlan): DeployPlan {
+  const filled = new Set(
+    before.services
+      .filter((service) => {
+        const replica = postgresReplica(service);
+        return replica !== undefined && replica.maxSlotWalKeepGb === undefined;
+      })
+      .map((service) => service.name),
+  );
+  if (filled.size === 0) return plan;
+  return {
+    ...plan,
+    services: plan.services.map((service) => {
+      if (!filled.has(service.name) || service.replica === undefined) return service;
+      const { maxSlotWalKeepGb: _filled, ...replica } = service.replica;
+      return { ...service, replica };
+    }),
+  };
 }
 
 /**
@@ -233,10 +262,11 @@ export async function planReplicas(
   plan: DeployPlan,
   input: ReplicaPlanInput,
 ): Promise<{ plan: DeployPlan; lines: string[] }> {
-  if (replicated(plan).length === 0 && removed(plan).length === 0) return { plan, lines: [] };
+  if (replicatedServices(plan).length === 0 && removed(plan).length === 0)
+    return { plan, lines: [] };
   const capped = await withCaps(plan, input);
   const lines = [...capped.lines];
-  for (const service of replicated(capped.plan)) {
+  for (const service of replicatedServices(capped.plan)) {
     if (capped.plan.deployment.replicas?.[service.name] !== undefined) continue;
     const reading = await deployedReading(capped.plan, service, input);
     lines.push(...addedLines(deps, capped.plan, service, reading));
@@ -264,22 +294,6 @@ function commandsHash(
   );
 }
 
-/** A command as an approval shows it: its text, and the SQL on its standard input. */
-function shown(command: ServerCommand): string[] {
-  return [
-    `  ${command.command}`,
-    ...(command.input === undefined
-      ? []
-      : [
-          "  with this SQL on its standard input:",
-          ...command.input
-            .trimEnd()
-            .split("\n")
-            .map((l) => `    ${l}`),
-        ]),
-  ];
-}
-
 /** What a replica's step after the deploy reaches the servers with. */
 interface ReplicaStep {
   deps: PhaseDeps;
@@ -290,9 +304,11 @@ interface ReplicaStep {
 
 /**
  * The standby of `service` once the deploy turned replication on: refused (a warning) when its
- * record is fenced or the primary's slot is `lost`; recorded when it streams already; otherwise
- * copied after one `remote-exec` approval, then awaited and recorded. Returns the plan, with the
- * record when one was made.
+ * record is fenced or the primary's slot is `lost`; recorded when it streams already. Otherwise
+ * its data folder is read first: a finished copy (an earlier run whose wait ran out) is awaited
+ * and recorded, its slot kept; files of a copy that failed part way are left to the rebuild (a
+ * warning; its slot kept too); an empty folder is copied after one `remote-exec` approval, then
+ * awaited and recorded. Returns the plan, with the record when one was made.
  * @throws PlanRefusedError when the copy is not approved (nothing runs); OpsCrewError
  * `COMMAND_FAILED` when a command fails or the standby does not stream in time.
  */
@@ -329,8 +345,34 @@ async function standbyStep(
     return plan;
   }
   const done: ReplicaRecord = { server: replica.server, major: replicaMajor(service) };
-  if (reading.standby.state !== "streaming") {
-    const standby = await step.shell(replica.server);
+  const standby = await step.shell(replica.server);
+  const run: CopyRun = {
+    deps,
+    copy,
+    primary,
+    standby,
+    sizeBytes: reading.databaseBytes,
+    phase: "provision",
+    again: PROVISION_COMMAND,
+    fromScratch: false,
+    sleep: step.sleep,
+    now: step.now,
+  };
+  const folder =
+    reading.standby.state === "streaming" ? "copy" : await readStandbyFolder(deps, standby, copy);
+  if (folder === "other") {
+    deps.reporter.warn(
+      `The data folder of ${db} on ${standbyWords} holds files but no finished copy (a copy that failed part way), so OpsCrew neither copies ${db} there nor drops its slot ${copy.slot} on ${primaryWords}. Run \`${REBUILD_COMMAND}\`: it empties the folder and copies ${db} again.`,
+    );
+    return plan;
+  }
+  if (reading.standby.state !== "streaming" && folder === "copy") {
+    // A copy an earlier run made: its slot holds what it needs, so it is only awaited.
+    deps.reporter.info(
+      `The data folder of ${db} on ${standbyWords} holds a finished copy already, so OpsCrew waits for it to stream instead of copying again.`,
+    );
+    await waitForStreaming(run, done.major);
+  } else if (folder === "empty") {
     const { onPrimary, onStandby } = copyStandby(copy);
     const hash = commandsHash(deps, plan, "copy", [
       { server: primary.name, command: onPrimary },
@@ -341,9 +383,9 @@ async function standbyStep(
       details: [
         `${db} on ${primaryWords} is copied to its standby on ${standbyWords} over the private network (${sizeText(reading.databaseBytes)}). ${db} keeps running, and nothing on ${primaryWords} is deleted.`,
         `On ${primaryWords}, as deploy (drops the replication slot ${copy.slot} when a copy that failed left it unused):`,
-        ...shown(onPrimary),
+        ...shownCommand(onPrimary),
         `On ${standbyWords}, as deploy (copies ${db} with pg_basebackup in a one-off container of the same image, logged in as replicator with the password the container reads from its env file, then starts ${db} on the copy):`,
-        ...shown(onStandby),
+        ...shownCommand(onStandby),
         `Then OpsCrew waits up to ${STREAMING_WAIT_MS / 60_000} minutes for the standby to stream, and records it in deployment.replicas.${db} in opscrew/plan.yaml.`,
       ].join("\n"),
       hash,
@@ -354,20 +396,7 @@ async function standbyStep(
         scripted: false,
       },
     });
-    await copyAndWait(
-      {
-        deps,
-        copy,
-        primary,
-        standby,
-        sizeBytes: reading.databaseBytes,
-        phase: "provision",
-        again: PROVISION_COMMAND,
-        sleep: step.sleep,
-        now: step.now,
-      },
-      done.major,
-    );
+    await copyAndWait(run, done.major);
   }
   const next = withReplicaRecord(plan, db, done);
   await writePlanIfChanged(deps, next);
@@ -433,7 +462,7 @@ async function removalStep(
     details: [
       `The standby of ${db} on ${serverWords(record.server)} is removed. Its replication slot ${slot} on ${primaryWords} keeps changes for it, so OpsCrew drops it (only when no standby uses it). ${db}'s data is not touched.`,
       `On ${primaryWords}, as deploy:`,
-      ...shown(command),
+      ...shownCommand(command),
       `Then deployment.replicas.${db} is cleared in opscrew/plan.yaml.`,
     ].join("\n"),
     hash: commandsHash(deps, plan, "drop-slot", [{ server: primary.name, command }]),
@@ -445,29 +474,14 @@ async function removalStep(
     },
   });
   deps.reporter.step(`Dropping the replication slot ${slot} of ${db} on ${primaryWords}`);
-  const result = await primary.remote.run(command.command, {
-    ...(command.input !== undefined ? { input: command.input } : {}),
-    timeoutMs: 60_000,
-  });
-  const failed = result.exitCode !== 0 || result.timedOut === true;
-  await deps.audit.append({
-    kind: "remote-exec",
-    actor: "opscrew",
+  await runAudited(deps, primary, command, {
     action: `drop the replication slot ${slot} of ${db}`,
     phase: "provision",
-    target: `server ${primary.name}`,
-    decision: failed ? "refused" : "approved",
-    detail: failed ? `failed with exit code ${result.exitCode}` : "its standby was removed",
+    failed: `Could not drop the replication slot ${slot} of ${db}`,
+    hint: `Check that ${db} runs on ${primaryWords}, then run \`${PROVISION_COMMAND}\` again.`,
+    detail: "its standby was removed",
+    timeoutMs: 60_000,
   });
-  if (failed) {
-    throw new OpsCrewError(
-      "COMMAND_FAILED",
-      `Could not drop the replication slot ${slot} of ${db} on ${primaryWords}${failureDetail(result, deps.redactor)}.`,
-      {
-        hint: `Check that ${db} runs on ${primaryWords}, then run \`${PROVISION_COMMAND}\` again.`,
-      },
-    );
-  }
   const next = await forget("its slot was dropped");
   deps.reporter.success(`Dropped the replication slot of ${db}'s removed standby.`);
   return next;
@@ -483,7 +497,7 @@ export async function provisionReplicas(
 ): Promise<DeployPlan> {
   let { plan } = input;
   const { services } = input;
-  const standbys = replicated(plan);
+  const standbys = replicatedServices(plan);
   const gone = removed(plan);
   if (standbys.length === 0 && gone.length === 0) return plan;
   const step: ReplicaStep = {

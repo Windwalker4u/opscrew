@@ -14,8 +14,8 @@ import {
 import { describe, expect, it } from "vitest";
 import type { MoveShell } from "../move/shells";
 import { type ReplicaWorld, replicaWorld } from "../replica/__fixtures__/world";
-import { copyStandby } from "../replica/commands";
-import { planReplicas, provisionReplicas } from "./replica";
+import { copyStandby, standbyFolder } from "../replica/commands";
+import { planReplicas, provisionReplicas, withoutFilledCaps } from "./replica";
 
 /** A catalogue with one type, `cx23` in `nbg1`, of `diskGb`. */
 function catalog(diskGb: number) {
@@ -104,6 +104,22 @@ describe("planReplicas: the cap", () => {
     // 25 GB: 20 % is 5.
     expect(db(plan)?.replica?.maxSlotWalKeepGb).toBe(5);
     expect(w.servers.data.calls[0]).toEqual({ command: "df -Pk /srv/data" });
+  });
+
+  it("with --plan-only says the cap is in this plan only, and withoutFilledCaps takes it out again", async () => {
+    const w = await replicaWorld();
+    const { plan, lines: said } = await planReplicas(w.deps, w.plan, {
+      ...input(w),
+      planOnly: true,
+    });
+    expect(db(plan)?.replica?.maxSlotWalKeepGb).toBe(8);
+    expect(said[0]).toBe(
+      "db's replica.maxSlotWalKeepGb is 8 in this plan: the primary keeps at most 8 GB of changes for a standby that fell behind (the smaller of 10 GB and 20 % of server data's 40 GB disk). --plan-only changes nothing, so the run that applies writes it into opscrew/plan.yaml.",
+    );
+    expect(db(withoutFilledCaps(plan, w.plan))?.replica).toEqual({ server: "standby" });
+    // A cap the plan gave stays.
+    const given = await replicaWorld({ cap: 3 });
+    expect(db(withoutFilledCaps(given.plan, given.plan))?.replica?.maxSlotWalKeepGb).toBe(3);
   });
 
   it("keeps a cap the plan gives", async () => {
@@ -221,7 +237,11 @@ describe("provisionReplicas: the copy", () => {
     expect(request?.details).toContain(
       "Then OpsCrew waits up to 10 minutes for the standby to stream, and records it in deployment.replicas.db in opscrew/plan.yaml.",
     );
-    expect(w.servers.standby.calls).toEqual([{ command: commands.onStandby.command }]);
+    // The look into its folder (read-only, empty), then the copy.
+    expect(w.servers.standby.calls).toEqual([
+      { command: standbyFolder({ app: "shop", db: "db" }).command },
+      { command: commands.onStandby.command },
+    ]);
 
     expect(plan.deployment.replicas).toEqual({ db: { server: "standby", major: 17 } });
     expect((await written(w)).deployment.replicas).toEqual({
@@ -259,7 +279,10 @@ describe("provisionReplicas: the copy", () => {
         "The copy of db to its standby was not approved. Nothing was changed on the servers.",
       hint: "Run `opscrew provision` again when you are ready.",
     });
-    expect(w.servers.standby.calls).toEqual([]);
+    // Only the read-only look into the standby's folder.
+    expect(w.servers.standby.calls).toEqual([
+      { command: standbyFolder({ app: "shop", db: "db" }).command },
+    ]);
     // Only the read-only look and readings on the primary.
     expect(w.servers.data.calls.every((c) => !c.input?.includes("pg_drop_replication_slot"))).toBe(
       true,
@@ -291,6 +314,50 @@ describe("provisionReplicas: the copy", () => {
       "pg_drop_replication_slot(slot_name)",
     ]);
     expect(w.servers.data.slot).toEqual({ active: true, walStatus: "reserved" });
+  });
+
+  it("keeps the slot and names the rebuild when a failed copy left files in the standby's folder", async () => {
+    const w = await replicaWorld();
+    w.servers.data.ready = true;
+    w.servers.data.slot = { active: false, walStatus: "reserved" };
+    w.servers.standby.partial = true;
+    const plan = await provisionReplicas(w.deps, { plan: w.plan, services: w.services });
+
+    expect(plan).toBe(w.plan);
+    expect(w.handler.requests).toEqual([]);
+    expect(w.servers.data.slot).toEqual({ active: false, walStatus: "reserved" });
+    expect(w.servers.data.calls.some((c) => c.input?.includes("pg_drop_replication_slot"))).toBe(
+      false,
+    );
+    // Only the read-only look into the folder on the standby's server.
+    expect(w.servers.standby.calls.map((c) => c.command)).toEqual([
+      expect.stringContaining('-c \'if [ -f "$PGDATA/standby.signal" ]'),
+    ]);
+    expect(lines(w, "warn")).toEqual([
+      "The data folder of db on server standby holds files but no finished copy (a copy that failed part way), so OpsCrew neither copies db there nor drops its slot opscrew_standby on server data. Run `npx opscrew db replica rebuild`: it empties the folder and copies db again.",
+    ]);
+    expect((await written(w)).deployment.replicas).toBeUndefined();
+  });
+
+  it("waits for a finished copy an earlier run left, keeping its slot, and records it", async () => {
+    const w = await replicaWorld();
+    w.servers.data.ready = true;
+    // The earlier copy finished, but its wait ran out before the standby streamed.
+    w.servers.standby.copied = true;
+    w.servers.data.slot = { active: false, walStatus: "reserved" };
+    w.servers.data.seen = "catchup";
+    const plan = await provisionReplicas(w.deps, { plan: w.plan, services: w.services });
+
+    expect(w.handler.requests).toEqual([]);
+    expect(w.servers.data.calls.some((c) => c.input?.includes("pg_drop_replication_slot"))).toBe(
+      false,
+    );
+    expect(w.servers.standby.calls.some((c) => c.command.includes("pg_basebackup"))).toBe(false);
+    expect(lines(w, "info")[0]).toBe(
+      "The data folder of db on server standby holds a finished copy already, so OpsCrew waits for it to stream instead of copying again.",
+    );
+    expect(plan.deployment.replicas?.db).toEqual({ server: "standby", major: 17 });
+    expect((await written(w)).deployment.replicas?.db).toEqual({ server: "standby", major: 17 });
   });
 
   it("records a standby that streams already (a wait that timed out), asking nothing", async () => {

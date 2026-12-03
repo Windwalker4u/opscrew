@@ -7,6 +7,7 @@ import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { primaryScript, READING_MARK, readingCommand } from "../replica/readings";
+import { testKeyMaker } from "../testing";
 import { withoutDeploys } from "./__fixtures__/deploys";
 import { APP_HOST, DATA_HOST, type SplitWorld, splitWorld } from "./__fixtures__/split";
 import { componentStatusReport } from "./run";
@@ -37,22 +38,49 @@ const NOT_CONNECTED = answer([], [["opscrew_app", "f", "extended", "-1048576", "
 /** The slot is lost. */
 const LOST = answer([], [["opscrew_app", "f", "lost", "", ""]]);
 
-/** The split world with `db` (on server `data`) streaming to a standby on server `app`. */
+/**
+ * The split world with `db` (on server `data`) streaming to a standby on server `app`; with
+ * `record: "none"`, a standby never copied, on a third Hetzner server `standby` (a standby on the
+ * app's server is always recorded).
+ */
 async function replicaWorld(
   options: { record?: "streaming" | "fenced" | "none"; reading?: string } = {},
 ) {
   const w = await splitWorld();
   const record = options.record ?? "streaming";
-  const plan: DeployPlan = DeployPlanSchema.parse({
-    ...w.plan,
-    services: w.plan.services.map((s) =>
-      s.name === "db" ? { ...s, replica: { server: "app", maxSlotWalKeepGb: 8 } } : s,
-    ),
-    deployment: {
-      ...w.plan.deployment,
-      ...(record === "none"
-        ? {}
-        : {
+  const network = w.plan.network;
+  const dataMember = network?.members.find((m) => m.name === "data");
+  const plan: DeployPlan = DeployPlanSchema.parse(
+    record === "none" && network !== undefined && dataMember !== undefined
+      ? {
+          ...w.plan,
+          servers: [
+            ...(w.plan.servers ?? []),
+            { name: "standby", target: w.plan.servers?.find((s) => s.name === "data")?.target },
+          ],
+          network: {
+            ...network,
+            members: [
+              ...network.members,
+              {
+                name: "standby",
+                address: `${w.prefix}.3`,
+                port: dataMember.port,
+                publicKey: testKeyMaker("standby")().publicKey,
+              },
+            ],
+          },
+          services: w.plan.services.map((s) =>
+            s.name === "db" ? { ...s, replica: { server: "standby", maxSlotWalKeepGb: 8 } } : s,
+          ),
+        }
+      : {
+          ...w.plan,
+          services: w.plan.services.map((s) =>
+            s.name === "db" ? { ...s, replica: { server: "app", maxSlotWalKeepGb: 8 } } : s,
+          ),
+          deployment: {
+            ...w.plan.deployment,
             replicas: {
               db: {
                 server: "app",
@@ -60,9 +88,9 @@ async function replicaWorld(
                 ...(record === "fenced" ? { fencedAt: "2026-10-29T08:00:00.000Z" } : {}),
               },
             },
-          }),
-    },
-  });
+          },
+        },
+  );
   const sql: { host: string; command: string; input: string }[] = [];
   const data = w.servers[DATA_HOST];
   if (data !== undefined) {
@@ -155,7 +183,7 @@ describe("status of a database with a replica", () => {
   it("says a standby not copied yet is copied by provision, without reading it", async () => {
     const w = await replicaWorld({ record: "none" });
     expect(dataBlock(await statusOf(w))).toContain(
-      "    replica on app (hetzner): not copied yet; `npx opscrew provision` copies it",
+      "    replica on standby (hetzner): not copied yet; `npx opscrew provision` copies it",
     );
     expect(w.sql).toEqual([]);
   });

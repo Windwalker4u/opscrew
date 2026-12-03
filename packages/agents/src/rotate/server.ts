@@ -325,8 +325,13 @@ async function requireCurrentStarts(
 ): Promise<void> {
   const { again, flags, begun } = rotation;
   for (const run of runs) {
+    // A standby's step changes only its env file: nothing in its container is read or changed.
     const services = [
-      ...new Map(run.steps.map((step) => [step.service.name, step.service])).values(),
+      ...new Map(
+        run.steps
+          .filter((step) => step.standby !== true)
+          .map((step) => [step.service.name, step.service]),
+      ).values(),
     ];
     if (services.length === 0) continue;
     const host = hosts.get(run.server) as RotateHost;

@@ -98,6 +98,7 @@ import {
   staleSharedEdge,
 } from "../previews/setup";
 import { planProvider, providerProfile, vpsConnector } from "../providers";
+import { PROMOTE_COMMAND } from "../replica/commands";
 import { readStrict } from "../rotate/values-pending";
 import {
   applyCloudRunner,
@@ -257,7 +258,7 @@ import {
   readRequirements,
   recordedEdge,
 } from "./render";
-import { planReplicas, provisionReplicas } from "./replica";
+import { planReplicas, provisionReplicas, withoutFilledCaps } from "./replica";
 import {
   buildAppEnvironment,
   deploySecrets,
@@ -296,6 +297,7 @@ import {
   type ProvisionPhase,
   pausedMergeNote,
   previewsMergeNote,
+  promotionRecorded,
   provisionEngine,
   publicOutputs,
   publishDeployment,
@@ -793,6 +795,18 @@ async function provisionFlow(
       { hint: `Run \`${resume}\` first, then \`${command}\` again.` },
     );
   }
+  // A database's promotion pauses the deploys until its rewritten plan is published (057 plan
+  // 19.): a plan that doesn't record it (a promotion that stopped part way, or another computer's
+  // checkout from before it) would point the app back at the old primary.
+  if (paused?.reason === "promote" && !promotionRecorded(plan.deployment.replicas, paused.since)) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The deploys of ${checkEnvironmentKey(plan)} are paused since ${paused.since} for a database's promotion, and this computer's ${planFile(plan)} does not record it (no deployment.replicas entry fenced since then): its files would point the app back at the old primary. Nothing was changed.`,
+      {
+        hint: `If the promotion stopped part way, run \`${PROMOTE_COMMAND}${flags}\` to finish it. If it finished, on this computer or another, pull the latest ${planFile(plan)} (\`git pull\`), then run \`${rerun}\` again.`,
+      },
+    );
+  }
   // A credential rotation's pause holds the deploys until it ends; a move's window would end it.
   if (paused?.reason === "rotation" && plan.move !== undefined) {
     const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
@@ -1177,9 +1191,10 @@ async function provisionFlow(
   }
 
   // 3e. A PostgreSQL standby (057): its slot's cap filled in from the primary's disk and written
-  // into the plan, and what the plan says of a standby added or removed (read-only on a deployed
-  // primary). Nothing is read without one.
+  // into the plan (`--plan-only` shows it only), and what the plan says of a standby added or
+  // removed (read-only on a deployed primary). Nothing is read without one.
   const reachable = beforeApply(plan);
+  const uncapped = plan;
   const replicas = await planReplicas(deps, plan, {
     catalogFor: async (provider, location) =>
       (await resolveCatalog(deps, provider, location)).catalog,
@@ -1188,10 +1203,11 @@ async function provisionFlow(
         ? ownRun?.session.remote
         : extraOwn.find((run) => run.name === server)?.session.remote,
     shell: (server) => moveShell(deps, reachable, services, server),
+    planOnly: !commits,
   });
   if (replicas.plan !== plan) {
     plan = replicas.plan;
-    await writePlanIfChanged(deps, persisted(plan));
+    if (commits) await writePlanIfChanged(deps, persisted(plan));
   }
   for (const line of replicas.lines) deps.reporter.info(line);
 
@@ -1575,7 +1591,7 @@ async function provisionFlow(
     // The only change such a run applies, a script's lift of delete protection, keeps its approval.
     if (approvals.length > 0) plan = { ...plan, approvals: [...plan.approvals, ...approvals] };
     if (learned.zoneLearned || approvals.length > 0) {
-      await writePlanIfChanged(deps, persisted(plan));
+      await writePlanIfChanged(deps, persisted(withoutFilledCaps(plan, uncapped)));
     }
     return {
       ...(applied.planHash ? { planHash: applied.planHash } : {}),
@@ -2101,9 +2117,10 @@ async function provisionFlow(
   for (const line of homeProvisionLines(plan, ownRun?.home)) deps.reporter.info(line);
   const pausedNote = await pausedMergeNote(deps, plan, pinned);
   if (pausedNote !== undefined) deps.reporter.info(pausedNote);
-  // A database's promotion paused the deploys until these files were published (057 plan 19.).
+  // A database's promotion paused the deploys until the branch holds its rewritten plan (057 plan
+  // 19.): then they resume, and a deploy starts.
   if (gitPlatform === undefined && github !== undefined) {
-    await resumePromotedDeploys(deps, github as GitHubSetup, plan, paused, published.published);
+    await resumePromotedDeploys(deps, github as GitHubSetup, plan, paused, rerun);
   }
   // The environment is set up again: a pause of its check (a move's window, a teardown) ends.
   if (github !== undefined) await resumeCheck(deps, github, plan, { command, phase });
