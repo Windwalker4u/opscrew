@@ -117,16 +117,18 @@ function scalingOf(plan: DeployPlan):
       };
     }
   | undefined {
-  if (!hasRemoteAppCopies(plan)) return undefined;
+  const stage = plan.deployment.loadBalancer?.stage;
+  if (!hasRemoteAppCopies(plan) && stage === undefined) return undefined;
   const webs = webServers(plan);
   const kind = plan.scaling?.loadBalancer?.kind ?? "edge";
-  const size = plan.scaling?.loadBalancer?.size;
+  const size = plan.scaling?.loadBalancer?.size ?? plan.deployment.loadBalancer?.size;
   const policy = plan.scaling?.loadBalancer?.policy ?? "round_robin";
-  const stage = plan.deployment.loadBalancer?.stage;
   const lbLabel =
     kind === "provider"
       ? `provider load balancer${size ? ` (${size})` : ""}${stage ? `, ${stage}` : ""}: ${policy}`
-      : `edge load balancer: ${policy}`;
+      : stage !== undefined
+        ? `edge load balancer (provider load balancer ${stage}): ${policy}`
+        : `edge load balancer: ${policy}`;
   const workers = plan.processes.workers.filter(
     (worker) => worker.enabled && (worker.servers?.length ?? 0) > 0,
   );
@@ -134,8 +136,8 @@ function scalingOf(plan: DeployPlan):
     workers.map((worker) => [worker.name, workerServers(worker)]),
   );
   const lines = [
-    webs.length > 1
-      ? `Scaling: ${webs.length} web servers (${webs.join(", ")}; ${lbLabel}).`
+    webs.length > 1 || stage !== undefined
+      ? `Scaling: ${webs.length} ${webs.length === 1 ? "web server" : "web servers"} (${webs.join(", ")}; ${lbLabel}).`
       : `Scaling: 1 web server (${webs.join(", ")}).`,
     ...(workers.length === 0
       ? []

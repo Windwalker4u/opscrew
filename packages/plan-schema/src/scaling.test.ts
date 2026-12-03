@@ -395,7 +395,9 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
     expect(unproxied.success).toBe(false);
     if (!unproxied.success) {
       expect(
-        unproxied.error.issues.some((i) => i.message.includes('dns.provider "cloudflare" with dns.proxied: true')),
+        unproxied.error.issues.some((i) =>
+          i.message.includes('dns.provider "cloudflare" with dns.proxied: true'),
+        ),
       ).toBe(true);
     }
 

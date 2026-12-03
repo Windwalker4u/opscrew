@@ -511,7 +511,7 @@ describe("withLoadBalancerCost (058 Wave A)", () => {
       asOf: "2026-12-03T10:15:00.000Z",
     };
     const hetznerLbPlan = multiCopyPlan({
-      dns: { provider: "cloudflare", domain: "shop.example.com", proxied: false, www: false },
+      dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true, www: false },
       scaling: { loadBalancer: { kind: "provider", policy: "least_conn", size: "lb21" } },
       cost: liveCost,
     });

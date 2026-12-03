@@ -275,7 +275,7 @@ describe("MCP multi-copy scaling verification (T3313)", () => {
     // Managed provider load balancer reports its real kind, size, and cutover stage (never hard-coded "edge").
     const managedPlan = DeployPlanSchema.parse({
       ...multiCopy,
-      dns: { provider: "cloudflare", domain: "shop.example.com", proxied: false, www: false },
+      dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true, www: false },
       scaling: { loadBalancer: { kind: "provider", policy: "least_conn", size: "lb21" } },
       deployment: {
         ...multiCopy.deployment,
@@ -296,6 +296,26 @@ describe("MCP multi-copy scaling verification (T3313)", () => {
       loadBalancer: { kind: "provider", policy: "least_conn", size: "lb21", stage: "active" },
       workerCopies: { jobs: ["app", "web2"] },
     });
+
+    // Rollback stage stays visible even after scaling.loadBalancer.kind returns to "edge".
+    const rollbackPlan = DeployPlanSchema.parse({
+      ...multiCopy,
+      dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true, www: false },
+      scaling: { loadBalancer: { kind: "edge", policy: "least_conn" } },
+      deployment: {
+        ...multiCopy.deployment,
+        loadBalancer: { id: "42", stage: "rollback", size: "lb21", policy: "least_conn" },
+      },
+    });
+    await writeArtifact("plan", paths.files.plan, rollbackPlan);
+    const rollbackResult = (await client.callTool({
+      name: "opscrew_status",
+      arguments: {},
+    })) as CallToolResult;
+    expect(rollbackResult.isError, textOf(rollbackResult)).toBeFalsy();
+    expect(textOf(rollbackResult)).toContain(
+      "Scaling: 2 web servers (app, web2; edge load balancer (provider load balancer rollback): least_conn).",
+    );
   });
 
   it("opscrew_advise renders scale-out blockers cleanly in text and structured proposals", async () => {
