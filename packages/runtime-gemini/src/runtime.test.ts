@@ -730,6 +730,26 @@ describe("GeminiAgentRuntime execution loop", () => {
     const res = await vertex.runPhase(base);
     expect(res.error).toContain("Vertex AI");
     expect(res.error).toContain("gcloud auth application-default login");
+    expect(res.error).toContain("google-github-actions/auth");
+
+    const { runtime: vertexAdc } = makeRuntime({
+      env: {
+        GOOGLE_GENAI_USE_VERTEXAI: "true",
+        GOOGLE_CLOUD_PROJECT: "p",
+        GOOGLE_CLOUD_LOCATION: "us-central1",
+      },
+      generateContent: async () => {
+        throw new Error(
+          "Could not load the default credentials. Browse to https://cloud.google.com/docs/authentication/getting-started",
+        );
+      },
+    });
+    const adcFail = await vertexAdc.runPhase(base);
+    expect(adcFail).toMatchObject({ ok: false, stopReason: "error" });
+    expect(adcFail.error).toContain("Vertex AI sign-in failed");
+    expect(adcFail.error).toContain("google-github-actions/auth");
+    expect(adcFail.error).toContain("id-token: write");
+    expect(adcFail.error).toContain("roles/aiplatform.user");
 
     const { runtime: missing } = makeRuntime({ env: {} });
     const none = await missing.runPhase(base);

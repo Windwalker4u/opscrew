@@ -1,6 +1,7 @@
 import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { describe, expect, it } from "vitest";
 import { isSecretEnvName, sanitizeAgentEnv } from "./env";
+import { fakeSecret } from "./testing";
 
 const FAKE = "fake-value-for-tests";
 
@@ -100,6 +101,9 @@ describe("sanitizeAgentEnv", () => {
     "SSH_ASKPASS",
     "VSCODE_GIT_ASKPASS_MAIN",
     "VSCODE_GIT_IPC_HANDLE",
+    "ACTIONS_ID_TOKEN_REQUEST_URL",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+    "GOOGLE_GHA_CREDS_PATH",
     "github_token",
     "Hcloud_Token",
   ])("removes %s", (name) => {
@@ -223,6 +227,9 @@ describe("sanitizeAgentEnv", () => {
   it("keeps AZURE_* and the Foundry key only when Foundry is enabled", () => {
     const env = {
       AZURE_CLIENT_ID: "fake-id",
+      AZURE_TENANT_ID: "fake-tenant",
+      AZURE_FEDERATED_TOKEN_FILE: "/tmp/azure-federated-token",
+      AZURE_AUTHORITY_HOST: "https://login.microsoftonline.com/",
       AZURE_CLIENT_SECRET: FAKE,
       ANTHROPIC_FOUNDRY_API_KEY: FAKE,
       ANTHROPIC_FOUNDRY_RESOURCE: "demo",
@@ -232,6 +239,60 @@ describe("sanitizeAgentEnv", () => {
       CLAUDE_CODE_USE_FOUNDRY: "1",
     });
     expect(sanitizeAgentEnv(env)).toEqual({ ANTHROPIC_FOUNDRY_RESOURCE: "demo" });
+  });
+
+  it("keeps AWS web-identity OIDC credentials only when Bedrock is enabled", () => {
+    const env = {
+      AWS_REGION: "us-east-1",
+      AWS_ROLE_ARN: "arn:aws:iam::123456789012:role/opscrew-bedrock",
+      AWS_WEB_IDENTITY_TOKEN_FILE: "/tmp/aws-oidc-token",
+      AWS_ACCESS_KEY_ID: fakeSecret("aws-access-key-id"),
+      AWS_SECRET_ACCESS_KEY: FAKE,
+      AWS_SESSION_TOKEN: FAKE,
+    };
+    expect(sanitizeAgentEnv({ ...env, CLAUDE_CODE_USE_BEDROCK: "1" })).toEqual({
+      ...env,
+      CLAUDE_CODE_USE_BEDROCK: "1",
+    });
+    expect(sanitizeAgentEnv(env)).toEqual({});
+  });
+
+  it("keeps ANTHROPIC_IDENTITY_TOKEN_FILE, CLAUDE_CODE_FEDERATION_CACHE_DIR and federation IDs for the Claude subprocess", () => {
+    const env = {
+      ANTHROPIC_IDENTITY_TOKEN_FILE: "/tmp/runner/opscrew-anthropic-oidc-1234.jwt",
+      CLAUDE_CODE_FEDERATION_CACHE_DIR: "/tmp/runner/opscrew-anthropic-oidc-cache-1234",
+      ANTHROPIC_FEDERATION_RULE_ID: "fed_123",
+      ANTHROPIC_ORGANIZATION_ID: "org_123",
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://pipelines.actions.githubusercontent.com/tok",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: FAKE,
+    };
+    expect(sanitizeAgentEnv(env)).toEqual({
+      ANTHROPIC_IDENTITY_TOKEN_FILE: "/tmp/runner/opscrew-anthropic-oidc-1234.jwt",
+      CLAUDE_CODE_FEDERATION_CACHE_DIR: "/tmp/runner/opscrew-anthropic-oidc-cache-1234",
+      ANTHROPIC_FEDERATION_RULE_ID: "fed_123",
+      ANTHROPIC_ORGANIZATION_ID: "org_123",
+    });
+  });
+
+  it("strips GOOGLE_APPLICATION_CREDENTIALS, GOOGLE_GHA_CREDS_PATH and CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE unless Claude uses Vertex", () => {
+    const ghaVertexEnv = {
+      GOOGLE_APPLICATION_CREDENTIALS: "/work/repo/gha-creds-0123456789abcdef.json",
+      GOOGLE_GHA_CREDS_PATH: "/work/repo/gha-creds-0123456789abcdef.json",
+      CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: "/work/repo/gha-creds-0123456789abcdef.json",
+      PATH: "/usr/bin",
+    };
+    // Without CLAUDE_CODE_USE_VERTEX=1 (e.g. Gemini on Vertex AI), all three are stripped.
+    expect(sanitizeAgentEnv({ ...ghaVertexEnv, GOOGLE_GENAI_USE_VERTEXAI: "true" })).toEqual({
+      PATH: "/usr/bin",
+    });
+    // With CLAUDE_CODE_USE_VERTEX=1, Claude receives GOOGLE_APPLICATION_CREDENTIALS and CLOUDSDK_*,
+    // while GOOGLE_GHA_CREDS_PATH is still stripped.
+    expect(sanitizeAgentEnv({ ...ghaVertexEnv, CLAUDE_CODE_USE_VERTEX: "1" })).toEqual({
+      GOOGLE_APPLICATION_CREDENTIALS: "/work/repo/gha-creds-0123456789abcdef.json",
+      CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: "/work/repo/gha-creds-0123456789abcdef.json",
+      CLAUDE_CODE_USE_VERTEX: "1",
+      PATH: "/usr/bin",
+    });
   });
 
   it("never keeps provider secrets, TF_VAR_* or ARM_* even with a cloud model provider enabled", () => {

@@ -73,6 +73,65 @@ describe("createPhaseDeps", () => {
     expect(createPhaseDeps(bedrock).runtime).toBeInstanceOf(ClaudeAgentRuntime);
   });
 
+  it("selects Claude or OpenAI runtimes for GitHub Actions OIDC federation", async () => {
+    const gha = {
+      OPSCREW_HOME: home,
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://pipelines.actions.githubusercontent.com/tok",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "gha-request-token-123456",
+      GITHUB_REPOSITORY: "acme/shop",
+      GITHUB_REF: "refs/heads/main",
+    };
+    const claudeOidc = createTestContext({
+      cwd: root,
+      env: {
+        ...gha,
+        ANTHROPIC_ORGANIZATION_ID: "org-1",
+        ANTHROPIC_FEDERATION_RULE_ID: "fdrl_1",
+      },
+    });
+    const claudeRuntime = createPhaseDeps(claudeOidc).runtime;
+    expect(claudeRuntime).toBeInstanceOf(ClaudeAgentRuntime);
+    expect(await claudeRuntime?.isConfigured()).toEqual({ ok: true });
+    expect(claudeOidc.redactor.redact(`tok=${gha.ACTIONS_ID_TOKEN_REQUEST_TOKEN}`)).not.toContain(
+      gha.ACTIONS_ID_TOKEN_REQUEST_TOKEN,
+    );
+
+    const openaiOidc = createTestContext({
+      cwd: root,
+      env: {
+        ...gha,
+        OPENAI_IDENTITY_PROVIDER_ID: "idp_1",
+        OPENAI_SERVICE_ACCOUNT_ID: "sa_1",
+        OPENAI_WIF_AUDIENCE: "https://api.openai.com/v1",
+      },
+    });
+    const openaiRuntime = createPhaseDeps(openaiOidc).runtime;
+    expect(openaiRuntime).toBeInstanceOf(OpenAIAgentRuntime);
+    expect(await openaiRuntime?.isConfigured()).toEqual({ ok: true });
+
+    // A stray ANTHROPIC_ORGANIZATION_ID without ANTHROPIC_FEDERATION_RULE_ID must not shadow OPENAI_API_KEY.
+    const strayAnthropicOrg = createTestContext({
+      cwd: root,
+      env: {
+        OPSCREW_HOME: home,
+        ANTHROPIC_ORGANIZATION_ID: "org_stray",
+        OPENAI_API_KEY: fakeSecret("openai-key"),
+      },
+    });
+    expect(createPhaseDeps(strayAnthropicOrg).runtime).toBeInstanceOf(OpenAIAgentRuntime);
+
+    // A stray OPENAI_WIF_AUDIENCE without provider/service-account IDs must not shadow GEMINI_API_KEY.
+    const strayOpenAiAudience = createTestContext({
+      cwd: root,
+      env: {
+        OPSCREW_HOME: home,
+        OPENAI_WIF_AUDIENCE: "https://api.openai.com/v1",
+        GEMINI_API_KEY: fakeSecret("google-api-key"),
+      },
+    });
+    expect(createPhaseDeps(strayOpenAiAudience).runtime).toBeInstanceOf(GeminiAgentRuntime);
+  });
+
   it("selects OpenAI when OPENAI_API_KEY is set without Anthropic, or when OPSCREW_RUNTIME=openai", async () => {
     const openaiKey = fakeSecret("openai-key");
     const anthropicKey = fakeSecret("anthropic-key");

@@ -967,6 +967,46 @@ describe("runInitChecks", () => {
       expect(model.status).toBe("pass");
     });
 
+    it("accepts complete GitHub Actions OIDC credentials and warns on partial OIDC configs", async () => {
+      const gha = {
+        HCLOUD_TOKEN: HCLOUD,
+        GITHUB_TOKEN: GITHUB,
+        ACTIONS_ID_TOKEN_REQUEST_URL: "https://pipelines.actions.githubusercontent.com/tok",
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: "gha-request-token-123456",
+        GITHUB_REPOSITORY: "acme/shop",
+        GITHUB_REF: "refs/heads/main",
+      };
+      const claude = await check("model", {
+        env: {
+          ...gha,
+          ANTHROPIC_ORGANIZATION_ID: "org-1",
+          ANTHROPIC_FEDERATION_RULE_ID: "fdrl_1",
+        },
+      });
+      expect(claude.status).toBe("pass");
+
+      const openai = await check("model", {
+        env: {
+          ...gha,
+          OPENAI_IDENTITY_PROVIDER_ID: "idp_1",
+          OPENAI_SERVICE_ACCOUNT_ID: "sa_1",
+          OPENAI_WIF_AUDIENCE: "https://api.openai.com/v1",
+        },
+      });
+      expect(openai.status).toBe("pass");
+
+      const partial = await check("model", {
+        env: {
+          HCLOUD_TOKEN: HCLOUD,
+          GITHUB_TOKEN: GITHUB,
+          ANTHROPIC_FEDERATION_RULE_ID: "fdrl_only",
+        },
+      });
+      expect(partial.status).toBe("warn");
+      expect(partial.message).toContain("ANTHROPIC_ORGANIZATION_ID");
+      expect(partial.fix).toContain("id-token: write");
+    });
+
     it("asks the runtime when one is configured", async () => {
       const runtime = (ok: boolean): AgentRuntime => ({
         id: "fake",

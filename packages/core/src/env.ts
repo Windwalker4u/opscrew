@@ -52,6 +52,8 @@ const CREDENTIAL_PARTS = new Set([
   "GIT_ASKPASS",
   "SSH_ASKPASS",
   "VSCODE_GIT_IPC_HANDLE",
+  "ACTIONS_ID_TOKEN_REQUEST_URL",
+  "GOOGLE_GHA_CREDS_PATH",
 ]);
 
 /**
@@ -74,7 +76,12 @@ const ALWAYS_PREFIXES = [
 ];
 
 /** Model credentials the agent SDK needs; never removed. */
-const MODEL_CREDENTIALS = new Set(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]);
+const MODEL_CREDENTIALS = new Set([
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_IDENTITY_TOKEN_FILE",
+  "CLAUDE_CODE_FEDERATION_CACHE_DIR",
+]);
 
 interface CloudFamily {
   /** Opt-in flag that routes the model through this cloud; its credentials are then kept. */

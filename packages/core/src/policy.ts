@@ -17,6 +17,10 @@ import {
   type ToolPolicy,
   type ToolProfile,
 } from "@opscrew/contracts";
+import {
+  ANTHROPIC_FEDERATION_CACHE_DIR_PREFIX,
+  ANTHROPIC_IDENTITY_TOKEN_FILE_PREFIX,
+} from "./oidc";
 import { isRecord } from "./values";
 
 // =============================================================================================
@@ -83,7 +87,15 @@ const SECRET_NAMES = new Set([
   ".envrc",
   "credentials.tfrc.json",
 ]);
-const SECRET_NAME_PREFIXES = ["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"];
+const SECRET_NAME_PREFIXES = [
+  "id_rsa",
+  "id_ed25519",
+  "id_ecdsa",
+  "id_dsa",
+  ANTHROPIC_IDENTITY_TOKEN_FILE_PREFIX,
+  ANTHROPIC_FEDERATION_CACHE_DIR_PREFIX,
+  "gha-creds-",
+];
 const SECRET_EXTENSIONS = [
   ".pem",
   ".key",
@@ -171,6 +183,8 @@ const SECRET_FILE_SAMPLES = [
   "known_hosts",
   "credentials",
   "credentials.tfrc.json",
+  "gha-creds-0123456789abcdef.json",
+  `${ANTHROPIC_IDENTITY_TOKEN_FILE_PREFIX}0123456789abcdef.jwt`,
 ];
 const SECRET_DIR_SAMPLES = [...SECRET_DIR_SEGMENTS];
 const NEUTRAL_FILE_SAMPLES = [

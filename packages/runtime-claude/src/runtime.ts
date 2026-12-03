@@ -15,6 +15,7 @@ import {
   type ApprovalRequest,
   type AuditLog,
   BUILTIN_TOOLS,
+  type FetchLike,
   type PhaseName,
   type PhaseRequest,
   type PhaseResult,
@@ -30,10 +31,14 @@ import {
   modelOutputMismatch,
   PROFILE_TOOLS,
   redactDeep,
+  resolveAnthropicOidcConfig,
+  type SecretRegistrar,
   STRUCTURED_OUTPUT_TOOL,
   sanitizeAgentEnv,
+  validateOidcBaseUrl,
 } from "@opscrew/core";
 import { z } from "zod";
+import { type AnthropicOidcTokenFileHandle, startAnthropicOidcTokenFile } from "./oidc";
 import { type ClaudeAgentSdkOptions, loadClaudeAgentSdk } from "./sdk";
 
 /** The subset of the SDK's `query()` the runtime uses; `typeof query` satisfies it. */
@@ -54,6 +59,12 @@ interface RuntimeOptions {
   defaultModel?: string;
   /** Parent environment. Defaults to `process.env`; sanitised before it reaches the agent. */
   env?: Record<string, string | undefined>;
+  /** Custom `fetch` used for GitHub Actions OIDC identity token requests (injectable for tests). */
+  fetch?: FetchLike;
+  /** Registers freshly minted OIDC tokens with the caller's redactor. */
+  onSecret?: SecretRegistrar;
+  /** Refresh interval (ms) for `ANTHROPIC_IDENTITY_TOKEN_FILE` (defaults to 2 minutes). */
+  refreshIntervalMs?: number;
 }
 
 /**
@@ -79,7 +90,7 @@ const ALWAYS_DISALLOWED = [
 ] as const;
 
 const CREDENTIAL_HINT =
-  "Set ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN), or route through a cloud provider by setting " +
+  "Set ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN), configure GitHub Actions OIDC federation (ANTHROPIC_ORGANIZATION_ID and ANTHROPIC_FEDERATION_RULE_ID with `id-token: write`), or route through a cloud provider by setting " +
   "CLAUDE_CODE_USE_BEDROCK=1, CLAUDE_CODE_USE_VERTEX=1 or CLAUDE_CODE_USE_FOUNDRY=1 with that " +
   "provider's credentials.";
 
@@ -126,15 +137,22 @@ export class ClaudeAgentRuntime implements AgentRuntime {
 
   async isConfigured(): Promise<RuntimeAvailability> {
     const env = this.#env();
-    const set = (name: string) => (env[name] ?? "").trim() !== "";
-    const flag = (name: string) => env[name] === "1";
-    if (
-      set("ANTHROPIC_API_KEY") ||
-      set("ANTHROPIC_AUTH_TOKEN") ||
-      flag("CLAUDE_CODE_USE_BEDROCK") ||
-      flag("CLAUDE_CODE_USE_VERTEX") ||
-      flag("CLAUDE_CODE_USE_FOUNDRY")
-    ) {
+    if (hasDirectOrCloudClaudeAuth(env)) {
+      return { ok: true };
+    }
+    const oidc = resolveAnthropicOidcConfig(env);
+    if (oidc.status === "incomplete") {
+      return { ok: false, reason: oidc.reason, hint: oidc.hint };
+    }
+    if (oidc.status === "ready") {
+      const baseUrlError = validateAnthropicOidcBaseUrl(env.ANTHROPIC_BASE_URL);
+      if (baseUrlError !== undefined) {
+        return {
+          ok: false,
+          reason: baseUrlError,
+          hint: "Unset ANTHROPIC_BASE_URL (or point it at https://api.anthropic.com) to use Anthropic OIDC federation, or set ANTHROPIC_API_KEY for a third-party gateway.",
+        };
+      }
       return { ok: true };
     }
     return {
@@ -179,6 +197,10 @@ class PhaseRun<T> {
   /** Set when a tool ran without an allowing gate decision; the phase is stopped. */
   #ungated = false;
   #controller: AbortController | undefined;
+  /** Active `ANTHROPIC_IDENTITY_TOKEN_FILE` path for this phase; never readable by agent tools. */
+  #tokenFilePath: string | undefined;
+  /** Active `CLAUDE_CODE_FEDERATION_CACHE_DIR` path for this phase; never readable by agent tools. */
+  #cacheDirPath: string | undefined;
 
   constructor(
     private readonly options: ClaudeAgentRuntimeOptions,
@@ -196,37 +218,91 @@ class PhaseRun<T> {
     if (this.#isAborted()) return this.#finish(this.#aborted());
     request.signal?.addEventListener("abort", onAbort, { once: true });
 
-    let query: QueryFn;
-    try {
-      query = await this.loadQuery();
-    } catch (error) {
-      request.signal?.removeEventListener("abort", onAbort);
-      return this.#finish(
-        this.#failed(
-          errorText(error, `OpsCrew could not load the Claude Agent SDK: ${errorMessage(error)}`),
-        ),
-      );
+    let effectiveEnv = this.env;
+    let tokenFile: AnthropicOidcTokenFileHandle | undefined;
+    if (!hasDirectOrCloudClaudeAuth(this.env)) {
+      const oidc = resolveAnthropicOidcConfig(this.env);
+      if (oidc.status === "incomplete") {
+        request.signal?.removeEventListener("abort", onAbort);
+        return this.#finish(this.#failed(`${oidc.reason} ${oidc.hint}`));
+      }
+      if (oidc.status === "ready") {
+        const baseUrlError = validateAnthropicOidcBaseUrl(this.env.ANTHROPIC_BASE_URL);
+        if (baseUrlError !== undefined) {
+          request.signal?.removeEventListener("abort", onAbort);
+          return this.#finish(
+            this.#failed(
+              `${baseUrlError} Unset ANTHROPIC_BASE_URL (or point it at https://api.anthropic.com) to use Anthropic OIDC federation, or set ANTHROPIC_API_KEY for a third-party gateway.`,
+            ),
+          );
+        }
+        try {
+          tokenFile = await startAnthropicOidcTokenFile({
+            env: this.env,
+            config: oidc.config,
+            projectRoot: request.projectRoot,
+            ...(this.options.fetch === undefined ? {} : { fetch: this.options.fetch }),
+            ...(this.options.onSecret === undefined ? {} : { onSecret: this.options.onSecret }),
+            onWarn: (message) => this.#emit({ kind: "status", message }),
+            ...(this.options.refreshIntervalMs === undefined
+              ? {}
+              : { refreshIntervalMs: this.options.refreshIntervalMs }),
+          });
+          this.#tokenFilePath = tokenFile.filePath;
+          this.#cacheDirPath = tokenFile.cacheDir;
+          effectiveEnv = {
+            ...this.env,
+            ANTHROPIC_AUTH_TOKEN: undefined,
+            ANTHROPIC_API_KEY: undefined,
+            ANTHROPIC_IDENTITY_TOKEN_FILE: tokenFile.filePath,
+            CLAUDE_CODE_FEDERATION_CACHE_DIR: tokenFile.cacheDir,
+          };
+        } catch (error) {
+          request.signal?.removeEventListener("abort", onAbort);
+          return this.#finish(
+            this.#failed(
+              errorText(error, `Anthropic OIDC authentication failed: ${errorMessage(error)}`),
+            ),
+          );
+        }
+      }
     }
 
     let result: SDKResultMessage | undefined;
     let failure: PhaseResult<T> | undefined;
     try {
-      const stream = query({
-        prompt: this.#redact(request.prompt),
-        options: this.buildOptions(controller),
-      });
-      for await (const message of stream) {
-        if (message.type === "result") result = message;
-        else this.#observe(message);
-        if (this.#ungated) break;
+      let query: QueryFn;
+      try {
+        query = await this.loadQuery();
+      } catch (error) {
+        return this.#finish(
+          this.#failed(
+            errorText(error, `OpsCrew could not load the Claude Agent SDK: ${errorMessage(error)}`),
+          ),
+        );
       }
-    } catch (error) {
-      failure =
-        this.#ungated || this.#isAborted() || isAbortError(error)
-          ? this.#aborted()
-          : this.#failed(`The Claude agent failed: ${errorMessage(error)}`);
+
+      try {
+        const stream = query({
+          prompt: this.#redact(request.prompt),
+          options: this.buildOptions(controller, effectiveEnv),
+        });
+        for await (const message of stream) {
+          if (message.type === "result") result = message;
+          else this.#observe(message);
+          if (this.#ungated) break;
+        }
+      } catch (error) {
+        failure =
+          this.#ungated || this.#isAborted() || isAbortError(error)
+            ? this.#aborted()
+            : this.#failed(`The Claude agent failed: ${errorMessage(error)}`);
+      }
     } finally {
       request.signal?.removeEventListener("abort", onAbort);
+      await tokenFile?.stop();
+      this.#tokenFilePath = undefined;
+      this.#cacheDirPath = undefined;
     }
 
     if (this.#ungated) {
@@ -250,7 +326,10 @@ class PhaseRun<T> {
   }
 
   /** The SDK options for this request. Exposed for tests through the injected `queryFn`. */
-  buildOptions(controller: AbortController): Options {
+  buildOptions(
+    controller: AbortController,
+    env: Record<string, string | undefined> = this.env,
+  ): Options {
     const { request } = this;
     const profileTools = PROFILE_TOOLS[request.profile] ?? [];
     const builtins = profileTools.filter(
@@ -288,7 +367,7 @@ class PhaseRun<T> {
       },
       settingSources: [],
       strictMcpConfig: true,
-      env: sanitizeAgentEnv(this.env),
+      env: sanitizeAgentEnv(env),
     };
     if (request.maxTurns !== undefined) options.maxTurns = request.maxTurns;
     if (request.maxBudgetUsd !== undefined) options.maxBudgetUsd = request.maxBudgetUsd;
@@ -477,6 +556,18 @@ class PhaseRun<T> {
         "This phase did not ask for a structured result, so StructuredOutput is not available.",
       );
     }
+    const target = describeInput(tool, input);
+    if (
+      (this.#tokenFilePath !== undefined || this.#cacheDirPath !== undefined) &&
+      referencesOidcArtifacts(input, request.projectRoot, this.#tokenFilePath, this.#cacheDirPath)
+    ) {
+      return this.#deny(
+        tool,
+        target,
+        "deny",
+        "Anthropic OIDC identity token and federation cache files may not be accessed by agent tools.",
+      );
+    }
     const decision = this.options.policy.evaluate({
       tool,
       input: isRecord(input) ? input : {},
@@ -484,7 +575,6 @@ class PhaseRun<T> {
       profile: request.profile,
       projectRoot: request.projectRoot,
     });
-    const target = describeInput(tool, input);
 
     if (decision.decision === "allow") {
       this.#emit({ kind: "tool-call", tool, message: target ? `${tool}: ${target}` : tool });
@@ -789,6 +879,66 @@ function parseJson(text: string | undefined): unknown {
   } catch {
     return undefined;
   }
+}
+
+function hasDirectOrCloudClaudeAuth(env: Record<string, string | undefined>): boolean {
+  const set = (name: string) => (env[name] ?? "").trim() !== "";
+  const flag = (name: string) => env[name] === "1";
+  return (
+    set("ANTHROPIC_API_KEY") ||
+    set("ANTHROPIC_AUTH_TOKEN") ||
+    flag("CLAUDE_CODE_USE_BEDROCK") ||
+    flag("CLAUDE_CODE_USE_VERTEX") ||
+    flag("CLAUDE_CODE_USE_FOUNDRY")
+  );
+}
+
+function normalizeComparePath(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function validateAnthropicOidcBaseUrl(baseURL: string | undefined): string | undefined {
+  return validateOidcBaseUrl(baseURL, "api.anthropic.com", "Anthropic", "ANTHROPIC_BASE_URL");
+}
+
+/** True when a tool call's arguments target or mention the active OIDC token file or cache dir. */
+function referencesOidcArtifacts(
+  input: unknown,
+  projectRoot: string,
+  tokenFilePath: string | undefined,
+  cacheDirPath: string | undefined,
+): boolean {
+  if (!isRecord(input)) return false;
+  const targets = [tokenFilePath, cacheDirPath]
+    .filter((p): p is string => p !== undefined)
+    .map((p) => ({ norm: normalizeComparePath(p), base: path.basename(p).toLowerCase() }));
+  for (const key of ["file_path", "path"]) {
+    const raw = input[key];
+    if (typeof raw !== "string" || raw.trim() === "") continue;
+    const candidate = normalizeComparePath(path.resolve(projectRoot, raw));
+    for (const target of targets) {
+      if (candidate === target.norm || candidate.startsWith(`${target.norm}${path.sep}`)) {
+        return true;
+      }
+    }
+  }
+  const command = input.command;
+  if (typeof command === "string") {
+    const lower = command.toLowerCase();
+    if (
+      lower.includes("anthropic_identity_token_file") ||
+      lower.includes("claude_code_federation_cache_dir")
+    ) {
+      return true;
+    }
+    for (const target of targets) {
+      if (lower.includes(target.norm.toLowerCase()) || lower.includes(target.base)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function isAbortError(error: unknown): boolean {

@@ -674,6 +674,12 @@ describe("isSecretPath", () => {
     "/home/dev/.config/gh/hosts.yml",
     "/home/dev/.config/hcloud/cli.toml",
     ".terraform.d/credentials.tfrc.json",
+    // Google GitHub Actions WIF credentials file written inside $GITHUB_WORKSPACE
+    "gha-creds-0123456789abcdef.json",
+    "/home/runner/work/repo/repo/gha-creds-0123456789abcdef.json",
+    // Anthropic OIDC token file and federation cache directory
+    "opscrew-anthropic-oidc-0123456789abcdef.jwt",
+    "opscrew-anthropic-oidc-cache-0123456789abcdef/token.json",
     // a directory named like a secret holds secrets too (#36)
     ".env/config",
     "app/.env.production/values",

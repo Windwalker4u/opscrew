@@ -403,13 +403,24 @@ describe("executeBuiltinTool", () => {
       OPENAI_API_KEY: fakeSecret("openai-key"),
       ANTHROPIC_API_KEY: fakeSecret("anthropic-key"),
       ANTHROPIC_AUTH_TOKEN: fakeSecret("anthropic-key"),
+      ANTHROPIC_IDENTITY_TOKEN_FILE: "/tmp/runner/opscrew-anthropic-oidc-1234.jwt",
+      CLAUDE_CODE_FEDERATION_CACHE_DIR: "/tmp/runner/opscrew-anthropic-oidc-cache-1234",
+      ANTHROPIC_FEDERATION_RULE_ID: "fdrl_1",
+      ANTHROPIC_ORGANIZATION_ID: "org_1",
       CLAUDE_CODE_USE_BEDROCK: "1",
       AWS_SECRET_ACCESS_KEY: fakeSecret("aws-secret-access-key"),
+      AWS_WEB_IDENTITY_TOKEN_FILE: "/tmp/aws-oidc-token",
       CLAUDE_CODE_USE_VERTEX: "1",
+      GOOGLE_GENAI_USE_VERTEXAI: "true",
       GOOGLE_APPLICATION_CREDENTIALS: "/etc/gcp.json",
+      GOOGLE_GHA_CREDS_PATH: "/tmp/gha-gcp-wif.json",
+      CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: "/tmp/gcloud-wif.json",
       CLAUDE_CODE_USE_FOUNDRY: "1",
       AZURE_CLIENT_SECRET: fakeSecret("generic-password"),
+      AZURE_FEDERATED_TOKEN_FILE: "/tmp/azure-wif-token",
       ANTHROPIC_FOUNDRY_API_KEY: fakeSecret("anthropic-key"),
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://pipelines.actions.githubusercontent.com/tok",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "gha-request-token-value",
       HCLOUD_TOKEN: fakeSecret("hcloud-token"),
       CLOUDFLARE_API_TOKEN: fakeSecret("cloudflare-token"),
       NODE_ENV: "test",
@@ -434,6 +445,67 @@ describe("executeBuiltinTool", () => {
     expect(runner.calls[0]?.options?.cwd).toBe(root);
     // As runtime-openai's former sanitizeOpenAiBashEnv: no model or provider credentials.
     expect(runner.calls[0]?.options?.env).toEqual({ PATH: "/usr/bin", NODE_ENV: "test" });
+
+    // Agent file tools must never read, edit, write, glob, or grep ANTHROPIC_IDENTITY_TOKEN_FILE,
+    // opscrew-anthropic-oidc-*, or gha-creds-* files even if they live inside the project root.
+    const tokenFile = path.join(root, "runtime-id-token.txt");
+    const prefixedTokenFile = path.join(root, "opscrew-anthropic-oidc-deadbeef.jwt");
+    const ghaCredsFile = path.join(root, "gha-creds-0123456789abcdef.json");
+    await writeFile(tokenFile, "secret-oidc-jwt-body\n");
+    await writeFile(prefixedTokenFile, "secret-prefixed-jwt-body\n");
+    await writeFile(ghaCredsFile, "secret-gha-creds-body\n");
+    await writeFile(path.join(root, "safe.txt"), "hello\n");
+    const oidcCtx: ToolExecutionContext = {
+      projectRoot: root,
+      env: {
+        ANTHROPIC_IDENTITY_TOKEN_FILE: tokenFile,
+        GOOGLE_APPLICATION_CREDENTIALS: ghaCredsFile,
+      },
+      runner,
+    };
+    expect(
+      (await executeBuiltinTool("Read", { file_path: "runtime-id-token.txt" }, oidcCtx)).ok,
+    ).toBe(false);
+    expect(
+      (
+        await executeBuiltinTool(
+          "Read",
+          { file_path: "opscrew-anthropic-oidc-deadbeef.jwt" },
+          oidcCtx,
+        )
+      ).ok,
+    ).toBe(false);
+    expect(
+      (await executeBuiltinTool("Read", { file_path: "gha-creds-0123456789abcdef.json" }, oidcCtx))
+        .ok,
+    ).toBe(false);
+    expect(
+      (
+        await executeBuiltinTool(
+          "Edit",
+          { file_path: "runtime-id-token.txt", old_string: "secret", new_string: "x" },
+          oidcCtx,
+        )
+      ).ok,
+    ).toBe(false);
+    expect(
+      (
+        await executeBuiltinTool(
+          "Write",
+          { file_path: "runtime-id-token.txt", content: "x" },
+          oidcCtx,
+        )
+      ).ok,
+    ).toBe(false);
+    const globRes = await executeBuiltinTool("Glob", { pattern: "*" }, oidcCtx);
+    expect(globRes.ok).toBe(true);
+    expect(globRes.output).toContain("safe.txt");
+    expect(globRes.output).not.toContain("runtime-id-token.txt");
+    expect(globRes.output).not.toContain("opscrew-anthropic-oidc-deadbeef.jwt");
+    expect(globRes.output).not.toContain("gha-creds-0123456789abcdef.json");
+    const grepRes = await executeBuiltinTool("Grep", { pattern: "secret-" }, oidcCtx);
+    expect(grepRes.ok).toBe(true);
+    expect(grepRes.output).toBe("(no matches)");
 
     const noGitBash = await executeBuiltinTool(
       "Bash",
