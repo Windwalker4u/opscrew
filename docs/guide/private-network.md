@@ -151,7 +151,11 @@ npx opscrew vpn mesh headscale --control-url https://headscale.example.com --pol
 - **Mesh-only mode (no WireGuard):** running `npx opscrew vpn mesh` on an app without a WireGuard
   network keeps your app mesh-only — OpsCrew opens no WireGuard UDP port and runs no WireGuard
   host plans. Servers and private services (Portainer, extra-server databases, monitoring) bind to
-  each server's private tailnet address recorded in `opscrew/plan.yaml`. An app that already has a
+  each server's private tailnet address recorded in `opscrew/plan.yaml`. OpsCrew also installs a
+  host-side `network-filter` on `tailscale0` (letting only the app's own mesh nodes reach
+  server-to-server ports and only OpsCrew-recorded devices reach operator ports, even if no tailnet
+  policy is applied) and a Docker drop-in (`/etc/systemd/system/docker.service.d/opscrew-tailscale.conf`)
+  so Docker waits for `tailscaled` and `tailscale0` after a reboot. An app that already has a
   WireGuard network keeps it and adds the mesh beside it.
 - **Reusable, pre-authorised, non-ephemeral tagged auth keys:** always create a short-lived key
   that is **reusable**, **pre-authorised**, **non-ephemeral**, and tagged with your app's server
@@ -163,14 +167,17 @@ npx opscrew vpn mesh headscale --control-url https://headscale.example.com --pol
   - **Tailscale:** when `OPSCREW_TAILSCALE_OAUTH_CLIENT_ID` and
     `OPSCREW_TAILSCALE_OAUTH_CLIENT_SECRET` (scoped only to `policy_file`) are set, OpsCrew reads
     your existing tailnet policy, merges only OpsCrew's `tagOwners` and tagged rules without
-    replacing your other rules, validates the result via Tailscale's API, shows the exact diff for
-    hash approval, and writes it with `If-Match` concurrency protection.
+    overwriting or deleting conflicting user rules (conflicts are refused naming the conflicting
+    entry), preserves legacy `"ACLs"`/`"TagOwners"` casing, validates the result via Tailscale's
+    API, shows the exact diff against your raw policy for hash approval, and writes it with
+    `If-Match` concurrency protection.
   - **Headscale:** Headscale does not support Tailscale's `autogroup:admin` (it supports only
     `internet`, `member`, `tagged`, `self`, `nonroot`, and `danger-all`), so OpsCrew renders an
     explicit `group:opscrew-admins` group (customize with `--admin-user`) and applies the merged
-    policy through Headscale's CLI (`headscale check policy` + `headscale policy set` / reload)
-    inside the hash-approved host plan when `headscale` is present on the server (or with
-    `--apply-policy`).
+    policy through Headscale's CLI (`headscale policy check --file` + `headscale policy set` /
+    reload) inside the hash-approved host plan when `headscale` is present on the server (or with
+    `--apply-policy`). Writing the first policy to an empty Headscale tailnet explicitly warns that
+    it switches the whole tailnet from allow-all to only the approved rules.
 - **Self-hosted Headscale (`v0.29.8`, BSD-3-Clause):** until OpsCrew adds automatic Headscale
   deployment behind Caddy in a follow-up update, run `npx opscrew vpn mesh headscale
   --control-url https://headscale.example.com --headscale-config --plan-only` to print the
@@ -187,14 +194,18 @@ npx opscrew vpn mesh headscale --control-url https://headscale.example.com --pol
   the host plan hash, delivered over SSH stdin into a root-only temporary file
   (`/run/opscrew-tailscale.key`), passed via `tailscale up --auth-key=file:...`, and deleted
   immediately on exit.
-- **Closing public SSH:** once your servers are on `tailscale0` and this computer is connected to
-  the same tailnet, `npx opscrew secure --close-public-ssh` checks this computer's tailnet
-  connection, keeps SSH open on `tailscale0`, closes public SSH ports, and connects OpsCrew to each
-  server's tailnet address.
+- **Closing public SSH:** in **mesh-only mode**, once your servers are on `tailscale0` and this
+  computer is connected to the same tailnet, `npx opscrew secure --close-public-ssh` checks this
+  computer's tailnet connection, keeps SSH open on `tailscale0`, closes public SSH ports, and
+  connects OpsCrew to each server's tailnet address. In **mixed mode** (WireGuard plus mesh),
+  closing public SSH still requires this computer to be on the WireGuard network.
 - **Leaving the mesh:** run `npx opscrew vpn mesh tailscale --remove` (or `headscale --remove`) to
-  run a hash-approved removal plan and clear `network.mesh` from `opscrew/plan.yaml`. If public
-  SSH is closed and the mesh is the only private path, OpsCrew refuses until you run
-  `npx opscrew secure --open-public-ssh` first.
+  run a hash-approved removal plan, take OpsCrew's managed section back out of the tailnet ACL
+  policy (when Tailscale OAuth or Headscale CLI is available), remove the Docker drop-in and ufw
+  rule, and clear `network.mesh` from `opscrew/plan.yaml`. In mesh-only mode, OpsCrew refuses
+  removal while public SSH is closed (open it first with `npx opscrew secure --open-public-ssh`) or
+  while extra servers or privately published services still depend on the mesh as their only
+  private network.
 
 ## From Claude Code
 

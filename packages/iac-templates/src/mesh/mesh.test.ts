@@ -8,6 +8,7 @@ import {
   HEADSCALE_IMAGE,
   HEADSCALE_PINNED_VERSION,
   mergeMeshAclPolicy,
+  removeMeshAclPolicy,
   renderHeadscaleCompose,
   renderHeadscaleConfig,
   renderMeshAclPolicy,
@@ -158,6 +159,12 @@ describe("Tailscale and Headscale mesh renderers (Feature 056)", () => {
     });
 
     expect(merged.changed).toBe(true);
+    expect(merged.hadComments).toBe(true);
+    expect(merged.wasEmpty).toBe(false);
+    // Diff compares against RAW HuJSON so the user sees removed comments explicitly before approving!
+    expect(
+      merged.diffLines.some((l) => l.startsWith("- ") && l.includes("// Existing tailnet policy")),
+    ).toBe(true);
     expect(merged.diffLines.some((l) => l.startsWith("+ "))).toBe(true);
     const out = JSON.parse(merged.afterJson) as {
       hosts: Record<string, string>;
@@ -186,6 +193,74 @@ describe("Tailscale and Headscale mesh renderers (Feature 056)", () => {
     });
     expect(second.changed).toBe(false);
     expect(second.diffLines).toEqual([]);
+
+    // Removing OpsCrew's section restores only user rules and tags
+    const removed = removeMeshAclPolicy(merged.afterJson, desired);
+    expect(removed.changed).toBe(true);
+    const afterRemove = JSON.parse(removed.afterJson) as typeof out;
+    expect(afterRemove.hosts).toEqual({ "office-nas": "100.64.0.50" });
+    expect(afterRemove.tagOwners).toEqual({ "tag:ci": ["autogroup:admin"] });
+    expect(afterRemove.acls).toEqual([
+      { action: "accept", src: ["group:eng"], dst: ["office-nas:*"] },
+    ]);
+  });
+
+  it("refuses conflicting user tagOwners or ACL rules instead of silently overwriting/deleting them, and preserves legacy ACLs/TagOwners casing", () => {
+    const base = testPlan({ domain: "example.com" });
+    const plan = {
+      ...base,
+      app: { ...base.app, name: "shop" },
+      services: testServices({ postgres: true }),
+      network: {
+        members: [],
+        devices: [],
+        grants: [],
+        publicSsh: true,
+        mesh: {
+          provider: "tailscale" as const,
+          tags: ["tag:opscrew-shop"],
+          operatorTag: "tag:opscrew-shop-operator",
+          acceptDns: false,
+          nodes: [],
+        },
+      },
+    };
+    const desired = buildMeshAclPolicy(plan, { sshPort: 22 });
+
+    // Conflicting tagOwner -> refused naming the tag
+    const conflictingOwner = JSON.stringify({
+      tagOwners: { "tag:opscrew-shop": ["group:secops"] },
+      acls: [],
+    });
+    expect(() =>
+      mergeMeshAclPolicy(conflictingOwner, desired, { serverTags: ["tag:opscrew-shop"] }),
+    ).toThrow(/tag:opscrew-shop/);
+
+    // Conflicting user ACL rule targeting OpsCrew tag -> refused naming the rule
+    const conflictingRule = JSON.stringify({
+      acls: [{ action: "accept", src: ["group:dev"], dst: ["tag:opscrew-shop:5432"] }],
+    });
+    expect(() =>
+      mergeMeshAclPolicy(conflictingRule, desired, { serverTags: ["tag:opscrew-shop"] }),
+    ).toThrow(/group:dev/);
+
+    // Legacy "ACLs" and "TagOwners" casing -> keeps single keys, no duplicate lower-case keys
+    const legacyPolicy = JSON.stringify({
+      TagOwners: { "tag:ci": ["autogroup:admin"] },
+      ACLs: [{ action: "accept", src: ["group:eng"], dst: ["office-nas:*"] }],
+    });
+    const mergedLegacy = mergeMeshAclPolicy(legacyPolicy, desired, {
+      serverTags: ["tag:opscrew-shop"],
+    });
+    const parsedLegacy = JSON.parse(mergedLegacy.afterJson) as Record<string, unknown>;
+    expect("TagOwners" in parsedLegacy).toBe(true);
+    expect("tagOwners" in parsedLegacy).toBe(false);
+    expect("ACLs" in parsedLegacy).toBe(true);
+    expect("acls" in parsedLegacy).toBe(false);
+
+    // Empty policy sets wasEmpty: true (used for Headscale allow-all warning)
+    const fromEmpty = mergeMeshAclPolicy("", desired, { serverTags: ["tag:opscrew-shop"] });
+    expect(fromEmpty.wasEmpty).toBe(true);
   });
 
   it("renders pinned Headscale v0.29.8 config and hardened compose with zero secrets", () => {

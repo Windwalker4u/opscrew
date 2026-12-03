@@ -165,6 +165,9 @@ import {
   stepScripts,
 } from "./steps";
 import {
+  normalizeControlUrl,
+  TAILSCALE_DEFAULT_CONTROL_URL,
+  TAILSCALE_DOCKER_DROP_IN,
   TAILSCALE_INTERFACE,
   type TailscaleMeshParams,
   TailscaleMeshParamsSchema,
@@ -3469,28 +3472,49 @@ export function planTailscaleMesh(
   );
   const ts = f.tailscale;
   const ufwOk = f.firewall.ufw !== "active" || hasUfwSshRule;
+  const tagsOk = ts !== undefined && p.tags.every((tag) => ts.tags.includes(tag));
+  const liveCtrl = normalizeControlUrl(ts?.controlUrl);
+  const expectedCtrl = normalizeControlUrl(p.controlUrl);
+  const controlUrlOk =
+    p.provider === "headscale"
+      ? liveCtrl === expectedCtrl
+      : liveCtrl === "" || liveCtrl === TAILSCALE_DEFAULT_CONTROL_URL;
+  const dropInOk = ts?.dockerDropInPresent !== false;
   const inPlace =
     p.remove === true
-      ? ts !== undefined && (!ts.running || ts.backendState !== "Running") && !hasUfwSshRule
+      ? p.headscalePolicy === undefined &&
+        ts !== undefined &&
+        (!ts.running || ts.backendState !== "Running") &&
+        !hasUfwSshRule &&
+        ts.dockerDropInPresent !== true
       : p.headscalePolicy === undefined &&
         ts !== undefined &&
         ts.installed &&
         ts.running &&
         ts.backendState === "Running" &&
         ts.hostname === p.hostname &&
+        tagsOk &&
+        controlUrlOk &&
+        dropInOk &&
         ufwOk;
   const title =
     p.remove === true
-      ? `Leave the ${providerName} mesh network (${TAILSCALE_INTERFACE}) and remove its ufw SSH rule`
+      ? p.headscalePolicy !== undefined
+        ? `Leave the ${providerName} mesh network (${TAILSCALE_INTERFACE}), remove OpsCrew's Headscale ACL section, and remove its ufw SSH rule`
+        : `Leave the ${providerName} mesh network (${TAILSCALE_INTERFACE}) and remove its ufw SSH rule`
       : p.headscalePolicy !== undefined
         ? `Join the ${providerName} mesh network as ${p.hostname} (${tagsText}), apply Headscale ACL policy via CLI, and allow SSH on ${TAILSCALE_INTERFACE}`
         : `Join the ${providerName} mesh network as ${p.hostname} (${tagsText}) and allow SSH on ${TAILSCALE_INTERFACE}`;
   const reason =
     p.remove === true
-      ? `Logs out of ${providerName} (tailscale logout) and removes the ufw SSH rule for port ${p.sshPort} on ${TAILSCALE_INTERFACE}.`
+      ? `Logs out of ${providerName} (tailscale logout), removes the Docker drop-in (${TAILSCALE_DOCKER_DROP_IN}) and the ufw SSH rule for port ${p.sshPort} on ${TAILSCALE_INTERFACE}${
+          p.headscalePolicy !== undefined
+            ? ", and removes OpsCrew's managed section from the Headscale ACL policy via Headscale's CLI"
+            : ""
+        }.`
       : `Installs tailscale from Tailscale's official apt repository when missing, joins ${
           p.provider === "headscale" ? `Headscale (${p.controlUrl})` : "Tailscale"
-        } as ${p.hostname} with tags ${tagsText} using a pre-auth key supplied on standard input at apply time (never in this plan, logs, or command lines),${
+        } as ${p.hostname} with tags ${tagsText} using a pre-auth key supplied on standard input at apply time (never in this plan, logs, or command lines), installs Docker's drop-in (${TAILSCALE_DOCKER_DROP_IN}) so Docker waits for tailscaled and ${TAILSCALE_INTERFACE} after a reboot,${
           p.headscalePolicy !== undefined
             ? " validates and applies the merged Headscale ACL policy via Headscale's CLI,"
             : ""
@@ -3504,6 +3528,39 @@ export function planTailscaleMesh(
     reason,
   );
   return networkPlan(input.app, [item], found);
+}
+
+/**
+ * The host plan that installs (or updates) ONLY OpsCrew's host-side `network-filter` on
+ * `tailscale0` for a mesh-only app (feature 056): admits only the app's own mesh nodes to
+ * server-to-server ports and only OpsCrew-recorded operator devices to operator ports, dropping
+ * every other new connection to the server's tailnet address even when no tailnet ACL policy is
+ * applied or the tailnet has an allow-all rule. Installs zero WireGuard steps.
+ */
+export function planMeshNetworkFilter(
+  facts: HostFacts,
+  input: { app: string; filter: NetworkFilterParams },
+  command: string,
+): HostPlan {
+  const { f, findings, found } = networkPlanStart(facts, input.app, command);
+  const filter = parseInput(
+    NetworkFilterParamsSchema,
+    input.filter,
+    "The mesh network's filter for this server is not valid",
+    "Run opscrew vpn mesh and provision again to refresh the mesh network filter.",
+  );
+  if (filter.interface !== TAILSCALE_INTERFACE) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `planMeshNetworkFilter only manages the ${TAILSCALE_INTERFACE} interface (got "${filter.interface}").`,
+    );
+  }
+  if (found.length === 0) found.push(...platformFindings(f, findings));
+  const backend = f.webFilter.backend;
+  if (found.length === 0 && backend !== "iptables") {
+    found.push(findings.networkFilterBackend(backend));
+  }
+  return networkPlan(input.app, [networkFilterStep(f, filter, found[0])], found);
 }
 
 /**

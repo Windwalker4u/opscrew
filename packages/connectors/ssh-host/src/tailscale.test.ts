@@ -6,16 +6,18 @@ import { applyHostPlan } from "./apply";
 import type { HostFacts } from "./facts";
 import { hostPlanHash } from "./hash";
 import { inspectHost } from "./inspect";
-import { planPublicSsh, planTailscaleMesh } from "./plan";
+import { planMeshNetworkFilter, planPublicSsh, planTailscaleMesh } from "./plan";
 import { stepScripts } from "./steps";
 import {
   parseTailscaleInspect,
   parseTailscaleStatus,
   readHeadscalePolicy,
   readTailscaleStatus,
-  SELF_HOSTNAME_CHECK_HELPER,
+  SELF_MESH_CHECK_HELPER,
+  TAILSCALE_DOCKER_DROP_IN,
   TAILSCALE_INTERFACE,
   TailscaleMeshParamsSchema,
+  tailscaleDockerDropIn,
 } from "./tailscale";
 
 const BASE_FACTS = await inspectHost(new FakeHost());
@@ -135,11 +137,25 @@ describe("056 Tailscale and Headscale ssh-host step", () => {
     expect(scripts.apply).toContain('--login-server="$CONTROL_URL"');
     expect(scripts.apply).toContain("chmod 0600");
     expect(scripts.apply).toContain("trap cleanup_temp EXIT INT TERM");
-    expect(scripts.apply).toContain('headscale check policy --file "$POLICY_TMP"');
+    expect(scripts.apply).toContain('headscale policy check --file "$POLICY_TMP"');
     expect(scripts.apply).toContain('headscale policy set --file "$POLICY_TMP"');
-    expect(scripts.check).toContain("self_hostname_matches");
-    expect(scripts.verify).toContain("self_hostname_matches");
-    expect(SELF_HOSTNAME_CHECK_HELPER).toContain(".Self.HostName == $h");
+    expect(scripts.apply).toContain(TAILSCALE_DOCKER_DROP_IN);
+    expect(scripts.check).toContain("self_mesh_matches");
+    expect(scripts.check).toContain("tailscale status --json --peers=false");
+    expect(scripts.check).toContain("tailscale debug prefs");
+    expect(scripts.check).toContain("DOCKER_DROP_IN_SHA256");
+    expect(scripts.verify).toContain("self_mesh_matches");
+    // Verify normalizes trailing newlines from `headscale policy get` via command substitution.
+    expect(scripts.verify).toContain("live_text=$(headscale policy get 2>/dev/null)");
+    expect(scripts.verify).toContain("printf '%s' \"$live_text\" | sha256sum");
+    expect(SELF_MESH_CHECK_HELPER).toContain(".Self.HostName == $h");
+    expect(SELF_MESH_CHECK_HELPER).toContain(".Self.Tags");
+    expect(SELF_MESH_CHECK_HELPER).toContain("ControlURL");
+
+    const dropIn = tailscaleDockerDropIn();
+    expect(dropIn).toContain("Wants=tailscaled.service");
+    expect(dropIn).toContain("After=tailscaled.service");
+    expect(dropIn).toContain("ip -4 -o addr show dev tailscale0");
 
     // Verify applyHostPlan enforces hash approval and passes auth key ONLY via stdin.
     const seen: Array<{ command: string; input?: string }> = [];
@@ -208,9 +224,11 @@ describe("056 Tailscale and Headscale ssh-host step", () => {
     expect(scripts.verify).toContain(
       'ufw status 2>/dev/null | grep -qE "(^|[[:space:]])$SSH_PORT/tcp[[:space:]]+on[[:space:]]+$IFACE([[:space:]]|$)"',
     );
+    expect(scripts.apply).toContain('rm -f "$DOCKER_DROP_IN"');
+    expect(scripts.verify).toContain('if [ -f "$DOCKER_DROP_IN" ]; then return 1; fi');
   });
 
-  it("marks planTailscaleMesh in-place when facts.tailscale shows connected self node and ufw rule", () => {
+  it("marks planTailscaleMesh in-place ONLY when hostname, tags, controlUrl, Docker drop-in, and ufw rule all match", () => {
     const connected = fakeFacts({
       tailscale: {
         installed: true,
@@ -221,6 +239,8 @@ describe("056 Tailscale and Headscale ssh-host step", () => {
         dnsName: "shop-app.tailnet.ts.net",
         tags: ["tag:opscrew-shop"],
         headscaleInstalled: false,
+        controlUrl: "https://controlplane.tailscale.com",
+        dockerDropInPresent: true,
       },
     });
     const inPlacePlan = planTailscaleMesh(
@@ -238,6 +258,71 @@ describe("056 Tailscale and Headscale ssh-host step", () => {
       "opscrew vpn mesh tailscale",
     );
     expect(inPlacePlan.steps[0]?.state).toBe("in-place");
+
+    // Different control plane (e.g. another Headscale) with same hostname -> "change"
+    const wrongTailnet = fakeFacts({
+      tailscale: {
+        ...connected.tailscale,
+        installed: true,
+        running: true,
+        backendState: "Running",
+        hostname: "shop-app",
+        ips: ["100.64.0.10"],
+        dnsName: "shop-app.other.internal",
+        tags: ["tag:opscrew-shop"],
+        headscaleInstalled: false,
+        controlUrl: "https://other-headscale.example.com",
+        dockerDropInPresent: true,
+      },
+    });
+    expect(
+      planTailscaleMesh(
+        wrongTailnet,
+        {
+          app: "shop",
+          mesh: {
+            provider: "tailscale",
+            hostname: "shop-app",
+            tags: ["tag:opscrew-shop"],
+            sshPort: 22,
+            acceptDns: false,
+          },
+        },
+        "opscrew vpn mesh tailscale",
+      ).steps[0]?.state,
+    ).toBe("change");
+
+    // Missing expected tag -> "change"
+    const wrongTags = fakeFacts({
+      tailscale: {
+        installed: true,
+        running: true,
+        backendState: "Running",
+        hostname: "shop-app",
+        ips: ["100.64.0.10"],
+        dnsName: "shop-app.tailnet.ts.net",
+        tags: ["tag:different-app"],
+        headscaleInstalled: false,
+        controlUrl: "https://controlplane.tailscale.com",
+        dockerDropInPresent: true,
+      },
+    });
+    expect(
+      planTailscaleMesh(
+        wrongTags,
+        {
+          app: "shop",
+          mesh: {
+            provider: "tailscale",
+            hostname: "shop-app",
+            tags: ["tag:opscrew-shop"],
+            sshPort: 22,
+            acceptDns: false,
+          },
+        },
+        "opscrew vpn mesh tailscale",
+      ).steps[0]?.state,
+    ).toBe("change");
 
     // Server left the mesh -> state becomes "change"
     const leftMesh = fakeFacts({
@@ -267,6 +352,31 @@ describe("056 Tailscale and Headscale ssh-host step", () => {
       "opscrew vpn mesh tailscale",
     );
     expect(driftedPlan.steps[0]?.state).toBe("change");
+  });
+
+  it("plans a host-side network-filter on tailscale0 without any WireGuard step", () => {
+    const plan = planMeshNetworkFilter(
+      fakeFacts(),
+      {
+        app: "shop",
+        filter: {
+          interface: TAILSCALE_INTERFACE,
+          address: "100.64.0.11",
+          rules: [{ port: 5432, sources: ["100.64.0.10"] }],
+        },
+      },
+      "opscrew provision",
+    );
+    expect(plan.findings).toEqual([]);
+    expect(plan.steps).toHaveLength(1);
+    expect(plan.steps[0]?.id).toBe("network-filter");
+    expect(plan.steps[0]?.params).toEqual({
+      interface: "tailscale0",
+      address: "100.64.0.11",
+      rules: "5432=100.64.0.10",
+    });
+    const scripts = stepScripts(plan, plan.steps[0] as NonNullable<(typeof plan.steps)[0]>);
+    expect(scripts.apply).toContain("opscrew-network-filter-tailscale0");
   });
 
   it("allows closing public SSH on tailscale0 in planPublicSsh", () => {
@@ -326,7 +436,7 @@ describe("056 Tailscale and Headscale ssh-host step", () => {
     expect(parsed.peers[1]?.lastHandshake).toBeUndefined();
 
     const inspected = parseTailscaleInspect(
-      `installed=yes\nheadscale=yes\nrunning=yes\nstatus=${json}\n`,
+      `installed=yes\nheadscale=yes\nrunning=yes\ndropin=yes\ncontrolUrl=https://hs.example.com\nstatus=${json}\n`,
     );
     expect(inspected).toEqual({
       installed: true,
@@ -337,6 +447,8 @@ describe("056 Tailscale and Headscale ssh-host step", () => {
       dnsName: "shop-app.tailnet.ts.net",
       tags: ["tag:opscrew-shop"],
       headscaleInstalled: true,
+      controlUrl: "https://hs.example.com",
+      dockerDropInPresent: true,
     });
 
     const remote: RemoteExec = {

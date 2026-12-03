@@ -16,6 +16,7 @@ import {
   defaultMeshServerTag,
   HEADSCALE_PINNED_VERSION,
   mergeMeshAclPolicy,
+  removeMeshAclPolicy,
   renderHeadscaleCompose,
   renderHeadscaleConfig,
   renderMeshAclPolicy,
@@ -32,7 +33,12 @@ import {
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
-import { TailscalePolicyClient, tailscaleMeshHostPlan, tailscaleOAuthFromEnv } from "../network";
+import {
+  serverNetworkInputs,
+  TailscalePolicyClient,
+  tailscaleMeshHostPlan,
+  tailscaleOAuthFromEnv,
+} from "../network";
 import {
   type HostPlanOutcome,
   outcomeSummary,
@@ -136,14 +142,15 @@ function pickTailnetIpv4(ips: readonly string[]): string | undefined {
 }
 
 /**
- * Merges OpsCrew's tagged ACL section into Tailscale's existing policy through Policy API v2,
- * validates it before asking for approval, shows the exact diff under a SHA-256 hash-bound
- * approval, and writes it with `If-Match: <ETag>`.
+ * Merges or removes OpsCrew's tagged ACL section in Tailscale's existing policy through Policy
+ * API v2, validates it before asking for approval, shows the exact diff against the raw existing
+ * policy under a SHA-256 hash-bound approval, and writes it with `If-Match: <ETag>`.
  */
-async function applyTailscaleAclPolicy(
+async function syncTailscaleAclPolicy(
   deps: PhaseDeps,
   plan: DeployPlan,
   options: {
+    mode: "merge" | "remove";
     sshPort: number;
     planOnly: boolean;
     command: string;
@@ -167,7 +174,7 @@ async function applyTailscaleAclPolicy(
     if (options.requireCredentials) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
-        "Applying Tailscale ACLs requires OAuth client credentials (OPSCREW_TAILSCALE_OAUTH_CLIENT_ID and OPSCREW_TAILSCALE_OAUTH_CLIENT_SECRET), and none were set. Nothing was changed.",
+        "Updating Tailscale ACLs requires OAuth client credentials (OPSCREW_TAILSCALE_OAUTH_CLIENT_ID and OPSCREW_TAILSCALE_OAUTH_CLIENT_SECRET), and none were set. Nothing was changed.",
         {
           hint: "Create a Tailscale OAuth client with ONLY the `policy_file` scope, export OPSCREW_TAILSCALE_OAUTH_CLIENT_ID and OPSCREW_TAILSCALE_OAUTH_CLIENT_SECRET, and re-run.",
         },
@@ -186,27 +193,51 @@ async function applyTailscaleAclPolicy(
 
   deps.reporter.step("Reading current Tailscale tailnet ACL policy (read-only)");
   const snapshot = await api.getPolicy();
-  const merged = mergeMeshAclPolicy(snapshot.policyText, desired, {
-    serverTags,
-    operatorSources,
-  });
+  let merged: ReturnType<typeof mergeMeshAclPolicy>;
+  try {
+    merged =
+      options.mode === "remove"
+        ? removeMeshAclPolicy(snapshot.policyText, desired)
+        : mergeMeshAclPolicy(snapshot.policyText, desired, {
+            serverTags,
+            operatorSources,
+          });
+  } catch (err) {
+    throw new OpsCrewError("PHASE_PRECONDITION", err instanceof Error ? err.message : String(err), {
+      hint: "Resolve the conflict in your Tailscale ACL policy, then re-run the command.",
+    });
+  }
   if (!merged.changed) {
-    deps.reporter.info("Tailscale ACL policy already includes OpsCrew's rules; nothing to change.");
+    deps.reporter.info(
+      options.mode === "remove"
+        ? "Tailscale ACL policy has no OpsCrew rules left to remove; nothing to change."
+        : "Tailscale ACL policy already includes OpsCrew's rules; nothing to change.",
+    );
     return { applied: false };
   }
 
-  deps.reporter.step("Validating merged Tailscale ACL policy via API (read-only)");
+  deps.reporter.step("Validating Tailscale ACL policy via API (read-only)");
   await api.validatePolicy(merged.afterJson);
 
   const hash = sha256Hex(
     canonicalJson({
       provider: "tailscale",
+      mode: options.mode,
       etag: snapshot.etag,
       policy: merged.afterJson,
     }),
   );
+  const diffHeader =
+    options.mode === "remove"
+      ? "Tailscale tailnet ACL policy update (removes OpsCrew's tagged section; keeps all other rules):"
+      : "Tailscale tailnet ACL policy update (merges OpsCrew's tagged section; keeps all other rules):";
   const diffText = [
-    "Tailscale tailnet ACL policy update (merges OpsCrew's tagged section; keeps all other rules):",
+    diffHeader,
+    ...(merged.hadComments
+      ? [
+          "Note: the existing policy contains HuJSON comments; the diff below shows the exact JSON text that will be written.",
+        ]
+      : []),
     ...merged.diffLines,
     "",
     `Plan hash: ${hash}`,
@@ -219,7 +250,10 @@ async function applyTailscaleAclPolicy(
 
   const record = await deps.approvals.request({
     kind: "remote-exec",
-    title: `Update Tailscale ACL policy for ${plan.app.name} (merge OpsCrew tags)`,
+    title:
+      options.mode === "remove"
+        ? `Update Tailscale ACL policy for ${plan.app.name} (remove OpsCrew tags)`
+        : `Update Tailscale ACL policy for ${plan.app.name} (merge OpsCrew tags)`,
     details: diffText,
     planHash: hash,
   });
@@ -233,18 +267,28 @@ async function applyTailscaleAclPolicy(
     );
   }
   await deps.approvals.assertApprovedRemoteExec(hash);
-  deps.reporter.step("Writing merged Tailscale ACL policy with If-Match");
+  deps.reporter.step("Writing Tailscale ACL policy with If-Match");
   await api.setPolicy(merged.afterJson, snapshot.etag);
   await deps.audit.append({
     kind: "provider-call",
     actor: "opscrew",
-    action: "update tailscale acl policy",
+    action:
+      options.mode === "remove"
+        ? "remove opscrew section from tailscale acl policy"
+        : "update tailscale acl policy",
     phase: VPN_PHASE,
     target: `tailscale-acl:${hash}`,
     decision: "allow",
-    detail: `Merged OpsCrew tags (${serverTags.join(", ")}) into Tailscale policy.`,
+    detail:
+      options.mode === "remove"
+        ? `Removed OpsCrew tags (${serverTags.join(", ")}) from Tailscale policy.`
+        : `Merged OpsCrew tags (${serverTags.join(", ")}) into Tailscale policy.`,
   });
-  deps.reporter.success("Tailscale ACL policy updated (OpsCrew tags merged).");
+  deps.reporter.success(
+    options.mode === "remove"
+      ? "Tailscale ACL policy updated (OpsCrew tags removed)."
+      : "Tailscale ACL policy updated (OpsCrew tags merged).",
+  );
   return { hash, applied: true };
 }
 
@@ -289,32 +333,127 @@ export async function vpnMesh(deps: PhaseDeps, options: VpnMeshOptions): Promise
         },
       );
     }
-    const outcomes: HostPlanOutcome[] = [];
+    // Never remove the mesh when it is the app's ONLY private network and extra servers or
+    // privately published services depend on it (leaving would cut the app off from them).
+    if (isMeshOnlyNetwork(plan.network)) {
+      const extraServers = (plan.servers ?? []).map((s) => s.name);
+      const privatePublished = appServers(plan).flatMap((srv) =>
+        serverNetworkInputs(plan, srv, true).published.map((p) => p.service),
+      );
+      if (extraServers.length > 0 || privatePublished.length > 0) {
+        const depsSummary = [
+          ...(extraServers.length > 0 ? [`extra servers (${extraServers.join(", ")})`] : []),
+          ...(privatePublished.length > 0
+            ? [`privately published services (${[...new Set(privatePublished)].join(", ")})`]
+            : []),
+        ].join(" and ");
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          `This mesh network is the app's only private network and is still needed by ${depsSummary}. Removing it would cut the app off from them. Nothing was changed.`,
+          {
+            hint: "Move those services back onto the app server (or configure a WireGuard network first), then run `--remove` again.",
+          },
+        );
+      }
+    }
+
+    const removalServers = [];
     for (const name of appServers(plan)) {
-      const server = await networkServer(deps, plan, name, services);
+      removalServers.push(await networkServer(deps, plan, name, services));
+    }
+    const removeSshPort = removalServers[0]?.sshPort ?? 22;
+    const removeAclOptions = {
+      sshPort: removeSshPort,
+      ...(options.headscaleAdminUsers !== undefined
+        ? { headscaleAdminUsers: options.headscaleAdminUsers }
+        : {}),
+    };
+
+    // Take OpsCrew's managed section back out of the tailnet policy through the same approved write.
+    let policyPlanHash: string | undefined;
+    let policyApplied = false;
+    if (existing.provider === "tailscale") {
+      const policyOutcome = await syncTailscaleAclPolicy(deps, plan, {
+        mode: "remove",
+        sshPort: removeSshPort,
+        planOnly: options.planOnly === true,
+        command,
+        requireCredentials: options.applyPolicy === true,
+        services,
+      });
+      policyPlanHash = policyOutcome.hash;
+      policyApplied = policyOutcome.applied;
+    }
+
+    let headscaleRemovedPolicy: string | undefined;
+    let headscaleRemovedDiff: string[] = [];
+    if (existing.provider === "headscale") {
+      const headscaleHost = removalServers.find(
+        (s) => s.facts.tailscale?.headscaleInstalled === true,
+      );
+      const targetServer =
+        headscaleHost ?? (options.applyPolicy === true ? removalServers[0] : undefined);
+      if (targetServer !== undefined) {
+        const readPolicy = services.readHeadscalePolicy ?? readHeadscalePolicy;
+        const existingPolicy = await readPolicy(targetServer.remote, options.headscalePolicyPath);
+        const desired = buildMeshAclPolicy(plan, removeAclOptions);
+        const removed = removeMeshAclPolicy(existingPolicy, desired);
+        if (removed.changed) {
+          headscaleRemovedPolicy = removed.afterJson;
+          headscaleRemovedDiff = removed.diffLines;
+        }
+      }
+    }
+
+    const outcomes: HostPlanOutcome[] = [];
+    let attachedHeadscaleRemoval = false;
+    for (const server of removalServers) {
+      const includePolicy =
+        headscaleRemovedPolicy !== undefined &&
+        !attachedHeadscaleRemoval &&
+        (server.facts.tailscale?.headscaleInstalled === true || options.applyPolicy === true);
+      if (includePolicy) attachedHeadscaleRemoval = true;
       const hostPlan = tailscaleMeshHostPlan(
         plan,
-        name,
+        server.name,
         server.facts,
-        { sshPort: server.sshPort, remove: true },
+        {
+          sshPort: server.sshPort,
+          remove: true,
+          ...(includePolicy ? { headscalePolicy: headscaleRemovedPolicy } : {}),
+          ...(includePolicy && options.headscalePolicyPath !== undefined
+            ? { headscalePolicyPath: options.headscalePolicyPath }
+            : {}),
+        },
         command,
       );
-      outcomes.push(
-        await approveAndApplyHostPlan(deps, {
-          plan: hostPlan,
-          remote: server.remote,
-          apply: server.apply,
-          verifyLogin: server.verifyLogin,
-          title: `Leave ${existing.provider === "headscale" ? "Headscale" : "Tailscale"} mesh on server ${name}`,
-          server: `server ${name}`,
-          planOf: `server ${name}`,
-          upToDate: `Server ${name} is not connected to the mesh.`,
-          command,
-          phase: VPN_PHASE,
-          ...(options.planOnly === true ? { planOnly: true } : {}),
-          secrets: async () => ({}),
-        }),
-      );
+      const outcome = await approveAndApplyHostPlan(deps, {
+        plan: hostPlan,
+        remote: server.remote,
+        apply: server.apply,
+        verifyLogin: server.verifyLogin,
+        title: `Leave ${existing.provider === "headscale" ? "Headscale" : "Tailscale"} mesh on server ${server.name}`,
+        ...(includePolicy && headscaleRemovedDiff.length > 0
+          ? {
+              intro: [
+                "Headscale ACL policy diff (removing OpsCrew's managed section; validated with `headscale policy check --file` before applying):",
+                ...headscaleRemovedDiff,
+              ],
+            }
+          : {}),
+        server: `server ${server.name}`,
+        planOf: `server ${server.name}`,
+        upToDate: `Server ${server.name} is not connected to the mesh.`,
+        command,
+        phase: VPN_PHASE,
+        ...(options.planOnly === true ? { planOnly: true } : {}),
+        secrets: async () => ({}),
+      });
+      outcomes.push(outcome);
+      if (includePolicy && outcome.applied) {
+        policyApplied = true;
+        policyPlanHash = outcome.hash;
+      }
     }
     const { hostPlanHashes, applied } = outcomeSummary(outcomes);
     if (options.planOnly !== true && plan.network !== undefined) {
@@ -339,6 +478,8 @@ export async function vpnMesh(deps: PhaseDeps, options: VpnMeshOptions): Promise
       aclPolicy: "",
       joinGuidance: [],
       hostPlanHashes,
+      ...(policyPlanHash !== undefined ? { policyPlanHash } : {}),
+      ...(policyApplied ? { policyApplied: true } : {}),
       applied,
       removed: true,
     };
@@ -393,7 +534,8 @@ export async function vpnMesh(deps: PhaseDeps, options: VpnMeshOptions): Promise
   let policyPlanHash: string | undefined;
   let policyApplied = false;
   if (mesh.provider === "tailscale") {
-    const policyOutcome = await applyTailscaleAclPolicy(deps, plan, {
+    const policyOutcome = await syncTailscaleAclPolicy(deps, plan, {
+      mode: "merge",
       sshPort,
       planOnly: options.planOnly === true,
       command,
@@ -434,6 +576,8 @@ export async function vpnMesh(deps: PhaseDeps, options: VpnMeshOptions): Promise
   // existing user rules, never emitting `autogroup:admin`), and bind it into the host plan.
   let headscaleMergedPolicy: string | undefined;
   let headscalePolicyDiff: string[] = [];
+  let headscaleWasEmpty = false;
+  let headscaleHadComments = false;
   if (mesh.provider === "headscale") {
     const headscaleHost = inspected.find((s) => s.facts.tailscale?.headscaleInstalled === true);
     const targetServer = headscaleHost ?? (options.applyPolicy === true ? inspected[0] : undefined);
@@ -441,16 +585,29 @@ export async function vpnMesh(deps: PhaseDeps, options: VpnMeshOptions): Promise
       const readPolicy = services.readHeadscalePolicy ?? readHeadscalePolicy;
       const existingPolicy = await readPolicy(targetServer.remote, options.headscalePolicyPath);
       const desired = buildMeshAclPolicy(plan, aclOptions);
-      const merged = mergeMeshAclPolicy(existingPolicy, desired, {
-        serverTags: tags,
-        operatorSources: [
-          ...(mesh.operatorTag !== undefined ? [mesh.operatorTag] : []),
-          "group:opscrew-admins",
-        ],
-      });
+      let merged: ReturnType<typeof mergeMeshAclPolicy>;
+      try {
+        merged = mergeMeshAclPolicy(existingPolicy, desired, {
+          serverTags: tags,
+          operatorSources: [
+            ...(mesh.operatorTag !== undefined ? [mesh.operatorTag] : []),
+            "group:opscrew-admins",
+          ],
+        });
+      } catch (err) {
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          err instanceof Error ? err.message : String(err),
+          {
+            hint: "Resolve the conflict in your Headscale ACL policy, then re-run the command.",
+          },
+        );
+      }
       if (merged.changed) {
         headscaleMergedPolicy = merged.afterJson;
         headscalePolicyDiff = merged.diffLines;
+        headscaleWasEmpty = merged.wasEmpty;
+        headscaleHadComments = merged.hadComments;
       }
     }
   }
@@ -485,7 +642,17 @@ export async function vpnMesh(deps: PhaseDeps, options: VpnMeshOptions): Promise
       ...(includePolicy && headscalePolicyDiff.length > 0
         ? {
             intro: [
-              "Headscale ACL policy diff (validated with `headscale check policy` before applying):",
+              ...(headscaleWasEmpty
+                ? [
+                    "WARNING: Headscale currently has no ACL policy (allow-all by default). Applying this first policy switches the entire tailnet from allow-all to ONLY the rules shown below.",
+                  ]
+                : []),
+              ...(headscaleHadComments
+                ? [
+                    "Note: the existing Headscale policy contains HuJSON comments; the diff below shows the exact JSON text that will be written.",
+                  ]
+                : []),
+              "Headscale ACL policy diff (validated with `headscale policy check --file` before applying):",
               ...headscalePolicyDiff,
             ],
           }
@@ -513,12 +680,19 @@ export async function vpnMesh(deps: PhaseDeps, options: VpnMeshOptions): Promise
     const nodesByName = new Map<string, MeshNode>(existingNodes.map((n) => [n.name, n]));
     for (const server of inspected) {
       const status = await readStatus(server.remote).catch(() => undefined);
-      const ipv4 = status?.self ? pickTailnetIpv4(status.self.tailscaleIps) : undefined;
+      const expectedHostname = `${plan.app.name}-${server.name}`;
+      const self = status?.self;
+      const matchesIdentity =
+        status?.backendState === "Running" &&
+        self !== undefined &&
+        self.hostname === expectedHostname &&
+        tags.every((tag) => self.tags.includes(tag));
+      const ipv4 = matchesIdentity ? pickTailnetIpv4(self.tailscaleIps) : undefined;
       if (ipv4 !== undefined) {
         nodesByName.set(server.name, {
           name: server.name,
           address: ipv4,
-          ...(status?.self?.dnsName !== undefined ? { dnsName: status.self.dnsName } : {}),
+          ...(self?.dnsName !== undefined ? { dnsName: self.dnsName } : {}),
         });
       }
     }

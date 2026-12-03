@@ -457,7 +457,9 @@ export async function serverHostPlans(
     });
     if (checkKey !== undefined) outcomes.push(checkKey);
   }
-  if (plan.network === undefined || plan.network.members.length === 0) return outcomes;
+  const hasWireGuard = (plan.network?.members.length ?? 0) > 0;
+  const hasMeshNodes = (plan.network?.mesh?.nodes.length ?? 0) > 0;
+  if (plan.network === undefined || (!hasWireGuard && !hasMeshNodes)) return outcomes;
   if (planOnly && (pending || !(await serversExist(deps, plan)))) {
     deps.reporter.info(
       "The private network's host plans follow once every server exists and is set up: they need each server's address and what it runs. Applying the plans above shows them and asks for their approval (in scripts: run with `--approve` and these hashes, then again with `--approve` and theirs).",

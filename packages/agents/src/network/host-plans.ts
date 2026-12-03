@@ -1,6 +1,7 @@
 import {
   type HostFacts,
   type HostPlan,
+  planMeshNetworkFilter,
   planNetwork,
   planPublicSsh,
   planTailscaleMesh,
@@ -8,7 +9,7 @@ import {
 import { defaultMeshServerTag } from "@opscrew/iac-templates";
 import { type DeployPlan, networkSshInterface } from "@opscrew/plan-schema";
 import { serverNetworkInputs } from "./inputs";
-import { networkSteps, type ServerNetworkFacts } from "./steps";
+import { meshNetworkFilterParams, networkSteps, type ServerNetworkFacts } from "./steps";
 
 /**
  * The private network's host plan of the server `name` (`planNetwork`), as provision and drift
@@ -37,6 +38,23 @@ export function networkHostPlan(
     { app: plan.app.name, network: { ...steps.network, localPorts }, filter: steps.filter },
     command,
   );
+}
+
+/**
+ * Host-side `network-filter` plan on `tailscale0` for a mesh-only server (feature 056): admits
+ * only the app's own mesh nodes to server-to-server ports and only OpsCrew-recorded operator
+ * devices to operator ports, with zero WireGuard steps.
+ */
+export function meshNetworkFilterHostPlan(
+  plan: DeployPlan,
+  name: string,
+  facts: HostFacts,
+  input: { alone: boolean },
+  command: string,
+): HostPlan {
+  const { published } = serverNetworkInputs(plan, name, input.alone);
+  const filter = meshNetworkFilterParams(plan, name, published);
+  return planMeshNetworkFilter(facts, { app: plan.app.name, filter }, command);
 }
 
 /**

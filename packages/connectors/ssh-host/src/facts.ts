@@ -721,6 +721,8 @@ export const HostFactsSchema = z.object({
       dnsName: z.string().nullable(),
       tags: z.array(z.string()),
       headscaleInstalled: z.boolean().default(false),
+      controlUrl: z.string().nullable().optional(),
+      dockerDropInPresent: z.boolean().optional(),
     })
     .optional(),
 });

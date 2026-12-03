@@ -53,8 +53,10 @@ export async function applyNetworkPlans(
 ): Promise<Map<string, HostPlanOutcome>> {
   const { plan, command } = input;
   const outcomes = new Map<string, HostPlanOutcome>();
-  if (plan.network === undefined || plan.network.members.length === 0) return outcomes;
-  const inputs = await networkPlanInputs(deps, plan);
+  const hasWireGuard = (plan.network?.members.length ?? 0) > 0;
+  const hasMeshNodes = (plan.network?.mesh?.nodes.length ?? 0) > 0;
+  if (plan.network === undefined || (!hasWireGuard && !hasMeshNodes)) return outcomes;
+  const inputs = hasWireGuard ? await networkPlanInputs(deps, plan) : { endpoints: {}, keys: {} };
   for (const server of input.servers) {
     const step = networkPlanStep(deps, plan, server, inputs, {
       command,

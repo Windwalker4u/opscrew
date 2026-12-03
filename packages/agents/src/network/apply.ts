@@ -1,6 +1,6 @@
 import type { PhaseName } from "@opscrew/contracts";
 import { OpsCrewError, plural } from "@opscrew/core";
-import { type DeployPlan, networkInterface } from "@opscrew/plan-schema";
+import { type DeployPlan, isMeshOnlyNetwork, networkInterface } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import type { NetworkServer } from "../provision/network";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
@@ -13,7 +13,7 @@ import {
   type HostPlanStep,
 } from "../shared/host-plan";
 import { publicEndpoints } from "./endpoints";
-import { networkHostPlan } from "./host-plans";
+import { meshNetworkFilterHostPlan, networkHostPlan } from "./host-plans";
 
 /** What every server's network host plan reads on this computer. */
 export interface NetworkPlanInputs {
@@ -50,6 +50,31 @@ export function networkPlanStep(
   run: { command: string; phase: PhaseName; planOnly?: boolean },
 ): HostPlanStep {
   const { name, facts } = server;
+  if (isMeshOnlyNetwork(plan.network)) {
+    const hostPlan = meshNetworkFilterHostPlan(
+      plan,
+      name,
+      facts,
+      { alone: server.alone },
+      run.command,
+    );
+    const changes = plural(hostPlan.steps.filter((s) => s.state === "change").length, "change");
+    return {
+      plan: hostPlan,
+      remote: server.remote,
+      apply: server.apply,
+      verifyLogin: server.verifyLogin,
+      title: `Apply the mesh network filter on tailscale0 to server ${name} (${changes})`,
+      server: `server ${name}`,
+      planOf: `server ${name}`,
+      upToDate: `The mesh network filter on server ${name} is as planned; nothing on it changes.`,
+      command: run.command,
+      phase: run.phase,
+      ...(run.planOnly === true ? { planOnly: true } : {}),
+      secrets: async () => ({}),
+      applying: `Setting up the mesh network filter on server ${name}`,
+    };
+  }
   const member = plan.network?.members.find((m) => m.name === name);
   if (member === undefined) throw new Error(`Server "${name}" is not on the private network.`);
   const hostPlan = networkHostPlan(

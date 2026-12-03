@@ -54,7 +54,7 @@
 ### License, version pinning (`v0.29.8`), and sequential upgrade policy
 - **License:** **BSD-3-Clause** (`juanfont/headscale`), zero Tailscale account required.
 - **Latest stable pinned release:** **`v0.29.8`** (released **2026-11-26**, image `ghcr.io/juanfont/headscale:v0.29.8`).
-- **Sequential minor-version upgrade discipline:** Headscale does **not** support skipping minor versions during upgrades (e.g., `0.26 -> 0.27 -> 0.28 -> 0.29` must be performed one minor version at a time). Before every upgrade: back up the SQLite/PostgreSQL database, validate configuration via `headscale check config` and policy via `headscale check policy --file <path>`, and never pin `:latest`.
+- **Sequential minor-version upgrade discipline:** Headscale does **not** support skipping minor versions during upgrades (e.g., `0.26 -> 0.27 -> 0.28 -> 0.29` must be performed one minor version at a time). Before every upgrade: back up the SQLite/PostgreSQL database, validate configuration via `headscale configtest` / `headscale check config` and policy via `headscale policy check --file <path>` (`cmd/headscale/cli/policy.go`), and never pin `:latest`.
 
 ### ACL / Policy support and the autogroup gap (Headscale vs Tailscale)
 - Official policy reference moved to `https://headscale.net/stable/ref/policy/` (the older `/stable/ref/acls/` URL redirects there).
@@ -68,7 +68,7 @@
   - `autogroup:danger-all`
 - Headscale does **NOT** support Tailscale's `autogroup:admin`, `autogroup:owner`, `autogroup:network-admin`, `autogroup:it-admin`, `autogroup:billing-admin`, `autogroup:auditor`, or `autogroup:shared`. A policy referencing `autogroup:admin` fails validation and will not load on Headscale.
 - **OpsCrew's fix:** For Headscale, OpsCrew **never** emits `autogroup:admin`. Instead, it defines an explicit `groups` block (`group:opscrew-admins`, defaulting to `["admin@"]` or `--admin-user` values) and assigns `tagOwners` and default operator rules to `group:opscrew-admins`.
-- **Policy validation and apply via CLI:** `headscale check policy --file <path>` validates policy syntax and semantics before applying via `headscale policy set --file <path>` (database mode) or writing `policy.hujson` + reload (file mode).
+- **Policy validation and apply via CLI:** `headscale policy check --file <path>` validates policy syntax and semantics before applying via `headscale policy set --file <path>` (database mode) or writing `policy.hujson` + reload (file mode). `headscale policy get` appends a trailing newline, so hash verification normalizes trailing newlines before hashing.
 - An empty `{}` or missing policy file defaults to **Allow All**; an explicit policy is required for least-privilege isolation.
 
 ### Pre-auth keys (`hskey-auth-...`) & server join
@@ -90,6 +90,6 @@
 ### Citations (R2)
 - Headscale Releases (`v0.29.8`, 2026-11-26, BSD-3-Clause): https://github.com/juanfont/headscale/releases (checked 2026-12-03)
 - Headscale Docs — Upgrading (sequential minor-version requirement): https://headscale.net/stable/setup/upgrade/ (checked 2026-12-03)
-- Headscale Docs — Policy reference (`autogroup` list, `headscale check policy`, `policy get/set`): https://headscale.net/stable/ref/policy/ (checked 2026-12-03)
+- Headscale Docs — Policy reference (`autogroup` list, `headscale policy check --file`, `policy get/set`): https://headscale.net/stable/ref/policy/ (checked 2026-12-03)
 - Headscale Docs — Running Headscale in a container (`ghcr.io/juanfont/headscale`): https://headscale.net/stable/setup/install/container/ (checked 2026-12-03)
 - Headscale Docs — Connecting Android & iOS clients: https://headscale.net/stable/usage/connect/android/ and https://headscale.net/stable/usage/connect/ios/ (checked 2026-12-03)

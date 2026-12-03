@@ -273,13 +273,34 @@ describe("056 vpnMesh (Tailscale & Headscale)", () => {
     const mainTf = infraFiles.find((f) => f.path === "main.tf")?.content ?? "";
     expect(mainTf).not.toContain("wireguard_port");
 
+    const filterApplies: HostPlan[] = [];
     const wgOutcomes = await applyNetworkPlans(deps, {
       plan,
-      servers: [],
+      servers: [
+        {
+          name: "app",
+          remote: { host: "app", run: async () => ({ exitCode: 0, stdout: "", stderr: "" }) },
+          facts: HostFactsSchema.parse(freshFacts({ user: "deploy", privilege: "docker" })),
+          apply: async (_r, hostPlan) => {
+            filterApplies.push(hostPlan);
+            return { applied: hostPlan.steps.map((s) => s.id), skipped: [] };
+          },
+          verifyLogin: async () => true,
+          sshPort: 22,
+          alone: true,
+        },
+      ],
       command: "opscrew provision",
       phase: "provision",
     });
-    expect(wgOutcomes.size).toBe(0);
+    expect(wgOutcomes.size).toBe(1);
+    // Mesh-only provision applies ONLY `network-filter` on `tailscale0` — NEVER a WireGuard `network` step!
+    expect(filterApplies).toHaveLength(1);
+    expect(filterApplies[0]?.steps.map((s) => s.id)).toEqual(["network-filter"]);
+    expect(filterApplies[0]?.steps[0]?.params).toMatchObject({
+      interface: "tailscale0",
+      address: "100.64.0.10",
+    });
 
     // Portainer binds to the tailnet IPv4 when dashboardsOnNetwork is enabled
     const withPortainer: DeployPlan = {
@@ -328,15 +349,51 @@ describe("056 vpnMesh (Tailscale & Headscale)", () => {
 
     const planText = await readFile(deps.paths.files.plan, "utf8");
     expect(planText).not.toContain(authKey);
+
+    // Mesh-only app + data with Postgres installs host-side `network-filter` on `tailscale0`
+    // admitting ONLY `app`'s tailnet address (100.64.0.10) to 5432, with ZERO WireGuard steps!
+    const meshFilterPlans = new Map<string, HostPlan>();
+    await applyNetworkPlans(deps, {
+      plan,
+      servers: ["app", "data"].map((name) => ({
+        name,
+        remote: { host: name, run: async () => ({ exitCode: 0, stdout: "", stderr: "" }) },
+        facts: HostFactsSchema.parse(freshFacts({ user: "deploy", privilege: "docker" })),
+        apply: async (_r, hostPlan) => {
+          meshFilterPlans.set(name, hostPlan);
+          return { applied: hostPlan.steps.map((s) => s.id), skipped: [] };
+        },
+        verifyLogin: async () => true,
+        sshPort: 22,
+        alone: true,
+      })),
+      command: "opscrew provision",
+      phase: "provision",
+    });
+    expect(meshFilterPlans.get("app")?.steps.map((s) => s.id)).toEqual(["network-filter"]);
+    expect(meshFilterPlans.get("data")?.steps.map((s) => s.id)).toEqual(["network-filter"]);
+    expect(meshFilterPlans.get("data")?.steps[0]?.params).toEqual({
+      interface: "tailscale0",
+      address: "100.64.0.11",
+      rules: "5432=100.64.0.10",
+    });
+
+    // Refuses `vpn mesh --remove` while extra server `data` depends on the mesh as its only network!
+    await expect(
+      vpnMesh(deps, { provider: "tailscale", remove: true, services }),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: /only private network.*extra servers \(data\)/,
+    });
   });
 
-  it("merges, validates, approves by hash, and writes Tailscale ACLs via Policy API v2 without replacing user rules", async () => {
+  it("merges, validates, approves by hash, writes, and removes Tailscale ACLs via Policy API v2 without replacing user rules", async () => {
     const authKey = fakeSecret("tailscale-key", "policy-api");
     const oauthSecret = fakeSecret("tailscale-key", "oauth").replace(
       "tskey-auth-",
       "tskey-client-",
     );
-    const accessToken = "tskey-api-FAKEaccessToken0123456789abcdef";
+    const accessToken = fakeSecret("tailscale-key", "api").replace("tskey-auth-", "tskey-api-");
 
     const calls: Array<{
       method: string;
@@ -435,25 +492,39 @@ describe("056 vpnMesh (Tailscale & Headscale)", () => {
       code: "PHASE_PRECONDITION",
       message: /412/,
     });
+
+    // Removing the mesh takes OpsCrew's managed section back out of Tailscale's ACL policy
+    const removed = await vpnMesh(deps, {
+      provider: "tailscale",
+      remove: true,
+      services: { ...services, tailscalePolicy: policyClient },
+    });
+    expect(removed.removed).toBe(true);
+    expect(removed.policyApplied).toBe(true);
+    const afterRemovePolicy = JSON.parse(storedPolicy) as typeof written;
+    expect(afterRemovePolicy.hosts).toEqual({ "office-nas": "100.64.0.50" });
+    expect(afterRemovePolicy.tagOwners).toEqual({ "tag:existing": ["autogroup:admin"] });
+    expect(afterRemovePolicy.acls).toEqual([
+      { action: "accept", src: ["group:eng"], dst: ["office-nas:*"] },
+    ]);
   });
 
-  it("configures Headscale v0.29.8, merges and applies Headscale ACL via CLI without autogroup:admin, and cleans up on --remove", async () => {
+  it("configures Headscale v0.29.8, warns on empty Headscale allow-all policy, applies via CLI, and cleans up on --remove", async () => {
     const authKey = fakeSecret("headscale-key");
-    const { deps, applies, services } = await setup({
+    const { deps, approvals, applies, services } = await setup({
       env: { TS_AUTHKEY: authKey },
       headscaleInstalled: true,
     });
 
+    // First write against an EMPTY Headscale policy warns explicitly that it replaces allow-all
+    let liveHeadscalePolicy = "";
     const result = await vpnMesh(deps, {
       provider: "headscale",
       controlUrl: "https://headscale.example.com",
       headscaleAdminUsers: ["ops@"],
       services: {
         ...services,
-        readHeadscalePolicy: async () =>
-          JSON.stringify({
-            acls: [{ action: "accept", src: ["alice@"], dst: ["alice@:*"] }],
-          }),
+        readHeadscalePolicy: async () => liveHeadscalePolicy,
       },
     });
     expect(result.provider).toBe("headscale");
@@ -464,9 +535,12 @@ describe("056 vpnMesh (Tailscale & Headscale)", () => {
     expect(result.aclPolicy).toContain("group:opscrew-admins");
     expect(result.policyApplied).toBe(true);
     expect(applies[0]?.options.secrets?.tailscaleAuthKey).toBe(authKey);
-    // Merged Headscale policy in host plan preserves existing user rule and has no autogroup:admin
+    const hsApproval = approvals.requests.find((r) => r.planHash === result.policyPlanHash);
+    expect(hsApproval?.details).toContain("allow-all");
+    expect(hsApproval?.details).toContain("headscale policy check --file");
+
     const appliedPolicy = String(applies[0]?.plan.steps[0]?.params.headscalePolicy ?? "");
-    expect(appliedPolicy).toContain("alice@:*");
+    liveHeadscalePolicy = appliedPolicy;
     expect(appliedPolicy).toContain("group:opscrew-admins");
     expect(appliedPolicy).not.toContain("autogroup:admin");
 
@@ -478,10 +552,20 @@ describe("056 vpnMesh (Tailscale & Headscale)", () => {
     const listed = await vpnList(deps, { services });
     expect(listed.devices).toEqual([]);
 
-    // Removing the mesh clears plan.network cleanly in mesh-only mode
-    const removed = await vpnMesh(deps, { provider: "headscale", remove: true, services });
+    // Removing the mesh clears plan.network cleanly and removes OpsCrew's section from Headscale policy
+    const removed = await vpnMesh(deps, {
+      provider: "headscale",
+      remove: true,
+      services: {
+        ...services,
+        readHeadscalePolicy: async () => liveHeadscalePolicy,
+      },
+    });
     expect(removed.removed).toBe(true);
     expect(removed.applied).toBe(true);
+    expect(removed.policyApplied).toBe(true);
+    const removalPolicy = String(applies.at(-1)?.plan.steps[0]?.params.headscalePolicy ?? "");
+    expect(JSON.parse(removalPolicy)).toEqual({ groups: {}, tagOwners: {}, acls: [] });
     const afterRemove = await readArtifact("plan", deps.paths.files.plan);
     expect(afterRemove.network).toBeUndefined();
   });

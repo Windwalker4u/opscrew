@@ -1,10 +1,15 @@
 import { isIP } from "node:net";
-import type { NetworkFilterParams, NetworkStepParams } from "@opscrew/connector-ssh-host";
+import {
+  type NetworkFilterParams,
+  type NetworkStepParams,
+  TAILSCALE_INTERFACE,
+} from "@opscrew/connector-ssh-host";
 import { APP_KAMAL_PROXY_SERVICE } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   appCopyServers,
   type DeployPlan,
+  isMeshOnlyNetwork,
   MONITORING_GRAFANA_PORT,
   MONITORING_PUSH_PORT,
   monitoringServerName,
@@ -189,6 +194,78 @@ export function networkSteps(
       address: self.address,
       rules: networkFilterRules(plan, server, facts.published),
     },
+  };
+}
+
+/**
+ * Host-side `network-filter` rules for a mesh-only server on `tailscale0` (feature 056):
+ * admits only the app's own mesh nodes (by tailnet IPv4) to server-to-server ports and only
+ * OpsCrew-recorded operator devices to operator ports/dashboards, dropping every other new
+ * connection to the server's tailnet address.
+ */
+export function meshNetworkFilterParams(
+  plan: NetworkPlan,
+  server: string,
+  published: ServerNetworkFacts["published"],
+): NetworkFilterParams {
+  const network = plan.network;
+  if (network === undefined || !isMeshOnlyNetwork(network)) {
+    throw new Error("meshNetworkFilterParams requires a mesh-only network.");
+  }
+  const nodes = network.mesh?.nodes ?? [];
+  const self = nodes.find((n) => n.name === server);
+  if (self === undefined) {
+    throw new Error(
+      `Server "${server}" has no recorded mesh tailnet address in plan.network.mesh.nodes.`,
+    );
+  }
+  const nodeAddress = (name: string) => nodes.find((n) => n.name === name)?.address;
+  const app = nodeAddress(APP_SERVER);
+  const devices = () => network.devices.map((d) => d.address);
+  const deviceAddress = (name: string) => network.devices.find((d) => d.name === name)?.address;
+  const copyAddresses =
+    plan.app === undefined
+      ? []
+      : appCopyServers({ app: plan.app, processes: plan.processes })
+          .filter((name) => name !== server)
+          .map((name) => nodeAddress(name));
+  const standbyAddress = (name: string) => {
+    const primary = plan.services?.find((s) => s.name === name && s.enabled);
+    const replica = primary === undefined ? undefined : postgresReplica(primary);
+    if (replica === undefined || (primary?.server ?? APP_SERVER) !== server) return undefined;
+    if (replica.server === server) return undefined;
+    return nodeAddress(replica.server);
+  };
+  const rules = published.map(({ service, port, dashboard }) => {
+    if (dashboard === true) return { port, sources: devices() };
+    if (service === APP_KAMAL_PROXY_SERVICE) {
+      const sources = app === undefined ? [] : [app];
+      return { port, sources };
+    }
+    const granted = network.grants
+      .filter((g) => g.service === service)
+      .map((g) => deviceAddress(g.device));
+    const standby = standbyAddress(service);
+    const sources = [...new Set([app, ...copyAddresses, ...granted, standby])].filter(
+      (a): a is string => a !== undefined,
+    );
+    return { port, sources };
+  });
+  const finalRules =
+    server !== monitoringServerName(plan)
+      ? rules
+      : [
+          ...rules,
+          {
+            port: MONITORING_PUSH_PORT,
+            sources: nodes.filter((n) => n.name !== server).map((n) => n.address),
+          },
+          { port: MONITORING_GRAFANA_PORT, sources: devices() },
+        ];
+  return {
+    interface: TAILSCALE_INTERFACE,
+    address: self.address,
+    rules: finalRules,
   };
 }
 

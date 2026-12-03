@@ -30,6 +30,33 @@ export { MeshControlUrlSchema, MeshTagSchema, TAILSCALE_INTERFACE };
 /** Default Headscale policy file path when Headscale runs in `policy.mode: file`. */
 export const DEFAULT_HEADSCALE_POLICY_PATH = "/etc/headscale/policy.hujson";
 
+/** Default Tailscale SaaS coordination server URL reported by `tailscale debug prefs`. */
+export const TAILSCALE_DEFAULT_CONTROL_URL = "https://controlplane.tailscale.com";
+
+/** Docker drop-in that orders Docker after `tailscaled` and waits for `tailscale0`'s IPv4 address. */
+export const TAILSCALE_DOCKER_DROP_IN =
+  "/etc/systemd/system/docker.service.d/opscrew-tailscale.conf";
+
+/** Renders Docker's systemd drop-in for Tailscale/Headscale private publishing across reboots. */
+export function tailscaleDockerDropIn(): string {
+  return `# Managed by OpsCrew: Docker starts after tailscaled and waits for ${TAILSCALE_INTERFACE} to
+# obtain an IPv4 address so services published on the tailnet address come up after a reboot.
+# Wants= and a non-fatal wait keep containers starting even if the tailnet is temporarily unreachable.
+# \`opscrew vpn mesh --remove\` removes this file.
+[Unit]
+Wants=tailscaled.service
+After=tailscaled.service
+
+[Service]
+ExecStartPre=-/bin/sh -c 'i=0; while [ "$i" -lt 30 ]; do ip -4 -o addr show dev ${TAILSCALE_INTERFACE} 2>/dev/null | grep -q " inet " && exit 0; i=$((i + 1)); sleep 1; done; exit 0'
+`;
+}
+
+/** Normalizes a Tailscale/Headscale control URL for equality comparison (trims trailing slash). */
+export function normalizeControlUrl(url: string | null | undefined): string {
+  return (url ?? "").trim().replace(/\/+$/, "");
+}
+
 /** Safe absolute path for a Headscale policy file (no whitespace or shell metacharacters). */
 const HeadscalePolicyPathSchema = z
   .string()
@@ -52,7 +79,7 @@ export const TailscaleMeshParamsSchema = z
     remove: z.literal(true).optional(),
     /**
      * Optional merged Headscale ACL policy JSON/HuJSON (non-secret) to validate with
-     * `headscale check policy` and apply via `headscale policy set` or policy file + reload.
+     * `headscale policy check --file` and apply via `headscale policy set` or policy file + reload.
      */
     headscalePolicy: z
       .string()
@@ -113,52 +140,50 @@ export const TailscaleMeshFieldsSchema = z
 const MINUTE = 60_000;
 
 /**
- * POSIX shell helper that returns 0 ONLY when `tailscale status --json` reports
- * `BackendState == "Running"` AND `Self.HostName == "$HOSTNAME"` (never matching a peer's
- * `HostName` inside `"Peer"`). Uses `jq` when present, else extracts only the `"Self": { ... }`
- * object with `awk` (tracking JSON string & brace depth).
+ * POSIX shell helper that returns 0 ONLY when `tailscale status --json --peers=false` reports
+ * `BackendState == "Running"`, `Self.HostName == "$HOSTNAME"`, every expected tag in `$TAGS_CSV`
+ * is present on `Self.Tags`, AND `tailscale debug prefs` reports the expected `ControlURL` (empty
+ * or `https://controlplane.tailscale.com` for Tailscale; exact `$CONTROL_URL` for Headscale).
+ * Using `--peers=false` avoids any peer entries in the JSON so no custom JSON parser is needed.
  */
-export const SELF_HOSTNAME_CHECK_HELPER = `self_hostname_matches() {
+export const SELF_MESH_CHECK_HELPER = `self_mesh_matches() {
+  _st="$1"; _host="$2"; _tags="$3"; _ctrl="\${4%/}"; _prefs="$5"
   if command -v jq >/dev/null 2>&1; then
-    printf '%s' "$1" | jq -e --arg h "$2" '.BackendState == "Running" and .Self.HostName == $h' >/dev/null 2>&1
-    return $?
+    printf '%s' "$_st" | jq -e --arg h "$_host" '.BackendState == "Running" and .Self.HostName == $h' >/dev/null 2>&1 || return 1
+    _old_ifs="$IFS"; IFS=,
+    for _t in $_tags; do
+      [ -n "$_t" ] || continue
+      printf '%s' "$_st" | jq -e --arg t "$_t" '((.Self.Tags // []) | index($t)) != null' >/dev/null 2>&1 || { IFS="$_old_ifs"; return 1; }
+    done
+    IFS="$_old_ifs"
+    if [ -n "$_prefs" ]; then
+      _live_ctrl=$(printf '%s' "$_prefs" | jq -r '.ControlURL // ""' 2>/dev/null || true)
+      _live_ctrl="\${_live_ctrl%/}"
+      if [ -n "$_ctrl" ]; then
+        [ "$_live_ctrl" = "$_ctrl" ] || return 1
+      elif [ -n "$_live_ctrl" ] && [ "$_live_ctrl" != "${TAILSCALE_DEFAULT_CONTROL_URL}" ]; then
+        return 1
+      fi
+    fi
+    return 0
   fi
-  printf '%s' "$1" | grep -q '"BackendState"[[:space:]]*:[[:space:]]*"Running"' || return 1
-  self_json=$(printf '%s' "$1" | awk '
-    BEGIN { in_self = 0; depth = 0; in_str = 0; esc = 0; buf = "" }
-    {
-      line = $0
-      if (!in_self) {
-        pos = index(line, "\\"Self\\"")
-        if (pos == 0) next
-        line = substr(line, pos + 6)
-        brace = index(line, "{")
-        if (brace == 0) next
-        in_self = 1
-        line = substr(line, brace)
-      }
-      n = length(line)
-      for (i = 1; i <= n; i++) {
-        c = substr(line, i, 1)
-        buf = buf c
-        if (in_str) {
-          if (esc) esc = 0
-          else if (c == "\\\\") esc = 1
-          else if (c == "\\"") in_str = 0
-        } else {
-          if (c == "\\"") in_str = 1
-          else if (c == "{") depth++
-          else if (c == "}") {
-            depth--
-            if (depth == 0) { print buf; exit 0 }
-          }
-        }
-      }
-      buf = buf "\\n"
-    }
-  ')
-  [ -n "$self_json" ] || return 1
-  printf '%s' "$self_json" | grep -q '"HostName"[[:space:]]*:[[:space:]]*"'"$2"'"'
+  printf '%s' "$_st" | grep -q '"BackendState"[[:space:]]*:[[:space:]]*"Running"' || return 1
+  printf '%s' "$_st" | grep -q '"HostName"[[:space:]]*:[[:space:]]*"'"$_host"'"' || return 1
+  _old_ifs="$IFS"; IFS=,
+  for _t in $_tags; do
+    [ -n "$_t" ] || continue
+    printf '%s' "$_st" | grep -q '"'"$_t"'"' || { IFS="$_old_ifs"; return 1; }
+  done
+  IFS="$_old_ifs"
+  if [ -n "$_prefs" ] && printf '%s' "$_prefs" | grep -q '"ControlURL"'; then
+    _live_ctrl=$(printf '%s' "$_prefs" | sed -n 's/.*"ControlURL"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' | head -n 1)
+    _live_ctrl="\${_live_ctrl%/}"
+    if [ -n "$_ctrl" ]; then
+      [ "$_live_ctrl" = "$_ctrl" ] || return 1
+    elif [ -n "$_live_ctrl" ] && [ "$_live_ctrl" != "${TAILSCALE_DEFAULT_CONTROL_URL}" ]; then
+      return 1
+    fi
+  fi
 }`;
 
 /**
@@ -188,31 +213,68 @@ export function tailscaleMeshStepScripts(step: HostStep): {
   const policyText = p.headscalePolicy ?? "";
   const policyPath = p.headscalePolicyPath ?? DEFAULT_HEADSCALE_POLICY_PATH;
   const policyB64 = policyText !== "" ? Buffer.from(policyText, "utf8").toString("base64") : "";
-  const policySha256 = policyText !== "" ? sha256Hex(policyText) : "";
+  // Normalize trailing newlines so `headscale policy get` (which appends a trailing newline)
+  // always hashes identically to the approved policy text.
+  const policySha256 = policyText !== "" ? sha256Hex(policyText.trimEnd()) : "";
+  const dropInText = tailscaleDockerDropIn();
+  const dropInB64 = Buffer.from(dropInText, "utf8").toString("base64");
+  const dropInSha256 = sha256Hex(dropInText);
 
   const scriptParams = {
     PROVIDER: p.provider,
-    CONTROL_URL: p.controlUrl ?? "",
+    CONTROL_URL: normalizeControlUrl(p.controlUrl),
     HOSTNAME: p.hostname,
     TAGS_CSV: tagsCsv,
     SSH_PORT: p.sshPort,
     ACCEPT_DNS: p.acceptDns ? "true" : "false",
     IFACE: TAILSCALE_INTERFACE,
     SSH_COMMENT: UFW_NETWORK_SSH_COMMENT,
+    DOCKER_DROP_IN: TAILSCALE_DOCKER_DROP_IN,
+    DOCKER_DROP_IN_B64: dropInB64,
+    DOCKER_DROP_IN_SHA256: dropInSha256,
     HEADSCALE_POLICY_B64: policyB64,
     HEADSCALE_POLICY_SHA256: policySha256,
     HEADSCALE_POLICY_PATH: policyPath,
   };
 
+  const policyCheckSnippet = `  if [ -n "$HEADSCALE_POLICY_SHA256" ]; then
+    command -v headscale >/dev/null 2>&1 || return 1
+    live_text=''
+    if [ -f "$HEADSCALE_POLICY_PATH" ]; then
+      live_text=$(cat "$HEADSCALE_POLICY_PATH" 2>/dev/null) || return 1
+    else
+      live_text=$(headscale policy get 2>/dev/null) || return 1
+    fi
+    live_sum=$(printf '%s' "$live_text" | sha256sum | cut -d ' ' -f 1)
+    [ "$live_sum" = "$HEADSCALE_POLICY_SHA256" ] || return 1
+  fi`;
+
+  const policyApplySnippet = `if [ -n "$HEADSCALE_POLICY_B64" ]; then
+  command -v headscale >/dev/null 2>&1 || fail 'headscale CLI is not installed on this server, so OpsCrew cannot apply the Headscale ACL policy here.'
+  printf '%s' "$HEADSCALE_POLICY_B64" | base64 -d > "$POLICY_TMP"
+  chmod 0644 "$POLICY_TMP"
+  headscale policy check --file "$POLICY_TMP" >/dev/null || fail 'Headscale rejected the merged ACL policy (headscale policy check failed); nothing was changed.'
+  if headscale policy set --file "$POLICY_TMP" >/dev/null 2>&1; then
+    :
+  else
+    install -d -m 0755 "$(dirname "$HEADSCALE_POLICY_PATH")"
+    install -m 0644 "$POLICY_TMP" "$HEADSCALE_POLICY_PATH"
+    systemctl reload headscale >/dev/null 2>&1 || pkill -HUP -x headscale >/dev/null 2>&1 || true
+  fi
+  rm -f "$POLICY_TMP"
+fi`;
+
   if (p.remove === true) {
     const verifyBody = `  if command -v tailscale >/dev/null 2>&1; then
-    st=$(tailscale status --json 2>/dev/null || true)
+    st=$(tailscale status --json --peers=false 2>/dev/null || true)
     if printf '%s' "$st" | grep -q '"BackendState"[[:space:]]*:[[:space:]]*"Running"'; then return 1; fi
   fi
   if command -v ufw >/dev/null 2>&1; then
     if ufw status 2>/dev/null | grep -qE "(^|[[:space:]])$SSH_PORT/tcp[[:space:]]+on[[:space:]]+$IFACE([[:space:]]|$)"; then return 1; fi
     if ufw show added 2>/dev/null | grep -q "in on $IFACE to any port $SSH_PORT proto tcp"; then return 1; fi
-  fi`;
+  fi
+  if [ -f "$DOCKER_DROP_IN" ]; then return 1; fi
+${policyCheckSnippet}`;
     return {
       check: buildScript(
         "tailscale-mesh.remove.check",
@@ -229,11 +291,19 @@ if verify_state >/dev/null 2>&1; then echo state=in-place; else echo state=chang
         scriptParams,
         `trap '' HUP PIPE
 ${APT_FUNCTIONS}
+POLICY_TMP=/run/opscrew-headscale-policy.hujson
+cleanup_temp() { rm -f "$POLICY_TMP"; }
+trap cleanup_temp EXIT INT TERM
+${policyApplySnippet}
 if command -v tailscale >/dev/null 2>&1; then
   tailscale logout >/dev/null 2>&1 || tailscale down >/dev/null 2>&1 || true
 fi
 if command -v ufw >/dev/null 2>&1; then
   ufw --force delete allow in on "$IFACE" to any port "$SSH_PORT" proto tcp >/dev/null 2>&1 || true
+fi
+if [ -f "$DOCKER_DROP_IN" ]; then
+  rm -f "$DOCKER_DROP_IN"
+  systemctl daemon-reload >/dev/null 2>&1 || true
 fi`,
       ),
       verify: buildScript(
@@ -243,28 +313,20 @@ fi`,
 verify_state() {
 ${verifyBody}
 }
-verify_state || fail 'Tailscale is still connected or its ufw SSH rule is still present.' 5`,
+verify_state || fail 'Tailscale is still connected, its Docker drop-in or ufw SSH rule is still present, or the Headscale policy update did not take effect.' 5`,
       ),
       doing: `leaving the ${p.provider === "headscale" ? "Headscale" : "Tailscale"} mesh network`,
       timeoutMs: 3 * MINUTE,
     };
   }
 
-  const policyCheckSnippet = `  if [ -n "$HEADSCALE_POLICY_SHA256" ]; then
-    command -v headscale >/dev/null 2>&1 || return 1
-    live_sum=''
-    if [ -f "$HEADSCALE_POLICY_PATH" ]; then
-      live_sum=$(sha256sum "$HEADSCALE_POLICY_PATH" | cut -d ' ' -f 1)
-    else
-      live_sum=$(headscale policy get 2>/dev/null | sha256sum | cut -d ' ' -f 1)
-    fi
-    [ "$live_sum" = "$HEADSCALE_POLICY_SHA256" ] || return 1
-  fi`;
-
   const verifyBody = `  command -v tailscale >/dev/null 2>&1 || return 1
   systemctl is-active --quiet tailscaled || return 1
-  st=$(tailscale status --json 2>/dev/null) || return 1
-  self_hostname_matches "$st" "$HOSTNAME" || return 1
+  st=$(tailscale status --json --peers=false 2>/dev/null) || return 1
+  prefs=$(tailscale debug prefs 2>/dev/null || true)
+  self_mesh_matches "$st" "$HOSTNAME" "$TAGS_CSV" "$CONTROL_URL" "$prefs" || return 1
+  [ -f "$DOCKER_DROP_IN" ] || return 1
+  [ "$(sha256sum "$DOCKER_DROP_IN" | cut -d ' ' -f 1)" = "$DOCKER_DROP_IN_SHA256" ] || return 1
   if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | head -n 1 | grep -q 'Status: active'; then
     ufw status 2>/dev/null | grep -qE "(^|[[:space:]])$SSH_PORT/tcp[[:space:]]+on[[:space:]]+$IFACE([[:space:]]|$)" || ufw show added 2>/dev/null | grep -q "in on $IFACE to any port $SSH_PORT proto tcp" || return 1
   fi
@@ -272,7 +334,7 @@ ${policyCheckSnippet}`;
 
   const applyBody = `trap '' HUP PIPE
 ${APT_FUNCTIONS}
-${SELF_HOSTNAME_CHECK_HELPER}
+${SELF_MESH_CHECK_HELPER}
 umask 077
 IFS= read -r AUTH_KEY || true
 [ -n "$AUTH_KEY" ] || fail 'Missing Tailscale/Headscale auth key on standard input.'
@@ -280,20 +342,7 @@ KEY_FILE=/run/opscrew-tailscale.key
 POLICY_TMP=/run/opscrew-headscale-policy.hujson
 cleanup_temp() { rm -f "$KEY_FILE" "$POLICY_TMP"; }
 trap cleanup_temp EXIT INT TERM
-if [ -n "$HEADSCALE_POLICY_B64" ]; then
-  command -v headscale >/dev/null 2>&1 || fail 'headscale CLI is not installed on this server, so OpsCrew cannot apply the Headscale ACL policy here.'
-  printf '%s' "$HEADSCALE_POLICY_B64" | base64 -d > "$POLICY_TMP"
-  chmod 0644 "$POLICY_TMP"
-  headscale check policy --file "$POLICY_TMP" >/dev/null || fail 'Headscale rejected the merged ACL policy (headscale check policy failed); nothing was changed.'
-  if headscale policy set --file "$POLICY_TMP" >/dev/null 2>&1; then
-    :
-  else
-    install -d -m 0755 "$(dirname "$HEADSCALE_POLICY_PATH")"
-    install -m 0644 "$POLICY_TMP" "$HEADSCALE_POLICY_PATH"
-    systemctl reload headscale >/dev/null 2>&1 || pkill -HUP -x headscale >/dev/null 2>&1 || true
-  fi
-  rm -f "$POLICY_TMP"
-fi
+${policyApplySnippet}
 if ! command -v tailscale >/dev/null 2>&1; then
   . /etc/os-release
   distro="\${ID:-ubuntu}"
@@ -321,6 +370,10 @@ else
     fail 'tailscale up failed against Tailscale.'
 fi
 rm -f "$KEY_FILE"
+install -d -m 0755 "$(dirname "$DOCKER_DROP_IN")"
+printf '%s' "$DOCKER_DROP_IN_B64" | base64 -d > "$DOCKER_DROP_IN"
+chmod 0644 "$DOCKER_DROP_IN"
+systemctl daemon-reload >/dev/null 2>&1 || true
 if command -v ufw >/dev/null 2>&1; then
   ufw allow in on "$IFACE" to any port "$SSH_PORT" proto tcp comment "$SSH_COMMENT" >/dev/null ||
     fail "Could not add ufw SSH rule on $IFACE."
@@ -331,7 +384,7 @@ fi`;
       "tailscale-mesh.check",
       scriptParams,
       `${APT_FUNCTIONS}
-${SELF_HOSTNAME_CHECK_HELPER}
+${SELF_MESH_CHECK_HELPER}
 verify_state() {
 ${verifyBody}
 }
@@ -344,7 +397,7 @@ if verify_state >/dev/null 2>&1; then echo state=in-place; else echo state=chang
       "tailscale-mesh.verify",
       scriptParams,
       `${APT_FUNCTIONS}
-${SELF_HOSTNAME_CHECK_HELPER}
+${SELF_MESH_CHECK_HELPER}
 verify_state() {
 ${verifyBody}
 }
@@ -491,15 +544,19 @@ fi`,
 
 /**
  * Read-only inspection snippet for `INSPECT_SECTIONS` ("tailscale"): reports whether `tailscale`
- * and `headscale` are installed, whether `tailscaled` is active, and `tailscale status --json`
- * (single line). Never reads any auth key or private key.
+ * and `headscale` are installed, whether `tailscaled` is active, `tailscale status --json --peers=false`
+ * (single line), the active `ControlURL` from `tailscale debug prefs`, and whether the Docker
+ * `tailscaled` ordering drop-in is present. Never reads any auth key or private key.
  */
 export const TAILSCALE_INSPECT_SNIPPET = `if command -v tailscale >/dev/null 2>&1; then echo installed=yes; else echo installed=no; fi
 if command -v headscale >/dev/null 2>&1; then echo headscale=yes; else echo headscale=no; fi
 if systemctl is-active --quiet tailscaled 2>/dev/null; then echo running=yes; else echo running=no; fi
+if [ -f ${TAILSCALE_DOCKER_DROP_IN} ]; then echo dropin=yes; else echo dropin=no; fi
 if command -v tailscale >/dev/null 2>&1; then
-  st=$(tailscale status --json 2>/dev/null | tr '\\r\\n' '  ') || st=''
+  st=$(tailscale status --json --peers=false 2>/dev/null | tr '\\r\\n' '  ') || st=''
   if [ -n "$st" ]; then printf 'status=%s\\n' "$st"; fi
+  ctrl=$(tailscale debug prefs 2>/dev/null | sed -n 's/.*"ControlURL"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' | head -n 1) || ctrl=''
+  if [ -n "$ctrl" ]; then printf 'controlUrl=%s\\n' "$ctrl"; fi
 fi`;
 
 /** Read-only mesh state parsed from {@link TAILSCALE_INSPECT_SNIPPET}. */
@@ -512,6 +569,8 @@ export interface TailscaleFacts {
   dnsName: string | null;
   tags: string[];
   headscaleInstalled: boolean;
+  controlUrl?: string | null;
+  dockerDropInPresent?: boolean;
 }
 
 /** Parses the output of {@link TAILSCALE_INSPECT_SNIPPET}; undefined when the section was absent. */
@@ -524,12 +583,17 @@ export function parseTailscaleInspect(text: string): TailscaleFacts | undefined 
   let installed = false;
   let running = false;
   let headscaleInstalled = false;
+  let dockerDropInPresent: boolean | undefined;
   let statusJson: string | undefined;
+  let controlUrl: string | null = null;
   for (const line of lines) {
     if (line === "installed=yes") installed = true;
     else if (line === "running=yes") running = true;
     else if (line === "headscale=yes") headscaleInstalled = true;
+    else if (line === "dropin=yes") dockerDropInPresent = true;
+    else if (line === "dropin=no") dockerDropInPresent = false;
     else if (line.startsWith("status=")) statusJson = line.slice("status=".length);
+    else if (line.startsWith("controlUrl=")) controlUrl = line.slice("controlUrl=".length) || null;
   }
   let backendState: string | null = null;
   let hostname: string | null = null;
@@ -557,5 +621,7 @@ export function parseTailscaleInspect(text: string): TailscaleFacts | undefined 
     dnsName,
     tags,
     headscaleInstalled,
+    controlUrl,
+    ...(dockerDropInPresent !== undefined ? { dockerDropInPresent } : {}),
   };
 }
