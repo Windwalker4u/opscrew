@@ -132,7 +132,7 @@ describe("@opscrew/git-platforms registry conformance", () => {
       "Registers the pipeline .azure-pipelines/opscrew-deploy-staging.yml in the folder \\OpsCrew\\web and",
     );
     expect(access).toContain(
-      "use the variable group opscrew-staging, the deploy key's secure file opscrew-staging-ssh-key and the environment staging",
+      "use the variable group opscrew-web-staging, the deploy key's secure file opscrew-web-staging-ssh-key and the environment opscrew-web-staging",
     );
     const detail = (url: string) => {
       const found = detectGitPlatform(url);

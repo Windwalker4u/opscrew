@@ -17,6 +17,7 @@ import { describe, expect, it } from "vitest";
 import { parseDocument } from "yaml";
 import { testContext, testPlan } from "../__fixtures__/plans";
 import {
+  azureRepoSlug,
   azureSecureFileName,
   azureVariableGroupName,
   REGISTRY_USER_SECRET,
@@ -26,6 +27,18 @@ import { FORGE_REGISTRY_TOKEN_SECRET } from "./forgejo-gitea";
 import { deploySecretName, deploySecretNamesFor, renderWorkflow } from "./index";
 
 const SH_BIN = findExecutable("sh");
+
+/**
+ * Repository names and their slugs in OpsCrew's Azure DevOps resource names; the Azure DevOps
+ * client's test (@opscrew/git-azure-devops) pins the same examples.
+ */
+const SLUG_EXAMPLES: Array<[string, string]> = [
+  ["web", "web"],
+  ["Web", "web"],
+  ["My Web", "my-web"],
+  ["Shop.API_v2", "shop-api-v2"],
+  ["--Ünïcode--App--", "n-code-app"],
+];
 
 type Node = Record<string, unknown>;
 interface Step extends Node {
@@ -179,7 +192,7 @@ describe("Azure Pipelines rendering (059)", () => {
       expect.objectContaining({ name: "rollback_to", type: "string", default: "none" }),
     ]);
     expect(pipeline.variables).toEqual([
-      { group: "opscrew-production" },
+      { group: "opscrew-web-production" },
       { name: "OPSCREW_IMAGE_BASE", value: IMAGE, readonly: true },
     ]);
     expect(pipeline.pool).toEqual({ vmImage: "ubuntu-latest" });
@@ -219,7 +232,7 @@ describe("Azure Pipelines rendering (059)", () => {
     expect(stepsOf(jobs.get("verify"))[0]).toEqual({ checkout: "none" });
     for (const id of ["deploy", "rollback"]) {
       expect(jobs.get(id)?.deployment, id).toBe(id);
-      expect(jobs.get(id)?.environment, id).toBe("production");
+      expect(jobs.get(id)?.environment, id).toBe("opscrew-web-production");
       // Deployment jobs check nothing out by default.
       expect(stepsOf(jobs.get(id))[0], id).toEqual({ checkout: "self", clean: true });
     }
@@ -241,14 +254,14 @@ describe("Azure Pipelines rendering (059)", () => {
         task: "DownloadSecureFile@1",
         name: "deployKey",
         displayName: "Download the deploy key",
-        inputs: { secureFile: "opscrew-production-ssh-key" },
+        inputs: { secureFile: "opscrew-web-production-ssh-key" },
       });
       expect(stepNamed(job, id).env?.OPSCREW_SSH_PRIVATE_KEY, id).toBe(
         "$(deployKey.secureFilePath)",
       );
     }
-    expect(azureSecureFileName(plan)).toBe("opscrew-production-ssh-key");
-    expect(azureVariableGroupName(plan)).toBe("opscrew-production");
+    expect(azureSecureFileName(plan, "Web")).toBe("opscrew-web-production-ssh-key");
+    expect(azureVariableGroupName(plan, "Web")).toBe("opscrew-web-production");
   });
 
   it("maps secrets only into the env of the steps that need them, and no script holds ${{ or $(name)", () => {
@@ -396,17 +409,17 @@ describe("Azure Pipelines rendering (059)", () => {
     for (const [plan, path, environment, image] of cases) {
       const file = renderWorkflow(plan, azureContext());
       expect(file.path).toBe(path);
-      expect(azureVariableGroupName(plan)).toBe(`opscrew-${environment}`);
-      expect(azureSecureFileName(plan)).toBe(`opscrew-${environment}-ssh-key`);
+      expect(azureVariableGroupName(plan, "Web")).toBe(`opscrew-web-${environment}`);
+      expect(azureSecureFileName(plan, "Web")).toBe(`opscrew-web-${environment}-ssh-key`);
       const pipeline = pipelineOf(file.content);
       expect(pipeline.variables, path).toEqual([
-        { group: `opscrew-${environment}` },
+        { group: `opscrew-web-${environment}` },
         { name: "OPSCREW_IMAGE_BASE", value: image, readonly: true },
       ]);
       const jobs = jobsOf(pipeline);
-      expect(jobs.get("deploy")?.environment, path).toBe(environment);
+      expect(jobs.get("deploy")?.environment, path).toBe(`opscrew-web-${environment}`);
       expect(stepsOf(jobs.get("deploy"))[1]?.inputs, path).toEqual({
-        secureFile: `opscrew-${environment}-ssh-key`,
+        secureFile: `opscrew-web-${environment}-ssh-key`,
       });
       // The environment's own secret names (deploySecretName) map into its steps.
       const host = deploySecretName(plan, "OPSCREW_HOST");
@@ -422,6 +435,32 @@ describe("Azure Pipelines rendering (059)", () => {
     expect(stepNamed(staging.get("deploy"), "label").script).toContain(
       '--tag "$APP_IMAGE_BASE:opscrew-staging" "$APP_IMAGE"',
     );
+  });
+
+  it("names the group, secure file and environment opscrew-<repository slug>-<environment>", () => {
+    // The same examples as the Azure DevOps client's test (@opscrew/git-azure-devops).
+    expect(SLUG_EXAMPLES.map(([repo]) => azureRepoSlug(repo))).toEqual(
+      SLUG_EXAMPLES.map(([, slug]) => slug),
+    );
+    for (const repo of ["___", "äö", " - "]) {
+      expect(() => azureRepoSlug(repo), repo).toThrow(/has no letter a-z or digit/);
+    }
+    const docsStaging = inEnvironment(ofApp(azurePlan(), "docs"), "staging");
+    expect(azureVariableGroupName(docsStaging, "My Web")).toBe("opscrew-my-web-docs-staging");
+    expect(azureSecureFileName(docsStaging, "My Web")).toBe("opscrew-my-web-docs-staging-ssh-key");
+    // A repository an image name can hold, whose resource names still need the slug.
+    const context = testContext({ github: { owner: "acme/Shop", repo: "Shop.API_v2" } });
+    const pipeline = pipelineOf(renderWorkflow(docsStaging, context).content);
+    expect(pipeline.variables).toContainEqual({ group: "opscrew-shop-api-v2-docs-staging" });
+    const jobs = jobsOf(pipeline);
+    for (const id of ["deploy", "rollback"]) {
+      expect(jobs.get(id)?.environment, id).toBe("opscrew-shop-api-v2-docs-staging");
+      expect(stepsOf(jobs.get(id))[1]?.inputs, id).toEqual({
+        secureFile: "opscrew-shop-api-v2-docs-staging-ssh-key",
+      });
+    }
+    expect(azureVariableGroupName(azurePlan(), "web")).toBe("opscrew-web-production");
+    expect(azureSecureFileName(azurePlan(), "web")).toBe("opscrew-web-production-ssh-key");
   });
 
   it("names the image <registryHost>/<repo>, lower case, under the registry's namespace", () => {

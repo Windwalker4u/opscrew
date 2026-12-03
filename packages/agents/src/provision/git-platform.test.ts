@@ -675,7 +675,7 @@ describe("git-platform agents integration (Azure DevOps, 059)", () => {
       "The pipeline pushes the image to your registry acr (acmeshop.azurecr.io), logging in with OPSCREW_REGISTRY_USER and OPSCREW_REGISTRY_TOKEN.",
     );
     expect(details).toContain(
-      "Registers the pipeline .azure-pipelines/opscrew-deploy.yml in the folder \\OpsCrew\\web and lets only it, and only from the branch main, use the variable group opscrew-production, the deploy key's secure file opscrew-production-ssh-key and the environment production; no other pipeline may use them.",
+      "Registers the pipeline .azure-pipelines/opscrew-deploy.yml in the folder \\OpsCrew\\web and lets only it, and only from the branch main, use the variable group opscrew-web-production, the deploy key's secure file opscrew-web-production-ssh-key and the environment opscrew-web-production; no other pipeline may use them.",
     );
     expect(details).toContain(
       "Turns off pipeline variables in the project holding acme/Shop/web: no one can set a variable when starting a pipeline. This applies to every pipeline in that project, your own included.",
@@ -723,7 +723,7 @@ describe("git-platform agents integration (Azure DevOps, 059)", () => {
       "ensurePipeline .azure-pipelines/opscrew-deploy-docs-staging.yml docs-staging release",
     );
     expect(handler.requests[0]?.details).toContain(
-      "the variable group opscrew-docs-staging, the deploy key's secure file opscrew-docs-staging-ssh-key and the environment docs-staging",
+      "the variable group opscrew-web-docs-staging, the deploy key's secure file opscrew-web-docs-staging-ssh-key and the environment opscrew-web-docs-staging",
     );
   });
 
@@ -1019,7 +1019,7 @@ describe("git-platform agents integration (Azure DevOps, 059)", () => {
         join(project.root, ".azure-pipelines/opscrew-deploy.yml"),
         "utf8",
       );
-      expect(pipeline).toContain("opscrew-production");
+      expect(pipeline).toContain("group: opscrew-web-production");
       expect(pipeline).not.toContain(registryToken);
     },
   );
