@@ -1860,4 +1860,114 @@ describe("git-platform agents integration (Bitbucket Cloud, 062)", () => {
       calls.some((c) => c.method === "POST" && c.path === "/repositories/acme/shop/pullrequests"),
     ).toBe(true);
   });
+
+  it.skipIf(!findExecutable("git"))(
+    "runs runProvision end-to-end for Bitbucket Pipelines: pins host and known_hosts in committed bitbucket-pipelines.yml and never stores them as variables",
+    async () => {
+      const bitbucketToken = fakeSecret("bitbucket-token", "provision-bb-pin");
+      const hcloud = fakeSecret("hcloud-token", "provision-bb-pin");
+      const stripe = fakeSecret("stripe-live-key", "provision-bb-pin");
+      const plan = bitbucketPlan();
+      const project = await createProject(plan);
+      await writeFile(join(project.root, "production.env"), `STRIPE_SECRET_KEY=${stripe}\n`);
+      execFileSync("git", [
+        "-C",
+        project.root,
+        "remote",
+        "set-url",
+        "origin",
+        "git@bitbucket.org:acme/shop.git",
+      ]);
+      execFileSync("git", [
+        "-C",
+        project.root,
+        "remote",
+        "set-url",
+        "--push",
+        "origin",
+        project.bare,
+      ]);
+      const storedSecrets: Record<string, string> = {};
+      const client = {
+        getRepo: async () => ({
+          fullPath: "acme/shop",
+          defaultBranch: "main",
+          private: true,
+          webUrl: "https://bitbucket.org/acme/shop",
+        }),
+        environmentCapability: async () => ({ available: true, protectedAvailable: false }),
+        ensureEnvironment: async () => {},
+        secretExists: async () => false,
+        setSecret: async (_r: unknown, name: string, value: string) => {
+          storedSecrets[name] = value;
+        },
+        deleteSecret: async () => {},
+        findOpenChangeRequest: async () => undefined,
+        createChangeRequest: async (
+          _r: unknown,
+          input: { title: string; head: string; base: string },
+        ) => ({
+          number: 21,
+          url: "https://bitbucket.org/acme/shop/pull-requests/21",
+          title: input.title,
+          head: input.head,
+          base: input.base,
+        }),
+        updateChangeRequest: async (_r: unknown, number: number, input: { title: string }) => ({
+          number,
+          url: `https://bitbucket.org/acme/shop/pull-requests/${number}`,
+          title: input.title,
+          head: DEPLOY_SETUP_BRANCH,
+          base: "main",
+        }),
+      } as unknown as GitPlatformClient;
+
+      const engine = new FakeEngine();
+      await runProvision(
+        await createTestPhaseDeps({
+          root: project.root,
+          env: {
+            ...process.env,
+            OPSCREW_HOME: join(project.root, ".home-opscrew"),
+            HCLOUD_TOKEN: hcloud,
+            BITBUCKET_TOKEN: bitbucketToken,
+            OPSCREW_APP_ENV_FILE: "production.env",
+          },
+          runner: projectRunner(),
+          approvalHandler: new ScriptedApprovalHandler(() => true),
+        }),
+        {
+          services: {
+            otherApps: { inspect: noOtherApps },
+            engine: async () => engine,
+            provider: { configured: true, verify: async () => ({ ok: true, message: "ok" }) },
+            tcpConnect: async () => true,
+            remote: readyRemote,
+            sleep: async () => undefined,
+            sharedCloudflare: fakeSharedCloudflare(new FakeZone()),
+            gitPlatform: client,
+          },
+        },
+      );
+
+      // Bitbucket provision MUST filter OPSCREW_HOST and OPSCREW_KNOWN_HOSTS out of stored variables.
+      expect(storedSecrets).not.toHaveProperty("OPSCREW_HOST");
+      expect(storedSecrets).not.toHaveProperty("OPSCREW_KNOWN_HOSTS");
+      expect(storedSecrets).toHaveProperty("OPSCREW_SSH_KEY");
+      expect(storedSecrets).toHaveProperty("OPSCREW_APP_ENV");
+
+      // Committed bitbucket-pipelines.yml on the pushed branch holds the pinned host and host key.
+      const committed = execFileSync(
+        "git",
+        ["-C", project.bare, "show", `${DEPLOY_SETUP_BRANCH}:bitbucket-pipelines.yml`],
+        { encoding: "utf8" },
+      );
+      const workspace = await readFile(join(project.root, "bitbucket-pipelines.yml"), "utf8");
+      expect(committed).toBe(workspace);
+      expect(committed).toContain("OPSCREW_PINNED_HOST='");
+      expect(committed).toContain("ssh-ed25519 ");
+      expect(committed).not.toContain("$OPSCREW_HOST");
+      expect(committed).not.toContain("$OPSCREW_KNOWN_HOSTS");
+    },
+  );
 });

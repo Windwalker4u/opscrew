@@ -462,6 +462,14 @@ describe("Azure Pipelines (059)", () => {
 });
 
 describe("Bitbucket Pipelines (062)", () => {
+  const issuesOf = (plan: unknown) => {
+    const result = DeployPlanSchema.safeParse(plan);
+    expect(result.success).toBe(false);
+    return (result.error?.issues ?? []).map((issue) => ({
+      path: issue.path.join("."),
+      message: issue.message,
+    }));
+  };
   const bitbucket = (cicd: Record<string, unknown> = {}) => ({
     provider: "bitbucket-pipelines",
     registry: "bitbucket-packages",
@@ -487,59 +495,86 @@ describe("Bitbucket Pipelines (062)", () => {
     );
   });
 
-  it("refuses app.key, non-production environments, previews, and self-hosted runners in v1", () => {
+  it("refuses app.key, non-production environments, previews, and self-hosted runners in v1 with exact paths and reasons", async () => {
     // app.key (multi-app)
     expect(
-      DeployPlanSchema.safeParse(
+      issuesOf(
         basePlan({
           app: { name: "docs", key: "docs", port: 3000, healthPath: "/health", env: [] },
           cicd: bitbucket(),
         }),
-      ).success,
-    ).toBe(false);
+      ),
+    ).toEqual([
+      {
+        path: "app.key",
+        message:
+          'can\'t be used with cicd.provider "bitbucket-pipelines" in v1: Bitbucket Pipelines reads a single bitbucket-pipelines.yml file at the repository root, so multiple apps in one repository would overwrite each other; deploy one app per repository or remove app.key',
+      },
+    ]);
 
     // Non-production environment
     expect(
-      DeployPlanSchema.safeParse(
+      issuesOf(
         basePlan({
           app: { name: "shop-staging", port: 3000, healthPath: "/health", env: [] },
           environment: { name: "staging" },
           cicd: bitbucket(),
         }),
-      ).success,
-    ).toBe(false);
+      ),
+    ).toEqual([
+      {
+        path: "environment.name",
+        message:
+          "can't be used with cicd.provider \"bitbucket-pipelines\" in v1: Bitbucket Pipelines reads a single bitbucket-pipelines.yml file at the repository root, so a second environment would replace production's file; deploy production only in v1",
+      },
+    ]);
 
-    // Previews
-    expect(
-      DeployPlanSchema.safeParse(
-        basePlan({
-          app: { name: "shop-preview", port: 3000, healthPath: "/health", env: [] },
-          environment: {
-            name: "preview",
-            previews: { domain: "preview.example.com", maxActive: 3 },
-          },
-          cicd: bitbucket(),
-        }),
-      ).success,
-    ).toBe(false);
+    // Previews: start from a valid preview plan so ONLY Bitbucket's own v1 refusals fire.
+    const prod = parseArtifact("plan", await readFile(PLAN_FIXTURE, "utf8"), "fixture");
+    const preview = previewPlanOf(prod) as unknown as Record<string, unknown>;
+    expect(DeployPlanSchema.safeParse(preview).success).toBe(true);
+    expect(issuesOf({ ...preview, cicd: bitbucket() })).toEqual([
+      {
+        path: "environment.name",
+        message:
+          "can't be used with cicd.provider \"bitbucket-pipelines\" in v1: Bitbucket Pipelines reads a single bitbucket-pipelines.yml file at the repository root, so a second environment would replace production's file; deploy production only in v1",
+      },
+      {
+        path: "environment.previews",
+        message:
+          'can\'t be used with cicd.provider "bitbucket-pipelines" yet: pull-request previews are not built for Bitbucket Pipelines in v1; remove environment.previews',
+      },
+    ]);
 
     // runner: server and runner: host
+    const runnerMessage =
+      'must be "github" (Bitbucket-hosted Pipelines runners) with cicd.provider "bitbucket-pipelines" in v1: self-hosted runners (runner: server or runner: host) are not built for Bitbucket yet; set environment.runner to "github", or remove it';
     expect(
-      DeployPlanSchema.safeParse(
+      issuesOf(
         basePlan({
           environment: { runner: "server" },
           cicd: bitbucket(),
         }),
-      ).success,
-    ).toBe(false);
+      ),
+    ).toEqual([{ path: "environment.runner", message: runnerMessage }]);
     expect(
-      DeployPlanSchema.safeParse(
+      issuesOf(
         basePlan({
           environment: { runner: "host", runnerHost: { name: "builder", arch: "amd64" } },
           cicd: bitbucket(),
         }),
-      ).success,
-    ).toBe(false);
+      ),
+    ).toEqual([{ path: "environment.runner", message: runnerMessage }]);
+  });
+
+  it("refuses cicd.registryHost with bitbucket-packages so BITBUCKET_PACKAGES_TOKEN is never sent to an arbitrary host", () => {
+    expect(issuesOf(basePlan({ cicd: bitbucket({ registryHost: "evil.example.com" }) }))).toEqual([
+      {
+        path: "cicd.registryHost",
+        message:
+          'is refused when cicd.registry is "bitbucket-packages": Bitbucket Packages always pushes to crg.apkg.io/<workspace>/<repo> using BITBUCKET_PACKAGES_TOKEN; remove cicd.registryHost, or choose an external registry ("ghcr", "docker-hub", or "acr")',
+      },
+    ]);
   });
 
   it("accepts external registries (ghcr, docker-hub, acr) when registryHost matches their shape", () => {
@@ -554,35 +589,57 @@ describe("Bitbucket Pipelines (062)", () => {
       expect(parsed.success, `${registry} ${registryHost}`).toBe(true);
     }
     // Missing registryHost for external registry is refused.
-    expect(
-      DeployPlanSchema.safeParse(basePlan({ cicd: bitbucket({ registry: "ghcr" }) })).success,
-    ).toBe(false);
+    expect(issuesOf(basePlan({ cicd: bitbucket({ registry: "ghcr" }) }))).toEqual([
+      {
+        path: "cicd.registryHost",
+        message:
+          'is required when cicd.provider is "bitbucket-pipelines" with cicd.registry "ghcr": set cicd.registryHost to your registry\'s address',
+      },
+    ]);
     // Unsupported registry or Azure-only pool is refused.
-    expect(
-      DeployPlanSchema.safeParse(basePlan({ cicd: bitbucket({ registry: "gitlab-registry" }) }))
-        .success,
-    ).toBe(false);
-    expect(
-      DeployPlanSchema.safeParse(basePlan({ cicd: bitbucket({ pool: "Default" }) })).success,
-    ).toBe(false);
+    expect(issuesOf(basePlan({ cicd: bitbucket({ registry: "gitlab-registry" }) }))).toEqual([
+      {
+        path: "cicd.registry",
+        message:
+          'must be "bitbucket-packages", "acr", "ghcr" or "docker-hub" when cicd.provider is "bitbucket-pipelines"',
+      },
+    ]);
+    expect(issuesOf(basePlan({ cicd: bitbucket({ pool: "Default" }) }))).toEqual([
+      {
+        path: "cicd.pool",
+        message:
+          'is only for cicd.provider "azure-pipelines": the agent pool its pipeline runs on; remove cicd.pool',
+      },
+    ]);
   });
 
   it("refuses bitbucket-packages on other CI/CD providers and third-party origin-header edges", () => {
     expect(
-      DeployPlanSchema.safeParse(
+      issuesOf(
         basePlan({
           cicd: { provider: "github-actions", registry: "bitbucket-packages", branch: "main" },
         }),
-      ).success,
-    ).toBe(false);
+      ),
+    ).toEqual([
+      {
+        path: "cicd.registry",
+        message: 'must be "ghcr" when cicd.provider is "github-actions"',
+      },
+    ]);
     expect(
-      DeployPlanSchema.safeParse(
+      issuesOf(
         basePlan({
           dns: { provider: "bunny", domain: "shop.example.com", proxied: true },
           security: { httpAllowedFrom: "edge" },
           cicd: bitbucket(),
         }),
-      ).success,
-    ).toBe(false);
+      ),
+    ).toEqual([
+      {
+        path: "security.httpAllowedFrom",
+        message:
+          'can\'t be "edge" with bunny and cicd.provider "bitbucket-pipelines" yet: bunny reaches the server with OpsCrew\'s origin header, which this pipeline doesn\'t put on the server; use Cloudflare\'s proxy (dns.provider "cloudflare"), or set security.httpAllowedFrom to "any" (the server then also answers requests that don\'t come through bunny)',
+      },
+    ]);
   });
 });

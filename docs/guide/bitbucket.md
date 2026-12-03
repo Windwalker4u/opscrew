@@ -54,7 +54,11 @@ deployment variable (`secured: true`), masked in logs and unreadable via the UI 
   pipeline variables. Because Bitbucket's variable precedence allows run-time variables to override
   deployment variables (`Pipeline > Deployment > Repository > Workspace`), pinning the host and host
   key in the committed pipeline file prevents a custom run from redirecting deploys or exfiltrating
-  `app.env` and registry tokens.
+  `app.env` and registry tokens. Moving to a new server, or changing a server's SSH host key,
+  requires running `opscrew provision` again so OpsCrew re-pins `bitbucket-pipelines.yml`. Note that
+  anyone allowed to trigger a custom pipeline run can still override other non-pinned values at run
+  time (such as `OPSCREW_APP_ENV` or Docker build arguments), though not the target server or its
+  host key.
 - **No shared Docker cache:** `bitbucket-pipelines.yml` does not enable `caches: [docker]`, because
   Bitbucket's repository cache is shared across all branches.
 - **Important Free & Standard workspace limit:** On Bitbucket Cloud **Free** and **Standard**

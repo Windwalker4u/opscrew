@@ -3013,7 +3013,14 @@ function checkBitbucketPipelines(plan: DeployPlanFields, ctx: z.RefinementCtx): 
       ["cicd", "registry"],
       'is required when cicd.provider is "bitbucket-pipelines" (Bitbucket has no universal default registry): choose "bitbucket-packages" (Standard/Premium monthly plans; create and link the package first), "ghcr" (GitHub Container Registry with cicd.registryHost "ghcr.io/<owner>"), or "docker-hub" (Docker Hub with cicd.registryHost "docker.io/<user>"); set cicd.registry',
     );
-  } else if (registry !== "bitbucket-packages") {
+  } else if (registry === "bitbucket-packages") {
+    if (plan.cicd.registryHost !== undefined) {
+      issue(
+        ["cicd", "registryHost"],
+        'is refused when cicd.registry is "bitbucket-packages": Bitbucket Packages always pushes to crg.apkg.io/<workspace>/<repo> using BITBUCKET_PACKAGES_TOKEN; remove cicd.registryHost, or choose an external registry ("ghcr", "docker-hub", or "acr")',
+      );
+    }
+  } else {
     if (!Object.hasOwn(AZURE_PIPELINES_REGISTRY_HOSTS, registry)) {
       const allowed = [
         '"bitbucket-packages"',

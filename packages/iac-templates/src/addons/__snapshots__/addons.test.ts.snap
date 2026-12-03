@@ -380,7 +380,7 @@ loki.process "mask" {
     replace    = "<opscrew:azure-devops-token>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_-])(AT(?:CTT|BBT)[A-Za-z0-9_=:-]{20,})"
+    expression = "(?:^|[^A-Za-z0-9_+/-])(ATCTT[A-Za-z0-9_=:-]{20,})"
     replace    = "<opscrew:bitbucket-token>"
   }
   stage.replace {
@@ -646,7 +646,7 @@ loki.process "mask" {
     replace    = "<opscrew:azure-devops-token>"
   }
   stage.replace {
-    expression = "(?:^|[^A-Za-z0-9_-])(AT(?:CTT|BBT)[A-Za-z0-9_=:-]{20,})"
+    expression = "(?:^|[^A-Za-z0-9_+/-])(ATCTT[A-Za-z0-9_=:-]{20,})"
     replace    = "<opscrew:bitbucket-token>"
   }
   stage.replace {

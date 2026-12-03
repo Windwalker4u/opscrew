@@ -101,11 +101,11 @@ describe("@opscrew/git-platforms registry conformance", () => {
         codeChanges: [],
         infra: {},
         dns: { provider: "none", proxied: false },
-        // Azure Pipelines needs the registry host; every platform accepts this one.
+        // Azure Pipelines (`acr`) requires registryHost; bitbucket-packages refuses it.
         cicd: {
           provider: platform.cicdProvider,
           registry: platform.registryId,
-          registryHost: "acmeshop.azurecr.io",
+          ...(platform.registryId === "acr" ? { registryHost: "acmeshop.azurecr.io" } : {}),
           branch: "main",
         },
         security: {},
