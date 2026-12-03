@@ -784,6 +784,9 @@ No contract change; the id joins the shared lists through [#63](https://github.c
     lists (`plugin/.codex-plugin/plugin.json` `env_vars` and the TOML in
     `docs/guide/mcp-clients.md`), and `IONOS_` among the prefixes the agent's environment never gets
     (with its test). Approved on #63, 2026-11-27.
+  - Replaced 2026-12-03 by ADR 0041's provider package (#118): `declaration.json` (the env prefix,
+    the agent's blocked command and folder) and `pnpm gen:providers` write every list, so the
+    hand-made edits of 035-ionos were left behind when IONOS was carried onto `main` (`035-ionos-pkg`).
   - Effort: lead
 
 - [x] T3544 [P] [US13] The guide, the plugin and the MCP tools (built 2026-11-27)
@@ -804,8 +807,14 @@ No contract change; the id joins the shared lists through [#63](https://github.c
   - Effort: medium
 
 - [ ] T3546 (lead) A fresh review of IONOS's branch, `pnpm check`, research R5 updated with the
-  implementers' findings, then its pull request, stacked on Kamatera's (the lead on #63: target it onto
-  `035-kamatera`'s line, so `main` keeps 0.2.13's scope)
+  implementers' findings, then its pull request into `main` (the lead on #63, 2026-12-03, after
+  Kamatera's merge and #118: IONOS ported to the provider-package shape on `035-ionos-pkg`, with the
+  live test, its steps and a "Not tested live yet" row in `docs/e2e-coverage.md`)
+  - Port checked 2026-12-04: the package's tests (140), the registry's (186), plan-schema (569), the
+    CLI's shared-prose and provider guards, typecheck, lint, `pnpm gen:providers` leaving nothing to
+    change, and `provider-fixture-smoke.mjs` pass. The module now names its first boot
+    (`local.user_data`), key (`local.ssh_key_id`) and web rules (`local.web_rules`) as the shared
+    checks read them; rendered values are unchanged.
 
 - [ ] T3547 (lead) The live pass, only with the founder's go-ahead (it costs money, and IONOS
   Cloud sells to businesses only)
