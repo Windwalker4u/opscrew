@@ -338,7 +338,11 @@ describe("Azure Pipelines rendering (059)", () => {
     const image = stepNamed(jobs.get("build"), "image").script as string;
     expect(image).toContain('image_digest APP_IMAGE "$APP_IMAGE" "$APP_IMAGE_BASE"');
     expect(image).toContain(
-      'echo "##vso[task.setvariable variable=APP_IMAGE;isOutput=true]$APP_IMAGE"',
+      [
+        'image_digest APP_IMAGE "$APP_IMAGE" "$APP_IMAGE_BASE"',
+        'echo "##vso[task.setvariable variable=APP_IMAGE;isOutput=true]$APP_IMAGE"',
+        'echo "OpsCrew image: $APP_IMAGE"',
+      ].join("\n"),
     );
     // The deploy checks the digest it is given again before it reaches the server.
     expect(stepNamed(jobs.get("deploy"), "deploy").script).toContain(
@@ -823,32 +827,38 @@ describe("Azure Pipelines: values a run could forge (059 US3)", () => {
     },
   );
 
-  it.skipIf(!SH_BIN)("records the pushed image's digest, only in the image's repository", () => {
-    const { image } = steps();
-    const ok = runStep(image, { values: group() });
-    expect(ok.status, ok.stderr).toBe(0);
-    expect(ok.stdout).toBe(
-      `##vso[task.setvariable variable=APP_IMAGE;isOutput=true]${IMAGE}@${DIGEST}\n`,
-    );
-    // Docker Hub's repository digests drop `docker.io/`: the digest is the image's own either way.
-    const hub = runStep(image, {
-      values: group(),
-      env: { OPSCREW_IMAGE_BASE: "docker.io/acme/web", INSPECT_REF: `acme/web@${DIGEST}` },
-    });
-    expect(hub.status, hub.stderr).toBe(0);
-    expect(hub.stdout).toContain(`isOutput=true]docker.io/acme/web@${DIGEST}`);
-    for (const forged of [
-      `${IMAGE}@sha256:${hex63}`,
-      `${IMAGE}@${DIGEST}$(id)`,
-      `${IMAGE}@${DIGEST}\n##vso[task.setvariable variable=X]y`,
-      "",
-    ]) {
-      const run = runStep(image, { values: group(), env: { INSPECT_REF: forged } });
-      expect(run.status, JSON.stringify(forged)).not.toBe(0);
-      expect(run.stderr, JSON.stringify(forged)).toContain("The value of APP_IMAGE");
-      expect(run.stdout, JSON.stringify(forged)).not.toContain("##vso");
-    }
-  });
+  it.skipIf(!SH_BIN)(
+    "records the pushed image's digest, only in the image's repository, and prints it once",
+    () => {
+      const { image } = steps();
+      const ok = runStep(image, { values: group() });
+      expect(ok.status, ok.stderr).toBe(0);
+      // The agent consumes the ##vso line, so the dashboard reads the checked digest from the plain one.
+      expect(ok.stdout).toBe(
+        `##vso[task.setvariable variable=APP_IMAGE;isOutput=true]${IMAGE}@${DIGEST}\nOpsCrew image: ${IMAGE}@${DIGEST}\n`,
+      );
+      expect(ok.stdout.split("OpsCrew image:")).toHaveLength(2);
+      // Docker Hub's repository digests drop `docker.io/`: the digest is the image's own either way.
+      const hub = runStep(image, {
+        values: group(),
+        env: { OPSCREW_IMAGE_BASE: "docker.io/acme/web", INSPECT_REF: `acme/web@${DIGEST}` },
+      });
+      expect(hub.status, hub.stderr).toBe(0);
+      expect(hub.stdout).toContain(`isOutput=true]docker.io/acme/web@${DIGEST}`);
+      for (const forged of [
+        `${IMAGE}@sha256:${hex63}`,
+        `${IMAGE}@${DIGEST}$(id)`,
+        `${IMAGE}@${DIGEST}\n##vso[task.setvariable variable=X]y`,
+        "",
+      ]) {
+        const run = runStep(image, { values: group(), env: { INSPECT_REF: forged } });
+        expect(run.status, JSON.stringify(forged)).not.toBe(0);
+        expect(run.stderr, JSON.stringify(forged)).toContain("The value of APP_IMAGE");
+        expect(run.stdout, JSON.stringify(forged)).not.toContain("##vso");
+        expect(run.stdout, JSON.stringify(forged)).not.toContain("OpsCrew image:");
+      }
+    },
+  );
 
   it.skipIf(!SH_BIN)(
     "labels the image after a deploy or a rollback only when the switch finished",

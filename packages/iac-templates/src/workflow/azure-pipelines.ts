@@ -116,7 +116,8 @@ function scriptStep(
  * `OPSCREW_IMAGE_BASE`, so a run queued with variables changes nothing. The mode picks the stages
  * when the run is compiled, and every job runs only from the deploy branch:
  * - `deploy`: builds on the agent with `docker`, pushes the commit's tag to the user's registry
- *   and records the pushed image's digest (the only step that may set a variable, `APP_IMAGE`);
+ *   and records the pushed image's digest (the only step that may set a variable, `APP_IMAGE`),
+ *   printing it once as `OpsCrew image: <digest>` for the dashboard;
  *   then a deployment job in the environment deploys that digest over SSH as GitLab's pipeline
  *   does (`pipeline-shell.ts`), logged in to the registry on the server only while it deploys,
  *   labels the image `opscrew-<env>` (and the one before `-previous`) and the site is checked;
@@ -219,6 +220,9 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
           'APP_IMAGE="${APP_IMAGE_BASE}@${PUSHED##*@}"',
           'image_digest APP_IMAGE "$APP_IMAGE" "$APP_IMAGE_BASE"',
           'echo "##vso[task.setvariable variable=APP_IMAGE;isOutput=true]$APP_IMAGE"',
+          // The agent consumes ##vso lines and leaves them out of the step's log, so the dashboard
+          // reads the checked digest from this plain line.
+          'echo "OpsCrew image: $APP_IMAGE"',
         ],
         {},
         ["APP_IMAGE"],
