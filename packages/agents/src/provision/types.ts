@@ -42,6 +42,7 @@ import type {
 import type { FirewallApis } from "../shared/firewalls";
 import type { ProviderBackupsApis } from "../shared/provider-backups";
 import type { OtherAppsServices } from "../shares/guard";
+import type { LoadBalancerHttpsProbeInput } from "./load-balancer";
 import type { LoginsSnapshot } from "./postgres-logins";
 import type { PostgresRebuildSummary } from "./postgres-rebuild";
 import type { StorageKeyQuestion } from "./storage";
@@ -155,6 +156,16 @@ export interface ProvisionServices {
    * provider connector's `loadBalancers`).
    */
   loadBalancers?: LoadBalancerApi;
+  /** Direct HTTPS origin probe override for managed load balancer cutover tests. */
+  probeLoadBalancerHttps?: (input: LoadBalancerHttpsProbeInput) => Promise<void>;
+  /** Port-18090 binding check override for managed load balancer removal tests. */
+  checkLoadBalancerPortBound?: (server: string, ip: string, port: number) => Promise<boolean>;
+  /** Minimum wait (ms) after `rollback` before `edge` destroys the idle LB (default 300s). */
+  loadBalancerMinRollbackWaitMs?: number;
+  /** Bounded timeout (ms) waiting for LB health / HTTPS convergence before cutover (default 120s). */
+  loadBalancerHealthTimeoutMs?: number;
+  /** Poll interval (ms) while waiting for LB health / HTTPS convergence (default 5s). */
+  loadBalancerHealthPollMs?: number;
   /** Cloudflare API (default: client from `CLOUDFLARE_API_TOKEN`); `null` means no token. */
   cloudflare?: CloudflareApi | null;
   /** HTTP fetch override for non-Cloudflare edge/DNS providers (tests). */

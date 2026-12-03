@@ -1,15 +1,21 @@
-// Feature 058 Wave A: end-to-end ordered load balancer cutover in `runProvision`
-// (both `to-managed`: prepare -> health gate -> active, and `to-edge`: rollback -> edge removal).
+// Feature 058 Wave A: two-run managed cloud load balancer cutover in `runProvision`
+// (`to-managed`: Run 1 prepare -> deploy -> Run 2 health/HTTPS gate -> active;
+//  `to-edge`: Run 1 rollback -> deploy + DNS TTL -> Run 2 edge destroy + cert delete).
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
-import { HostFactsSchema } from "@opscrew/connector-ssh-host";
+import { type AppRecord, HostFactsSchema, LB_PRIVATE_INTERFACE } from "@opscrew/connector-ssh-host";
 import type { LoadBalancerHealth } from "@opscrew/contracts";
-import { findExecutable, OpsCrewError } from "@opscrew/core";
+import {
+  findExecutable,
+  generateP256,
+  OpsCrewError,
+  selfSignedClientCertificate,
+} from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { APP_SERVER, DeployPlanSchema, readArtifact } from "@opscrew/plan-schema";
+import { APP_SERVER, DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { recordGeneratedEntries } from "../shared/app-secrets";
+import { generatedValuesFile, recordGeneratedEntries } from "../shared/app-secrets";
 import {
   createProject,
   createTestPhaseDeps,
@@ -24,9 +30,11 @@ import {
   ScriptedApprovalHandler,
   SERVER_IPV4,
   SERVER_IPV6,
+  secondAppRecord,
   testPlan,
 } from "../testing";
-import { noOtherApps } from "../testing/other-apps";
+import { firstAppLook } from "../testing/other-apps";
+import type { LoadBalancerHttpsProbeInput } from "./load-balancer";
 import { runProvision } from "./run";
 import type { ProvisionServices } from "./types";
 
@@ -39,6 +47,11 @@ function lbPlan(options: {
   deploymentLb?: {
     id: string;
     stage: "prepare" | "active" | "rollback";
+    ipv4?: string;
+    certificateId?: string;
+    certificateName?: string;
+    serverPrivateIps?: Record<string, string>;
+    rollbackAt?: string;
     size?: string;
     policy?: "round_robin" | "least_conn" | "ip_hash";
   };
@@ -46,7 +59,7 @@ function lbPlan(options: {
   const base = testPlan({ domain: "shop.example.com", deployed: true });
   return DeployPlanSchema.parse({
     ...base,
-    dns: { ...base.dns, proxied: false },
+    dns: { ...base.dns, provider: "cloudflare", proxied: true },
     app: { ...base.app, servers: ["web2"] },
     servers: [
       {
@@ -80,17 +93,19 @@ function lbPlan(options: {
   });
 }
 
-/**
- * Fake IaC engine that snapshots `main.tf` and `shop.caddy` at each `plan()` call so the test
- * proves the exact ordered HCL and Caddy states applied at Step 1 and Step 2.
- */
 function recordingEngine(
   root: string,
   planDir: string,
   runtimeDir: string,
-  options: { secondPlanDestroys?: boolean } = {},
+  options: { destroysLb?: boolean } = {},
 ) {
-  const snapshots: Array<{ mainTf: string; caddy: string; hasDestroy: boolean }> = [];
+  const snapshots: Array<{
+    mainTf: string;
+    caddy: string;
+    appCompose: string;
+    copyCompose: string;
+    hasDestroy: boolean;
+  }> = [];
   let planNumber = 0;
   const base = new FakeEngine({
     outputs: {
@@ -112,8 +127,10 @@ function recordingEngine(
     planNumber += 1;
     const mainTf = await readFile(join(root, planDir, "main.tf"), "utf8");
     const caddy = await readFile(join(root, runtimeDir, "edge/sites/shop.caddy"), "utf8");
-    const hasDestroy = options.secondPlanDestroys === true && planNumber === 2;
-    snapshots.push({ mainTf, caddy, hasDestroy });
+    const appCompose = await readFile(join(root, runtimeDir, "compose.yaml"), "utf8");
+    const copyCompose = await readFile(join(root, runtimeDir, "servers/web2/compose.yaml"), "utf8");
+    const hasDestroy = options.destroysLb === true && !mainTf.includes('module "load_balancer"');
+    snapshots.push({ mainTf, caddy, appCompose, copyCompose, hasDestroy });
     const summary = await origPlan(dir, planFile, opts);
     if (hasDestroy) {
       return {
@@ -150,8 +167,15 @@ function recordingEngine(
 
 async function setupLbProvision(
   plan: ReturnType<typeof lbPlan>,
-  healthImpl: (id: string) => Promise<LoadBalancerHealth>,
-  options: { secondPlanDestroys?: boolean } = {},
+  options: {
+    healthImpl?: (id: string, callIndex: number) => Promise<LoadBalancerHealth>;
+    probeImpl?: (input: LoadBalancerHttpsProbeInput) => Promise<void>;
+    portBoundImpl?: (server: string, ip: string, port: number) => Promise<boolean>;
+    destroysLb?: boolean;
+    now?: Date;
+    minRollbackWaitMs?: number;
+    otherAppRecords?: readonly AppRecord[];
+  } = {},
 ) {
   const project = await createProject(plan);
   await writeFile(join(project.root, "production.env"), `STRIPE_SECRET_KEY=${STRIPE}\n`);
@@ -165,6 +189,11 @@ async function setupLbProvision(
   const handler = new ScriptedApprovalHandler(() => true);
   const zone = new FakeZone();
   const healthCalls: string[] = [];
+  const uploadedCerts: Array<{ name: string; certificate: string; privateKey: string }> = [];
+  const deletedCerts: string[] = [];
+  const probeCalls: LoadBalancerHttpsProbeInput[] = [];
+  let currentNow = options.now ?? new Date("2026-12-03T12:00:00.000Z");
+
   const deps = await createTestPhaseDeps({
     root: project.root,
     env: {
@@ -174,21 +203,54 @@ async function setupLbProvision(
       CLOUDFLARE_API_TOKEN: fakeSecret("cloudflare-token"),
       OPSCREW_APP_ENV_FILE: "production.env",
     },
+    clock: { now: () => currentNow },
     runner: projectRunner(),
     approvalHandler: handler,
   });
   await recordGeneratedEntries(deps, "network", { app: WG_KEY(3), web2: WG_KEY(4) });
+  const look = await firstAppLook(deps.paths, options.otherAppRecords ?? []);
   const serverHost = new FakeHostServer(HostFactsSchema.parse(freshFacts()));
   const services: ProvisionServices = {
-    otherApps: { inspect: noOtherApps },
+    otherApps: { inspect: look.inspect },
     engine: async () => engine,
     provider: { configured: true, verify: async () => ({ ok: true, message: "ok" }) },
     loadBalancers: {
       health: async (id) => {
         healthCalls.push(id);
-        return healthImpl(id);
+        if (options.healthImpl) return options.healthImpl(id, healthCalls.length);
+        return {
+          id,
+          status: "running",
+          allHealthy: true,
+          targets: [
+            { targetId: "101", healthy: true, status: "healthy" },
+            { targetId: "102", healthy: true, status: "healthy" },
+          ],
+        };
+      },
+      uploadCertificate: async (input) => {
+        uploadedCerts.push({
+          name: input.name,
+          certificate: input.certificate,
+          privateKey: input.privateKey,
+        });
+        return { id: "cert-99", name: input.name };
+      },
+      deleteCertificate: async (idOrName) => {
+        deletedCerts.push(idOrName);
+        return true;
       },
     },
+    probeLoadBalancerHttps: async (input) => {
+      probeCalls.push(input);
+      if (options.probeImpl) return options.probeImpl(input);
+    },
+    checkLoadBalancerPortBound: options.portBoundImpl ?? (async () => false),
+    ...(options.minRollbackWaitMs !== undefined
+      ? { loadBalancerMinRollbackWaitMs: options.minRollbackWaitMs }
+      : {}),
+    loadBalancerHealthPollMs: 1,
+    loadBalancerHealthTimeoutMs: 500,
     cloudflare: fakeCloudflare(),
     sharedCloudflare: fakeSharedCloudflare(zone),
     github,
@@ -197,133 +259,327 @@ async function setupLbProvision(
     serverHost,
     sleep: async () => undefined,
   };
-  return { ...project, deps, engine, snapshots, handler, services, healthCalls };
+  return {
+    ...project,
+    deps,
+    engine,
+    snapshots,
+    handler,
+    services,
+    serverHost,
+    healthCalls,
+    uploadedCerts,
+    deletedCerts,
+    probeCalls,
+    setNow: (next: Date) => {
+      currentNow = next;
+    },
+  };
 }
 
 describe.skipIf(!findExecutable("git"))(
-  "ordered managed load balancer cutover in runProvision",
+  "two-run managed load balancer cutover in runProvision",
   () => {
-    it("runs to-managed in order: prepare (DNS on front server) -> provider health gate -> active (DNS on LB)", async () => {
-      const { deps, snapshots, handler, services, healthCalls } = await setupLbProvision(
-        lbPlan({ kind: "provider" }),
-        async (id) => ({
+    it("runs to-managed across TWO provision runs: Run 1 prepares LB + cert + lb-private filter + Compose :18090, Run 2 waits through unknown health + HTTPS probe then cuts over DNS", async () => {
+      const ctx = await setupLbProvision(lbPlan({ kind: "provider" }), {
+        healthImpl: async (id, call) => ({
           id,
           status: "running",
-          allHealthy: true,
+          allHealthy: call >= 2,
           targets: [
             { targetId: "101", healthy: true, status: "healthy" },
-            { targetId: "102", healthy: true, status: "healthy" },
+            {
+              targetId: "102",
+              healthy: call >= 2,
+              status: call >= 2 ? "healthy" : "unknown",
+            },
           ],
         }),
-      );
-
-      const result = await runProvision(deps, { services, push: false, secrets: false });
-      expect(result.applied).toBe(true);
-
-      // Two distinct hash-approved iac-apply plans were executed.
-      const iacApprovals = handler.requests.filter((r) => r.kind === "iac-apply");
-      expect(iacApprovals).toHaveLength(2);
-      expect(iacApprovals[0]?.details).toContain("step 1 of 2 (prepare)");
-      expect(iacApprovals[1]?.details).toContain("step 2 of 2 (active)");
-
-      // Step 1 ("prepare"): created LB while DNS and edge balancing stayed on the front server.
-      expect(snapshots).toHaveLength(2);
-      expect(snapshots[0]?.mainTf).toContain('module "load_balancer"');
-      expect(snapshots[0]?.mainTf).toMatch(/ipv4\s+=\s+module\.server\.ipv4_address/);
-      expect(snapshots[0]?.mainTf).not.toContain("module.load_balancer.load_balancer_ipv4");
-      expect(snapshots[0]?.caddy).toContain("10.200.4.2:18090");
-
-      // Provider health gate was called with the created LB id between Step 1 and Step 2.
-      expect(healthCalls).toEqual(["8801"]);
-
-      // Step 2 ("active"): moved DNS to LB and retired front-server edge balancing.
-      expect(snapshots[1]?.mainTf).toContain('module "load_balancer"');
-      expect(snapshots[1]?.mainTf).toMatch(/ipv4\s+=\s+module\.load_balancer\.load_balancer_ipv4/);
-      expect(snapshots[1]?.caddy).not.toContain("10.200.4.2:18090");
-
-      // plan.yaml recorded deployment.loadBalancer at stage "active".
-      const saved = await readArtifact("plan", deps.paths.files.plan);
-      expect(saved.deployment.loadBalancer).toEqual({
-        id: "8801",
-        stage: "active",
-        size: "lb11",
-        policy: "least_conn",
       });
-    });
 
-    it("stops before DNS cutover when the provider health gate reports an unhealthy target and persists prepare stage", async () => {
-      const { deps, snapshots, handler, services, healthCalls } = await setupLbProvision(
-        lbPlan({ kind: "provider" }),
-        async (id) => ({
-          id,
-          status: "running",
-          allHealthy: false,
-          targets: [
-            { targetId: "101", healthy: true, status: "healthy" },
-            { targetId: "102", healthy: false, status: "unhealthy" },
-          ],
-        }),
-      );
+      // Run 1: prepare (creates LB, uploads origin cert via API, installs lb-private DOCKER-USER
+      // filter, renders Compose publishing :18090; NEVER checks LB health before deploy!).
+      const run1 = await runProvision(ctx.deps, {
+        services: ctx.services,
+        push: false,
+        secrets: false,
+      });
+      expect(run1.applied).toBe(true);
+      expect(ctx.healthCalls).toEqual([]);
+      expect(ctx.probeCalls).toEqual([]);
+      expect(ctx.uploadedCerts).toHaveLength(1);
+      expect(ctx.uploadedCerts[0]?.name).toBe("shop-lb-origin");
+      expect(ctx.uploadedCerts[0]?.certificate).toContain("BEGIN CERTIFICATE");
+      expect(ctx.uploadedCerts[0]?.privateKey).toContain("BEGIN PRIVATE KEY");
 
-      const error = await runProvision(deps, { services, push: false, secrets: false }).catch(
-        (e: unknown) => e,
-      );
-      expect(error).toBeInstanceOf(OpsCrewError);
-      expect((error as OpsCrewError).code).toBe("PHASE_PRECONDITION");
-      expect((error as OpsCrewError).message).toContain("102 (unhealthy)");
-      expect((error as OpsCrewError).message).toContain("DNS remains on the front server");
+      // Private key NEVER leaked into Terraform files or approval text.
+      expect(ctx.snapshots).toHaveLength(1);
+      expect(ctx.snapshots[0]?.mainTf).toContain('module "load_balancer"');
+      expect(ctx.snapshots[0]?.mainTf).not.toContain("PRIVATE KEY");
+      expect(ctx.snapshots[0]?.mainTf).toMatch(/ipv4\s+=\s+module\.server\.ipv4_address/);
+      expect(ctx.snapshots[0]?.mainTf).not.toContain("module.load_balancer.load_balancer_ipv4");
+      expect(ctx.snapshots[0]?.caddy).toContain("10.200.4.2:18090");
+      expect(ctx.snapshots[0]?.appCompose).toContain("10.10.1.10:18090:80");
+      expect(ctx.snapshots[0]?.copyCompose).toContain("10.10.1.11:18090:80");
+      for (const req of ctx.handler.requests) {
+        expect(req.details).not.toContain("PRIVATE KEY");
+      }
 
-      // Only Step 1 ("prepare") ran; Step 2 never ran so DNS never moved.
-      expect(snapshots).toHaveLength(1);
-      expect(snapshots[0]?.mainTf).toMatch(/ipv4\s+=\s+module\.server\.ipv4_address/);
-      expect(handler.requests.filter((r) => r.kind === "iac-apply")).toHaveLength(1);
-      expect(healthCalls).toEqual(["8801"]);
+      // Hetzner lb-private DOCKER-USER host filter was applied on both app and web2.
+      const lbFilterSteps = ctx.serverHost.applies
+        .flatMap((a) => a.plan.steps)
+        .filter((s) => s.id === "network-filter" && s.params.interface === LB_PRIVATE_INTERFACE);
+      expect(lbFilterSteps).toHaveLength(2);
+      expect(lbFilterSteps.map((s) => s.params.address).sort()).toEqual([
+        "10.10.1.10",
+        "10.10.1.11",
+      ]);
+      expect(lbFilterSteps.every((s) => s.params.rules === "18090=10.10.1.2")).toBe(true);
 
-      // plan.yaml recorded stage "prepare" so the next run can resume right at the health gate.
-      const saved = await readArtifact("plan", deps.paths.files.plan);
-      expect(saved.deployment.loadBalancer).toEqual({
+      // plan.yaml persisted stage "prepare", LB IPv4, cert ID/name, and stable private IPs.
+      const afterRun1 = await readArtifact("plan", ctx.deps.paths.files.plan);
+      expect(afterRun1.deployment.loadBalancer).toEqual({
         id: "8801",
+        ipv4: "198.51.100.88",
         stage: "prepare",
+        certificateId: "cert-99",
+        certificateName: "shop-lb-origin",
+        serverPrivateIps: { app: "10.10.1.10", web2: "10.10.1.11" },
         size: "lb11",
         policy: "least_conn",
       });
+
+      // Run 2 (after deploy binds :18090): waits through "unknown" -> "healthy", runs HTTPS origin
+      // probe pinned to ORIGIN_TLS_CERT, does not re-upload cert, and cuts DNS over to LB.
+      const run2 = await runProvision(ctx.deps, {
+        services: ctx.services,
+        push: false,
+        secrets: false,
+      });
+      expect(run2.applied).toBe(true);
+      expect(ctx.uploadedCerts).toHaveLength(1);
+      expect(ctx.healthCalls).toEqual(["8801", "8801"]);
+      expect(ctx.probeCalls).toHaveLength(1);
+      expect(ctx.probeCalls[0]).toMatchObject({
+        ip: "198.51.100.88",
+        domain: "shop.example.com",
+        healthPath: "/api/health",
+        requiredSuccesses: 3,
+      });
+      expect(ctx.probeCalls[0]?.expectedCertPem).toContain("BEGIN CERTIFICATE");
+
+      expect(ctx.snapshots).toHaveLength(2);
+      expect(ctx.snapshots[1]?.mainTf).toMatch(
+        /ipv4\s+=\s+module\.load_balancer\.load_balancer_ipv4/,
+      );
+      expect(ctx.snapshots[1]?.caddy).not.toContain("10.200.4.2:18090");
+
+      const afterRun2 = await readArtifact("plan", ctx.deps.paths.files.plan);
+      expect(afterRun2.deployment.loadBalancer?.stage).toBe("active");
     });
 
-    it("runs to-edge removal in order: rollback (DNS back to front server, LB kept) -> edge (LB destroyed)", async () => {
-      const { deps, snapshots, handler, services } = await setupLbProvision(
+    it("refuses DNS cutover on Run 2 when a target is unhealthy or HTTPS probe fails, keeping stage prepare", async () => {
+      const unhealthy = await setupLbProvision(
+        lbPlan({
+          kind: "provider",
+          deploymentLb: {
+            id: "8801",
+            ipv4: "198.51.100.88",
+            stage: "prepare",
+            certificateId: "cert-99",
+            certificateName: "shop-lb-origin",
+            serverPrivateIps: { app: "10.10.1.10", web2: "10.10.1.11" },
+          },
+        }),
+        {
+          healthImpl: async (id) => ({
+            id,
+            status: "running",
+            allHealthy: false,
+            targets: [
+              { targetId: "101", healthy: true, status: "healthy" },
+              { targetId: "102", healthy: false, status: "unhealthy" },
+            ],
+          }),
+        },
+      );
+      const err1 = await runProvision(unhealthy.deps, {
+        services: unhealthy.services,
+        push: false,
+        secrets: false,
+      }).catch((e: unknown) => e);
+      expect(err1).toBeInstanceOf(OpsCrewError);
+      expect((err1 as OpsCrewError).code).toBe("PHASE_PRECONDITION");
+      expect((err1 as OpsCrewError).message).toContain("102 (unhealthy)");
+      expect(unhealthy.snapshots).toHaveLength(0);
+
+      // Even when provider API reports allHealthy (e.g. DigitalOcean), failing HTTPS origin probe blocks cutover.
+      const badHttps = await setupLbProvision(
+        lbPlan({
+          kind: "provider",
+          deploymentLb: {
+            id: "8801",
+            ipv4: "198.51.100.88",
+            stage: "prepare",
+            certificateId: "cert-99",
+            certificateName: "shop-lb-origin",
+            serverPrivateIps: { app: "10.10.1.10", web2: "10.10.1.11" },
+          },
+        }),
+        {
+          probeImpl: async () => {
+            throw new OpsCrewError(
+              "PHASE_PRECONDITION",
+              "Direct HTTPS probe to managed load balancer 198.51.100.88 failed (HTTP 502). DNS remains on the front server.",
+            );
+          },
+        },
+      );
+      const err2 = await runProvision(badHttps.deps, {
+        services: badHttps.services,
+        push: false,
+        secrets: false,
+      }).catch((e: unknown) => e);
+      expect(err2).toBeInstanceOf(OpsCrewError);
+      expect((err2 as OpsCrewError).message).toContain("HTTP 502");
+      expect(badHttps.snapshots).toHaveLength(0);
+    });
+
+    it("runs to-edge removal across TWO runs: rollback unbinds :18090 while keeping LB, then edge enforces DNS TTL + port-unbound before destroying LB & cert", async () => {
+      let portBound = true;
+      const ctx = await setupLbProvision(
         lbPlan({
           kind: "edge",
-          deploymentLb: { id: "8801", stage: "active", size: "lb11", policy: "least_conn" },
+          deploymentLb: {
+            id: "8801",
+            ipv4: "198.51.100.88",
+            stage: "active",
+            certificateId: "cert-99",
+            certificateName: "shop-lb-origin",
+            serverPrivateIps: { app: "10.10.1.10", web2: "10.10.1.11" },
+            size: "lb11",
+            policy: "least_conn",
+          },
         }),
-        async () => {
-          throw new Error("health gate must not run during to-edge removal");
+        {
+          destroysLb: true,
+          portBoundImpl: async (server) => portBound && server === "web2",
+          now: new Date("2026-12-03T12:00:00.000Z"),
         },
-        { secondPlanDestroys: true },
       );
 
-      const result = await runProvision(deps, { services, push: false, secrets: false });
-      expect(result.applied).toBe(true);
+      // Run 1: rollback restores DNS + front-server balancing, keeps module.load_balancer alive,
+      // and drops :18090 from Compose so the user's deploy unbinds it before hcloud_network is destroyed.
+      const run1 = await runProvision(ctx.deps, {
+        services: ctx.services,
+        push: false,
+        secrets: false,
+      });
+      expect(run1.applied).toBe(true);
+      expect(ctx.snapshots).toHaveLength(1);
+      expect(ctx.snapshots[0]?.mainTf).toContain('module "load_balancer"');
+      expect(ctx.snapshots[0]?.mainTf).toMatch(/ipv4\s+=\s+module\.server\.ipv4_address/);
+      expect(ctx.snapshots[0]?.caddy).toContain("10.200.4.2:18090");
+      expect(ctx.snapshots[0]?.appCompose).not.toContain(":18090:80");
+      expect(ctx.snapshots[0]?.copyCompose).not.toContain("10.10.1.11:18090:80");
+      expect(ctx.deletedCerts).toEqual([]);
 
-      const iacApprovals = handler.requests.filter((r) => r.kind === "iac-apply");
-      expect(iacApprovals).toHaveLength(2);
-      expect(iacApprovals[0]?.details).toContain("step 1 of 2 (rollback)");
-      expect(iacApprovals[0]?.allowDestroy).toBeFalsy();
-      expect(iacApprovals[1]?.allowDestroy).toBe(true);
+      const afterRollback = await readArtifact("plan", ctx.deps.paths.files.plan);
+      expect(afterRollback.deployment.loadBalancer?.stage).toBe("rollback");
+      expect(afterRollback.deployment.loadBalancer?.rollbackAt).toBe("2026-12-03T12:00:00.000Z");
 
-      // Step 1 ("rollback"): kept module.load_balancer alive while restoring DNS & edge balancing to front server.
-      expect(snapshots).toHaveLength(2);
-      expect(snapshots[0]?.mainTf).toContain('module "load_balancer"');
-      expect(snapshots[0]?.mainTf).toMatch(/ipv4\s+=\s+module\.server\.ipv4_address/);
-      expect(snapshots[0]?.caddy).toContain("10.200.4.2:18090");
+      // Run 2a: too soon (60s < 300s DNS TTL) -> refuses cleanly.
+      ctx.setNow(new Date("2026-12-03T12:01:00.000Z"));
+      const tooSoon = await runProvision(ctx.deps, {
+        services: ctx.services,
+        push: false,
+        secrets: false,
+      }).catch((e: unknown) => e);
+      expect(tooSoon).toBeInstanceOf(OpsCrewError);
+      expect((tooSoon as OpsCrewError).message).toContain("240s remaining");
 
-      // Step 2 ("edge"): removed module.load_balancer in a separate destroy-confirmed plan.
-      expect(snapshots[1]?.mainTf).not.toContain('module "load_balancer"');
-      expect(snapshots[1]?.mainTf).toMatch(/ipv4\s+=\s+module\.server\.ipv4_address/);
-      expect(snapshots[1]?.hasDestroy).toBe(true);
+      // Run 2b: after 300s, while :18090 is still bound on web2 -> refuses cleanly.
+      ctx.setNow(new Date("2026-12-03T12:06:00.000Z"));
+      const stillBound = await runProvision(ctx.deps, {
+        services: ctx.services,
+        push: false,
+        secrets: false,
+      }).catch((e: unknown) => e);
+      expect(stillBound).toBeInstanceOf(OpsCrewError);
+      expect((stillBound as OpsCrewError).message).toContain("web2 (10.10.1.11:18090)");
 
-      // plan.yaml cleared deployment.loadBalancer after removal.
-      const saved = await readArtifact("plan", deps.paths.files.plan);
-      expect(saved.deployment.loadBalancer).toBeUndefined();
+      // Run 2c: after deploy unbinds :18090 -> destroys LB, removes lb-private filter, deletes cert, clears plan.
+      portBound = false;
+      const run2 = await runProvision(ctx.deps, {
+        services: ctx.services,
+        push: false,
+        secrets: false,
+      });
+      expect(run2.applied).toBe(true);
+      expect(ctx.snapshots).toHaveLength(2);
+      expect(ctx.snapshots[1]?.mainTf).not.toContain('module "load_balancer"');
+      expect(ctx.snapshots[1]?.hasDestroy).toBe(true);
+      expect(ctx.deletedCerts).toEqual(["cert-99"]);
+
+      const removalSteps = ctx.serverHost.applies
+        .flatMap((a) => a.plan.steps)
+        .filter(
+          (s) =>
+            s.id === "network-filter" &&
+            s.params.interface === LB_PRIVATE_INTERFACE &&
+            s.params.remove === true,
+        );
+      expect(removalSteps).toHaveLength(2);
+
+      const afterEdge = await readArtifact("plan", ctx.deps.paths.files.plan);
+      expect(afterEdge.deployment.loadBalancer).toBeUndefined();
+    });
+
+    it("refuses enabling a managed load balancer on a server shared with another OpsCrew app and never uploads certs in --plan-only", async () => {
+      const shared = await setupLbProvision(lbPlan({ kind: "provider" }), {
+        otherAppRecords: [secondAppRecord({ app: "blog" })],
+      });
+      const err = await runProvision(shared.deps, {
+        services: shared.services,
+        push: false,
+        secrets: false,
+      }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(OpsCrewError);
+      expect((err as OpsCrewError).code).toBe("PHASE_PRECONDITION");
+      expect((err as OpsCrewError).message).toContain("blog");
+      expect(shared.uploadedCerts).toEqual([]);
+
+      // --plan-only must never upload the origin certificate via the provider API.
+      const planOnly = await setupLbProvision(lbPlan({ kind: "provider" }));
+      const key = generateP256();
+      const cert = selfSignedClientCertificate({
+        key: key.privateKey,
+        commonName: "shop.example.com",
+        days: 30,
+        now: new Date("2026-12-03T12:00:00.000Z"),
+        keyCertSign: false,
+      });
+      await writeFile(
+        generatedValuesFile(planOnly.deps),
+        `${JSON.stringify({
+          network: { app: WG_KEY(3), web2: WG_KEY(4) },
+          originTls: { ORIGIN_TLS_CERT: cert, ORIGIN_TLS_KEY: key.privateKey },
+        })}\n`,
+      );
+      const res = await runProvision(planOnly.deps, {
+        services: planOnly.services,
+        planOnly: true,
+        push: false,
+        secrets: false,
+      });
+      expect(res.applied).toBe(false);
+      expect(planOnly.uploadedCerts).toEqual([]);
+      // Sanity check writeArtifact import used for rollback/prepare states if needed.
+      await writeArtifact(
+        "plan",
+        planOnly.deps.paths.files.plan,
+        await readArtifact("plan", planOnly.deps.paths.files.plan),
+      );
     });
   },
 );
