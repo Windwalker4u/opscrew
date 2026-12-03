@@ -260,6 +260,50 @@ describe("pg_hba.conf", () => {
       "",
     ]);
   });
+
+  it("stays the same through a promotion's rewrite of the plan, its lines by address", () => {
+    const hba = (plan: DeployPlan) =>
+      renderRuntimeFiles(plan).find((f) => f.path.endsWith("pg_hba.conf"))?.content;
+    for (const plan of [replicaPlan(), replicaPlan({ primary: "app" })]) {
+      const primary = db(plan).server ?? "app";
+      const standby = db(plan).replica?.server ?? "";
+      // The promotion swaps the two servers and records the old primary, fenced.
+      const promoted = DeployPlanSchema.parse({
+        ...plan,
+        services: plan.services.map((s) =>
+          s.name === "db" ? { ...s, server: standby, replica: { server: primary } } : s,
+        ),
+        deployment: {
+          ...plan.deployment,
+          replicas: { db: { server: primary, major: 17, fencedAt: "2026-12-02T10:00:00.000Z" } },
+        },
+      });
+      expect(hba(promoted)).toBe(hba(plan));
+    }
+    // By number, not by text: 10.200.4.9 before 10.200.4.10.
+    const wide = replicaPlan({
+      fields: {
+        network: {
+          range: "10.200.4.0/24",
+          members: [
+            ["app", 1],
+            ["data", 10],
+            ["standby", 9],
+          ].map(([name, last]) => ({
+            name,
+            address: `10.200.4.${last}`,
+            port: 51820,
+            publicKey: wgKey(String(name)),
+          })),
+        },
+      },
+    });
+    expect(hba(wide)?.split("\n").slice(-3)).toEqual([
+      "host replication replicator 10.200.4.9/32 scram-sha-256",
+      "host replication replicator 10.200.4.10/32 scram-sha-256",
+      "",
+    ]);
+  });
 });
 
 describe("the replication login", () => {
@@ -388,13 +432,15 @@ describe.skipIf(spawnSync("sh", ["-c", "exit 0"]).status !== 0)(
     beforeEach(() => {
       work = mkdtempSync(join(tmpdir(), "opscrew-standby-")).replaceAll("\\", "/");
       mkdirSync(join(work, "bin"));
-      // `compose run … test -f <signal>` passes when $WORK/signal exists; `compose ps -aq` prints
-      // the containers in $WORK/ids.
+      // `compose run … test -f <signal>` passes when $WORK/signal exists, and fails with the code
+      // in $WORK/run-exit when there is one (Compose's own failure); `compose ps -aq` prints the
+      // containers in $WORK/ids.
       writeFileSync(
         join(work, "bin", "docker"),
         [
           "#!/bin/sh",
           'echo "docker $*" >> "$WORK/docker.log"',
+          'if [ "$1 $2" = "compose run" ] && [ -f "$WORK/run-exit" ]; then echo "Error response from daemon: no space left on device" >&2; exit "$(cat "$WORK/run-exit")"; fi',
           'if [ "$1 $2" = "compose run" ]; then [ -f "$WORK/signal" ]; exit $?; fi',
           'if [ "$1 $2 $3" = "compose ps -aq" ]; then cat "$WORK/ids" 2> /dev/null; exit 0; fi',
           // `compose port` fails when $WORK/noport exists: the standby came up without its port.
@@ -406,8 +452,9 @@ describe.skipIf(spawnSync("sh", ["-c", "exit 0"]).status !== 0)(
     });
     afterEach(() => rmSync(work, { recursive: true, force: true }));
 
-    function start(o: { signal: boolean; ids?: string; noPort?: boolean }) {
+    function start(o: { signal: boolean; ids?: string; noPort?: boolean; runExit?: number }) {
       if (o.signal) writeFileSync(join(work, "signal"), "");
+      if (o.runExit !== undefined) writeFileSync(join(work, "run-exit"), String(o.runExit));
       if (o.noPort) writeFileSync(join(work, "noport"), "");
       if (o.ids !== undefined) writeFileSync(join(work, "ids"), `${o.ids}\n`);
       const plan = replicaPlan({ options: { logins: "separate", pooler: "pgbouncer" } });
@@ -465,6 +512,23 @@ describe.skipIf(spawnSync("sh", ["-c", "exit 0"]).status !== 0)(
         "docker compose stop db db-pooler",
       ]);
       expect(log.join("\n")).not.toContain("up -d");
+    });
+
+    it("fails the step and leaves the standby as it was when Compose itself fails", () => {
+      for (const signal of [true, false]) {
+        rmSync(join(work, "docker.log"), { force: true });
+        const { status, output, log } = start({ signal, ids: "c1 c2", runExit: 125 });
+        expect(status).toBe(125);
+        expect(output).not.toContain("done");
+        expect(output).toContain("Error response from daemon: no space left on device");
+        expect(output).toContain(
+          "OpsCrew could not check whether the standby db on the server standby holds a copy of its primary",
+        );
+        expect(log).toEqual([
+          "docker compose ps -aq db db-pooler",
+          "docker compose run --rm --no-deps -T --entrypoint test db -f /var/lib/postgresql/data/standby.signal",
+        ]);
+      }
     });
 
     it("starts nothing on a new server, where no container exists yet", () => {

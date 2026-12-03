@@ -1,5 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: bash and GitHub Actions syntax, not JavaScript templates.
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +8,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import { afterAll, describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
 import { testContext } from "../__fixtures__/plans";
+import { withServices } from "../catalog/__fixtures__/plans";
 import * as templates from "../index";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
 import { cloudflarePlan, pagesPlan, ssrPlan } from "../serverless/__fixtures__/plans";
@@ -797,6 +799,42 @@ describe("the paused job", { timeout: 180_000 }, () => {
     expect(result.summary).toBe(
       `Deploys of shop/prod are paused since ${SINCE} while a service moves between the app's servers; \`opscrew provision\` resumes them.`,
     );
+  });
+
+  it.skipIf(!bash)("says why a database's promotion skips the deploy, with a standby only", () => {
+    const promote = JSON.stringify({ "shop/prod": { reason: "promote", since: SINCE } });
+    const replica = content(
+      withServices([{ kind: "postgres", replica: { server: "standby" } }], {
+        servers: [
+          {
+            name: "standby",
+            target: {
+              provider: "hetzner",
+              mode: "vps-compose",
+              location: "nbg1",
+              serverType: "cx33",
+              backups: true,
+            },
+          },
+        ],
+        network: {
+          range: "10.200.4.0/24",
+          members: ["app", "standby"].map((name, i) => ({
+            name,
+            address: `10.200.4.${i + 1}`,
+            port: 51820,
+            publicKey: createHash("sha256").update(name).digest("base64"),
+          })),
+        },
+      }),
+    );
+    const result = say(replica, promote, jqFake);
+    expect(result.status, result.out).toBe(0);
+    expect(result.summary).toBe(
+      `Deploys of shop/prod are paused since ${SINCE} while a database's promotion is published; \`opscrew provision\` resumes them once the pull request is merged.`,
+    );
+    // Without a standby the job has no such branch.
+    expect(job(prod).steps[0]?.run).not.toContain("== promote ]]");
   });
 
   it.skipIf(!bash)("says why a credential rotation's window skips the deploy", () => {

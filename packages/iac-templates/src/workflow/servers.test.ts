@@ -448,6 +448,15 @@ describe("a PostgreSQL standby on the app's servers (057, T5711)", () => {
       services: plan.services.map((s) =>
         s.name === "db" ? { ...s, ...fields, replica: { server } } : s,
       ),
+      ...(server === "app"
+        ? {
+            // The app's server holds a standby only after a promotion: the old primary, fenced.
+            deployment: {
+              ...plan.deployment,
+              replicas: { db: { server: "app", major: 17, fencedAt: "2026-12-02T10:00:00.000Z" } },
+            },
+          }
+        : {}),
     });
   };
   const POOLER = { options: { logins: "separate", pooler: "pgbouncer" } };

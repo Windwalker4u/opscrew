@@ -534,8 +534,9 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
 
 /**
  * Each service's standby (057): on a target with extra servers, on a server of the plan that is
- * on the network and is not the primary's, never during a move of that service or a retarget, and
- * matching what `deployment.replicas` recorded.
+ * on the network and is not the primary's (the app's server only after a promotion), never during
+ * a move of that service or a retarget (but for a fenced old primary), and matching what
+ * `deployment.replicas` recorded.
  */
 function checkReplicas(
   plan: PlacementFields,
@@ -581,6 +582,12 @@ function checkReplicas(
         [...at, "server"],
         `is "${replica.server}", but the standby recorded in deployment.replicas.${service.name} runs on "${record.server}": remove the replica first (remove replica and run opscrew provision), then add the new one`,
       );
+    } else if (replica.server === APP_SERVER && !promotedOffApp(record)) {
+      // The app's server holds the standby only once a promotion moved the primary off it.
+      issue(
+        [...at, "server"],
+        `is the app's server, which holds ${service.name}'s standby only after opscrew db promote moved the primary off it (deployment.replicas.${service.name} then names the app's server): add a server to servers[] for the standby and name it here`,
+      );
     }
     if (plan.move?.service === service.name) {
       issue(
@@ -588,10 +595,11 @@ function checkReplicas(
         `is refused while ${service.name} moves to another server (move): remove replica and run opscrew provision before moving ${service.name}, then add a new replica once the move finished`,
       );
     }
-    if (plan.retarget !== undefined) {
+    // A retarget may take the app's server away from the old primary a promotion stopped there.
+    if (plan.retarget !== undefined && record?.fencedAt === undefined) {
       issue(
         at,
-        "is refused while the app moves to another target (retarget): remove replica and run opscrew provision before opscrew retarget, then add a new replica once the move finished",
+        `is refused while the app moves to another target (retarget): remove replica and run opscrew provision before opscrew retarget, then add a new replica once the move finished. Only the old primary a promotion stopped (fencedAt in deployment.replicas.${service.name}) may stay during a retarget`,
       );
     }
   }
@@ -604,6 +612,14 @@ function checkReplicas(
       `is "${service.version}", but the standby (deployment.replicas.${name}) was built on PostgreSQL ${record.major}, and a standby needs its primary's major version: remove replica, run opscrew provision, upgrade, then add a new replica`,
     );
   }
+}
+
+/**
+ * True when `record` shows a promotion moved the primary off the app's server: the old primary
+ * there, fenced, or copied again as the standby on the app's server.
+ */
+function promotedOffApp(record: ReplicaRecord | undefined): boolean {
+  return record !== undefined && (record.fencedAt !== undefined || record.server === APP_SERVER);
 }
 
 /** The network's members, addresses, devices and grants. */

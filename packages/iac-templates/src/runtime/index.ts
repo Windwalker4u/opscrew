@@ -74,6 +74,7 @@ export {
   migratedPostgresMounts,
   publishedOnNetwork,
   SQLITE_VOLUME,
+  serverDataFolder,
   sqliteVolumeOwner,
 } from "./components";
 
