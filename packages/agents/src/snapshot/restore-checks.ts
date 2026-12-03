@@ -10,6 +10,7 @@ import { formatUtc } from "@opscrew/secops";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { APPROVAL_SECONDS } from "../rollback/database";
 import { shortDigest } from "../rollback/versions";
+import { serverWords } from "../shared";
 import type { ColdPostgres } from "./cold-postgres";
 import { type Relogin, reloginLines } from "./generations";
 import { offsiteNoun, type RestoreServices } from "./restore-offsite";
@@ -268,6 +269,15 @@ export async function approveRestore(run: SnapshotRun, input: RestoreApproval): 
     `The snapshot ${id} ${KIND_WORDS[about.kind]}, ${formatUtc(about.taken)}${options.from === "offsite" ? `, from its copy in the off-server ${offsiteNoun(plan)}` : ""}.`,
     `It puts back exactly as they were then: ${listText(parts)}.`,
     `What is lost: everything written to ${listText(names)} since ${formatUtc(about.taken)}.`,
+    // A PostgreSQL's restore is SQL on its primary, which its standby follows (057, plan 22.).
+    ...names.flatMap((service) => {
+      const standby = plan.deployment.replicas?.[service];
+      return standby === undefined || standby.fencedAt !== undefined
+        ? []
+        : [
+            `The standby of ${service} on ${serverWords(standby.server)} follows this restore through replication: it needs nothing more.`,
+          ];
+    }),
     ...(options.from === "offsite"
       ? [
           `This computer downloads the copy and decrypts it with your key, then sends it ${where}; the key never leaves this computer.`,

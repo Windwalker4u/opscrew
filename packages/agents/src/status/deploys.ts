@@ -25,6 +25,7 @@ import {
   type DeployPause,
   deployPauseOf,
   pinnedText,
+  promoteWindowText,
   rotationWindowText,
 } from "../shared/deploy-pause";
 import { codeOf } from "../shared/errors";
@@ -256,6 +257,8 @@ function pauseLines(
   if (pause.reason === "move") {
     return [`  Paused since ${since} for a move's window: \`opscrew provision${flag}\` ends it.`];
   }
+  if (pause.reason === "promote")
+    return [`  Paused since ${since} for ${promoteWindowText(flag)}.`];
   if (pause.reason === "rotation") return [`  Paused since ${since} for ${rotation}.`];
   const resume = `\`opscrew rollback${flag} --resume\``;
   const lines = [

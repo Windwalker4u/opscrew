@@ -113,7 +113,7 @@ describe("opscrew db promote with the old primary reachable", () => {
     expect(env).toContain("SESSION_SECRET=kept-as-it-is");
     // The deploys stay paused until the next provision.
     expect(JSON.parse(w.github.variables.get(DEPLOY_PAUSED_VARIABLE) ?? "{}")).toMatchObject({
-      "shop/prod": { reason: "move" },
+      "shop/prod": { reason: "promote", since: "2026-10-11T12:00:00.000Z" },
     });
 
     // Plan 20.
@@ -279,6 +279,19 @@ describe("opscrew db promote's failures", () => {
     w.servers.standby.fail = undefined;
     await promoteReplica(w.deps, { services: w.services });
     expect(dbOf(await planOnDisk(w)).server).toBe("standby");
+  });
+
+  it("refuses while a move's window pauses the deploys, and changes nothing", async () => {
+    const w = await switchWorld();
+    const move = JSON.stringify({
+      "shop/prod": { reason: "move", since: "2026-10-11T11:00:00.000Z" },
+    });
+    w.github.variables.set(DEPLOY_PAUSED_VARIABLE, move);
+    const error = await failure(promoteReplica(w.deps, { services: w.services }));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain("by another operation (move)");
+    expect(w.github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBe(move);
+    expect(w.log).toEqual([]);
   });
 
   it("does not promote again a standby an earlier run promoted", async () => {

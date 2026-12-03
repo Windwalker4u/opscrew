@@ -214,6 +214,20 @@ describe("the deploys on a server OpsCrew created", () => {
     );
   });
 
+  it("paused for a database's promotion", async () => {
+    const { deps, plan, github } = await serverWorld();
+    github.variables.set(
+      DEPLOY_PAUSED_VARIABLE,
+      JSON.stringify({ "shop/prod": { reason: "promote", since: "2026-10-31T09:00:00.000Z" } }),
+    );
+    const report = await deployStateReport(deps, plan, {
+      services: { remote: shell(serverOutput(BOTH)).remote, deploys: github },
+    });
+    expect(report.lines.at(-1)).toBe(
+      "  Paused since 2026-10-31 09:00 UTC for a database's promotion: `opscrew provision` ends it once it publishes the rewritten files.",
+    );
+  });
+
   it("paused for a move's window", async () => {
     const { deps, plan, github } = await serverWorld();
     github.variables.set(

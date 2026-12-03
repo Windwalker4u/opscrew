@@ -299,6 +299,7 @@ import {
   provisionEngine,
   publicOutputs,
   publishDeployment,
+  resumePromotedDeploys,
   type SavedInfrastructureHashes,
   withLearnedZone,
 } from "./steps";
@@ -2100,6 +2101,10 @@ async function provisionFlow(
   for (const line of homeProvisionLines(plan, ownRun?.home)) deps.reporter.info(line);
   const pausedNote = await pausedMergeNote(deps, plan, pinned);
   if (pausedNote !== undefined) deps.reporter.info(pausedNote);
+  // A database's promotion paused the deploys until these files were published (057 plan 19.).
+  if (gitPlatform === undefined && github !== undefined) {
+    await resumePromotedDeploys(deps, github as GitHubSetup, plan, paused, published.published);
+  }
   // The environment is set up again: a pause of its check (a move's window, a teardown) ends.
   if (github !== undefined) await resumeCheck(deps, github, plan, { command, phase });
   if (renewed && secretsStored && ctx.originTls !== undefined && github !== undefined) {

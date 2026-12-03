@@ -343,7 +343,7 @@ export async function promoteReplica(
   const switches = await serverSwitches(deps, plan, after);
   const github = await setupGitHub(deps, await requireGitRepo(deps), services);
   const pause = await deployPauseOf(github, plan);
-  if (pause !== undefined && pause.reason !== "move") {
+  if (pause !== undefined && pause.reason !== "promote") {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `The deploys of ${key} are paused since ${pause.since} by another operation (${pause.reason}), so OpsCrew does not promote ${db} now. Nothing was changed.`,
@@ -485,7 +485,7 @@ export async function promoteReplica(
   try {
     deps.reporter.step(`Pausing the deploys of ${key}`);
     await setDeployPause(deps, github, plan, {
-      reason: "move",
+      reason: "promote",
       since: deps.clock.now().toISOString(),
     });
     done.push("the app's deploys paused");
