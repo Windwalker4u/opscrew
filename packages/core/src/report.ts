@@ -20,6 +20,12 @@ import { OpsCrewError } from "./errors";
 import type { Redactor } from "./redact";
 import { type CostEntry, writeFileAtomic } from "./state";
 
+/** True when `OPSCREW_ACTIONS_RUN` marks this invocation as an Actions run. */
+export function isActionsRun(env: Record<string, string | undefined>): boolean {
+  const value = env.OPSCREW_ACTIONS_RUN?.trim().toLowerCase();
+  return value === "1" || value === "true" || value === "yes";
+}
+
 const MoneySchema = z.object({
   amount: z.number().finite(),
   currency: z.enum(["EUR", "USD"]),

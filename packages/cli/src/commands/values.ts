@@ -2,12 +2,16 @@ import { readFile } from "node:fs/promises";
 import {
   appValueRows,
   changeAppValues,
+  changePlatformAppValues,
   checkValueChange,
   chooseDeployBranch,
   parseDotenv,
   publishDeploySetup,
+  publishPlatformDeployment,
   requireGitRepo,
   setupGitHub,
+  setupGitPlatform,
+  usesDirectPlatformSecrets,
 } from "@opscrew/agents";
 import { errorText, listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
 import { readArtifact } from "@opscrew/plan-schema";
@@ -215,6 +219,28 @@ async function change(
     fromFile ??
     (one === undefined ? {} : { [one]: await inputValueOf(ctx, one, flags, name, again) });
   const git = await requireGitRepo(deps);
+  if (usesDirectPlatformSecrets(plan.cicd.provider)) {
+    const setup = await setupGitPlatform(deps, plan, {
+      ...(services.gitPlatform !== undefined ? { client: services.gitPlatform } : {}),
+    });
+    const changed = await runApprovalPlanOnly(ctx, flags.planOnly, () =>
+      changePlatformAppValues(deps, plan, checked, values, setup),
+    );
+    if (changed === undefined) return;
+    const published = await publishPlatformDeployment(deps, {
+      git,
+      setup,
+      plan: changed.plan,
+      files: changed.planChanged ? [toPosixRelative(deps.paths.root, deps.paths.files.plan)] : [],
+      push: true,
+      secretsStored: true,
+      phase: "provision",
+    });
+    if (published.published.prUrl !== undefined) {
+      ctx.stdout(`${setup.platform.texts.changeRequestNoun}: ${published.published.prUrl}\n`);
+    }
+    return;
+  }
   const github = await setupGitHub(deps, git, services);
   const branch = await chooseDeployBranch(deps, git, github, plan);
   const changed = await runApprovalPlanOnly(ctx, flags.planOnly, () =>

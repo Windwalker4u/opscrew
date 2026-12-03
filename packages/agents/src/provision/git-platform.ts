@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import type { GitClient } from "@opscrew/connector-github";
 import type {
   GitPlatformChangeRequest,
@@ -5,9 +6,10 @@ import type {
   GitPlatformDefinition,
   GitPlatformEnvironmentCapability,
   GitPlatformRemote,
+  GitPlatformSetSecretResult,
   PhaseName,
 } from "@opscrew/contracts";
-import { OpsCrewError, toPosixRelative, writeFileAtomic } from "@opscrew/core";
+import { isActionsRun, OpsCrewError, toPosixRelative, writeFileAtomic } from "@opscrew/core";
 import { gitPlatformByCicdProvider, gitPlatformWording } from "@opscrew/git-platforms";
 import {
   DEPLOY_SECRETS,
@@ -16,15 +18,52 @@ import {
   FORGE_REGISTRY_TOKEN_SECRET,
   gitlabEnvironmentName,
   REGISTRY_USER_SECRET,
+  type RenderedFile,
 } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { workflowBranch } from "../environments/branches";
+import { type RefreshRecoveryOptions, refreshRecoveryCopy } from "../secrets/copy";
+import { keyHandoverNote } from "../secrets/store";
 import { writePlanIfChanged } from "../shared";
 import { gitPlatformConnectorFor, requireGitPlatformRemote } from "../shared/git-platform";
 import { recordStoredValues } from "../values/record";
-import { DEPLOY_SETUP_BRANCH, deploySetupPullRequestBody, type PublishResult } from "./publish";
+import {
+  DEPLOY_SETUP_BRANCH,
+  deploySetupPullRequestBody,
+  type PublishResult,
+  type RecoveryCopy,
+} from "./publish";
 import type { ProvisionPhase } from "./steps";
+
+/** Secret name holding the recovery copy's age private key for ephemeral CI/Actions runs (041, #126 C2). */
+export const RECOVERY_KEY_SECRET = "OPSCREW_RECOVERY_KEY";
+
+/** Non-GitHub CI/CD providers that write Actions-run secrets and app values directly via API (#126 C2). */
+const DIRECT_SECRET_PLATFORMS = new Set(["gitlab-ci", "forgejo-actions", "gitea-actions"]);
+
+/** True when `provider` uses direct API secret delivery in #126 C2 (GitLab, Forgejo, Gitea — not Azure DevOps). */
+export function usesDirectPlatformSecrets(provider: string): boolean {
+  return DIRECT_SECRET_PLATFORMS.has(provider);
+}
+
+/**
+ * Warns naming ONLY the variable (never the value) when a platform reports that a single-line
+ * secret could not be masked (for example GitLab masking rules: >= 8 chars, no spaces/unsupported chars).
+ */
+export function warnIfUnmaskedSecret(
+  reporter: PhaseDeps["reporter"],
+  platformName: string,
+  name: string,
+  // biome-ignore lint/suspicious/noConfusingVoidType: matches GitPlatformClient.setSecret return type.
+  result: void | GitPlatformSetSecretResult,
+): void {
+  if (result?.masked === false) {
+    reporter.warn(
+      `${name} was stored in ${platformName}, but it is not masked and will be visible in job logs. Remove spaces or unsupported characters, or make it at least 8 characters, to hide it.`,
+    );
+  }
+}
 
 /**
  * The deployment environment an earlier OpsCrew stored every GitLab environment's prefixed deploy
@@ -253,19 +292,30 @@ export async function setPlatformDeploySecrets(
   }
   const created: string[] = [];
   const updated: string[] = [];
+  const branchProtected = capability.branchProtected;
   const protect =
-    input.protected === true && (envScope !== undefined || capability.protectedAvailable);
+    input.protected === true &&
+    (branchProtected !== undefined
+      ? branchProtected
+      : envScope !== undefined && capability.protectedAvailable);
   for (const name of names) {
     const value = placed.get(name) as string;
     const exists = await setup.client.secretExists(setup.remote, name, {
       ...(envScope !== undefined ? { environment: envScope } : {}),
     });
-    await setup.client.setSecret(setup.remote, name, value, {
+    const setResult = await setup.client.setSecret(setup.remote, name, value, {
       ...(envScope !== undefined ? { environment: envScope } : {}),
-      ...(protect ? { protected: true } : {}),
+      ...(branchProtected !== undefined || protect ? { protected: protect } : {}),
     });
+    warnIfUnmaskedSecret(deps.reporter, setup.platform.displayName, name, setResult);
     if (exists) updated.push(name);
     else created.push(name);
+  }
+  if (input.protected === true && branchProtected === false) {
+    const branchLabel = input.branch ?? plan.cicd.branch;
+    deps.reporter.info(
+      `Branch ${branchLabel} is not protected on ${setup.platform.displayName}, so deploy variables were stored unprotected so pipelines on that branch can read them.`,
+    );
   }
   for (const name of leftovers) {
     await setup.client.deleteSecret(setup.remote, name, { environment: SHARED_ENVIRONMENT });
@@ -371,9 +421,125 @@ export async function publishPlatformChangeRequest(
 }
 
 /**
- * Writes `opscrew/plan.yaml`, commits generated deployment files on the deploy branch, requests a
- * `git-push` approval before pushing, and opens/updates the platform's change request (merge
- * request on GitLab) behind a `pull-request` approval.
+ * Stores a newly generated recovery age key (`OPSCREW_RECOVERY_KEY`) directly through the git
+ * platform's API during Actions-style runs on non-GitHub hosts (#126 C2) instead of sealing it to
+ * GitHub's Actions public key in `report.json`:
+ * - GitLab: masked, hidden, raw project CI/CD variable (after turning off pipeline variables),
+ *   protected only when the repository's default branch is protected;
+ * - Forgejo / Gitea: repository Actions secret via `PUT .../actions/secrets/OPSCREW_RECOVERY_KEY`.
+ *
+ * Gated behind a `github-secrets` approval listing only the secret name (Constitution I). Never
+ * logs, audits, or prints the key value (Constitution IV).
+ */
+export async function storePlatformRecoveryKey(
+  deps: Pick<PhaseDeps, "approvals" | "audit" | "redactor" | "reporter">,
+  setup: Pick<GitPlatformSetup, "platform" | "remote" | "client"> & { defaultBranch?: string },
+  identity: string,
+  phase?: PhaseName,
+): Promise<void> {
+  deps.redactor.addLiteral(identity, "age-identity");
+  const defaultBranch =
+    setup.defaultBranch ?? (await setup.client.getRepo(setup.remote)).defaultBranch;
+  const capability = await setup.client.environmentCapability(setup.remote, {
+    branch: defaultBranch,
+  });
+  const branchProtected = capability.branchProtected;
+  const protect = branchProtected === true;
+  const protectionText = protect
+    ? "protected"
+    : `unprotected (default branch ${defaultBranch} is not protected)`;
+  const approval = await deps.approvals.request({
+    kind: "github-secrets",
+    title: `Store ${RECOVERY_KEY_SECRET} in ${setup.platform.displayName} ${setup.platform.texts.pipelineNoun} for ${setup.remote.fullPath}`,
+    details: [
+      `Secret (name only; value is never shown):`,
+      `  ${RECOVERY_KEY_SECRET}`,
+      "Holds the age private key that opens this repository's encrypted recovery copy on ephemeral CI runners.",
+      ...(setup.client.restrictPipelineVariables === undefined
+        ? []
+        : [
+            `Turns off pipeline variables in the project holding ${setup.remote.fullPath} before storing ${RECOVERY_KEY_SECRET} as a masked, hidden, ${protectionText}, raw CI/CD variable.`,
+          ]),
+    ].join("\n"),
+  });
+  if (!approval.approved) {
+    throw new OpsCrewError(
+      "APPROVAL_REFUSED",
+      `${RECOVERY_KEY_SECRET} was not stored in ${setup.platform.displayName}, so the recovery copy was not written.`,
+      { hint: "Run the command again when you are ready." },
+    );
+  }
+  if (setup.client.restrictPipelineVariables !== undefined) {
+    await setup.client.restrictPipelineVariables(setup.remote);
+  }
+  const setResult = await setup.client.setSecret(
+    setup.remote,
+    RECOVERY_KEY_SECRET,
+    identity,
+    branchProtected !== undefined ? { protected: protect } : undefined,
+  );
+  warnIfUnmaskedSecret(deps.reporter, setup.platform.displayName, RECOVERY_KEY_SECRET, setResult);
+  if (branchProtected === false) {
+    deps.reporter.info(
+      `Default branch ${defaultBranch} is not protected on ${setup.platform.displayName}, so ${RECOVERY_KEY_SECRET} was stored unprotected.`,
+    );
+  }
+  await deps.audit.append({
+    kind: "secret-set",
+    actor: "opscrew",
+    action: "set",
+    ...(phase !== undefined ? { phase } : {}),
+    target: setup.remote.fullPath,
+    decision: "approved",
+    detail: RECOVERY_KEY_SECRET,
+  });
+  deps.reporter.success(`Stored ${RECOVERY_KEY_SECRET} in ${setup.platform.displayName}.`);
+}
+
+async function platformRecoveryCopyFiles(
+  deps: PhaseDeps,
+  setup: Pick<GitPlatformSetup, "platform" | "remote" | "client" | "defaultBranch">,
+  plan: DeployPlan,
+  phase: PhaseName,
+  recovery: Pick<RefreshRecoveryOptions, "recipient" | "keyOut" | "sealFirstKey" | "backup"> = {},
+): Promise<RenderedFile[]> {
+  const actionsRun =
+    (isActionsRun(deps.env) || deps.sealedSecrets !== undefined) &&
+    usesDirectPlatformSecrets(plan.cicd.provider);
+  const resolved: RefreshRecoveryOptions = {
+    repositoryPrivate: async () => (await setup.client.getRepo(setup.remote)).private,
+    ...recovery,
+    // On GitLab, Forgejo, and Gitea, Actions-style runs write OPSCREW_RECOVERY_KEY directly via
+    // the host's API instead of sealing it into GitHub's report.json secrets[] (#126 C2).
+    ...(actionsRun && recovery.recipient === undefined && recovery.keyOut === undefined
+      ? {
+          sealFirstKey: async (identity) => {
+            await storePlatformRecoveryKey(deps, setup, identity, phase);
+          },
+        }
+      : {}),
+  };
+  const result = await refreshRecoveryCopy(deps, plan, resolved);
+  if (result.changed && result.firstKey !== undefined) {
+    deps.reporter.warn(keyHandoverNote(result.firstKey));
+  }
+  if (result.changed && result.recipient !== undefined) {
+    deps.reporter.info(
+      `The recovery copy of this app's secrets is encrypted to your own age key ${result.recipient}; only that key (or your backup key) opens it.`,
+    );
+  }
+  if (result.changed && result.folderCopy !== undefined) {
+    deps.reporter.info(`Wrote the encrypted recovery copy to ${result.folderCopy}.`);
+  }
+  if (result.warning !== undefined) deps.reporter.warn(deps.redactor.redact(result.warning));
+  return result.changed ? result.repositoryFiles : [];
+}
+
+/**
+ * Writes `opscrew/plan.yaml` (and the encrypted recovery copy when changed on GitLab/Forgejo/Gitea),
+ * commits generated deployment files on the deploy branch, requests a `git-push` approval before
+ * pushing, and opens/updates the platform's change request (merge request on GitLab) behind a
+ * `pull-request` approval.
  */
 export async function publishPlatformDeployment(
   deps: PhaseDeps,
@@ -385,11 +551,26 @@ export async function publishPlatformDeployment(
     push: boolean;
     secretsStored: boolean;
     phase: ProvisionPhase;
+    recovery?: Pick<RefreshRecoveryOptions, "recipient" | "keyOut" | "sealFirstKey" | "backup">;
+    recoveryCopy?: RecoveryCopy;
   },
 ): Promise<{ plan: DeployPlan; published: PublishResult }> {
   const { git, setup, plan } = input;
   await writePlanIfChanged(deps, plan);
-  const paths = [...input.files, toPosixRelative(deps.paths.root, deps.paths.files.plan)];
+  const recoveryFiles = usesDirectPlatformSecrets(plan.cicd.provider)
+    ? (input.recoveryCopy?.files ??
+      (await platformRecoveryCopyFiles(deps, setup, plan, input.phase, input.recovery)))
+    : [];
+  for (const file of recoveryFiles) {
+    await writeFileAtomic(join(deps.paths.root, file.path), file.content);
+  }
+  const paths = [
+    ...new Set([
+      ...input.files,
+      toPosixRelative(deps.paths.root, deps.paths.files.plan),
+      ...recoveryFiles.map((file) => file.path),
+    ]),
+  ];
   const base = workflowBranch(plan, setup.defaultBranch);
   const branch =
     plan.app.key === undefined ? DEPLOY_SETUP_BRANCH : `${DEPLOY_SETUP_BRANCH}-${plan.app.key}`;

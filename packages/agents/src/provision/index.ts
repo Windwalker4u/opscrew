@@ -29,8 +29,11 @@ export {
   type GitPlatformSetup,
   publishPlatformChangeRequest,
   publishPlatformDeployment,
+  RECOVERY_KEY_SECRET,
   setPlatformDeploySecrets,
   setupGitPlatform,
+  storePlatformRecoveryKey,
+  usesDirectPlatformSecrets,
 } from "./git-platform";
 export { type MoveInProgress, moveInProgress, requireNoMoveInProgress } from "./guard";
 export {

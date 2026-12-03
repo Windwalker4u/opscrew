@@ -71,6 +71,8 @@ export interface GitPlatformChangeRequest {
 export interface GitPlatformEnvironmentCapability {
   available: boolean;
   protectedAvailable: boolean;
+  /** Whether the probed deploy branch is protected on the host (e.g. GitLab protected branch rule). */
+  branchProtected?: boolean;
   reason?: string;
 }
 
@@ -91,6 +93,12 @@ export interface GitPlatformSecretOptions {
    * branch-restricted, so `protected: true` requires `environment` to be set.
    */
   protected?: boolean;
+}
+
+/** Optional metadata returned by {@link GitPlatformClient.setSecret} when a platform reports masking state. */
+export interface GitPlatformSetSecretResult {
+  /** False when the platform stored a single-line secret unmasked because its value did not meet masking rules (e.g. GitLab). */
+  masked?: boolean;
 }
 
 /** A pipeline / workflow run summary. */
@@ -152,7 +160,8 @@ export interface GitPlatformClient {
     name: string,
     value: string,
     options?: GitPlatformSecretOptions,
-  ): Promise<void>;
+    // biome-ignore lint/suspicious/noConfusingVoidType: allows existing Promise<void> implementations alongside platforms returning masking metadata.
+  ): Promise<void | GitPlatformSetSecretResult>;
   secretExists(
     remote: GitPlatformRemote,
     name: string,
