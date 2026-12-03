@@ -5,17 +5,17 @@
 
 ## Summary
 
-Implement `@opscrew/git-bitbucket` behind ADR 0039's existing `GitPlatformDefinition` / `GitPlatformClient` contract (zero changes to `@opscrew/contracts`), plus a Bitbucket Pipelines YAML renderer (`packages/iac-templates/src/workflow/bitbucket.ts`) and user guide (`docs/guide/bitbucket.md`).
-
-Delivered in two clean waves so shared-file wiring respects `AGENTS.md`:
-- **Wave 1 (unblocked, zero shared-file edits):** `specs/062-bitbucket/` (`research.md`, `spec.md`, `plan.md`, `tasks.md`) + `packages/git-platforms/bitbucket/` (remote parser, Bitbucket Cloud REST API 2.0 client, definition, comprehensive unit tests against `fakeFetch`).
-- **Wave 2 (additive shared wiring after lead confirmation on #125):** `@opscrew/core` token rule (`bitbucket-token`), `@opscrew/plan-schema` (`cicd.provider: "bitbucket-pipelines"`, `cicd.registry: "bitbucket-packages"` + existing `ghcr`/`docker-hub`/`acr`, `workflowPath: "bitbucket-pipelines.yml"`), `@opscrew/git-platforms` registry registration + conformance tests, `@opscrew/iac-templates` `bitbucket-pipelines.yml` renderer, `@opscrew/agents` wiring, and `docs/guide/bitbucket.md`.
+Implement `@opscrew/git-bitbucket` behind ADR 0039's existing `GitPlatformDefinition` / `GitPlatformClient` contract (zero changes to `@opscrew/contracts`), plus a hardened Bitbucket Pipelines YAML renderer (`packages/iac-templates/src/workflow/bitbucket-pipelines.ts`) and user guide (`docs/guide/bitbucket.md`).
 
 ## Decisions
 
-- **D1. Bitbucket Cloud first; Data Center deferred.** Bitbucket Data Center has no native Pipelines (research R6); v1 targets `bitbucket.org` and documents the Data Center hybrid/external-CI path.
-- **D2. Modern tokens only (no App Passwords).** Repository/Workspace Access Tokens (`ATCTT…`) use Bearer auth; Atlassian User API Tokens use Basic auth when `BITBUCKET_EMAIL` is set. Legacy App Passwords are never recommended.
-- **D3. Secured variables everywhere.** Every `setSecret` call sets `secured: true`, using `/deployments_config/environments/{uuid}/variables` when `options.environment` is provided and `/pipelines_config/variables/` when repository-scoped (e.g., `OPSCREW_RECOVERY_KEY` in Actions-style runs).
-- **D4. Environment type mapping.** Map environment names containing `prod` -> `"Production"`, `stag` -> `"Staging"`, all others -> `"Test"` when creating Bitbucket deployment environments.
-- **D5. Registry support.** Support native Bitbucket Packages (`crg.apkg.io/{workspace}/{image}`, built-in short-lived pipeline credentials) on Standard/Premium workspaces AND external registries (`ghcr`, `docker-hub`, `acr`) via `OPSCREW_REGISTRY_USER` + `OPSCREW_REGISTRY_TOKEN` (reusing 059's `registryLoginSecrets`).
-- **D6. Zero contract changes.** All methods map cleanly onto existing `GitPlatformClient` in `@opscrew/contracts`.
+- **D1. Bitbucket Cloud only; single production app per repository in v1.** Bitbucket Data Center has no native Pipelines (research R5). Bitbucket Cloud reads a single `bitbucket-pipelines.yml` at the repository root, so `checkBitbucketPipelines` refuses `app.key`, non-production environments (`environment.name`), `environment.previews`, and self-hosted runners (`runner: server` / `runner: host`) in v1.
+- **D2. Repository Access Tokens only (Bearer auth).** Support `BITBUCKET_TOKEN` (Repository Access Token) with `Authorization: Bearer` only in v1; no App Passwords and no `BITBUCKET_EMAIL` user API tokens. Redact observed `ATCTT…` tokens while excluding `+` and `/` in the look-behind so base64 payloads are never falsely matched.
+- **D3. OpsCrew-owned deployment environments (`opscrew-<env>`).** Never adopt user-created environments (refuse any environment not starting with `opscrew-` and refuse case-only clashes). Limit legacy shared-`production` secret cleanup strictly to `gitlab-ci`. Map environment type using exact dash/underscore segments (`prod`/`production` -> `Production`, `staging`/`stage` -> `Staging`, else `Test`).
+- **D4. Explicit registry choice & single image-name rule.** No default registry for Bitbucket (`checkBitbucketPipelines` requires explicit `cicd.registry`). Both `bitbucketContainerImage` (`@opscrew/git-bitbucket`) and `bitbucketImageBase` (`@opscrew/iac-templates`) share one rule: `crg.apkg.io/<workspace>/<repo>` for Bitbucket Packages and `<registryHost>/<repo>` for external registries (`ghcr`, `docker-hub`, `acr`).
+- **D5. Non-redirectable deploy target, stage-scoped deployment variables, pinned image, no shared cache.**
+  - Write the non-secret target `host` and `known_hosts` directly into `bitbucket-pipelines.yml` during `provision` (`pinnedTarget`), failing closed if unpinned and never reading `$OPSCREW_HOST` or `$OPSCREW_KNOWN_HOSTS` from pipeline variables.
+  - Place Build and Deploy steps in one `stage:` with `deployment: opscrew-<env>` so the build step reads deployment variables and Bitbucket's deployment concurrency control serializes runs.
+  - Use digest-pinned `IMAGES.dockerCli.ref`, check health with `wget` (present in Alpine `docker:28-cli`), and omit `caches: [docker]`.
+  - Surface Bitbucket's Free/Standard branch exposure limit and Premium manual steps in the secrets approval (`gitPlatformWording`) and user guide.
+- **D6. Safe `retryPipelineRun` and zero contract changes.** `retryPipelineRun` preserves the original pipeline's `target` and `selector` and refuses to turn a custom `rollback` run into a branch deploy.

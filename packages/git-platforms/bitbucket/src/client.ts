@@ -30,11 +30,12 @@ export interface BitbucketDeployKey {
   key: string;
 }
 
+/** Prefix marking Bitbucket Cloud deployment environments owned by OpsCrew. */
+export const BITBUCKET_ENVIRONMENT_PREFIX = "opscrew-";
+
 export interface BitbucketClientOptions {
-  /** Bitbucket Repository/Workspace Access Token (`ATCTT…`) or Atlassian User API Token. */
+  /** Bitbucket Cloud Repository Access Token (`ATCTT…`, Bearer auth). */
   token: string;
-  /** Atlassian account email for HTTP Basic auth with a user API token (ignored for `ATCTT…` Bearer tokens). */
-  email?: string;
   /** Optional remote used by `whoAmI()` to verify repository-scoped access tokens that cannot read `/2.0/user`. */
   remote?: GitPlatformRemote;
   fetch: FetchLike;
@@ -114,7 +115,15 @@ const PipelineSchema = z.looseObject({
     .optional(),
   target: z
     .looseObject({
+      type: z.string().optional(),
+      ref_type: z.string().optional(),
       ref_name: z.string().optional(),
+      selector: z
+        .looseObject({
+          type: z.string().optional(),
+          pattern: z.string().optional(),
+        })
+        .optional(),
       commit: z.looseObject({ hash: z.string().optional() }).optional(),
     })
     .optional(),
@@ -152,10 +161,11 @@ function repoWebUrl(remote: GitPlatformRemote): string {
   return `https://${BITBUCKET_CLOUD_HOST}/${remote.fullPath}`;
 }
 
-function environmentTypeName(name: string): "Production" | "Staging" | "Test" {
-  const lower = name.toLowerCase();
-  if (lower.includes("prod")) return "Production";
-  if (lower.includes("stag")) return "Staging";
+export function environmentTypeName(name: string): "Production" | "Staging" | "Test" {
+  const stripped = name.toLowerCase().replace(/^opscrew-/, "");
+  const segments = stripped.split(/[-_]+/).filter(Boolean);
+  if (segments.some((s) => s === "prod" || s === "production")) return "Production";
+  if (segments.some((s) => s === "staging" || s === "stage")) return "Staging";
   return "Test";
 }
 
@@ -203,9 +213,8 @@ function runnerNumericId(uuid: string): number {
 /**
  * Typed Bitbucket Cloud REST API 2.0 client implementing {@link GitPlatformClient} (Feature 062).
  *
- * Uses Bearer authentication for Bitbucket Repository/Workspace Access Tokens (`ATCTT…`, default),
- * and HTTP Basic authentication (`email:token`) when `email` is provided with an Atlassian user API
- * token. Legacy App Passwords are retired and never used.
+ * Uses Bearer authentication with a Bitbucket Cloud Repository Access Token (`ATCTT…`).
+ * Legacy App Passwords and user API tokens are not used in v1.
  */
 export class BitbucketClient implements GitPlatformClient {
   readonly #authHeader: string;
@@ -221,16 +230,7 @@ export class BitbucketClient implements GitPlatformClient {
     this.#redactor = options.redactor ?? new Redactor();
     this.#redactor.addLiteral(options.token, "bitbucket-token");
     this.#userAgent = `opscrew/${options.version ?? "0.1.0"}`;
-
-    const isAccessToken = options.token.startsWith("ATCTT");
-    const email = options.email?.trim();
-    if (!isAccessToken && email) {
-      const encoded = Buffer.from(`${email}:${options.token}`, "utf8").toString("base64");
-      this.#redactor.addLiteral(encoded, "bitbucket-basic-auth");
-      this.#authHeader = `Basic ${encoded}`;
-    } else {
-      this.#authHeader = `Bearer ${options.token}`;
-    }
+    this.#authHeader = `Bearer ${options.token}`;
   }
 
   #assertCloudHost(remote: GitPlatformRemote): void {
@@ -294,7 +294,7 @@ export class BitbucketClient implements GitPlatformClient {
     const detail = this.#redactor.redact(rawDetail);
     if (response.status === 401 || response.status === 403) {
       throw new OpsCrewError("CREDENTIALS_INVALID", `Bitbucket refused to ${what}: ${detail}.`, {
-        hint: "Check BITBUCKET_TOKEN (use a Repository/Workspace Access Token with Bearer auth, or an Atlassian user API token with BITBUCKET_EMAIL) and its scopes.",
+        hint: "Check BITBUCKET_TOKEN (use a Bitbucket Repository Access Token with Bearer auth) and its scopes.",
       });
     }
     throw new OpsCrewError("PROVIDER_ERROR", `Bitbucket could not ${what}: ${detail}.`);
@@ -461,17 +461,41 @@ export class BitbucketClient implements GitPlatformClient {
     };
   }
 
+  #assertOpsCrewEnvironment(name: string): void {
+    if (!name.startsWith(BITBUCKET_ENVIRONMENT_PREFIX)) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `Refusing to use Bitbucket deployment environment "${name}": OpsCrew only manages its own environments named "${BITBUCKET_ENVIRONMENT_PREFIX}<env>" so it never adopts or modifies a user-created environment.`,
+        {
+          hint: `Use an OpsCrew-owned environment name such as "${BITBUCKET_ENVIRONMENT_PREFIX}production".`,
+        },
+      );
+    }
+  }
+
   async #findEnvironment(
     remote: GitPlatformRemote,
     name: string,
   ): Promise<z.infer<typeof EnvironmentSchema> | undefined> {
+    this.#assertOpsCrewEnvironment(name);
     const envs = await this.#listAll(
       `${repoPath(remote)}/environments`,
       EnvironmentSchema,
       `list deployment environments`,
     );
-    const target = name.toLowerCase();
-    return envs.find((env) => env.name.toLowerCase() === target);
+    const exact = envs.find((env) => env.name === name);
+    if (exact !== undefined) return exact;
+    const caseClash = envs.find((env) => env.name.toLowerCase() === name.toLowerCase());
+    if (caseClash !== undefined) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `Bitbucket already has a deployment environment named "${caseClash.name}" that OpsCrew did not create (case differs from "${name}"). Refusing to adopt it.`,
+        {
+          hint: `Rename or remove "${caseClash.name}" in Bitbucket Repository settings > Deployments, then re-run.`,
+        },
+      );
+    }
+    return undefined;
   }
 
   async ensureEnvironment(remote: GitPlatformRemote, name: string): Promise<void> {
@@ -671,14 +695,37 @@ export class BitbucketClient implements GitPlatformClient {
 
   async retryPipelineRun(remote: GitPlatformRemote, runId: number): Promise<void> {
     this.#assertCloudHost(remote);
-    const existing = await this.getPipelineRun(remote, runId);
-    if (!existing.ref) {
+    const what = `read pipeline #${runId}`;
+    const { json } = await this.#request("GET", `${repoPath(remote)}/pipelines/${runId}`, what);
+    const raw = this.#parse(PipelineSchema, json, what);
+    const refName = raw.target?.ref_name;
+    if (!refName) {
       throw new OpsCrewError(
         "PROVIDER_ERROR",
         `Bitbucket pipeline #${runId} has no branch reference to re-run.`,
       );
     }
-    await this.triggerPipeline(remote, { ref: existing.ref });
+    const selector = raw.target?.selector;
+    if (selector?.type === "custom" && selector.pattern === "rollback") {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `Bitbucket pipeline #${runId} was a custom rollback run, and Bitbucket's API does not expose its original runtime variables. Refusing to trigger a normal branch deploy instead.`,
+        {
+          hint: "Run `opscrew rollback` again to start a fresh rollback with the target image digest.",
+        },
+      );
+    }
+    const target = {
+      type: raw.target?.type ?? "pipeline_ref_target",
+      ref_type: raw.target?.ref_type ?? "branch",
+      ref_name: refName,
+      ...(selector?.type && selector.pattern
+        ? { selector: { type: selector.type, pattern: selector.pattern } }
+        : {}),
+    };
+    await this.#request("POST", `${repoPath(remote)}/pipelines`, `retry pipeline #${runId}`, {
+      body: { target },
+    });
   }
 
   async listRunners(remote: GitPlatformRemote): Promise<GitPlatformRunnerInfo[]> {

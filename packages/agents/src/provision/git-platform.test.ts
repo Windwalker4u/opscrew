@@ -1766,14 +1766,14 @@ describe("git-platform agents integration (Bitbucket Cloud, 062)", () => {
     const { fetch, calls } = fakeFetch(
       {
         "GET /repositories/acme/shop/environments": {
-          body: { values: [{ uuid: "{env-prod}", name: "production" }] },
+          body: { values: [{ uuid: "{env-prod}", name: "opscrew-production" }] },
         },
         "GET /repositories/acme/shop/deployments_config/environments/%7Benv-prod%7D/variables": {
           body: { values: [] },
         },
         "POST /repositories/acme/shop/deployments_config/environments/%7Benv-prod%7D/variables": {
           status: 201,
-          body: { uuid: "{var-1}", key: "OPSCREW_HOST", secured: true },
+          body: { uuid: "{var-1}", key: "OPSCREW_APP_ENV", secured: true },
         },
         "GET /repositories/acme/shop/pullrequests": { body: { values: [] } },
         "POST /repositories/acme/shop/pullrequests": {
@@ -1800,7 +1800,8 @@ describe("git-platform agents integration (Bitbucket Cloud, 062)", () => {
     );
     const plan = bitbucketPlan();
 
-    // 1. Declining approvals performs zero mutating Bitbucket API calls.
+    // 1. Declining approvals performs zero mutating Bitbucket API calls, and approval states
+    // Bitbucket Cloud's Free/Standard branch exposure limit and Premium manual steps.
     const deniedHandler = new ScriptedApprovalHandler(() => false);
     const deniedDeps = await createTestPhaseDeps({
       env: { BITBUCKET_TOKEN: token },
@@ -1815,13 +1816,17 @@ describe("git-platform agents integration (Bitbucket Cloud, 062)", () => {
 
     await expect(
       setPlatformDeploySecrets(deniedDeps, deniedSetup, plan, {
-        environment: "production",
-        secrets: { OPSCREW_HOST: "198.51.100.10" },
+        environment: "opscrew-production",
+        secrets: { OPSCREW_APP_ENV: "NODE_ENV=production" },
       }),
     ).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
     expect(calls.filter((c) => c.method !== "GET")).toEqual([]);
+    expect(deniedHandler.requests[0]?.details).toContain("Free and Standard workspaces");
+    expect(deniedHandler.requests[0]?.details).toContain("Bitbucket Cloud Premium");
+    // Legacy GitLab `production` cleanup must NOT run for Bitbucket (would reject non-opscrew- env).
+    expect(calls.filter((c) => c.path.includes("environments")).length).toBe(0);
 
-    // 2. Approving stores secured deployment variables and opens a pull request.
+    // 2. Approving stores secured deployment variables in `opscrew-production` and opens a PR.
     const approvedDeps = await createTestPhaseDeps({
       env: { BITBUCKET_TOKEN: token },
       runner: gitRunner("git@bitbucket.org:acme/shop.git"),
@@ -1830,10 +1835,10 @@ describe("git-platform agents integration (Bitbucket Cloud, 062)", () => {
     });
     const setup = await setupGitPlatform(approvedDeps, plan);
     const stored = await setPlatformDeploySecrets(approvedDeps, setup, plan, {
-      environment: "production",
-      secrets: { OPSCREW_HOST: "198.51.100.10" },
+      environment: "opscrew-production",
+      secrets: { OPSCREW_APP_ENV: "NODE_ENV=production" },
     });
-    expect(stored.created).toEqual(["OPSCREW_HOST"]);
+    expect(stored.created).toEqual(["OPSCREW_APP_ENV"]);
 
     const pr = await publishPlatformChangeRequest(approvedDeps, setup, {
       head: "opscrew/deploy-setup",

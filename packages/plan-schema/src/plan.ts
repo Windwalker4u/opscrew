@@ -3001,14 +3001,19 @@ function checkSshPipeline(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
 function checkBitbucketPipelines(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   const issue = (path: string[], message: string) =>
     ctx.addIssue({ code: "custom", path, message });
-  const registry = plan.cicd.registry ?? DEFAULT_CICD_REGISTRY["bitbucket-pipelines"];
   if (plan.cicd.pool !== undefined) {
     issue(
       ["cicd", "pool"],
       'is only for cicd.provider "azure-pipelines": the agent pool its pipeline runs on; remove cicd.pool',
     );
   }
-  if (registry !== "bitbucket-packages") {
+  const { registry } = plan.cicd;
+  if (registry === undefined) {
+    issue(
+      ["cicd", "registry"],
+      'is required when cicd.provider is "bitbucket-pipelines" (Bitbucket has no universal default registry): choose "bitbucket-packages" (Standard/Premium monthly plans; create and link the package first), "ghcr" (GitHub Container Registry with cicd.registryHost "ghcr.io/<owner>"), or "docker-hub" (Docker Hub with cicd.registryHost "docker.io/<user>"); set cicd.registry',
+    );
+  } else if (registry !== "bitbucket-packages") {
     if (!Object.hasOwn(AZURE_PIPELINES_REGISTRY_HOSTS, registry)) {
       const allowed = [
         '"bitbucket-packages"',
@@ -3033,6 +3038,30 @@ function checkBitbucketPipelines(plan: DeployPlanFields, ctx: z.RefinementCtx): 
         );
       }
     }
+  }
+  if (plan.app.key !== undefined) {
+    issue(
+      ["app", "key"],
+      'can\'t be used with cicd.provider "bitbucket-pipelines" in v1: Bitbucket Pipelines reads a single bitbucket-pipelines.yml file at the repository root, so multiple apps in one repository would overwrite each other; deploy one app per repository or remove app.key',
+    );
+  }
+  if (plan.environment?.name !== undefined) {
+    issue(
+      ["environment", "name"],
+      "can't be used with cicd.provider \"bitbucket-pipelines\" in v1: Bitbucket Pipelines reads a single bitbucket-pipelines.yml file at the repository root, so a second environment would replace production's file; deploy production only in v1",
+    );
+  }
+  if (plan.environment?.previews !== undefined) {
+    issue(
+      ["environment", "previews"],
+      'can\'t be used with cicd.provider "bitbucket-pipelines" yet: pull-request previews are not built for Bitbucket Pipelines in v1; remove environment.previews',
+    );
+  }
+  if (plan.environment !== undefined && plan.environment.runner !== "github") {
+    issue(
+      ["environment", "runner"],
+      'must be "github" (Bitbucket-hosted Pipelines runners) with cicd.provider "bitbucket-pipelines" in v1: self-hosted runners (runner: server or runner: host) are not built for Bitbucket yet; set environment.runner to "github", or remove it',
+    );
   }
 }
 

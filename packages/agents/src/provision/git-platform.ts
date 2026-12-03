@@ -12,6 +12,7 @@ import type {
 import { isActionsRun, OpsCrewError, toPosixRelative, writeFileAtomic } from "@opscrew/core";
 import { gitPlatformByCicdProvider, gitPlatformWording } from "@opscrew/git-platforms";
 import {
+  bitbucketEnvironmentName,
   DEPLOY_SECRETS,
   deploySecretName,
   deploySecretNamesFor,
@@ -20,6 +21,18 @@ import {
   REGISTRY_USER_SECRET,
   type RenderedFile,
 } from "@opscrew/iac-templates";
+
+/**
+ * The deployment environment name OpsCrew manages on the plan's non-GitHub git platform:
+ * Bitbucket uses `opscrew-<env>` so OpsCrew never adopts a user-created environment; other
+ * platforms use `gitlabEnvironmentName`.
+ */
+export function platformEnvironmentName(plan: DeployPlan): string {
+  return plan.cicd.provider === "bitbucket-pipelines"
+    ? bitbucketEnvironmentName(plan)
+    : gitlabEnvironmentName(plan);
+}
+
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { workflowBranch } from "../environments/branches";
@@ -131,7 +144,7 @@ export async function setupGitPlatform(
   await client.environmentCapability(remote);
   if (client.ensurePipeline !== undefined) {
     await client.secretExists(remote, deploySecretName(plan, DEPLOY_SECRETS.host), {
-      environment: gitlabEnvironmentName(plan),
+      environment: platformEnvironmentName(plan),
     });
   }
   return {
@@ -233,10 +246,15 @@ export async function setPlatformDeploySecrets(
           branch: plan.cicd.branch,
         };
   // Before each environment and app had its own (#126), an earlier OpsCrew stored prefixed
-  // secrets in GitLab's shared one: those copies go once the approval below lists them. A
-  // platform that registers its pipeline came after that, so it never had them.
+  // secrets in GitLab's shared `production` environment: those copies go once the approval below
+  // lists them. Strictly limited to GitLab CI so no other platform's `production` environment is touched.
   const leftovers: string[] = [];
-  if (envScope !== undefined && envScope !== SHARED_ENVIRONMENT && pipeline === undefined) {
+  if (
+    plan.cicd.provider === "gitlab-ci" &&
+    envScope !== undefined &&
+    envScope !== SHARED_ENVIRONMENT &&
+    pipeline === undefined
+  ) {
     for (const name of names) {
       const there = await setup.client.secretExists(setup.remote, name, {
         environment: SHARED_ENVIRONMENT,
@@ -245,7 +263,12 @@ export async function setPlatformDeploySecrets(
     }
   }
   const variableNames = input.variableNames ?? [];
-  const pipelineAccess = gitPlatformWording(setup.platform).pipelineAccess;
+  const wording = gitPlatformWording(setup.platform);
+  const pipelineAccess = wording.pipelineAccess;
+  const secretsNotice = wording.secretsNotice?.({
+    environment: envScope ?? platformEnvironmentName(plan),
+    branch: plan.cicd.branch,
+  });
   const registryUser = deploySecretName(plan, REGISTRY_USER_SECRET);
   const approval = await deps.approvals.request({
     kind: "github-secrets",
@@ -260,6 +283,7 @@ export async function setPlatformDeploySecrets(
             `The pipeline pushes the image to your registry ${plan.cicd.registry} (${plan.cicd.registryHost}), logging in with ${registryUser} and ${deploySecretName(plan, FORGE_REGISTRY_TOKEN_SECRET)}.`,
           ]
         : []),
+      ...(secretsNotice === undefined ? [] : [secretsNotice]),
       ...(pipeline === undefined || pipelineAccess === undefined
         ? []
         : [pipelineAccess({ remote: setup.remote, ...pipeline })]),

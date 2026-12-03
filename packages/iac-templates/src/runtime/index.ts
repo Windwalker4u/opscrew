@@ -102,6 +102,11 @@ export function localComposeProject(plan: Pick<DeployPlan, "app">): string {
  */
 export interface RuntimeContext extends RenderContext {
   /**
+   * Non-secret target SSH host and `known_hosts` lines pinned directly into pipeline files on
+   * platforms where run-time variables can override deployment variables (Bitbucket Cloud, 062).
+   */
+  pinnedTarget?: { host: string; knownHosts: string } | undefined;
+  /**
    * The app's proxied hostnames that have a Cloudflare origin certificate: the server's proxy
    * serves it for them and requires the client certificate Cloudflare sends for the app. Absent
    * without origin TLS (DNS-only hostnames, a token without the certificate permissions); ignored

@@ -1,74 +1,80 @@
 # Bitbucket Cloud
 
 OpsCrew can deploy repositories hosted on **Bitbucket Cloud** (`bitbucket.org`) using Bitbucket
-Pipelines (`bitbucket-pipelines.yml`), Bitbucket deployment environments, and secured deployment
-variables.
+Pipelines (`bitbucket-pipelines.yml`), OpsCrew-owned Bitbucket deployment environments
+(`opscrew-<env>`), and secured deployment variables.
 
-## Authentication (modern tokens only)
+## Authentication (Repository Access Token)
 
-Atlassian retired legacy Bitbucket App Passwords in June–July 2026. OpsCrew supports two modern
-Bitbucket Cloud credentials:
+Atlassian retired legacy Bitbucket App Passwords in June–July 2026. In v1, OpsCrew authenticates
+with a **Bitbucket Repository Access Token** (scoped to a single repository, `Authorization: Bearer`):
 
-1. **Repository Access Token (recommended — least privilege):**
-   - Scoped to a single repository (**Repository settings > Security > Access tokens**).
-   - Starts with `ATCTT…` and authenticates with `Authorization: Bearer`.
-   - Export it in your shell:
+1. Open your repository in Bitbucket Cloud and go to **Repository settings > Security > Access tokens**.
+2. Create a token with the minimum permissions below and export it in your shell:
 
 ```bash
 export BITBUCKET_TOKEN="ATCTT..."
 ```
 
-2. **Atlassian User API Token:**
-   - Created in Atlassian Account Settings (**Security > API tokens**).
-   - Authenticates with HTTP Basic auth when `BITBUCKET_EMAIL` is set alongside `BITBUCKET_TOKEN`:
-
-```bash
-export BITBUCKET_EMAIL="you@example.com"
-export BITBUCKET_TOKEN="<atlassian-api-token>"
-```
-
 ### Minimum permissions
 
-- **Repository:** Read and Write (push setup branch, read metadata, optional deploy keys)
+- **Repository:** Read and Write (push setup branch, read metadata, deploy keys)
 - **Pull requests:** Write (open and update the deployment pull request)
 - **Pipelines:** Edit variables and Write (create deployment environments, store secured variables,
   trigger and read pipelines)
-- **Runners:** Write (only when registering a self-hosted Bitbucket Pipelines runner)
 
 ## Container registries
 
-- **Bitbucket Packages (`crg.apkg.io`, default):** Generally Available on org-linked Bitbucket
-  Cloud **Standard** and **Premium** workspaces. Bitbucket Pipelines injects short-lived
-  `BITBUCKET_PACKAGES_USERNAME` and `BITBUCKET_PACKAGES_TOKEN` automatically per step, so no static
-  registry password is stored.
-- **External registries (Bitbucket Free or your existing registry):** On the Bitbucket Free plan
-  (50 cloud build minutes/month) or when pushing to GitHub Container Registry (`ghcr`), Docker Hub
-  (`docker-hub`), or Azure Container Registry (`acr`), set `cicd.registry` and `cicd.registryHost`
-  in `opscrew/plan.yaml` and export `OPSCREW_REGISTRY_USER` and `OPSCREW_REGISTRY_TOKEN` before
+Bitbucket has no universal default container registry, so you must set `cicd.registry` explicitly
+in `opscrew/plan.yaml`:
+
+- **Bitbucket Packages (`cicd.registry: bitbucket-packages`, `crg.apkg.io`):** Available on
+  org-linked Bitbucket Cloud **Standard** and **Premium** monthly plans (note that Atlassian
+  documents Bitbucket Packages as not yet fully OCI-compatible). Before your first deploy, a
+  repository admin must create and link the package in Bitbucket Cloud:
+  1. In Bitbucket Cloud's top navigation bar, select **Create > Package**.
+  2. Choose **Container**, name the package after your repository slug, and link it to your
+     repository (permissions cascade from the repository).
+  3. Bitbucket Pipelines injects short-lived `BITBUCKET_PACKAGES_USERNAME` and
+     `BITBUCKET_PACKAGES_TOKEN` automatically per step, so no static registry password is stored.
+- **External registries (`ghcr`, `docker-hub`, or `acr`):** Required on the Bitbucket **Free** plan
+  (50 cloud build minutes/month) or whenever you push to an existing registry. Set `cicd.registry`
+  and `cicd.registryHost` (for example `ghcr.io/<owner>` or `docker.io/<user>`) in
+  `opscrew/plan.yaml` and export `OPSCREW_REGISTRY_USER` and `OPSCREW_REGISTRY_TOKEN` before
   `opscrew provision`.
 
-## Deployment environments and secured variables
+## Deployment environments, secret exposure, and security
 
-OpsCrew creates one Bitbucket deployment environment per app environment (`production`, `staging`,
-or `<app>-<env>`) and stores every deploy secret as a **secured** deployment variable
-(`secured: true`), masked in build logs and permanently hidden from UI/API reads.
+OpsCrew creates its own deployment environment (`opscrew-production`) and refuses to adopt
+user-created environments such as `production`. Every deploy secret is stored as a **secured**
+deployment variable (`secured: true`), masked in logs and unreadable via the UI or API.
 
-Branch and user deployment restrictions on Bitbucket deployment environments require **Bitbucket
-Cloud Premium**; secured deployment variables work on all Bitbucket Cloud plans.
+- **Pinned deploy target:** OpsCrew writes the non-secret server host and SSH `known_hosts` entry
+  directly into `bitbucket-pipelines.yml` during `opscrew provision` and never reads them from
+  pipeline variables. Because Bitbucket's variable precedence allows run-time variables to override
+  deployment variables (`Pipeline > Deployment > Repository > Workspace`), pinning the host and host
+  key in the committed pipeline file prevents a custom run from redirecting deploys or exfiltrating
+  `app.env` and registry tokens.
+- **No shared Docker cache:** `bitbucket-pipelines.yml` does not enable `caches: [docker]`, because
+  Bitbucket's repository cache is shared across all branches.
+- **Important Free & Standard workspace limit:** On Bitbucket Cloud **Free** and **Standard**
+  workspaces, deployment branch restrictions are not available — **anyone who can push a branch to
+  the repository can add `deployment: opscrew-production` in `bitbucket-pipelines.yml` and read the
+  deployment secrets.**
+- **Bitbucket Cloud Premium manual hardening:** Bitbucket's API does not expose deployment branch or
+  admin restrictions, so on **Premium** workspaces restrict the environment manually after
+  `opscrew provision`:
+  1. Open **Repository settings > Deployments > `opscrew-production` > Deployment permissions**.
+  2. Under **Branches allowed to deploy**, allow only your deploy branch (for example `main`).
+  3. Restrict deployment permissions to **Admins only**.
 
-## Self-hosted runners and OIDC
+## v1 scope limits
 
-- **Self-hosted Linux Docker runners:** Bitbucket Cloud Free workspaces include up to 100 basic
-  self-hosted runners, and steps running on self-hosted runners consume **0 cloud build minutes**.
-  When your plan uses a self-hosted runner, `bitbucket-pipelines.yml` routes steps with
-  `runs-on: ['self.hosted', 'linux']` and removes temporary SSH and Docker credential directories on
-  step exit.
-- **OIDC:** Bitbucket Pipelines exposes `$BITBUCKET_STEP_OIDC_TOKEN` on steps with `oidc: true` for
-  keyless cloud logins (AWS, GCP, Azure, Vault).
-
-## Bitbucket Data Center
-
-Bitbucket Data Center (now under Atlassian's Hybrid License model) does **not** include native
-Bitbucket Pipelines — CI/CD on Data Center requires an external build server (such as Bamboo Data
-Center) or a Hybrid License bridging to Bitbucket Cloud Pipelines. OpsCrew's v1 Bitbucket adapter
-targets **Bitbucket Cloud (`bitbucket.org`)** only.
+- **One production app per repository:** Bitbucket Pipelines reads a single `bitbucket-pipelines.yml`
+  at the repository root, so v1 supports one production environment and one app per repository (no
+  `app.key` or additional non-production environments yet).
+- **Hosted runners only:** v1 runs on Bitbucket-hosted Pipelines runners (`runner: github`);
+  self-hosted runners (`runner: server` / `runner: host`) and pull-request previews are refused
+  until built.
+- **Bitbucket Data Center:** Bitbucket Data Center does not include native Bitbucket Pipelines.
+  OpsCrew's v1 Bitbucket adapter targets **Bitbucket Cloud (`bitbucket.org`)** only.

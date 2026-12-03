@@ -2,6 +2,7 @@
 import { OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, isCloudTarget } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
+import { IMAGES } from "../pins";
 import type { RuntimeContext } from "../runtime";
 import { shellQuote } from "../runtime/services";
 import type { RenderedFile } from "../types";
@@ -9,18 +10,27 @@ import { REGISTRY_USER_SECRET } from "./azure-pipelines";
 import { FORGE_REGISTRY_TOKEN_SECRET } from "./forgejo-gitea";
 import { gitlabEnvironmentName } from "./gitlab";
 import { dockerBuildLines, GUARD_FUNCTIONS, labelLines, serverSteps } from "./pipeline-shell";
-import {
-  DEPLOY_SECRETS,
-  deploySecretName,
-  environmentName,
-  environmentTag,
-  healthPath,
-} from "./shared";
+import { deploySecretName, environmentName, environmentTag, healthPath } from "./shared";
 
-/** Bitbucket Packages native container registry hostname (GA Dec 2025). */
+/** Bitbucket Packages native container registry hostname (Standard/Premium monthly plans). */
 const BITBUCKET_PACKAGES_HOST = "crg.apkg.io";
 
-function bitbucketImageBase(plan: DeployPlan, ctx: RuntimeContext): string {
+/**
+ * OpsCrew-owned Bitbucket Cloud deployment environment name: `opscrew-<env>` (e.g.
+ * `opscrew-production`), so OpsCrew never adopts or modifies a user-created environment.
+ */
+export function bitbucketEnvironmentName(plan: DeployPlan): string {
+  return `opscrew-${gitlabEnvironmentName(plan)}`;
+}
+
+/**
+ * Computes the lower-case container image name for Bitbucket Pipelines (same rule as
+ * `bitbucketContainerImage` in `@opscrew/git-bitbucket`; both tests pin the same examples):
+ * - Bitbucket Packages (`crg.apkg.io`): `crg.apkg.io/<workspace>/<repo>`
+ * - External registries (`ghcr.io/<owner>`, `docker.io/<user>`, `<name>.azurecr.io`):
+ *   `<registryHost>/<repo>` (never duplicating `<workspace>`).
+ */
+export function bitbucketImageBase(plan: DeployPlan, ctx: RuntimeContext): string {
   const suffix = plan.app.key === undefined ? "" : `/${plan.app.key}`;
   if (plan.cicd.registry === "bitbucket-packages") {
     const host = (plan.cicd.registryHost?.trim() || BITBUCKET_PACKAGES_HOST)
@@ -49,15 +59,18 @@ function bitbucketRegistryHost(plan: DeployPlan): string {
  * Renders `plan.cicd.workflowPath` (`bitbucket-pipelines.yml`) for a Bitbucket Cloud Pipelines
  * deploy to a cloud server or the user's own server (Feature 062).
  *
- * - Builds with Docker (`services: [docker]`), pushes to Bitbucket Packages (`crg.apkg.io` using
- *   built-in `$BITBUCKET_PACKAGES_USERNAME` / `$BITBUCKET_PACKAGES_TOKEN`) or an external registry
- *   (`ghcr`, `docker-hub`, `acr` using `$OPSCREW_REGISTRY_USER` / `$OPSCREW_REGISTRY_TOKEN`).
- * - Deploys inside the Bitbucket deployment environment (`deployment: <env>`) over SSH using
- *   secured deployment variables, with `GUARD_FUNCTIONS` checking every value before it reaches
- *   the server shell and `trap` removing temp SSH & Docker credential directories on exit.
- * - Exposes a `custom.rollback` pipeline accepting `OPSCREW_ROLLBACK_TO` (validated with
- *   `image_digest`), optional self-hosted Linux Docker runners (`runs-on: ['self.hosted', 'linux']`),
- *   and OIDC (`oidc: true`) for keyless cloud federation when enabled.
+ * Security protections (spec 062):
+ * - Uses digest-pinned `IMAGES.dockerCli.ref` (never an unpinned tag) and `wget` (present in the
+ *   Alpine Docker CLI image; `curl` is not installed there).
+ * - Places both Build and Deploy inside one `stage:` with `deployment: opscrew-<env>` so the build
+ *   step can read secured deployment variables (`OPSCREW_REGISTRY_USER`, `OPSCREW_REGISTRY_TOKEN`,
+ *   `OPSCREW_BUILD_ENV`, `OPSCREW_BUILD_SECRETS`) and Bitbucket serializes concurrent deploys.
+ * - Never enables `caches: [docker]` (Bitbucket's repository cache is shared across branches and
+ *   could be poisoned from a feature branch).
+ * - Pins the non-secret target `host` and `known_hosts` directly in the rendered file (never
+ *   reading `$OPSCREW_HOST` or `$OPSCREW_KNOWN_HOSTS`) so a run-time pipeline variable can never
+ *   redirect a deploy or exfiltrate `app.env` and registry credentials.
+ * - Exposes `custom.rollback` accepting `OPSCREW_ROLLBACK_TO` validated through `image_digest`.
  */
 export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): RenderedFile {
   if (!isCloudTarget(plan.target) && plan.target.provider !== "own") {
@@ -77,11 +90,9 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
     ? "BITBUCKET_PACKAGES_TOKEN"
     : secret(FORGE_REGISTRY_TOKEN_SECRET);
 
-  const envName = gitlabEnvironmentName(plan);
+  const envName = bitbucketEnvironmentName(plan);
   const label = `opscrew-${environmentName(plan)}`;
   const branch = plan.cicd.branch;
-  const selfHosted = plan.environment?.runner === "host" || plan.environment?.runner === "server";
-  const runsOn = selfHosted ? ["self.hosted", "linux"] : undefined;
 
   const dockerConfig = 'export DOCKER_CONFIG="${BITBUCKET_CLONE_DIR}/.opscrew-docker"';
   const registrySetup = [
@@ -113,17 +124,24 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
     registryToken: registryTokenVar,
     sshDir: "$OPSCREW_SSH_DIR",
     onExit: "remove_ssh_dir",
+    pinnedTarget: ctx.pinnedTarget ?? "unpinned",
   });
   const labels = labelLines(label);
   const healthTarget = plan.dns.domain
     ? `https://${plan.dns.domain}${healthPath(plan)}`
     : `http://\${DEPLOY_HOST}${healthPath(plan)}`;
+  const healthCheckLines = [
+    'i=0; while [ "$i" -lt 10 ]; do if wget -qO /dev/null --timeout=10 "' +
+      healthTarget +
+      '"; then break; fi; i=$((i + 1)); [ "$i" -lt 10 ] || { echo "Health check failed for ' +
+      healthTarget +
+      '" >&2; exit 1; }; sleep 5; done',
+  ];
 
+  // No `caches: [docker]` (Bitbucket's cache is shared across all branches and could be poisoned).
   const buildStep: Record<string, unknown> = {
     name: `Build and push (${environmentName(plan)})`,
-    ...(runsOn ? { "runs-on": runsOn } : {}),
     services: ["docker"],
-    caches: ["docker"],
     script: [
       "set -eu",
       dockerConfig,
@@ -141,15 +159,10 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
     artifacts: [".opscrew-image.env"],
   };
 
-  const sshGuards = [
-    ...registrySetup,
-    ...guards(`safe_word ${secret(DEPLOY_SECRETS.host)} "$DEPLOY_HOST"`),
-  ];
+  const sshGuards = [...registrySetup, ...guards('safe_word DEPLOY_HOST "$DEPLOY_HOST"')];
 
   const deployStep: Record<string, unknown> = {
     name: `Deploy (${envName})`,
-    deployment: envName,
-    ...(runsOn ? { "runs-on": runsOn } : {}),
     services: ["docker"],
     script: [
       ...server.toServer({
@@ -167,14 +180,13 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
       dockerConfig,
       ...agentLogin,
       ...labels.tags,
-      `curl -fsS --retry 10 --retry-delay 5 --retry-connrefused "${healthTarget}" > /dev/null`,
+      ...healthCheckLines,
     ],
   };
 
   const rollbackStep: Record<string, unknown> = {
     name: `Rollback (${envName})`,
     deployment: envName,
-    ...(runsOn ? { "runs-on": runsOn } : {}),
     services: ["docker"],
     script: [
       ...server.toServer({
@@ -197,10 +209,18 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
   };
 
   const doc: Record<string, unknown> = {
-    image: "docker:27-cli",
+    image: IMAGES.dockerCli.ref,
     pipelines: {
       branches: {
-        [branch]: [{ step: buildStep }, { step: deployStep }],
+        [branch]: [
+          {
+            stage: {
+              name: `Build and deploy (${envName})`,
+              deployment: envName,
+              steps: [{ step: buildStep }, { step: deployStep }],
+            },
+          },
+        ],
       },
       custom: {
         rollback: [
@@ -216,6 +236,7 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
   const header = [
     `# Generated by OpsCrew for ${plan.app.name} (${environmentName(plan)}) on Bitbucket Cloud Pipelines.`,
     `# Secrets live in Bitbucket deployment environment "${envName}" (secured variables).`,
+    "# Server host and known_hosts are pinned in this file so runtime variables cannot redirect deploys.",
     "",
   ].join("\n");
 

@@ -5,22 +5,27 @@ import {
   BitbucketClient,
   bitbucketContainerImage,
   definition,
+  environmentTypeName,
   parseBitbucketRemote,
   resolveBitbucketToken,
 } from "./index";
 
 describe("@opscrew/git-bitbucket remote & image parsing", () => {
-  it("has a token sample its pattern matches exactly once and never false-positives on ordinary base64", () => {
+  it("has a token sample its pattern matches exactly once and never false-positives on base64 or ATBBT", () => {
     const [rule] = definition.credentials.tokenRules;
     if (!rule) throw new Error("expected a token rule");
     expect(rule.id).toBe("bitbucket-token");
-    expect([...`token: ${fakeToken(rule.sample)}`.matchAll(rule.pattern)]).toHaveLength(1);
-    expect([...`token: ATBBT${fakeToken("{{alnum:32}}")}`.matchAll(rule.pattern)]).toHaveLength(1);
-    // Ordinary base64 strings (even containing ATCTT mid-string or unrelated prefixes) must not match.
+    const sample = fakeToken(rule.sample);
+    expect([...`token: ${sample}`.matchAll(rule.pattern)]).toHaveLength(1);
+    // ATBBT is not a real Bitbucket token prefix and must not match.
+    expect([...`token: ATBBT${fakeToken("{{alnum:32}}")}`.matchAll(rule.pattern)]).toEqual([]);
+    // Ordinary base64 strings (including + and / right before ATCTT) must not match.
     const ordinaryBase64 = Buffer.from(
       "ordinary-config-payload-with-zero-secrets-1234567890",
     ).toString("base64");
     expect([...ordinaryBase64.matchAll(rule.pattern)]).toEqual([]);
+    expect([...`YWJj/${sample}`.matchAll(rule.pattern)]).toEqual([]);
+    expect([...`YWJj+${sample}`.matchAll(rule.pattern)]).toEqual([]);
     expect([..."abcATCTT123456789012345678901234".matchAll(rule.pattern)]).toEqual([]);
     expect([..."ATXYZ1234567890123456789012345678".matchAll(rule.pattern)]).toEqual([]);
   });
@@ -57,20 +62,43 @@ describe("@opscrew/git-bitbucket remote & image parsing", () => {
     ).toBeUndefined();
   });
 
-  it("computes lower-case Bitbucket Packages and external registry container images", () => {
+  it("computes lower-case Bitbucket Packages and external registry container images with one consistent rule", () => {
     expect(bitbucketContainerImage({ host: "bitbucket.org", fullPath: "Acme/Shop" })).toBe(
       `${BITBUCKET_PACKAGES_REGISTRY}/acme/shop`,
     );
     expect(bitbucketContainerImage({ host: "bitbucket.org", fullPath: "Acme/Shop" }, "admin")).toBe(
       `${BITBUCKET_PACKAGES_REGISTRY}/acme/shop/admin`,
     );
+    // External registryHost already carries the owner/namespace — never duplicate workspace.
     expect(
       bitbucketContainerImage(
         { host: "bitbucket.org", fullPath: "Acme/Shop" },
         undefined,
-        "ghcr.io",
+        "ghcr.io/acme",
       ),
     ).toBe("ghcr.io/acme/shop");
+    expect(
+      bitbucketContainerImage(
+        { host: "bitbucket.org", fullPath: "Acme/Shop" },
+        undefined,
+        "docker.io/acme",
+      ),
+    ).toBe("docker.io/acme/shop");
+    expect(
+      bitbucketContainerImage(
+        { host: "bitbucket.org", fullPath: "Acme/Shop" },
+        undefined,
+        "acmeshop.azurecr.io",
+      ),
+    ).toBe("acmeshop.azurecr.io/shop");
+  });
+
+  it("maps environment types by exact segment so products-staging is Staging, never Production", () => {
+    expect(environmentTypeName("opscrew-production")).toBe("Production");
+    expect(environmentTypeName("opscrew-prod")).toBe("Production");
+    expect(environmentTypeName("opscrew-products-staging")).toBe("Staging");
+    expect(environmentTypeName("opscrew-staging")).toBe("Staging");
+    expect(environmentTypeName("opscrew-dev")).toBe("Test");
   });
 
   it("resolves BITBUCKET_TOKEN from env", async () => {
@@ -81,12 +109,11 @@ describe("@opscrew/git-bitbucket remote & image parsing", () => {
 
 describe("BitbucketClient REST API 2.0", () => {
   const accessToken = `ATCTT${fakeToken("{{alnum:32}}")}`;
-  const userApiToken = fakeSecret("generic-password", "bitbucket-user-api-token");
   const parsed = parseBitbucketRemote("https://bitbucket.org/acme/shop.git");
   if (!parsed) throw new Error("expected Bitbucket remote");
   const remote = parsed;
 
-  it("uses Bearer auth for ATCTT access tokens even if email is given, and Basic auth for user API tokens", async () => {
+  it("uses Bearer auth for Repository Access Tokens", async () => {
     const authHeaders: string[] = [];
     const fetch: typeof globalThis.fetch = async (_input, init) => {
       const headers = (init?.headers ?? {}) as Record<string, string>;
@@ -94,23 +121,9 @@ describe("BitbucketClient REST API 2.0", () => {
       return new Response(JSON.stringify({ username: "alice" }), { status: 200 });
     };
 
-    const bearerClient = new BitbucketClient({
-      token: accessToken,
-      email: "alice@example.com",
-      fetch,
-    });
+    const bearerClient = new BitbucketClient({ token: accessToken, fetch });
     expect(await bearerClient.whoAmI()).toBe("alice");
     expect(authHeaders[0]).toBe(`Bearer ${accessToken}`);
-
-    const basicClient = new BitbucketClient({
-      token: userApiToken,
-      email: "alice@example.com",
-      fetch,
-    });
-    expect(await basicClient.whoAmI()).toBe("alice");
-    expect(authHeaders[1]).toBe(
-      `Basic ${Buffer.from(`alice@example.com:${userApiToken}`).toString("base64")}`,
-    );
   });
 
   it("falls back to repo verification for repository-scoped ATCTT tokens when /2.0/user returns 403", async () => {
@@ -214,17 +227,27 @@ describe("BitbucketClient REST API 2.0", () => {
     const updatedVal = fakeSecret("generic-password", "bb-deploy-secret-v2");
     const recoveryKey = fakeSecret("generic-password", "bb-recovery-key");
 
-    await client.setSecret(remote, "OPSCREW_APP_ENV", secretVal, { environment: "production" });
-    expect(envs).toEqual([{ uuid: "{env-1}", name: "production", type: "Production" }]);
+    // Refuses to touch user-owned environments without the `opscrew-` prefix.
+    await expect(client.ensureEnvironment(remote, "production")).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: /opscrew-/,
+    });
+
+    await client.setSecret(remote, "OPSCREW_APP_ENV", secretVal, {
+      environment: "opscrew-production",
+    });
+    expect(envs).toEqual([{ uuid: "{env-1}", name: "opscrew-production", type: "Production" }]);
     expect(envVars).toEqual([
       { uuid: "{var-1}", key: "OPSCREW_APP_ENV", value: secretVal, secured: true },
     ]);
     expect(
-      await client.secretExists(remote, "OPSCREW_APP_ENV", { environment: "production" }),
+      await client.secretExists(remote, "OPSCREW_APP_ENV", { environment: "opscrew-production" }),
     ).toBe(true);
 
     // Updating existing variable performs PUT in place with secured: true.
-    await client.setSecret(remote, "OPSCREW_APP_ENV", updatedVal, { environment: "production" });
+    await client.setSecret(remote, "OPSCREW_APP_ENV", updatedVal, {
+      environment: "opscrew-production",
+    });
     expect(envVars).toHaveLength(1);
     expect(envVars[0]?.value).toBe(updatedVal);
     expect(envVars[0]?.secured).toBe(true);
@@ -235,10 +258,17 @@ describe("BitbucketClient REST API 2.0", () => {
       { uuid: "{rvar-1}", key: "OPSCREW_RECOVERY_KEY", value: recoveryKey, secured: true },
     ]);
 
-    await client.deleteSecret(remote, "OPSCREW_APP_ENV", { environment: "production" });
+    await client.deleteSecret(remote, "OPSCREW_APP_ENV", { environment: "opscrew-production" });
     expect(
-      await client.secretExists(remote, "OPSCREW_APP_ENV", { environment: "production" }),
+      await client.secretExists(remote, "OPSCREW_APP_ENV", { environment: "opscrew-production" }),
     ).toBe(false);
+
+    // Refuses to adopt a case-clashing user-created environment.
+    envs.push({ uuid: "{env-clash}", name: "OpsCrew-Staging", type: "Staging" });
+    await expect(client.ensureEnvironment(remote, "opscrew-staging")).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: /did not create/,
+    });
   });
 
   it("manages pull requests, deploy keys, pipelines, and self-hosted runners", async () => {
@@ -275,7 +305,25 @@ describe("BitbucketClient REST API 2.0", () => {
             uuid: "{pipe-1}",
             build_number: 42,
             state: { name: "COMPLETED", result: { name: "SUCCESSFUL" } },
-            target: { ref_name: "main", commit: { hash: "abcdef1234" } },
+            target: {
+              type: "pipeline_ref_target",
+              ref_type: "branch",
+              ref_name: "main",
+              commit: { hash: "abcdef1234" },
+            },
+          },
+        },
+        "GET /repositories/acme/shop/pipelines/43": {
+          body: {
+            uuid: "{pipe-2}",
+            build_number: 43,
+            state: { name: "COMPLETED", result: { name: "FAILED" } },
+            target: {
+              type: "pipeline_ref_target",
+              ref_type: "branch",
+              ref_name: "main",
+              selector: { type: "custom", pattern: "rollback" },
+            },
           },
         },
         "POST /repositories/acme/shop/pipelines-config/runners": {
@@ -334,6 +382,11 @@ describe("BitbucketClient REST API 2.0", () => {
       ref: "main",
     });
     expect((await client.getPipelineRun(remote, 42)).status).toBe("success");
+    // Retrying a custom rollback run must refuse instead of triggering a branch deploy!
+    await expect(client.retryPipelineRun(remote, 43)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: /custom rollback/,
+    });
 
     const runnerToken = await client.createRunnerToken(remote, { labels: ["opscrew"] });
     expect(runnerToken.token).toBe(`oauth-id-1:${runnerSecret}`);

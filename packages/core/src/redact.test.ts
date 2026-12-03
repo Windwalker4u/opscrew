@@ -178,9 +178,31 @@ describe("Redactor", () => {
     ["stripe-secret-key", fake("rk_live_", "FAKE".repeat(6))],
     ["slack-token", fake("xoxa-", "FAKE-".repeat(4))],
     ["google-api-key", fake("AIza", `${"FAKE".repeat(8)}0_-`)],
+    ["bitbucket-token", fakeSecret("bitbucket-token")],
     ["jwt", fakeSecret("supabase-anon-jwt")],
   ])("labels %s matches", (id, secret) => {
     expect(new Redactor().redact(`value ${secret} end`)).toBe(`value [REDACTED:${id}] end`);
+  });
+
+  describe("Bitbucket Cloud access tokens (observed ATCTT prefix)", () => {
+    const token = fakeSecret("bitbucket-token");
+    const masked = "[REDACTED:bitbucket-token]";
+
+    it("redacts standalone and assignment-delimited ATCTT tokens", () => {
+      const r = new Redactor();
+      expect(r.redact(`BITBUCKET_TOKEN=${token}`)).toBe(`BITBUCKET_TOKEN=${masked}`);
+      expect(r.redact(`Authorization: Bearer ${token}`)).toBe(`Authorization: Bearer ${masked}`);
+    });
+
+    it("never matches inside base64 strings preceded by + or /, nor retired/non-ATCTT prefixes", () => {
+      const r = new Redactor();
+      const base64Slash = `YWJjZGVm/${token}`;
+      const base64Plus = `YWJjZGVm+${token}`;
+      const nonAtctt = token.replace(/^ATCTT/, "ATBBT");
+      expect(r.redact(base64Slash)).toBe(base64Slash);
+      expect(r.redact(base64Plus)).toBe(base64Plus);
+      expect(r.redact(nonAtctt)).toBe(nonAtctt);
+    });
   });
 
   describe("Google API keys (AIza and 35 of [0-9A-Za-z_-])", () => {

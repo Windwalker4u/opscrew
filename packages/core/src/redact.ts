@@ -61,8 +61,12 @@ export const TOKEN_PATTERNS = {
    * match on.
    */
   "azure-devops-token": /(?<![A-Za-z0-9])[A-Za-z0-9]{76}AZDO[A-Za-z0-9]{4}(?![A-Za-z0-9])/g,
-  /** Bitbucket Cloud Repository/Project/Workspace Access Tokens (`ATCTT…`) and integration tokens (`ATBBT…`). */
-  "bitbucket-token": /(?<![A-Za-z0-9_-])AT(?:CTT|BBT)[A-Za-z0-9_=:-]{20,}(?![A-Za-z0-9_-])/g,
+  /**
+   * Bitbucket Cloud Repository/Project/Workspace Access Tokens (`ATCTT…`, observed format;
+   * Atlassian does not document official token prefixes). Excludes `+` and `/` before the prefix
+   * so base64 payloads containing `/ATCTT…` or `+ATCTT…` are not falsely redacted.
+   */
+  "bitbucket-token": /(?<![A-Za-z0-9_+/-])ATCTT[A-Za-z0-9_=:-]{20,}(?![A-Za-z0-9_-])/g,
   "anthropic-api-key": /(?<![A-Za-z0-9_-])sk-ant-[A-Za-z0-9_-]{20,}/g,
   "openai-api-key":
     /(?<![A-Za-z0-9_-])sk-(?:(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{32,}(?![A-Za-z0-9_-]))/g,

@@ -464,11 +464,20 @@ describe("Azure Pipelines (059)", () => {
 describe("Bitbucket Pipelines (062)", () => {
   const bitbucket = (cicd: Record<string, unknown> = {}) => ({
     provider: "bitbucket-pipelines",
+    registry: "bitbucket-packages",
     branch: "main",
     ...cicd,
   });
 
-  it("parses with bitbucket-packages as the default registry and bitbucket-pipelines.yml", () => {
+  it("requires explicit cicd.registry (no default) and uses bitbucket-pipelines.yml", () => {
+    const missingRegistry = DeployPlanSchema.safeParse(
+      basePlan({ cicd: { provider: "bitbucket-pipelines", branch: "main" } }),
+    );
+    expect(missingRegistry.success).toBe(false);
+    expect(missingRegistry.error?.issues[0]?.message).toContain("bitbucket-packages");
+    expect(missingRegistry.error?.issues[0]?.message).toContain("ghcr");
+    expect(missingRegistry.error?.issues[0]?.message).toContain("docker-hub");
+
     const plan = DeployPlanSchema.parse(basePlan({ cicd: bitbucket() }));
     expect(plan.cicd.provider).toBe("bitbucket-pipelines");
     expect(plan.cicd.registry).toBe("bitbucket-packages");
@@ -476,6 +485,61 @@ describe("Bitbucket Pipelines (062)", () => {
     expect(workflowPathFor("docs", "staging", "bitbucket-pipelines")).toBe(
       "bitbucket-pipelines.yml",
     );
+  });
+
+  it("refuses app.key, non-production environments, previews, and self-hosted runners in v1", () => {
+    // app.key (multi-app)
+    expect(
+      DeployPlanSchema.safeParse(
+        basePlan({
+          app: { name: "docs", key: "docs", port: 3000, healthPath: "/health", env: [] },
+          cicd: bitbucket(),
+        }),
+      ).success,
+    ).toBe(false);
+
+    // Non-production environment
+    expect(
+      DeployPlanSchema.safeParse(
+        basePlan({
+          app: { name: "shop-staging", port: 3000, healthPath: "/health", env: [] },
+          environment: { name: "staging" },
+          cicd: bitbucket(),
+        }),
+      ).success,
+    ).toBe(false);
+
+    // Previews
+    expect(
+      DeployPlanSchema.safeParse(
+        basePlan({
+          app: { name: "shop-preview", port: 3000, healthPath: "/health", env: [] },
+          environment: {
+            name: "preview",
+            previews: { domain: "preview.example.com", maxActive: 3 },
+          },
+          cicd: bitbucket(),
+        }),
+      ).success,
+    ).toBe(false);
+
+    // runner: server and runner: host
+    expect(
+      DeployPlanSchema.safeParse(
+        basePlan({
+          environment: { runner: "server" },
+          cicd: bitbucket(),
+        }),
+      ).success,
+    ).toBe(false);
+    expect(
+      DeployPlanSchema.safeParse(
+        basePlan({
+          environment: { runner: "host", runnerHost: { name: "builder", arch: "amd64" } },
+          cicd: bitbucket(),
+        }),
+      ).success,
+    ).toBe(false);
   });
 
   it("accepts external registries (ghcr, docker-hub, acr) when registryHost matches their shape", () => {

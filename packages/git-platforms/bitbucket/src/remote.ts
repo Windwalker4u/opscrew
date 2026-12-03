@@ -67,19 +67,27 @@ export function parseBitbucketRemote(
 }
 
 /**
- * Builds the lower-case container image name for Bitbucket Pipelines:
- * - When `registryHost` is supplied (external registry such as `ghcr.io`, `docker.io`,
- *   `<name>.azurecr.io`): `<registryHost>/<workspace>/<repo>[/<appKey>]`.
- * - When `registryHost` is omitted: Bitbucket Packages (`crg.apkg.io/<workspace>/<repo>[/<appKey>]`).
+ * Builds the lower-case container image name for Bitbucket Pipelines (same rule as
+ * `bitbucketImageBase` in `@opscrew/iac-templates`; both tests pin the exact same examples):
+ * - Bitbucket Packages (`registryHost` omitted or `crg.apkg.io`): `crg.apkg.io/<workspace>/<repo>[/<appKey>]`.
+ * - External registries (`ghcr.io/<owner>`, `docker.io/<user>`, `<name>.azurecr.io`):
+ *   `<registryHost>/<repo>[/<appKey>]` (never duplicating `<workspace>`).
  */
 export function bitbucketContainerImage(
-  remote: Pick<GitPlatformRemote, "host" | "fullPath">,
+  remote: Pick<GitPlatformRemote, "host" | "fullPath"> & { repo?: string },
   appKey?: string,
   registryHost?: string,
 ): string {
-  const host = (registryHost?.trim() || BITBUCKET_PACKAGES_REGISTRY)
+  const cleanedHost = (registryHost?.trim() || BITBUCKET_PACKAGES_REGISTRY)
     .replace(/^https?:\/\//i, "")
     .replace(/\/+$/, "");
   const suffix = appKey ? `/${appKey}` : "";
-  return `${host}/${remote.fullPath}${suffix}`.toLowerCase();
+  const isPackages =
+    cleanedHost.toLowerCase() === BITBUCKET_PACKAGES_REGISTRY ||
+    cleanedHost.toLowerCase().startsWith(`${BITBUCKET_PACKAGES_REGISTRY}/`);
+  if (isPackages) {
+    return `${cleanedHost}/${remote.fullPath}${suffix}`.toLowerCase();
+  }
+  const repoSegment = remote.repo ?? remote.fullPath.split("/").at(-1) ?? remote.fullPath;
+  return `${cleanedHost}/${repoSegment}${suffix}`.toLowerCase();
 }

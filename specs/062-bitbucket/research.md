@@ -2,7 +2,7 @@
 
 **Issue:** [#125](https://github.com/opscrew-hub/opscrew/issues/125)  
 **Date:** 2026-12-03  
-**Sources:** Official Atlassian Developer & Atlassian Support documentation only.
+**Sources:** Official Atlassian Developer & Atlassian Support documentation (plus observed token format noted explicitly in R2).
 
 ## R1. Bitbucket Cloud REST API 2.0 Surface
 
@@ -10,85 +10,67 @@ Base URL: `https://api.bitbucket.org/2.0`.
 Remote coordinates map `{owner}` -> `{workspace}` and `{repo}` -> `{repo_slug}` (`bitbucket.org/{workspace}/{repo_slug}`, HTTPS or `git@bitbucket.org:{workspace}/{repo_slug}.git`).
 
 Verified REST API 2.0 endpoints:
-- **User / token check:** `GET /2.0/user` (user API token) or `GET /2.0/repositories/{workspace}/{repo_slug}` (repository/workspace access token, since repo-scoped tokens cannot read `/2.0/user` and verify against the repo).
+- **Token check:** `GET /2.0/user` or (for repository-scoped access tokens that receive `403` on `/2.0/user`) `GET /2.0/repositories/{workspace}/{repo_slug}`.
 - **Repository metadata:** `GET /2.0/repositories/{workspace}/{repo_slug}` (`uuid`, `full_name`, `mainbranch.name`, `is_private`, `links.html.href`).
 - **Pull requests:**
-  - List open: `GET /2.0/repositories/{workspace}/{repo_slug}/pullrequests?state=OPEN&q=...`
+  - List open: `GET /2.0/repositories/{workspace}/{repo_slug}/pullrequests?state=OPEN`
   - Create: `POST /2.0/repositories/{workspace}/{repo_slug}/pullrequests` (`title`, `description`, `source.branch.name`, `destination.branch.name`)
   - Update: `PUT /2.0/repositories/{workspace}/{repo_slug}/pullrequests/{pull_request_id}` (`title`, `description`)
 - **Deployment environments:**
   - List: `GET /2.0/repositories/{workspace}/{repo_slug}/environments` (`values[]` with `uuid`, `name`, `environment_type.name`)
   - Create: `POST /2.0/repositories/{workspace}/{repo_slug}/environments` with `{ name, environment_type: { name: "Test" | "Staging" | "Production" } }`
   - Delete: `DELETE /2.0/repositories/{workspace}/{repo_slug}/environments/{environment_uuid}`
+  - Note: Bitbucket deployment environments have no API for setting Premium branch/admin restrictions; those must be configured manually in Bitbucket's UI on Premium plans.
 - **Deployment environment variables (secured):**
-  - List: `GET /2.0/repositories/{workspace}/{repo_slug}/deployments_config/environments/{environment_uuid}/variables`
-  - Create: `POST /2.0/repositories/{workspace}/{repo_slug}/deployments_config/environments/{environment_uuid}/variables` (`{ key, value, secured: true }`)
-  - Update: `PUT /2.0/repositories/{workspace}/{repo_slug}/deployments_config/environments/{environment_uuid}/variables/{variable_uuid}` (`{ key, value, secured: true }`)
-  - Delete: `DELETE /2.0/repositories/{workspace}/{repo_slug}/deployments_config/environments/{environment_uuid}/variables/{variable_uuid}`
+  - List/Create/Update/Delete under `/2.0/repositories/{workspace}/{repo_slug}/deployments_config/environments/{environment_uuid}/variables` (`{ key, value, secured: true }`).
 - **Repository pipeline variables (secured):**
-  - List/Create/Update/Delete under `/2.0/repositories/{workspace}/{repo_slug}/pipelines_config/variables/` (same `{ key, value, secured: true }` schema).
+  - List/Create/Update/Delete under `/2.0/repositories/{workspace}/{repo_slug}/pipelines_config/variables/` (`{ key, value, secured: true }`).
   - Secured variables are masked in build logs and cannot be read back through the UI or API after creation.
 - **Repository access / deploy keys:**
-  - List: `GET /2.0/repositories/{workspace}/{repo_slug}/deploy-keys`
-  - Create: `POST /2.0/repositories/{workspace}/{repo_slug}/deploy-keys` (`{ key, label }`)
-  - Delete: `DELETE /2.0/repositories/{workspace}/{repo_slug}/deploy-keys/{key_id}`
+  - List/Create/Delete under `/2.0/repositories/{workspace}/{repo_slug}/deploy-keys`.
 - **Pipelines:**
   - Trigger: `POST /2.0/repositories/{workspace}/{repo_slug}/pipelines` (`target: { type: "pipeline_ref_target", ref_type: "branch", ref_name, selector?: { type: "custom", pattern } }`, optional `variables[]`)
   - List: `GET /2.0/repositories/{workspace}/{repo_slug}/pipelines/?sort=-created_on&pagelen=N`
-  - Get: `GET /2.0/repositories/{workspace}/{repo_slug}/pipelines/{pipeline_uuid}` (Bitbucket uses UUIDs as primary IDs alongside integer `build_number`)
+  - Get: `GET /2.0/repositories/{workspace}/{repo_slug}/pipelines/{pipeline_uuid}` (accepts UUID; live pass verifies whether integer `build_number` is accepted directly or requires UUID lookup)
 - **Self-hosted runners:**
-  - List: `GET /2.0/repositories/{workspace}/{repo_slug}/pipelines-config/runners`
-  - Create: `POST /2.0/repositories/{workspace}/{repo_slug}/pipelines-config/runners` (returns runner `uuid` + `oauth_client.id` / `oauth_client.secret`)
-  - Delete: `DELETE /2.0/repositories/{workspace}/{repo_slug}/pipelines-config/runners/{runner_uuid}`
+  - List/Create/Delete under `/2.0/repositories/{workspace}/{repo_slug}/pipelines-config/runners` (client methods present; `runner: server`/`host` refused in `plan-schema` for v1).
 
-## R2. Authentication, Deprecation of App Passwords, and Minimum Scopes
+## R2. Authentication, Deprecation of App Passwords, and Token Pattern
 
-- **App Passwords retired:** Atlassian disabled creation of new App Passwords on September 9, 2025 and permanently retired legacy App Passwords across June 9 – July 28, 2026. OpsCrew must **not** ask for or document App Passwords.
-- **Preferred (least-privilege): Repository Access Tokens (`ATCTT…`)**
-  - Scoped to a single repository (no user-wide blast radius).
-  - Sent with **Bearer auth**: `Authorization: Bearer <token>`. Passing an `ATCTT` token via Basic auth returns `401 Unauthorized`.
-  - Minimum permissions: Repository Read/Write, Pull Requests Write, Pipelines Edit Variables / Write (and Admin for deployment environments/runners when managing them).
-- **Alternative: Atlassian User API Tokens**
-  - Used with `BITBUCKET_EMAIL` (Atlassian account email) via HTTP Basic Auth: `Authorization: Basic base64(email:token)`.
-  - Never use Basic auth when `BITBUCKET_TOKEN` starts with `ATCTT` (Bearer only).
-- **Env vars:** `BITBUCKET_TOKEN` (primary), optional `BITBUCKET_EMAIL` (when using a user API token instead of a repository/workspace access token).
-- **Token redaction rules:** Match `ATCTT[A-Za-z0-9_=:-]{20,}` and `ATBBT[A-Za-z0-9_=:-]{20,}` in `@opscrew/core` and `opscrew scan`.
+- **App Passwords retired:** Atlassian disabled creation of new App Passwords on September 9, 2025 and permanently retired legacy App Passwords across June 9 – July 28, 2026.
+- **v1 credential: Repository Access Token (`BITBUCKET_TOKEN`, Bearer auth):**
+  - Scoped to a single repository (least privilege; no user-wide blast radius).
+  - Sent with `Authorization: Bearer <token>`. User API tokens (`BITBUCKET_EMAIL` + Basic auth) are intentionally omitted from v1.
+  - Minimum permissions: Repository Read/Write, Pull Requests Write, Pipelines Edit Variables / Write.
+- **Token redaction pattern (`ATCTT…`):** Atlassian does **not** document official access token prefixes; the `ATCTT` prefix in `TOKEN_PATTERNS["bitbucket-token"]` is based on **observed** Bitbucket Cloud access tokens (`/(?<![A-Za-z0-9_+/-])ATCTT[A-Za-z0-9_=:-]{20,}(?![A-Za-z0-9_-])/g`). Excluding `+` and `/` in the look-behind avoids false matches inside base64 strings (`.../ATCTT...`).
 
 ## R3. Container Registries & Free Plan Limits
 
-- **Bitbucket Packages (`crg.apkg.io`) — Generally Available (GA):** Atlassian officially announced General Availability of Bitbucket Packages (Bitbucket Cloud's native container registry) on **December 3, 2025** ([Push and pull Docker images with Bitbucket Packages](https://support.atlassian.com/bitbucket-cloud/docs/push-and-pull-docker-images-with-bitbucket-packages/)).
-  - **Host:** `crg.apkg.io` (image path: `crg.apkg.io/{workspace}/{image}`).
-  - **Built-in Pipelines authentication:** short-lived `$BITBUCKET_PACKAGES_USERNAME` and `$BITBUCKET_PACKAGES_TOKEN` automatically injected per step — no static registry secret needed.
-  - **Availability & quotas:** Available on org-linked **Standard** (1 GB included storage, 5 GB traffic/month) and **Premium** (2 GB included storage, 7 GB traffic/month) workspaces.
-- **External registries (Free tier or existing registry):** Free workspaces (50 cloud build minutes/month, 1 GB workspace storage, up to 10 parallel steps) do not include Bitbucket Packages. Users can push to `ghcr`, `docker-hub`, or `acr` using `OPSCREW_REGISTRY_USER` + `OPSCREW_REGISTRY_TOKEN` (reusing Azure DevOps 059's exact `registryLoginSecrets` flow).
+- **Bitbucket Packages (`crg.apkg.io`):** Native container registry on org-linked Bitbucket Cloud **Standard** and **Premium** monthly plans ([Working with the container registry](https://support.atlassian.com/bitbucket-cloud/docs/working-with-the-container-registry/)).
+  - **Host & path:** `crg.apkg.io/{workspace}/{image}`.
+  - **Prerequisites:** A repository admin must create and link the package (**Create > Package**) before the first push. Atlassian notes that Bitbucket Packages is not yet fully OCI-compatible (live pass verifies nested image paths and label tagging).
+  - **Built-in Pipelines authentication:** short-lived `$BITBUCKET_PACKAGES_USERNAME` and `$BITBUCKET_PACKAGES_TOKEN` automatically injected per step.
+- **External registries (`ghcr`, `docker-hub`, `acr`):** Required on Free workspaces (50 cloud build minutes/month) or when pushing to an existing registry, using `OPSCREW_REGISTRY_USER` + `OPSCREW_REGISTRY_TOKEN`. Because Bitbucket Packages is unavailable on Free plans and requires manual package setup, OpsCrew requires `cicd.registry` to be chosen explicitly (no default).
 
-## R4. OIDC for Keyless Cloud Logins
+## R4. Pipeline Concurrency, Variable Precedence, and Security Constraints
 
-- Bitbucket Pipelines provides `$BITBUCKET_STEP_OIDC_TOKEN` on any step that sets `oidc: true`.
-- Works for third-party cloud IAM federation (AWS STS `AssumeRoleWithWebIdentity`, GCP Workload Identity Federation, Azure Federated Credentials, Vault) without static cloud keys.
-- `$BITBUCKET_STEP_OIDC_TOKEN` cannot authenticate back to Bitbucket's own REST API.
+- **Deployment concurrency control:** Bitbucket Pipelines automatically serializes concurrent deployments to the same `deployment:` environment, halting a second pipeline until the active deployment finishes ([Deployment concurrency control](https://support.atlassian.com/bitbucket-cloud/docs/deployment-concurrency-control/)).
+- **Stage-level `deployment:`:** Placing both Build and Deploy steps inside a single `stage:` with `deployment: opscrew-<env>` gives the build step access to deployment variables (`OPSCREW_REGISTRY_USER`, `OPSCREW_REGISTRY_TOKEN`, `OPSCREW_BUILD_ENV`, `OPSCREW_BUILD_SECRETS`) while serializing the stage.
+- **Variable precedence (`Pipeline > Deployment > Repository > Workspace`):** Run-time variables supplied to a custom pipeline trigger override deployment variables. To prevent a run-time `OPSCREW_HOST` or `OPSCREW_KNOWN_HOSTS` from redirecting deploys and exfiltrating `app.env` or registry credentials, OpsCrew writes the non-secret host and `known_hosts` directly into `bitbucket-pipelines.yml` and never reads them from variables.
+- **Free/Standard branch exposure:** On Free and Standard workspaces, deployment branch restrictions do not exist, so any contributor who can push a branch can add `deployment: opscrew-<env>` in `bitbucket-pipelines.yml` and read deployment secrets. OpsCrew surfaces this limit in the secrets approval and guide, along with manual Premium UI steps.
+- **Shared Docker cache risk:** Bitbucket's `caches: [docker]` is shared across the repository (all branches), so deploy builds must never use `caches: [docker]`.
+- **Single pipeline file:** Bitbucket Pipelines reads only `bitbucket-pipelines.yml` at the repository root, so v1 supports a single production app per repository.
 
-## R5. Self-Hosted Runners & Pull-Request Preview Security
+## R5. Bitbucket Data Center Assessment
 
-- **Self-hosted Linux Docker runners:** Free workspaces include up to **100 basic self-hosted runners** at **0 cloud build minutes** consumed per run.
-- Selected in `bitbucket-pipelines.yml` via `runs-on: ['self.hosted', 'linux', ...customLabels]`.
-- **Variable precedence & PR security:**
-  - Precedence: `Custom pipeline override > Deployment environment > Repository > Workspace`.
-  - Branch and user deployment restrictions on environments require **Bitbucket Premium**; Free/Standard still support deployment environments and secured deployment variables.
-  - Because a pull-request branch can edit `bitbucket-pipelines.yml`, PR pipelines (`pull-requests:`) must **never** run on a production server's self-hosted runner or hold production repository variables — production deploy secrets belong in deployment-scoped secured variables, and PR preview steps use only a dedicated preview SSH key scoped to the preview command (ADR 0026).
-
-## R6. Bitbucket Data Center Assessment
-
-- **Lifecycle:** Bitbucket Data Center (and Bamboo Data Center) are **explicitly exempt** from Atlassian's March 28, 2029 Data Center EOL and transition to the **Bitbucket Hybrid License** model.
-- **CI/CD constraint:** Bitbucket Data Center has **no native Pipelines engine** (Pipelines is Bitbucket Cloud-only). On-premises deployments require either external CI (Bamboo Data Center, Jenkins) or a Bitbucket Hybrid License bridging to Cloud Pipelines.
-- **Decision:** Ship **Bitbucket Cloud** (`bitbucket.org`) as the first deliverable in v1 (matching Issue #125). Keep Data Center out of v1 until a concrete external-CI or hybrid-Pipelines workflow is scoped separately; refuse non-`bitbucket.org` hosts cleanly unless explicitly scoped in a future feature.
+- **Lifecycle:** Bitbucket Data Center is exempt from Atlassian's March 28, 2029 Data Center EOL and transitions to the Bitbucket Hybrid License model, but has **no native Pipelines engine**.
+- **Decision:** Target **Bitbucket Cloud (`bitbucket.org`)** only in v1 and refuse non-`bitbucket.org` hosts cleanly.
 
 ## References
 
 - [Bitbucket Cloud REST API 2.0](https://developer.atlassian.com/cloud/bitbucket/rest/)
+- [Create a Repository Access Token](https://support.atlassian.com/bitbucket-cloud/docs/create-a-repository-access-token/)
 - [Bitbucket Pipelines Variables & Secrets](https://support.atlassian.com/bitbucket-cloud/docs/variables-and-secrets/)
-- [Bitbucket Cloud Deployment Environments](https://support.atlassian.com/bitbucket-cloud/docs/set-up-and-monitor-deployments/)
-- [Bitbucket Pipelines Runners](https://support.atlassian.com/bitbucket-cloud/docs/runners/)
-- [Bitbucket Pipelines OIDC](https://support.atlassian.com/bitbucket-cloud/docs/integrate-pipelines-with-resource-servers-using-oidc/)
-- [Bitbucket Cloud Access Tokens & API Tokens](https://support.atlassian.com/bitbucket-cloud/docs/access-tokens/)
-- [Bitbucket Packages Container Registry](https://support.atlassian.com/bitbucket-cloud/docs/push-and-pull-docker-images-with-bitbucket-packages/)
+- [Set up and monitor deployments](https://support.atlassian.com/bitbucket-cloud/docs/set-up-and-monitor-deployments/)
+- [Deployment concurrency control](https://support.atlassian.com/bitbucket-cloud/docs/deployment-concurrency-control/)
+- [Working with the container registry (Bitbucket Packages)](https://support.atlassian.com/bitbucket-cloud/docs/working-with-the-container-registry/)

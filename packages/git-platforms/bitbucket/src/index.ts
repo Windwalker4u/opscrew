@@ -10,10 +10,12 @@ import { BITBUCKET_TOKEN_SCOPES, BitbucketClient } from "./client";
 import { BITBUCKET_CLOUD_HOST, bitbucketContainerImage, parseBitbucketRemote } from "./remote";
 
 export {
+  BITBUCKET_ENVIRONMENT_PREFIX,
   BITBUCKET_TOKEN_SCOPES,
   BitbucketClient,
   type BitbucketClientOptions,
   type BitbucketDeployKey,
+  environmentTypeName,
 } from "./client";
 export {
   BITBUCKET_CLOUD_HOST,
@@ -22,12 +24,11 @@ export {
   parseBitbucketRemote,
 } from "./remote";
 
-/** Pattern matching Bitbucket Cloud's documented `ATCTT…` / `ATBBT…` access tokens. */
+/** Pattern matching Bitbucket Cloud's observed `ATCTT…` access tokens. */
 export const BITBUCKET_TOKEN_PATTERN = TOKEN_PATTERNS["bitbucket-token"];
 
 const TOKEN_ENV = "BITBUCKET_TOKEN";
-const EMAIL_ENV = "BITBUCKET_EMAIL";
-const TOKEN_HINT = `Set ${TOKEN_ENV} to a Bitbucket Repository Access Token (preferred, Bearer auth) or an Atlassian user API token alongside ${EMAIL_ENV} (Basic auth). Legacy App Passwords are retired.`;
+const TOKEN_HINT = `Set ${TOKEN_ENV} to a Bitbucket Cloud Repository Access Token (Bearer auth; create one in Repository settings > Access tokens). Legacy App Passwords are retired.`;
 
 /** Resolves `BITBUCKET_TOKEN` from the environment (no third-party CLI dependency). */
 export async function resolveBitbucketToken(
@@ -36,14 +37,11 @@ export async function resolveBitbucketToken(
   return env[TOKEN_ENV]?.trim() || undefined;
 }
 
-function createBitbucketConnector(
-  deps: GitPlatformConnectorDeps & { email?: string },
-): GitPlatformConnector {
+function createBitbucketConnector(deps: GitPlatformConnectorDeps): GitPlatformConnector {
   const redactor = deps.redactor ?? new Redactor();
   const client = deps.token
     ? new BitbucketClient({
         token: deps.token,
-        ...(deps.email !== undefined ? { email: deps.email } : {}),
         ...(deps.remote !== undefined ? { remote: deps.remote } : {}),
         fetch: deps.fetch,
         redactor,
@@ -55,10 +53,10 @@ function createBitbucketConnector(
     displayName: "Bitbucket",
     credentials: {
       envVars: [TOKEN_ENV],
-      description:
-        "Bitbucket Cloud Repository Access Token (preferred, Bearer auth) or Atlassian user API token with BITBUCKET_EMAIL.",
+      description: "Bitbucket Cloud Repository Access Token (Bearer auth).",
       scopes: [...BITBUCKET_TOKEN_SCOPES],
-      createUrl: "https://id.atlassian.com/manage-profile/security/api-tokens",
+      createUrl:
+        "https://support.atlassian.com/bitbucket-cloud/docs/create-a-repository-access-token/",
     },
     client,
     async verifyCredentials(): Promise<CredentialCheck> {
