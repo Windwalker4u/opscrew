@@ -227,10 +227,11 @@ export interface ProviderTerraform {
    */
   module: { name: string; files: Readonly<Record<string, string>> };
   /**
-   * Optional vendored managed load balancer module (Feature 058 Wave A): its folder name and HCL
-   * files shipped beside the server module when `declaration.json` declares `loadBalancer`.
+   * Optional vendored managed load balancer module (Feature 058 Wave A): its folder name, HCL
+   * files, and root-module wiring hook, shipped beside the server module when `declaration.json`
+   * declares `loadBalancer`.
    */
-  loadBalancerModule?: { name: string; files: Readonly<Record<string, string>> };
+  loadBalancerModule?: ProviderLoadBalancerModuleSpec;
   /** The comment above the provider block, for example `Token from the HCLOUD_TOKEN …`. */
   credentialsComment: string;
   /** Whether the server module has a `delete_protection` switch. */
@@ -451,15 +452,51 @@ export interface RegExpJson {
   flags: string;
 }
 
+/** Inputs passed to a provider's managed load balancer module call in the root module. */
+export interface ProviderLoadBalancerCall {
+  /** Every web server (`"app"` first, then each copy in `plan.app.servers`) and its Terraform module name. */
+  webServerModules: readonly { name: string; module: string }[];
+  policy: "round_robin" | "least_conn" | "ip_hash";
+  /** Validated LB size slug from `plan.scaling.loadBalancer.size ?? defaultSize`. */
+  size: string;
+  /** Health check path (`plan.app.healthPath`). */
+  healthPath: string;
+  /** Health check interval in seconds. */
+  healthIntervalSeconds: number;
+  /** App domain for HTTPS Host/SNI health checks, when configured. */
+  domain?: string;
+}
+
+/** Vendored managed load balancer module and root wiring metadata for a cloud provider. */
+export interface ProviderLoadBalancerModuleSpec {
+  name: string;
+  files: Readonly<Record<string, string>>;
+  /** True when the LB module exports `load_balancer_ipv6` for AAAA records. */
+  hasIpv6Output?: boolean;
+  /**
+   * Optional HCL argument passed to each web server module so the server's cloud firewall admits
+   * web traffic ONLY from the managed load balancer (e.g. DigitalOcean's `load_balancer_uids`).
+   */
+  serverFirewallArg?: readonly [name: string, hclExpr: string];
+  /** Renders the `module "load_balancer"` HCL arguments for this provider. */
+  arguments(call: ProviderLoadBalancerCall): readonly (readonly [string, string])[];
+}
+
 /** Optional managed cloud load balancer capability declared in `declaration.json` (Feature 058). */
 export interface ProviderLoadBalancerDeclaration {
-  /** Default managed load balancer size or tier (for example `"lb11"`, `"1"`, `"small"`). */
+  /** Default managed load balancer size or tier (must be a key in {@link sizes}). */
   defaultSize: string;
   /** Stable price key used by `design` and provider pricing lookups. */
   priceKey: string;
-  /** Baseline monthly price in {@link currency} (live provider prices win when available). */
-  monthlyPrice: number;
   currency: Currency;
+  /** ISO 8601 date the static fallback prices were read from official provider docs/API. */
+  pricesAsOf: string;
+  /** Official pricing URL for the static fallback table. */
+  pricingSource: string;
+  /** Allowed size slugs mapped to monthly net price in {@link currency}. */
+  sizes: Readonly<Record<string, number>>;
+  /** Minimum allowed health check interval in seconds. */
+  minHealthIntervalSeconds: number;
 }
 
 /**

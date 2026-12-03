@@ -425,7 +425,9 @@ export function networkSshInterface(
 interface PlacementFields {
   app: { servers?: readonly string[] | undefined };
   target: { provider: string };
-  dns?: { provider: string; domain?: string | undefined } | undefined;
+  dns?:
+    | { provider: string; domain?: string | undefined; proxied?: boolean | undefined }
+    | undefined;
   servers?: readonly { name: string; target?: { provider: string } | undefined }[];
   services: readonly PlanService[];
   processes?:
@@ -445,7 +447,13 @@ interface PlacementFields {
     | undefined;
   scaling?:
     | {
-        loadBalancer?: { kind: "edge" | "provider" | "cloudflare" } | undefined;
+        loadBalancer?:
+          | {
+              kind: "edge" | "provider" | "cloudflare";
+              size?: string | undefined;
+              healthCheckIntervalSeconds?: number | undefined;
+            }
+          | undefined;
       }
     | undefined;
   environment?: { previews?: unknown } | undefined;
@@ -629,8 +637,16 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
         "is refused in a preview environment: previews run on one server; remove scaling",
       );
     }
-    const lbKind = plan.scaling.loadBalancer?.kind;
-    if (!nonVps && !isPreview && lbKind === "provider") {
+    const lb = plan.scaling.loadBalancer;
+    const lbKind = lb?.kind;
+    if (!nonVps && !isPreview && lbKind === "edge") {
+      if (lb?.size !== undefined) {
+        issue(
+          ["scaling", "loadBalancer", "size"],
+          'is refused with kind "edge": the front-server edge balancer has no managed size; remove size or choose kind "provider"',
+        );
+      }
+    } else if (!nonVps && !isPreview && lbKind === "provider") {
       const supported = CLOUD_PROVIDER_DECLARATIONS.filter((d) => d.loadBalancer !== undefined).map(
         (d) => d.id,
       );
@@ -642,6 +658,23 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
           `is "provider", but "${plan.target.provider}" has no managed cloud load balancer in OpsCrew; providers that support one are ${list}, or use kind "edge" (zero extra cost) or "cloudflare"`,
         );
       } else {
+        const cap = currentDecl.loadBalancer;
+        if (lb?.size !== undefined && !Object.hasOwn(cap.sizes, lb.size)) {
+          const valid = Object.keys(cap.sizes).join(", ");
+          issue(
+            ["scaling", "loadBalancer", "size"],
+            `is "${lb.size}", which "${plan.target.provider}" does not offer; valid sizes are ${valid} (default "${cap.defaultSize}")`,
+          );
+        }
+        if (
+          lb?.healthCheckIntervalSeconds !== undefined &&
+          lb.healthCheckIntervalSeconds < cap.minHealthIntervalSeconds
+        ) {
+          issue(
+            ["scaling", "loadBalancer", "healthCheckIntervalSeconds"],
+            `is ${lb.healthCheckIntervalSeconds}, below "${plan.target.provider}"'s minimum of ${cap.minHealthIntervalSeconds} seconds`,
+          );
+        }
         for (const webCopy of plan.app.servers ?? []) {
           const entry = servers.find((s) => s.name === webCopy);
           const copyProvider = entry?.target?.provider;
@@ -658,6 +691,24 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
         issue(
           ["scaling", "loadBalancer", "kind"],
           'is "cloudflare", which requires Cloudflare DNS with a domain (dns.provider "cloudflare" and dns.domain); set those or use kind "edge" or "provider"',
+        );
+      }
+      if (plan.dns?.proxied === false) {
+        issue(
+          ["scaling", "loadBalancer", "kind"],
+          'is "cloudflare", which proxies traffic through Cloudflare and requires dns.proxied to be true; set dns.proxied: true or use kind "edge" or "provider"',
+        );
+      }
+      if (lb?.size !== undefined) {
+        issue(
+          ["scaling", "loadBalancer", "size"],
+          'is refused with kind "cloudflare": Cloudflare Load Balancing is priced by origin count, not size; remove size',
+        );
+      }
+      if (lb?.healthCheckIntervalSeconds !== undefined && lb.healthCheckIntervalSeconds < 60) {
+        issue(
+          ["scaling", "loadBalancer", "healthCheckIntervalSeconds"],
+          `is ${lb.healthCheckIntervalSeconds}, below Cloudflare Load Balancing's minimum of 60 seconds on Free/Pro plans`,
         );
       }
     }

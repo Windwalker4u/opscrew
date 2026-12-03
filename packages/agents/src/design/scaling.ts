@@ -1,8 +1,10 @@
 import { listText } from "@opscrew/core";
-import { KAMAL_PROXY_MEMORY_MB } from "@opscrew/iac-templates";
+import { KAMAL_PROXY_MEMORY_MB, managedLoadBalancerCost } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   appCopyServers,
+  type CostEstimate,
+  CostEstimateSchema,
   type DeployPlan,
   type ExtraServer,
   hasRemoteAppCopies,
@@ -14,6 +16,7 @@ import {
 } from "@opscrew/plan-schema";
 import { providerProfile } from "../providers";
 import type { MemoryLimit } from "../shared/memory";
+import { convertedNote, convertMoney, roundCents } from "./cost";
 import { estimateHop, type ServerPlace } from "./delay";
 import { loginsVersion } from "./postgres-logins";
 
@@ -205,4 +208,43 @@ export function copyLatencyWarnings(
     }
   }
   return warnings;
+}
+
+/**
+ * Adds the managed load balancer line to `cost` when `plan.scaling.loadBalancer.kind` is
+ * `"provider"` or `"cloudflare"` (Feature 058 Wave A), converting currency when needed and keeping
+ * the dated static rate attribution. Returns `cost` unchanged for `"edge"` or plans without one.
+ */
+export function withLoadBalancerCost(plan: DeployPlan, cost: CostEstimate): CostEstimate {
+  const lb = managedLoadBalancerCost(plan);
+  if (lb === undefined) return cost;
+  const currency = cost.monthly.currency;
+  const nativeMoney = { amount: lb.monthlyAmount, currency: lb.currency };
+  const monthly = convertMoney(nativeMoney, currency);
+  const date = lb.pricesAsOf.slice(0, 10);
+  const priceSource =
+    lb.currency === currency
+      ? `${lb.providerName} published rate as of ${date}`
+      : `${convertedNote(nativeMoney)}; ${lb.providerName} published rate as of ${date}`;
+  const item =
+    lb.kind === "cloudflare"
+      ? `Cloudflare Load Balancing (${lb.size})`
+      : `${lb.providerName} load balancer (${lb.size})`;
+  const breakdown = [
+    ...cost.breakdown,
+    {
+      item,
+      provider: lb.kind === "cloudflare" ? "cloudflare" : plan.target.provider,
+      monthly,
+      priceSource,
+    },
+  ];
+  const amount = roundCents(breakdown.reduce((sum, line) => sum + line.monthly.amount, 0));
+  return CostEstimateSchema.parse({
+    ...cost,
+    monthly: { amount, currency },
+    breakdown,
+    source: "static",
+    asOf: cost.source === "live" ? lb.pricesAsOf : cost.asOf,
+  });
 }

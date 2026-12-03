@@ -52,3 +52,17 @@ export const STATIC_FLAVORS: readonly StaticFlavor[] = [
   { name: "b3-8", vcpus: 2, memoryGb: 8, diskGb: 50, cpuType: "dedicated", hourly: 0.0512 },
   { name: "b3-16", vcpus: 4, memoryGb: 16, diskGb: 100, cpuType: "dedicated", hourly: 0.1023 },
 ];
+
+/**
+ * Dated static fallback for OVHcloud Octavia Load Balancer prices (IE subsidiary, EUR excl. VAT).
+ *
+ * Source: https://www.ovhcloud.com/en-ie/public-cloud/prices/ (Load Balancer / Octavia), read
+ * 2026-12-03. Hourly billed; live catalogue prices take precedence when available.
+ */
+export const STATIC_LB_PRICES_AS_OF = "2026-12-03T00:00:00.000Z";
+export const STATIC_LB_PRICING_SOURCE = "https://www.ovhcloud.com/en-ie/public-cloud/prices/";
+export const STATIC_LB_PRICES_EUR: Readonly<Record<string, number>> = {
+  small: 6.94,
+  medium: 20.82,
+  large: 41.64,
+};

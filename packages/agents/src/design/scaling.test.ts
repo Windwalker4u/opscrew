@@ -31,6 +31,7 @@ import {
   copyServerLimits,
   pgBouncerScaling,
   statelessReadinessWarnings,
+  withLoadBalancerCost,
 } from "./scaling";
 
 async function setup(
@@ -492,5 +493,35 @@ describe("runDesign scaling integration", () => {
     expect((error as OpsCrewError).message).toContain("SQLite");
     expect(await readFile(deps.paths.files.plan, "utf8")).toBe(edited);
     expect(edited).not.toBe(before);
+  });
+});
+
+describe("withLoadBalancerCost (058 Wave A)", () => {
+  it("adds a dated managed load balancer line to cost.breakdown and monthly total, and leaves edge unchanged", () => {
+    const edgePlan = multiCopyPlan({
+      scaling: { loadBalancer: { kind: "edge", policy: "round_robin" } },
+    });
+    expect(withLoadBalancerCost(edgePlan, edgePlan.cost)).toEqual(edgePlan.cost);
+
+    const hetznerLbPlan = multiCopyPlan({
+      scaling: { loadBalancer: { kind: "provider", policy: "least_conn", size: "lb21" } },
+    });
+    const hetznerCost = withLoadBalancerCost(hetznerLbPlan, hetznerLbPlan.cost);
+    expect(hetznerCost.monthly.amount).toBeCloseTo(hetznerLbPlan.cost.monthly.amount + 16.39, 2);
+    expect(hetznerCost.breakdown.at(-1)).toMatchObject({
+      item: "Hetzner Cloud load balancer (lb21)",
+      provider: "hetzner",
+      monthly: { amount: 16.39, currency: "EUR" },
+    });
+    expect(hetznerCost.breakdown.at(-1)?.priceSource).toContain("published rate as of");
+
+    const cfPlan = multiCopyPlan({
+      dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true, www: false },
+      scaling: { loadBalancer: { kind: "cloudflare", policy: "round_robin" } },
+    });
+    const cfCost = withLoadBalancerCost(cfPlan, cfPlan.cost);
+    expect(cfCost.breakdown.at(-1)?.item).toContain("Cloudflare Load Balancing");
+    expect(cfCost.breakdown.at(-1)?.provider).toBe("cloudflare");
+    expect(cfCost.monthly.amount).toBeGreaterThan(cfPlan.cost.monthly.amount);
   });
 });

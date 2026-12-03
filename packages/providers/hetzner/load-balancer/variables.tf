@@ -21,12 +21,18 @@ variable "algorithm" {
 }
 
 variable "server_ids" {
-  description = "Map of server name to Hetzner Cloud server ID for backend web copies."
+  description = "Map of server name to Hetzner Cloud server ID for backend web origins (including the front server)."
   type        = map(number)
 }
 
+variable "domain" {
+  description = "Hostname sent in the HTTPS health check Host header and SNI."
+  type        = string
+  default     = ""
+}
+
 variable "health_path" {
-  description = "HTTP path probed on port 80 for target health checks."
+  description = "HTTPS path probed on port 443 for target health checks (expects 2xx)."
   type        = string
   default     = "/health"
 }

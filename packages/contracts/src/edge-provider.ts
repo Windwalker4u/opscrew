@@ -38,6 +38,12 @@ export interface EdgeProviderLoadBalancing {
   baseMonthlyUsd: number;
   /** Additional monthly price in USD per origin beyond the first 2. */
   perAdditionalOriginUsd: number;
+  /** ISO 8601 date the static fallback prices were read from official provider docs. */
+  pricesAsOf: string;
+  /** Official pricing URL for the static fallback prices. */
+  pricingSource: string;
+  /** Minimum allowed health check interval in seconds (60 on Cloudflare Free/Pro). */
+  minHealthIntervalSeconds: number;
   /** Vendored Terraform/OpenTofu load balancer module shipped by the edge provider package. */
   module: EdgeProviderTerraformModule;
 }

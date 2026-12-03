@@ -108,14 +108,26 @@ function scalingOf(plan: DeployPlan):
       lines: string[];
       data: {
         webServers: string[];
-        loadBalancer: { kind: "edge"; policy: string };
+        loadBalancer: {
+          kind: "edge" | "provider" | "cloudflare";
+          policy: string;
+          size?: string;
+        };
         workerCopies: Record<string, string[]>;
       };
     }
   | undefined {
   if (!hasRemoteAppCopies(plan)) return undefined;
   const webs = webServers(plan);
+  const kind = plan.scaling?.loadBalancer?.kind ?? "edge";
+  const size = plan.scaling?.loadBalancer?.size;
   const policy = plan.scaling?.loadBalancer?.policy ?? "round_robin";
+  const lbLabel =
+    kind === "cloudflare"
+      ? `Cloudflare load balancer: ${policy}`
+      : kind === "provider"
+        ? `provider load balancer${size ? ` (${size})` : ""}: ${policy}`
+        : `edge load balancer: ${policy}`;
   const workers = plan.processes.workers.filter(
     (worker) => worker.enabled && (worker.servers?.length ?? 0) > 0,
   );
@@ -124,7 +136,7 @@ function scalingOf(plan: DeployPlan):
   );
   const lines = [
     webs.length > 1
-      ? `Scaling: ${webs.length} web servers (${webs.join(", ")}; edge load balancer: ${policy}).`
+      ? `Scaling: ${webs.length} web servers (${webs.join(", ")}; ${lbLabel}).`
       : `Scaling: 1 web server (${webs.join(", ")}).`,
     ...(workers.length === 0
       ? []
@@ -136,7 +148,7 @@ function scalingOf(plan: DeployPlan):
     lines,
     data: {
       webServers: webs,
-      loadBalancer: { kind: "edge", policy },
+      loadBalancer: { kind, policy, ...(size !== undefined ? { size } : {}) },
       workerCopies,
     },
   };

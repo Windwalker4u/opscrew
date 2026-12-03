@@ -13,9 +13,10 @@ variable "region_name" {
   type        = string
 }
 
-variable "flavor_id" {
-  description = "OVHcloud Octavia load balancer flavor UUID."
+variable "flavor_name" {
+  description = "OVHcloud Octavia load balancer flavor name (small, medium, large); resolved to flavor_id in the region."
   type        = string
+  default     = "small"
 }
 
 variable "algorithm" {
@@ -24,17 +25,19 @@ variable "algorithm" {
   default     = "ROUND_ROBIN"
 }
 
-variable "network_id" {
-  description = "OVHcloud private network UUID."
+variable "health_path" {
+  description = "HTTPS health-check path probed by Octavia health monitors."
   type        = string
+  default     = "/health"
 }
 
-variable "subnet_id" {
-  description = "OVHcloud private subnet UUID."
-  type        = string
+variable "health_interval_seconds" {
+  description = "Interval in seconds between Octavia health-monitor probes."
+  type        = number
+  default     = 15
 }
 
 variable "member_ips" {
-  description = "Map of server name to IPv4 address for Octavia pool members."
+  description = "Map of server name to IPv4 address for Octavia pool members (including the front server)."
   type        = map(string)
 }

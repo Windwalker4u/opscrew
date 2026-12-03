@@ -9,6 +9,16 @@ describe("@opscrew/edge-provider-cloudflare", () => {
       originAuth: "cloudflare-aop",
       originIpFiltering: "compact-cidrs",
       realIpHeader: "CF-Connecting-IP",
+      loadBalancing: {
+        baseMonthlyUsd: 5,
+        perAdditionalOriginUsd: 5,
+        pricesAsOf: "2026-12-03T00:00:00.000Z",
+        pricingSource: "https://developers.cloudflare.com/load-balancing/reference/billing/",
+        minHealthIntervalSeconds: 60,
+        module: expect.objectContaining({
+          name: "cloudflare-load-balancer",
+        }),
+      },
     });
     expect(definition.credentials.envVars).toEqual(["CLOUDFLARE_API_TOKEN"]);
     expect(definition.terraform).toEqual({

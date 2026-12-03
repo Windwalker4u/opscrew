@@ -145,7 +145,25 @@ export const definition: CloudProviderDefinition = {
     mirroredAttributes: {},
     lifecycleIgnored: ["image", "ssh_keys", "user_data"],
     module: { name: "digitalocean-droplet", files: MODULE_FILES },
-    loadBalancerModule: { name: "digitalocean-load-balancer", files: LOAD_BALANCER_MODULE_FILES },
+    loadBalancerModule: {
+      name: "digitalocean-load-balancer",
+      files: LOAD_BALANCER_MODULE_FILES,
+      hasIpv6Output: false,
+      serverFirewallArg: ["load_balancer_uids", "[module.load_balancer.load_balancer_id]"],
+      arguments: (call) => {
+        const algo = call.policy === "least_conn" ? "least_connections" : "round_robin";
+        const dropletIds = `[${call.webServerModules.map((s) => `tonumber(module.${s.module}.server_id)`).join(", ")}]`;
+        return [
+          ["app_name", "var.app_name"],
+          ["region", "var.location"],
+          ["size_unit", String(Number.parseInt(call.size, 10) || 1)],
+          ["algorithm", JSON.stringify(algo)],
+          ["droplet_ids", dropletIds],
+          ["health_path", JSON.stringify(call.healthPath)],
+          ["health_interval_seconds", String(call.healthIntervalSeconds)],
+        ];
+      },
+    },
     credentialsComment:
       "Token from the DIGITALOCEAN_TOKEN environment variable (never stored in files or state).",
     deleteProtectionVariable: false,

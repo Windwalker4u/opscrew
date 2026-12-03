@@ -123,3 +123,17 @@ export const HOURS_TO_MONTHLY_CAP = 624;
  */
 export const STATIC_SNAPSHOT_PER_GB_HOUR_EUR =
   STATIC_SNAPSHOT_PER_GB_MONTH_EUR / HOURS_TO_MONTHLY_CAP;
+
+/**
+ * Dated static fallback for Hetzner Cloud Load Balancer prices (EU locations, net EUR excl. VAT).
+ *
+ * Source: https://www.hetzner.com/cloud/load-balancer and https://docs.hetzner.com/cloud/load-balancers/overview/
+ * read 2026-12-03. Hourly billed with a monthly cap; live provider pricing wins when available.
+ */
+export const STATIC_LB_PRICES_AS_OF = "2026-12-03T00:00:00.000Z";
+export const STATIC_LB_PRICING_SOURCE = "https://www.hetzner.com/cloud/load-balancer";
+export const STATIC_LB_PRICES_EUR: Readonly<Record<string, number>> = {
+  lb11: 5.39,
+  lb21: 16.39,
+  lb31: 32.39,
+};

@@ -17,6 +17,9 @@ export const definition: EdgeProviderDefinition = {
     loadBalancing: {
       baseMonthlyUsd: 5,
       perAdditionalOriginUsd: 5,
+      pricesAsOf: "2026-12-03T00:00:00.000Z",
+      pricingSource: "https://developers.cloudflare.com/load-balancing/reference/billing/",
+      minHealthIntervalSeconds: 60,
       module: CLOUDFLARE_LOAD_BALANCER_MODULE,
     },
   },

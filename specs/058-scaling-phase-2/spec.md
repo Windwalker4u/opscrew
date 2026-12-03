@@ -10,7 +10,7 @@
 Feature `058` builds Phase 2 on top of Feature `033` (Phase 1 manual copies + front-server WireGuard load balancing):
 
 - **Wave A (ordinary hash-approved plans, no standing approvals):**
-  - **US1 — Managed Cloud Load Balancers:** Opt-in provider load balancers (`hetzner-lb`, `digitalocean-lb`, `ovhcloud-lb`, `cloudflare-lb`) alongside Phase 1's `$0` `"edge"` front-server load balancer, rendered as vendored Terraform/OpenTofu HCL modules and priced in `design`.
+  - **US1 — Managed Cloud Load Balancers:** Opt-in managed load balancers (`kind: "provider"` for Hetzner Cloud, DigitalOcean, and OVHcloud via their provider packages, and `kind: "cloudflare"` for Cloudflare Load Balancing via `@opscrew/edge-providers`) alongside Phase 1's `$0` `"edge"` front-server load balancer, wired into the root module, priced in `design` from dated per-size tables, and cut over through an ordered, reversible plan.
   - **US2 — Canary / Percentage Rollouts:** Staged traffic splits (`1%–99%`) using `kamal-proxy v0.10.2`'s native `rollout` commands (`start`, `set --percent`, `promote`, `abort`, `status`), gated by hash-approved host plans.
 - **Wave B (Constitution 1.13.0 bounded standing approvals):**
   - **US3 — Bounded Autoscaling Recipes:** Hash-approved scaling recipes with min/max copies, metric triggers, cooldowns, monthly budget cap enforcement, graceful drain before removal, isolated credential checks, and audit logging.

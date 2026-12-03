@@ -77,3 +77,9 @@ variable "ssh_key_id" {
   type        = string
   default     = null
 }
+
+variable "load_balancer_uids" {
+  description = "DigitalOcean Load Balancer UIDs allowed to reach ports 80 and 443 on this Droplet without opening them publicly."
+  type        = list(string)
+  default     = []
+}

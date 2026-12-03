@@ -61,6 +61,12 @@ variable "steering_policy" {
   type        = string
   default     = "random"
 }
+
+variable "enable_load_balancer" {
+  description = "Create the Cloudflare Load Balancer hostname record. Set false during pre-cutover preparation or rollback so DNS stays on the front server while monitors verify origin health."
+  type        = bool
+  default     = true
+}
 `,
     "main.tf": `# Managed by OpsCrew (Feature 058): Cloudflare Load Balancing (provider v5 syntax).
 resource "cloudflare_load_balancer_monitor" "app" {
@@ -73,7 +79,10 @@ resource "cloudflare_load_balancer_monitor" "app" {
   timeout        = 5
   retries        = 2
   expected_codes = "2xx"
-  description    = "OpsCrew health monitor for \${var.app_name}"
+  header = {
+    Host = [var.domain]
+  }
+  description = "OpsCrew health monitor for \${var.app_name}"
 }
 
 resource "cloudflare_load_balancer_pool" "app" {
@@ -92,6 +101,7 @@ resource "cloudflare_load_balancer_pool" "app" {
 }
 
 resource "cloudflare_load_balancer" "app" {
+  count           = var.enable_load_balancer ? 1 : 0
   zone_id         = var.zone_id
   name            = var.domain
   fallback_pool   = cloudflare_load_balancer_pool.app.id
@@ -102,11 +112,19 @@ resource "cloudflare_load_balancer" "app" {
 }
 `,
     "outputs.tf": `output "load_balancer_id" {
-  value = cloudflare_load_balancer.app.id
+  value = one(cloudflare_load_balancer.app[*].id)
 }
 
 output "load_balancer_hostname" {
-  value = cloudflare_load_balancer.app.name
+  value = var.domain
+}
+
+output "pool_id" {
+  value = cloudflare_load_balancer_pool.app.id
+}
+
+output "monitor_id" {
+  value = cloudflare_load_balancer_monitor.app.id
 }
 `,
   },

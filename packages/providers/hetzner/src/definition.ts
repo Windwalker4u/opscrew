@@ -145,7 +145,27 @@ export const definition: CloudProviderDefinition = {
     mirroredAttributes: { hcloud_firewall: ["apply_to"] },
     lifecycleIgnored: ["image", "ssh_keys", "user_data"],
     module: { name: "hetzner-vps", files: MODULE_FILES },
-    loadBalancerModule: { name: "hetzner-load-balancer", files: LOAD_BALANCER_MODULE_FILES },
+    loadBalancerModule: {
+      name: "hetzner-load-balancer",
+      files: LOAD_BALANCER_MODULE_FILES,
+      hasIpv6Output: true,
+      arguments: (call) => {
+        const algo = call.policy === "least_conn" ? "least_connections" : "round_robin";
+        const serverMap = `{ ${call.webServerModules.map((s) => `${JSON.stringify(s.name)} = tonumber(module.${s.module}.server_id)`).join(", ")} }`;
+        return [
+          ["app_name", "var.app_name"],
+          ["location", "var.location"],
+          ["load_balancer_type", JSON.stringify(call.size)],
+          ["algorithm", JSON.stringify(algo)],
+          ["server_ids", serverMap],
+          ...(call.domain === undefined
+            ? []
+            : ([["domain", JSON.stringify(call.domain)]] as const)),
+          ["health_path", JSON.stringify(call.healthPath)],
+          ["health_interval_seconds", String(call.healthIntervalSeconds)],
+        ];
+      },
+    },
     credentialsComment:
       "Token from the HCLOUD_TOKEN environment variable (never stored in files or state).",
     deleteProtectionVariable: true,

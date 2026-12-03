@@ -254,7 +254,30 @@ export const definition: CloudProviderDefinition = {
     mirroredAttributes: {},
     lifecycleIgnored: ["user_data", "image_id", "ssh_key_name"],
     module: { name: "ovhcloud-instance", files: MODULE_FILES },
-    loadBalancerModule: { name: "ovhcloud-load-balancer", files: LOAD_BALANCER_MODULE_FILES },
+    loadBalancerModule: {
+      name: "ovhcloud-load-balancer",
+      files: LOAD_BALANCER_MODULE_FILES,
+      hasIpv6Output: false,
+      arguments: (call) => {
+        const algo =
+          call.policy === "least_conn"
+            ? "LEAST_CONNECTIONS"
+            : call.policy === "ip_hash"
+              ? "SOURCE_IP"
+              : "ROUND_ROBIN";
+        const memberIps = `{ ${call.webServerModules.map((s) => `${JSON.stringify(s.name)} = module.${s.module}.ipv4_address`).join(", ")} }`;
+        return [
+          ["app_name", "var.app_name"],
+          ["service_name", `var.${PROJECT_VARIABLE}`],
+          ["region_name", "var.location"],
+          ["flavor_name", JSON.stringify(call.size)],
+          ["algorithm", JSON.stringify(algo)],
+          ["health_path", JSON.stringify(call.healthPath)],
+          ["health_interval_seconds", String(call.healthIntervalSeconds)],
+          ["member_ips", memberIps],
+        ];
+      },
+    },
     credentialsComment: `Credentials from the ${listText([OVHCLOUD_ENV.endpoint, OVHCLOUD_ENV.clientId, OVHCLOUD_ENV.clientSecret])} environment variables (never stored in files or state); the Public Cloud project's id from TF_VAR_${PROJECT_VARIABLE}.`,
     deleteProtectionVariable: false,
     descriptions: {

@@ -344,20 +344,33 @@ export function extraServerModules(
   calls: readonly ExtraServerCall[],
   layout: SharedLayout,
   checkKey: boolean,
+  loadBalancer?: {
+    openCopyWeb: boolean;
+    serverFirewallArg?: readonly [string, string];
+  },
 ): string[] {
   const roots = new Set(
     calls
       .filter((call) => sharedSource(layout, call.target.provider) === "root")
       .map((call) => call.provider),
   );
+  const webCopies = new Set(plan.app.servers ?? []);
   return [
     ...[...roots].flatMap((provider) => provider.terraform.extraShared.resources),
     ...calls.flatMap((call) => {
       const source = sharedSource(layout, call.target.provider);
       const shared = source === "root" ? call.provider.terraform.extraShared : moduleShared(source);
+      const isWebCopy = webCopies.has(call.name);
+      const openWeb = isWebCopy && loadBalancer?.openCopyWeb === true;
+      const lbFirewallArg =
+        isWebCopy && loadBalancer?.serverFirewallArg !== undefined
+          ? [loadBalancer.serverFirewallArg]
+          : [];
       return moduleBlock({
         comment: [
-          `# The ${call.name} ${call.provider.serverNoun}: no web traffic, only its services on the private network.`,
+          openWeb
+            ? `# The ${call.name} ${call.provider.serverNoun}: web copy origin behind Cloudflare Load Balancing (restricted to Cloudflare CIDRs).`
+            : `# The ${call.name} ${call.provider.serverNoun}: no public web traffic, only its services on the private network.`,
         ],
         name: call.module,
         source: call.provider.terraform.module.name,
@@ -367,7 +380,9 @@ export function extraServerModules(
             extra: call.name,
             ...(shared.appTag === undefined ? {} : { appTag: shared.appTag }),
           }),
-          ["web", "false"],
+          ["web", openWeb ? "true" : "false"],
+          ...(openWeb ? ([["http_allowed_cidrs", "var.http_allowed_cidrs"]] as const) : []),
+          ...lbFirewallArg,
           ...wireguardArgument(plan, call.name),
           ...meshSshArgument(plan, call.provider),
           ["ssh_key_id", shared.sshKeyId],

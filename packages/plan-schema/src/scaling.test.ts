@@ -361,6 +361,62 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
         ),
       ).toBe(true);
     }
+
+    // 5. Unknown provider LB size is refused with the supported sizes named.
+    const badSize = DeployPlanSchema.safeParse({
+      ...withCopy,
+      scaling: { loadBalancer: { kind: "provider", size: "lb99" } },
+    });
+    expect(badSize.success).toBe(false);
+    if (!badSize.success) {
+      expect(
+        badSize.error.issues.some(
+          (i) =>
+            i.message.includes("lb99") && i.message.includes("lb11") && i.message.includes("lb21"),
+        ),
+      ).toBe(true);
+    }
+
+    // 6. size is refused on kind: "edge" and kind: "cloudflare".
+    for (const kind of ["edge", "cloudflare"] as const) {
+      const sized = DeployPlanSchema.safeParse({
+        ...withCopy,
+        dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true },
+        scaling: { loadBalancer: { kind, size: "lb11" } },
+      });
+      expect(sized.success).toBe(false);
+      if (!sized.success) {
+        expect(
+          sized.error.issues.some((i) => i.message.includes(`is refused with kind "${kind}"`)),
+        ).toBe(true);
+      }
+    }
+
+    // 7. healthCheckIntervalSeconds below provider / Cloudflare floor is refused.
+    const tooFastCf = DeployPlanSchema.safeParse({
+      ...withCopy,
+      dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true },
+      scaling: { loadBalancer: { kind: "cloudflare", healthCheckIntervalSeconds: 30 } },
+    });
+    expect(tooFastCf.success).toBe(false);
+    if (!tooFastCf.success) {
+      expect(tooFastCf.error.issues.some((i) => i.message.includes("minimum of 60 seconds"))).toBe(
+        true,
+      );
+    }
+
+    // 8. kind: "cloudflare" requires dns.proxied: true.
+    const unproxiedCf = DeployPlanSchema.safeParse({
+      ...withCopy,
+      dns: { provider: "cloudflare", domain: "shop.example.com", proxied: false },
+      scaling: { loadBalancer: { kind: "cloudflare" } },
+    });
+    expect(unproxiedCf.success).toBe(false);
+    if (!unproxiedCf.success) {
+      expect(
+        unproxiedCf.error.issues.some((i) => i.message.includes("requires dns.proxied to be true")),
+      ).toBe(true);
+    }
   });
 
   it("accepts ProjectFacts.statelessIssues in ArchitectureSchema", async () => {

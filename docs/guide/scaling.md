@@ -190,20 +190,44 @@ sustained web process memory pressure, or hitting the largest single-server tier
 Phase 1's default `kind: edge` load balancer costs nothing extra and works across any mix of
 providers and own servers. When you want to remove the front server as a single point of failure,
 set `scaling.loadBalancer.kind` in `opscrew/plan.yaml` (paid add-ons on your account; `opscrew
-design` shows the estimated monthly price before you approve any plan):
+design` adds the dated monthly price line to `plan.cost` before you approve any plan):
 
 - **`kind: provider`** — uses your cloud server provider's own managed load balancer (declared in
   the provider registry and shipped as a vendored Terraform/OpenTofu module in each supporting
-  provider package: Hetzner Cloud `lb11` ~€6.49/mo, DigitalOcean Load Balancer $12/mo per node,
-  OVHcloud Octavia Small ~€6.94/mo). All web copies must be on the same provider; providers without
-  a managed load balancer (such as Contabo) are refused with a clear list of alternatives.
+  provider package: Hetzner Cloud `lb11` €5.39/mo / `lb21` €16.39/mo / `lb31` €32.39/mo,
+  DigitalOcean Load Balancer $12/mo per node `"1"`–`"6"`, OVHcloud Octavia `small` €6.94/mo /
+  `medium` €20.82/mo / `large` €41.64/mo; static fallback rates as of 2026-12-03, excl. VAT/tax).
+  All web copies must be on the same provider; providers without a managed load balancer (such as
+  Contabo) and unknown sizes are refused with a clear list of alternatives.
 - **`kind: cloudflare`** — uses Cloudflare Load Balancing ($5/mo base for 2 origins + $5/mo per
-  additional origin, excluding usage add-ons) through `@opscrew/edge-providers`. Requires
-  Cloudflare DNS with a domain and works across any mix of cloud providers and servers you own.
+  additional origin as of 2026-12-03, excluding usage add-ons) through `@opscrew/edge-providers`.
+  Requires Cloudflare DNS with `dns.proxied: true`, a domain, `healthCheckIntervalSeconds >= 60`,
+  and the Cloudflare Load Balancing token scopes (`Zone → Load Balancers → Edit` and
+  `Account → Load Balancing: Monitors and Pools → Edit`; see
+  [Cloudflare token permissions](cloudflare.md#cloudflare-token-permissions)). Works across any mix
+  of cloud providers and servers you own.
+
+**How traffic, TLS and cutover work:**
+
+- **The front server (`app`) counts as an origin** alongside every server in `app.servers`, and the
+  front server's own edge upstream pool retires once cutover completes.
+- **Private & firewall-restricted origins:** Hetzner routes LB traffic over a private
+  `hcloud_network` (`use_private_ip = true`) so copies keep public 80/443 closed; DigitalOcean
+  restricts copy firewalls to `source_load_balancer_uids`; OVHcloud uses a private Octavia subnet;
+  Cloudflare restricts copy firewalls to Cloudflare's IP ranges plus Authenticated Origin Pulls.
+- **TLS passthrough:** Behind Cloudflare (`dns.proxied: true`), every web origin receives the same
+  Cloudflare Origin CA certificate so TCP 443 passthrough terminates TLS identically on every copy
+  without ACME race conditions, and health checks probe `app.healthPath` over HTTPS expecting `2xx`
+  (never HTTP `3xx` redirects).
+- **Ordered, reversible cutover:** Moving to a managed LB runs in two approved steps (1. create LB
+  and verify origins healthy while DNS stays on the front server; 2. move DNS to the LB and retire
+  front-only balancing), and rolling back reverses the order (restore front-server balancing and DNS
+  first, then remove the LB).
 
 ```yaml
 scaling:
   loadBalancer:
     kind: provider    # "edge" ($0 default), "provider", or "cloudflare"
+    size: lb11        # optional provider size (refused for "edge" and "cloudflare")
     policy: least_conn
 ```

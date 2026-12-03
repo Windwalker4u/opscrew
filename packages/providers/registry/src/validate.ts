@@ -204,6 +204,9 @@ const terraform = z.object({
             message: "must contain main.tf, variables.tf, outputs.tf, and versions.tf",
           },
         ),
+      hasIpv6Output: z.boolean().optional(),
+      serverFirewallArg: z.tuple([z.string().min(1), z.string().min(1)]).optional(),
+      arguments: fn<NonNullable<Definition["terraform"]["loadBalancerModule"]>["arguments"]>(),
     })
     .optional(),
   credentialsComment: z.string(),
@@ -374,6 +377,17 @@ function checkDeclaration(definition: Definition, ctx: z.RefinementCtx): void {
         message: `must be ${JSON.stringify(expected)}, as its declaration says`,
       });
     }
+  }
+  const hasDeclaredLb = declared.loadBalancer !== undefined;
+  const hasLbModule = definition.terraform.loadBalancerModule !== undefined;
+  if (hasDeclaredLb !== hasLbModule) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["terraform", "loadBalancerModule"],
+      message: hasDeclaredLb
+        ? "is required when declaration.json declares loadBalancer"
+        : "requires declaration.json to declare loadBalancer",
+    });
   }
 }
 

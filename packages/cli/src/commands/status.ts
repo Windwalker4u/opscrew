@@ -77,10 +77,18 @@ async function addressLines(deps: PhaseDeps, plan: DeployPlan | undefined): Prom
 function scalingStatusLines(plan: DeployPlan): string[] {
   if (!hasRemoteAppCopies(plan)) return [];
   const webs = webServers(plan);
+  const kind = plan.scaling?.loadBalancer?.kind ?? "edge";
+  const size = plan.scaling?.loadBalancer?.size;
   const policy = plan.scaling?.loadBalancer?.policy ?? "round_robin";
+  const lbLabel =
+    kind === "cloudflare"
+      ? `Cloudflare load balancer: ${policy}`
+      : kind === "provider"
+        ? `provider load balancer${size ? ` (${size})` : ""}: ${policy}`
+        : `edge load balancer: ${policy}`;
   const lines = [
     webs.length > 1
-      ? `Scaling: ${webs.length} web servers (${webs.join(", ")}; edge load balancer: ${policy}).`
+      ? `Scaling: ${webs.length} web servers (${webs.join(", ")}; ${lbLabel}).`
       : `Scaling: 1 web server (${webs.join(", ")}).`,
   ];
   const workers = plan.processes.workers.filter(

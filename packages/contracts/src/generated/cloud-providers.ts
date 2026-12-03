@@ -36,9 +36,16 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
     },
     loadBalancer: {
       defaultSize: "lb11",
-      priceKey: "lb11",
-      monthlyPrice: 6.49,
+      priceKey: "hetzner-lb",
       currency: "EUR",
+      pricesAsOf: "2026-12-03T00:00:00.000Z",
+      pricingSource: "https://www.hetzner.com/cloud/load-balancer",
+      sizes: {
+        lb11: 5.39,
+        lb21: 16.39,
+        lb31: 32.39,
+      },
+      minHealthIntervalSeconds: 3,
     },
   },
   {
@@ -62,9 +69,19 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
     },
     loadBalancer: {
       defaultSize: "1",
-      priceKey: "load-balancer-node",
-      monthlyPrice: 12,
+      priceKey: "digitalocean-lb",
       currency: "USD",
+      pricesAsOf: "2026-12-03T00:00:00.000Z",
+      pricingSource: "https://docs.digitalocean.com/products/networking/load-balancers/details/pricing/",
+      sizes: {
+        1: 12,
+        2: 24,
+        3: 36,
+        4: 48,
+        5: 60,
+        6: 72,
+      },
+      minHealthIntervalSeconds: 3,
     },
   },
   {
@@ -96,9 +113,16 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
     },
     loadBalancer: {
       defaultSize: "small",
-      priceKey: "octavia-small",
-      monthlyPrice: 6.94,
+      priceKey: "ovhcloud-lb",
       currency: "EUR",
+      pricesAsOf: "2026-12-03T00:00:00.000Z",
+      pricingSource: "https://www.ovhcloud.com/en-ie/public-cloud/prices/",
+      sizes: {
+        small: 6.94,
+        medium: 20.82,
+        large: 41.64,
+      },
+      minHealthIntervalSeconds: 5,
     },
   },
   {

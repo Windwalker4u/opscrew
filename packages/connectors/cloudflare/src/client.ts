@@ -119,6 +119,19 @@ const KV_PERMISSION = "Account → Workers KV Storage → Edit";
  */
 export const CLOUDFLARE_UPTIME_PERMISSIONS = [WORKERS_PERMISSION, KV_PERMISSION] as const;
 
+const ZONE_LB_PERMISSION = "Zone → Load Balancers → Edit";
+const ACCOUNT_LB_PERMISSION = "Account → Load Balancing: Monitors and Pools → Edit";
+
+/**
+ * Permissions added to `CLOUDFLARE_API_TOKEN` ONLY when `scaling.loadBalancer.kind` is
+ * `"cloudflare"` (Feature 058 Wave A): zone-level load balancer hostname and account-level
+ * monitors and pools. Probed with {@link CloudflareClient.loadBalancerPermissions}.
+ */
+export const CLOUDFLARE_LOAD_BALANCER_PERMISSIONS = [
+  ZONE_LB_PERMISSION,
+  ACCOUNT_LB_PERMISSION,
+] as const;
+
 /** The zone rule phases OpsCrew adds its own rule to, next to the user's rules. */
 export type ManagedRulesetPhase =
   | "http_config_settings"
@@ -2346,6 +2359,32 @@ export class CloudflareClient {
     const { missing } = await this.accountPermissions(accountId, ["workers"]);
     const path = `/accounts/${encodeURIComponent(accountId)}${KV_PROBE.path}`;
     if (await this.#lacks(path, KV_PROBE.what, UPTIME_HINTS)) missing.push(KV_PERMISSION);
+    return { missing };
+  }
+
+  /**
+   * Which of {@link CLOUDFLARE_LOAD_BALANCER_PERMISSIONS} the token lacks for Cloudflare Load
+   * Balancing (`scaling.loadBalancer.kind: "cloudflare"`, Feature 058): zone load balancers and
+   * account load-balancing pools/monitors. Read-only.
+   */
+  async loadBalancerPermissions(zoneId: string, accountId: string): Promise<{ missing: string[] }> {
+    const missing: string[] = [];
+    if (
+      await this.#lacks(
+        `/zones/${encodeURIComponent(zoneId)}/load_balancers`,
+        "read the zone's load balancers",
+      )
+    ) {
+      missing.push(ZONE_LB_PERMISSION);
+    }
+    if (
+      await this.#lacks(
+        `/accounts/${encodeURIComponent(accountId)}/load_balancers/pools`,
+        "read the account's load balancing pools and monitors",
+      )
+    ) {
+      missing.push(ACCOUNT_LB_PERMISSION);
+    }
     return { missing };
   }
 

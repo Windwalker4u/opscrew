@@ -36,6 +36,7 @@ import {
   openlitespeedAdditionsFile,
   openlitespeedSite,
 } from "../edge/openlitespeed";
+import { managedLoadBalancerActive } from "../load-balancer";
 import { IMAGES } from "../pins";
 import { trustsCompactEdgeRealIp, usesSharedOriginHeader } from "../predicates";
 import { notOnServer, wrongTarget } from "../providers";
@@ -139,6 +140,7 @@ export type SiteContext = Pick<
   | "cloudflareRanges"
   | "edgeRanges"
   | "preview"
+  | "loadBalancerStage"
 >;
 
 /** A Portainer target's stack holds both files: reaching these renderers with one is a bug. */
@@ -497,7 +499,9 @@ export function renderCaddyfile(plan: DeployPlan, ctx: SiteContext): RenderedFil
     ? { file: caddyAdditionsFile(app), source: additionsPath(plan, "caddy") }
     : undefined;
   const upstream = appProxyUpstream(app);
-  const remoteUpstreams = copyProxyUpstreams(plan);
+  const remoteUpstreams = managedLoadBalancerActive(plan, ctx.loadBalancerStage)
+    ? []
+    : copyProxyUpstreams(plan);
   const loadBalance =
     remoteUpstreams.length > 0
       ? {
@@ -564,7 +568,9 @@ function nginxSiteFile(plan: DeployPlan, ctx: SiteContext, before: boolean): Ren
     ? { file: nginxAdditionsFile(app), source: additionsPath(plan, "nginx") }
     : undefined;
   const activeEdge = activeEdgeProvider(plan);
-  const remoteUpstreams = copyProxyUpstreams(plan);
+  const remoteUpstreams = managedLoadBalancerActive(plan, ctx.loadBalancerStage)
+    ? []
+    : copyProxyUpstreams(plan);
   const loadBalance =
     remoteUpstreams.length > 0
       ? { upstreams: remoteUpstreams, policy: loadBalancerPolicy(plan) }
@@ -626,7 +632,9 @@ function openlitespeedSiteFiles(
   const additions = ctx.additions
     ? { file: openlitespeedAdditionsFile(app), source: additionsPath(plan, "openlitespeed") }
     : undefined;
-  const remoteUpstreams = copyProxyUpstreams(plan);
+  const remoteUpstreams = managedLoadBalancerActive(plan, ctx.loadBalancerStage)
+    ? []
+    : copyProxyUpstreams(plan);
   const loadBalance = remoteUpstreams.length > 0 ? { upstreams: remoteUpstreams } : undefined;
   const site: OpenLiteSpeedSite =
     plan.target.provider === "localhost"

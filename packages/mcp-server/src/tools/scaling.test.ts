@@ -271,6 +271,26 @@ describe("MCP multi-copy scaling verification (T3313)", () => {
       loadBalancer: { kind: "edge", policy: "ip_hash" },
       workerCopies: { jobs: ["app", "web2"] },
     });
+
+    // Managed provider load balancer reports its real kind and size (never hard-coded "edge").
+    const managedPlan = DeployPlanSchema.parse({
+      ...multiCopy,
+      scaling: { loadBalancer: { kind: "provider", policy: "least_conn", size: "lb21" } },
+    });
+    await writeArtifact("plan", paths.files.plan, managedPlan);
+    const managedResult = (await client.callTool({
+      name: "opscrew_status",
+      arguments: {},
+    })) as CallToolResult;
+    expect(managedResult.isError, textOf(managedResult)).toBeFalsy();
+    expect(textOf(managedResult)).toContain(
+      "Scaling: 2 web servers (app, web2; provider load balancer (lb21): least_conn).",
+    );
+    expect((managedResult.structuredContent as { scaling?: unknown }).scaling).toEqual({
+      webServers: ["app", "web2"],
+      loadBalancer: { kind: "provider", policy: "least_conn", size: "lb21" },
+      workerCopies: { jobs: ["app", "web2"] },
+    });
   });
 
   it("opscrew_advise renders scale-out blockers cleanly in text and structured proposals", async () => {
