@@ -303,7 +303,12 @@ and "design N." for its Design sections), [research.md](research.md). Issue #83.
   - **Cross-provider second:** the standby at a second provider, the cost note read, the first
     copy through the mesh (the MTU), then a promotion.
   - **Cleanup:** nothing is left on the accounts (listed).
-- [ ] T5792 (lead) The close:
+- [x] T5792 (lead) The close:
+  - **Done (2026-12-03):** the fresh review's findings fixed (two fix branches), the simplify
+    pass, the guide, spec and deploy skill brought in line, T5710's leftovers, the drift test, the
+    Docker test extended (it found the standby check's exit-code bug, fixed), the cold restore's
+    rebuild line, the live-pass steps and the coverage row. The changelog line goes into 0.2.14's
+    entry at the release. The live pass is the founder's.
   - a `/simplify` pass over the feature's diff;
   - the guide read against the code;
   - a row in `docs/e2e-coverage.md` with the live pass's status ("N of M steps");
