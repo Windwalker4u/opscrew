@@ -31,6 +31,8 @@ const REGIONS = ["eu-central", "eu-north", "us-east", "us-west", "ap-southeast"]
 /** IONOS's Data Center Designer. */
 const DCD_URL = "https://dcd.ionos.com/";
 const PRICING_URL = "https://cloud.ionos.com/prices";
+/** IONOS Cloud's own "Try now" link on cloud.ionos.com. */
+const SIGNUP_URL = "https://cloud.ionos.com/compute/sign-up";
 /** Nothing in a unit test reaches the network. */
 const offline: FetchLike = () => Promise.reject(new Error("no request in this test"));
 
@@ -81,10 +83,10 @@ describe("IONOS Cloud's cloud provider definition", () => {
       sizeNoun: "size",
       consoleUrl: DCD_URL,
       accountUrl: DCD_URL,
+      signupUrl: SIGNUP_URL,
       pricingUrl: PRICING_URL,
     });
-    // No sign-up page: IONOS Cloud sells to businesses, through a contract, not a plain sign-up.
-    expect(definition.signupUrl).toBeUndefined();
+    expect(definition.signupUrl).toMatch(/^https:\/\/[^?#]+$/);
     expect(definition.pricingUrl).toMatch(/^https:\/\/[^?#]+$/);
     for (const part of ["credentials", "regions", "offering", "terraform", "texts"] as const) {
       expect(definition[part]).toBeDefined();

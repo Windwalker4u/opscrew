@@ -1,10 +1,13 @@
 # Deploy to IONOS Cloud
 
 OpsCrew can create your app's server at [IONOS Cloud](https://cloud.ionos.com/), on your own
-contract, as it does at [Hetzner Cloud](hetzner.md), [DigitalOcean](digitalocean.md),
-[Contabo](contabo.md), [OVHcloud](ovhcloud.md) and [Kamatera](kamatera.md). You get the same
-result: a hardened server, the app deployed from [GitHub](https://github.com/) with TLS, health
-checks and rollback, and the `verify`, `secure` and `drift` checks.
+contract, as it does at [the other cloud providers](index.md#where-your-app-runs). You get the
+same result: a hardened server, the app deployed from [GitHub](https://github.com/) with TLS,
+health checks and rollback, and the `verify`, `secure` and `drift` checks.
+
+**What OpsCrew reaches:** api.ionos.com, IONOS's Cloud API: data centres with their servers,
+networks, reserved addresses and firewall rules, and snapshots. IONOS has no price API, so OpsCrew
+reads no live prices.
 
 ## What IONOS Cloud is here
 

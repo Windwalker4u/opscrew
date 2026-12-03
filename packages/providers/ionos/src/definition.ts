@@ -6,6 +6,7 @@ import type {
   ProviderSecOps,
 } from "@opscrew/contracts";
 import { isRecord } from "@opscrew/core";
+import declaration from "../declaration.json";
 import { IONOS_CREDENTIALS_HINT, IONOS_ENV, IONOS_TOKEN_MANAGER_URL } from "./client";
 import { IONOS_CREDENTIALS, ionosConnector } from "./connector";
 import { MODULE_FILES } from "./generated/module";
@@ -142,7 +143,7 @@ const SECOPS: ProviderSecOps = {
 /** IONOS Cloud, as OpsCrew creates servers there (ADR 0029). */
 export const definition: CloudProviderDefinition = {
   contractVersion: 1,
-  id: "ionos",
+  id: declaration.id,
   displayName: "IONOS Cloud",
   name: "IONOS",
   serverNoun: "server",
@@ -150,7 +151,9 @@ export const definition: CloudProviderDefinition = {
   sizeNoun: "size",
   consoleUrl: DCD_URL,
   accountUrl: DCD_URL,
-  // No signupUrl: IONOS Cloud sells to businesses, and its sign-up page wasn't read.
+  // IONOS Cloud's own "Try now" link (cloud.ionos.com, read 2026-12-03). It sells to businesses
+  // only, so the page may offer a consultation rather than an account at once.
+  signupUrl: "https://cloud.ionos.com/compute/sign-up",
   pricingUrl: "https://cloud.ionos.com/prices",
   credentials: {
     envVars: Object.values(IONOS_ENV),
@@ -159,7 +162,7 @@ export const definition: CloudProviderDefinition = {
     createUrl: IONOS_CREDENTIALS.createUrl,
     // IONOS documents no format for its tokens.
     tokenRules: [],
-    envPrefixes: ["IONOS"],
+    envPrefixes: declaration.credentials.envPrefixes,
     apiPattern: /api\.ionos\.com|cloudapi\/v6|ionoscloud_/i,
   },
   connector: (deps) => ionosConnector(deps),
@@ -200,7 +203,7 @@ export const definition: CloudProviderDefinition = {
     // IONOS bills by the minute, until the server is deleted; "second" is the closer of the
     // contract's two counts, and differs by under a cent.
     billing: { model: "hourly", counts: "second", setupFee: false },
-    defaultImage: "Ubuntu 24.04",
+    defaultImage: declaration.defaultImage,
     backupPercent: 0,
     // IONOS's backups need an agent on the server and a backup unit; OpsCrew's own data
     // snapshots cover the data instead.
@@ -324,5 +327,23 @@ export const definition: CloudProviderDefinition = {
       tokenHint: (command) => `${IONOS_CREDENTIALS_HINT} Then run \`${command}\` again.`,
     },
     secops: SECOPS,
+  },
+  samples: {
+    location: "de/fra/1",
+    serverType: "vcpu-2-4",
+    monthly: 31.67,
+    pricesIncludeVat: false,
+    // `<data centre id>/<server id>`, found through its data centre's name.
+    server: {
+      id: "11111111-2222-4333-8444-777777777777/11111111-2222-4333-8444-888888888888",
+      status: "running",
+      nameOnly: true,
+    },
+    newServer: {
+      id: "11111111-2222-4333-8444-999999999999/11111111-2222-4333-8444-aaaaaaaaaaaa",
+      ipv4: "198.51.100.90",
+      ipv6: "2001:db8:90::1",
+    },
+    snapshotId: "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff",
   },
 };
