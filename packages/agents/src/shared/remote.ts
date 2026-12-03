@@ -4,6 +4,7 @@ import type {
   RemoteExec,
   RemoteRunOptions,
 } from "@opscrew/contracts";
+import { realSleep } from "@opscrew/core";
 
 export interface SshRemoteExecOptions {
   host: string;
@@ -25,6 +26,30 @@ export interface SshRemoteExecOptions {
   fresh?: boolean;
   /** Seconds between keep-alive probes (`ServerAliveInterval`), for long commands behind NAT. */
   keepAliveSeconds?: number;
+  /** Waits between the tries of a connection that didn't open (tests pass a fake). */
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/** How many times a command is tried when its connection doesn't open, and the waits between. */
+const CONNECT_TRIES = 3;
+const CONNECT_RETRY_MS = 3_000;
+
+/**
+ * ssh's own exit code with its message for a TCP connection that never opened (this computer had
+ * no local port, the server refused it, or there was no route): no session, so nothing ran on
+ * the server and the command is safe to send again, writes included. Each of these fails at
+ * once. A timeout is not one: it waited the whole `ConnectTimeout` already, and a server that is
+ * off would make every command wait three times as long. A drop after the session opened (a
+ * reset, a broken pipe, a closed connection) is never one.
+ */
+function connectionNeverOpened(result: CommandResult): boolean {
+  return (
+    result.exitCode === 255 &&
+    result.stdout === "" &&
+    /^ssh: connect to host \S+ port \d+: (Address already in use|Connection refused|Network is unreachable)/m.test(
+      result.stderr,
+    )
+  );
 }
 
 /**
@@ -81,18 +106,28 @@ export class SshRemoteExec implements RemoteExec {
 
   /**
    * Runs `command` over SSH. `onLine` gets each output line as it arrives, and `signal` stops ssh
-   * (and with it the remote command), as `CommandRunner.run` does.
+   * (and with it the remote command), as `CommandRunner.run` does. When the connection never
+   * opened, the command is sent again, up to {@link CONNECT_TRIES} times in all, and the last
+   * try's answer is returned.
    */
-  run(command: string, options: RemoteRunOptions = {}): Promise<CommandResult> {
-    const { runner, ...rest } = this.#options;
+  async run(command: string, options: RemoteRunOptions = {}): Promise<CommandResult> {
+    const { runner, sleep = realSleep, ...rest } = this.#options;
     const { onLine, signal } = options;
     const sent = remoteInvocation(command, options.input);
-    return runner.run("ssh", [...sshArgs(rest), sent.command], {
-      timeoutMs: options.timeoutMs ?? 60_000,
-      ...(sent.input === undefined ? {} : { input: sent.input }),
-      ...(onLine === undefined ? {} : { onLine: (line, stream) => onLine(stream, line) }),
-      ...(signal === undefined ? {} : { signal }),
-    });
+    const once = () =>
+      runner.run("ssh", [...sshArgs(rest), sent.command], {
+        timeoutMs: options.timeoutMs ?? 60_000,
+        ...(sent.input === undefined ? {} : { input: sent.input }),
+        ...(onLine === undefined ? {} : { onLine: (line, stream) => onLine(stream, line) }),
+        ...(signal === undefined ? {} : { signal }),
+      });
+    let result = await once();
+    for (let tries = 1; tries < CONNECT_TRIES && connectionNeverOpened(result); tries++) {
+      if (signal?.aborted === true) break;
+      await sleep(CONNECT_RETRY_MS);
+      result = await once();
+    }
+    return result;
   }
 }
 

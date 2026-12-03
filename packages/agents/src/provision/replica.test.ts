@@ -262,7 +262,7 @@ describe("provisionReplicas: the copy", () => {
       "The standby of db on server standby streams from server data.",
     ]);
     expect(lines(w, "info")).toEqual([
-      "From the next `opscrew provision`, which publishes the files, DATABASE_REPLICA_URL (and DB_READ_HOST and DB_READ_PORT where the app reads them) name the standby; until then they name db on server data.",
+      "The next `opscrew provision` stores DATABASE_REPLICA_URL (and DB_READ_HOST and DB_READ_PORT where the app reads them) naming the standby, and the app gets them at the deploy after it. Merging that provision's pull request starts one only when it changes the deployment files, not opscrew/plan.yaml alone: otherwise run opscrew-deploy.yml on main in GitHub Actions, or wait for the next push. Until then they name db on server data.",
     ]);
   });
 

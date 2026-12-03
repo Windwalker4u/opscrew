@@ -120,6 +120,11 @@ export interface PublishResult {
    */
   published: boolean;
   pushed: boolean;
+  /**
+   * Every file the pushed branch changes since it left `base`, OpsCrew's earlier runs' too (what
+   * its pull request merges); absent when nothing was pushed or git could not tell.
+   */
+  changed?: string[];
 }
 
 /**
@@ -1403,6 +1408,13 @@ export async function commitAndPropose(
   }
   await git.push(branch, { setUpstream: true });
   result.pushed = true;
+  try {
+    // What the pull request merges, for whether its merge starts a deploy (`mergeDeploysNote`).
+    const from = (await lastFetchedTip(git, base)) ?? base;
+    result.changed = (await changesOf(deps, [`${from}...HEAD`])).map((change) => change.path);
+  } catch {
+    // Unknown (no merge base, a shallow clone): the note then says what it always did.
+  }
   await deps.audit.append({
     kind: "git",
     actor: "opscrew",

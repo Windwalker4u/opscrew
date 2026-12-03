@@ -105,6 +105,25 @@ describe("inspectHost", () => {
     );
   });
 
+  it("says SSH failed, not that the shell is missing, when the connection drops", async () => {
+    const dropped = {
+      host: "203.0.113.10",
+      run: async () => ({
+        exitCode: 255,
+        stdout: "",
+        stderr: "ssh: connect to host 203.0.113.10 port 22: Connection timed out",
+      }),
+    };
+    const failed = await inspectHost(dropped).catch((error: unknown) => error);
+    expect(failed).toBeInstanceOf(Error);
+    expect((failed as Error).message).toBe(
+      "OpsCrew could not reach the server over SSH to read its state.",
+    );
+    expect((failed as { hint?: string }).hint).toBe(
+      "Check that the server is reachable over SSH with your key, then try again.",
+    );
+  });
+
   it("reports the server's own addresses, without container bridges", async () => {
     const fake = new FakeHost();
     const facts = await inspectHost(fake);

@@ -260,3 +260,68 @@ describe.skipIf(shell === undefined)("the bootstrap in a real shell", () => {
     }
   });
 });
+
+describe("SshRemoteExec when the connection doesn't open", () => {
+  const refused = (reason: string) => ({
+    exitCode: 255,
+    stdout: "",
+    stderr: `ssh: connect to host 203.0.113.10 port 22: ${reason}\r\n`,
+  });
+
+  it("tries a command again, 2 to 5 s apart, when ssh couldn't connect, and returns its answer", async () => {
+    const answers = [refused("Address already in use"), refused("Network is unreachable")];
+    const runner = new ScriptedRunner(
+      () => answers.shift() ?? { exitCode: 0, stdout: "ok\n", stderr: "" },
+    );
+    const waits: number[] = [];
+    const remote = new SshRemoteExec({
+      ...target,
+      runner,
+      sleep: async (ms) => {
+        waits.push(ms);
+      },
+    });
+    const result = await remote.run("echo ok > /srv/apps/shop/marker");
+    expect(result).toEqual({ exitCode: 0, stdout: "ok\n", stderr: "" });
+    expect(runner.calls).toHaveLength(3);
+    expect(waits).toHaveLength(2);
+    for (const ms of waits) {
+      expect(ms).toBeGreaterThanOrEqual(2_000);
+      expect(ms).toBeLessThanOrEqual(5_000);
+    }
+  });
+
+  it("never tries again once the session opened: a command that may have started", async () => {
+    for (const stderr of [
+      "client_loop: send disconnect: Connection reset\r\n",
+      "Connection to 203.0.113.10 closed by remote host.\r\n",
+      "client_loop: send disconnect: Broken pipe\r\n",
+    ]) {
+      const runner = new ScriptedRunner(() => ({ exitCode: 255, stdout: "", stderr }));
+      const remote = new SshRemoteExec({ ...target, runner, sleep: async () => undefined });
+      const result = await remote.run("docker compose up -d");
+      expect(result.exitCode).toBe(255);
+      expect(runner.calls, stderr).toHaveLength(1);
+    }
+  });
+
+  it("returns ssh's own answer after three tries, for the caller's plain message", async () => {
+    const runner = new ScriptedRunner(() => refused("Connection refused"));
+    const remote = new SshRemoteExec({ ...target, runner, sleep: async () => undefined });
+    expect(await remote.run("uptime")).toEqual(refused("Connection refused"));
+    expect(runner.calls).toHaveLength(3);
+  });
+});
+
+describe("SshRemoteExec when the connection timed out", () => {
+  it("tries once: the connection waited its whole timeout already", async () => {
+    const runner = new ScriptedRunner(() => ({
+      exitCode: 255,
+      stdout: "",
+      stderr: "ssh: connect to host 203.0.113.10 port 22: Connection timed out\r\n",
+    }));
+    const remote = new SshRemoteExec({ ...target, runner, sleep: async () => undefined });
+    expect((await remote.run("uptime")).exitCode).toBe(255);
+    expect(runner.calls).toHaveLength(1);
+  });
+});

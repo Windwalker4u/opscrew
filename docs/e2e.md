@@ -4873,17 +4873,35 @@ was. Then list the Hetzner project: no server, SSH key or firewall of the app ma
 
 ## PostgreSQL standby
 
-Feature 057's pass, run by hand: no test file runs it. It adds a standby to a deployed app's
-PostgreSQL on a second throwaway server, checks the copy, the readings and the read variables, then
-switches to the standby and copies the old primary back as the new standby, as a user does with
-[the guide](guide/databases.md#read-replicas-and-a-standby). Its results go into
+Feature 057's pass. `packages/cli/test/live/standby.test.ts`, with `OPSCREW_E2E_STANDBY=1`, runs
+steps 1 to 9 below on `examples/nextjs-postgres`; step 10 is run by hand. It adds a standby to a
+deployed app's PostgreSQL on a second throwaway server, checks the copy, the readings and the read
+variables, then switches to the standby and copies the old primary back as the new standby, as a
+user does with [the guide](guide/databases.md#read-replicas-and-a-standby). Its results go into
 [the coverage page](e2e-coverage.md#live-results). The Docker test covers the same commands on one
-machine; this pass adds two real servers, their private network and the deploy workflow.
+machine; this pass adds the real servers, their private network and the deploy workflow.
 
 **What it needs:** a Hetzner token (three throwaway servers: the app's, the primary's and the
-standby's, for an hour or two, a few cents), a GitHub repository with GitHub Actions, and a
-Cloudflare token for the app's domain if the app has one. The cross-provider run needs a second
-provider's token too and is the pass's last part.
+standby's, for about 70 minutes, a few cents) and a throwaway GitHub repository with GitHub
+Actions. The test runs without Cloudflare; with `OPSCREW_E2E_STANDBY_CLOUDFLARE=1`, it puts the app
+behind Cloudflare on the run's own hostname, with `OPSCREW_E2E_CLOUDFLARE_TOKEN` and
+`OPSCREW_E2E_DOMAIN`. The cross-provider part needs a second provider's token too and is the
+pass's last part.
+
+As a script, the test makes the standby's first copy with `db replica rebuild`, approved by its
+hash: provision's copy runs commands on the servers, which only a terminal approves. So does the
+drop of a removed standby's slot. When a pull request of provision changes only
+`opscrew/plan.yaml`, its merge starts no deploy, and the test runs the deploy on `main`.
+
+```bash
+pnpm --filter opscrew build
+cd packages/cli
+OPSCREW_E2E_STANDBY=1 OPSCREW_E2E_HCLOUD_TOKEN=… OPSCREW_E2E_GITHUB_REPO=you/opscrew-e2e-c \
+  OPSCREW_E2E_GITHUB_TOKEN=… OPSCREW_TEST_TMP=D:/opscrew-test-tmp OPSCREW_TOFU_BIN=… \
+  npx vitest run test/live/standby.test.ts
+```
+
+Measured: 71 minutes (run 13, 2026-12-03).
 
 The steps:
 
@@ -4895,10 +4913,11 @@ The steps:
    one restart and the first copy's size. Merge and deploy: `db` restarts once, and the standby's
    server runs its `db` stopped (no copy yet).
 3. **The copy.** Run provision again: one approval for the copy, then OpsCrew waits for
-   `streaming` and records `deployment.replicas.db`. `opscrew status` shows the standby streaming
-   with its lag; `opscrew advise` proposes nothing. Publish (provision, merge): the app's
-   `DATABASE_REPLICA_URL` names the standby, and a row written on the primary is read through it
-   within seconds.
+   `streaming` and records `deployment.replicas.db` (in a script, provision refuses the copy and
+   names the terminal; the rebuild copies it). After `verify` recorded the first deploy,
+   `opscrew status` shows the standby streaming with its lag; `opscrew advise` proposes nothing.
+   Then provision, merge and a deploy: the app's `DATABASE_REPLICA_URL` names the standby, and a
+   row written on the primary is read through it within seconds.
 4. **The network.** From the app's server the standby's 5432 answers; from a server outside the
    private network neither database answers.
 5. **The cap.** Stop the standby's `db` and write enough on the primary to pass `unreserved` (or set

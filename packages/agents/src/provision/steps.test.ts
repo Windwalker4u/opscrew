@@ -1,8 +1,10 @@
 import { OpsCrewError } from "@opscrew/core";
-import { DeployPlanSchema } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { splitPlan } from "../network/__fixtures__/plans";
 import { createTestPhaseDeps, testPlan } from "../testing";
-import { deploymentRecord, pausedMergeNote, reportPausedMerge } from "./steps";
+import { requireDesignedPlacement } from "./servers";
+import { deploymentRecord, mergeDeploysNote, pausedMergeNote, reportPausedMerge } from "./steps";
 
 const PINNED = {
   reason: "rollback",
@@ -125,5 +127,56 @@ describe("deploymentRecord's cost times (031 US4)", () => {
     const plan = { ...base, cost: { ...base.cost, monthly: eur(5.49), breakdown: [server] } };
     const recorded = deploymentRecord(deps, { plan, url: undefined, iac, approvals: [] })(false);
     expect(recorded.cost.breakdown).toEqual([server]);
+  });
+});
+
+describe("deploymentRecord's placement", () => {
+  const applied = { planHash: "a".repeat(64), applied: true };
+
+  it("records where each service runs at the deployment's first apply, so the run after it plans no move", async () => {
+    const deps = await createTestPhaseDeps();
+    const plan = splitPlan() as DeployPlan;
+    const recorded = deploymentRecord(deps, { plan, url: undefined, iac: applied, approvals: [] })(
+      false,
+    );
+    expect(recorded.deployment.placement).toEqual({ db: "data" });
+    expect(() => requireDesignedPlacement(recorded, "opscrew provision")).not.toThrow();
+  });
+
+  it("keeps a deployed app's placement as it is on a later apply", async () => {
+    const deps = await createTestPhaseDeps();
+    const base = splitPlan() as DeployPlan;
+    const plan = { ...base, deployment: { lastApplyAt: "2026-10-12T08:00:00.000Z" } };
+    const recorded = deploymentRecord(deps, { plan, url: undefined, iac: applied, approvals: [] })(
+      false,
+    );
+    expect(recorded.deployment.placement).toBeUndefined();
+  });
+});
+
+describe("mergeDeploysNote", () => {
+  const plan = testPlan();
+  const pr = "https://github.com/acme/shop/pull/7";
+  const opened = { branch: "opscrew/deploy-setup", base: "main", published: true, pushed: true };
+  const filter = ["**", "!opscrew/**", "opscrew/runtime/compose.yaml"];
+
+  it("says merging deploys when the pull request changes a file the deploy reads", () => {
+    const published = { ...opened, prUrl: pr, changed: ["opscrew/runtime/compose.yaml"] };
+    expect(mergeDeploysNote(plan, published, true, { pushPaths: filter })).toBe(
+      `Merging ${pr} deploys the app.`,
+    );
+    // Without the workflow's filter, or the pull request's files, every merge counts.
+    expect(mergeDeploysNote(plan, published, true)).toBe(`Merging ${pr} deploys the app.`);
+    const unknown = { ...opened, prUrl: pr };
+    expect(mergeDeploysNote(plan, unknown, true, { pushPaths: filter })).toBe(
+      `Merging ${pr} deploys the app.`,
+    );
+  });
+
+  it("says a merge of only what the deploy doesn't read starts none, and how the change reaches the app", () => {
+    const published = { ...opened, prUrl: pr, changed: ["opscrew/plan.yaml"] };
+    expect(mergeDeploysNote(plan, published, true, { pushPaths: filter })).toBe(
+      `Merging ${pr} records the change but starts no deploy, since it changes none of the files the deploy reads. The app gets it at the next deploy: run opscrew-deploy.yml on main in GitHub Actions, or wait for the next push.`,
+    );
   });
 });

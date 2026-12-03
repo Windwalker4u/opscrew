@@ -221,7 +221,8 @@ export class NonInteractiveApprovalHandler implements ApprovalHandler {
       return undefined;
     }
     if (!APPROVE_BY_HASH_KINDS.includes(request.kind) && !isPostgresRehearsalRequest(request)) {
-      return `"${request.title}" needs a human approval and this run is not interactive. ${RUN_INTERACTIVELY}`;
+      // No --approve hash grants this kind, so the reason offers only the terminal.
+      return `"${request.title}" needs a human approval and this run is not interactive. Run the command in an interactive terminal to review and approve it.`;
     }
     if (request.allowDestroy === true || request.confirmPhrase !== undefined) {
       return "This plan deletes or replaces resources, which needs a typed confirmation. Run the command in an interactive terminal to approve it.";

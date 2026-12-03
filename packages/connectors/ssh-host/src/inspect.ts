@@ -1209,6 +1209,14 @@ export async function inspectHost(
     privilege === "root" || privilege === "sudo" ? asRoot(privilege, script) : asLogin(script);
   const result = await run(remote, { command }, 180_000);
   if (!result.stdout.includes(SECTION_MARK)) {
+    // SSH's own exit code: the connection failed, so the login's shell is not the cause.
+    if (result.exitCode === 255) {
+      throw new OpsCrewError(
+        "COMMAND_FAILED",
+        "OpsCrew could not reach the server over SSH to read its state.",
+        { hint: "Check that the server is reachable over SSH with your key, then try again." },
+      );
+    }
     throw new OpsCrewError("COMMAND_FAILED", "OpsCrew could not read the server's state.", {
       hint: "Check that the login has a POSIX shell (sh, bash or zsh) and try again.",
     });

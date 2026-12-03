@@ -251,6 +251,7 @@ import {
   stagePostgres,
 } from "./postgres-rebuild-stage";
 import { type RecoveryCopy, requireDeployCheckout } from "./publish";
+import { workflowPushPaths } from "./push-paths";
 import {
   committedTfvars,
   deploymentFiles,
@@ -2121,9 +2122,17 @@ async function provisionFlow(
         });
   plan = published.plan;
   // No first deploy for a preview environment: its previews come from pull requests.
+  const pushPaths = previews
+    ? undefined
+    : await workflowPushPaths(deps.paths.root, plan.cicd.workflowPath);
   const merge = previews
     ? previewsMergeNote(plan, published.published)
-    : mergeDeploysNote(plan, published.published, options.secrets !== false);
+    : mergeDeploysNote(
+        plan,
+        published.published,
+        options.secrets !== false,
+        pushPaths === undefined ? {} : { pushPaths },
+      );
   if (secretsStored && merge !== undefined) deps.reporter.info(merge);
   // A server at home: the router's settings, then the check from outside the home.
   for (const line of homeProvisionLines(plan, ownRun?.home)) deps.reporter.info(line);
