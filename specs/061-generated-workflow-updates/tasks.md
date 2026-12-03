@@ -20,7 +20,7 @@
 
 ## Wave 1
 
-- [ ] T6101 (lead) Contracts and the pins files
+- [x] T6101 (lead) Contracts and the pins files
   - **Owns:** `packages/contracts/src/safety.ts`, `packages/contracts/src/managed-provider.ts`,
     `packages/core/src/approvals.ts` and their tests; `.github/workflows/opscrew-template-pins.yml`,
     `.github/dependabot.yml`.
@@ -29,7 +29,7 @@
     design 4's optional `workflowTemplate`; design 8's two files with every `ACTIONS` pin.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/contracts --filter=@opscrew/core`.
 
-- [ ] T6102 The marker module
+- [x] T6102 The marker module
   - **Owns:** `packages/iac-templates/src/markers/**`, `packages/iac-templates/src/index.ts`.
   - **Reads:** design 1; `pins.ts`, `pins-carry.ts` (`keepNewerPins`, `ACTION_PIN`).
   - **Depends:** none.

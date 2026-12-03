@@ -101,8 +101,9 @@ commits with version comments, matching core's pins.
 
 - A file with a marker from a newer OpsCrew than the one running: provision says so and leaves it
   unless the user approves the older render.
-- A marker line edited or removed by hand: the file counts as edited or unknown, never as
-  recognized.
+- A marker line edited or removed by hand: the file is read as having no marker, so it counts as
+  recognized only when the rest equals the current render exactly (overwriting it loses nothing),
+  else as unknown. A marker that still parses but whose digest no longer matches counts as edited.
 - CRLF line endings: ignored when hashing, as the existing comparison does.
 - GitLab, Forgejo, Gitea and Azure DevOps: the marker, the classification and the check work the
   same; the after-merge check (User Story 4) says "not checked" there.

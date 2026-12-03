@@ -82,6 +82,26 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
     one; until then, the MCP entry plus the skills where it reads them.
   - **Antigravity:** the IDE and its CLI both get 051's plugin. Check both.
   - **Each app:** a live check, a guide section, and its row in `docs/e2e-coverage.md`.
+- **`066` A declared app as input to the setup** (the founder, 2026-12-03; first of three, in this
+  order). Today design derives the services, variables and storage from analysing the repository
+  and keeps only some of the user's edits (port, health route, release command, service options).
+  A user or a tool can now hand analyse, interview and design a plan fragment (the app's services,
+  variables, storage, builder and health probe). Design takes it as given, and analysis fills only
+  what it leaves out. The fragment validates against the published `plan.schema.json`, so ready-made
+  app definitions can be deployed as they are.
+- **`067` Public ports outside the web edge** (the founder, 2026-12-03). Today an app has one web
+  process with one HTTP port behind the edge, and no other public port. An app can now declare
+  extra public TCP and UDP ports (mail's 25, 465, 587, 143 and 993, or a game's UDP port).
+  OpenTofu and the server firewall open them through the plan and its hash approval. What a port
+  needs from the user, such as mail's reverse DNS (PTR) record at the provider, is reported as
+  steps for them.
+- **`068` Apps without a web process** (the founder, 2026-12-03). Today `app.port` and
+  `app.healthPath` are required. A worker-only app, such as a chat bot, can now run with a health
+  check that isn't HTTP (the process is running, or a command succeeds), and with no edge or
+  domain.
+- **Later, when needed:** more than one persistent folder per app; database settings under
+  app-specific variable names; containers from images outside OpsCrew's service catalog.
+
 
 ## 019 Rollback
 
