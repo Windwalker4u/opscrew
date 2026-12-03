@@ -164,6 +164,7 @@ import {
   sshFirewallRules,
   sshSources,
 } from "./ssh-firewall";
+import { tailscaleMeshStepScripts } from "./tailscale";
 import {
   type AccessMode,
   AccessModeSchema,
@@ -5120,6 +5121,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return networkScripts(plan, step);
     case "network-filter":
       return networkFilterScripts(plan, step);
+    case "tailscale-mesh":
+      return tailscaleMeshStepScripts(step);
     case "public-ssh":
       return publicSshScripts(step);
     case "grant":

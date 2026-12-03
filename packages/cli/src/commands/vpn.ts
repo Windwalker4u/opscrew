@@ -4,6 +4,7 @@ import {
   vpnAdd,
   vpnGrant,
   vpnList,
+  vpnMesh,
   vpnRemove,
   vpnRevoke,
 } from "@opscrew/agents";
@@ -94,6 +95,17 @@ interface AddFlags extends VpnFlags {
 interface GrantFlags extends VpnFlags {
   full?: boolean;
   yesFullAccess?: boolean;
+}
+
+interface MeshFlags extends VpnFlags {
+  controlUrl?: string;
+  tag?: string[];
+  operatorTag?: string[];
+  acceptDns?: boolean;
+  policy?: boolean;
+  headscaleConfig?: boolean;
+  planOnly?: boolean;
+  remove?: boolean;
 }
 
 /**
@@ -194,5 +206,70 @@ export function register(program: Command, ctx: CliContext): void {
   ).action(async (device: string, service: string, flags: VpnFlags) => {
     const deps = await vpnDeps(ctx, flags, `vpn revoke ${device} ${service}`);
     await vpnRevoke(deps, device, service, { services: servicesOf(ctx).vpn ?? {} });
+  });
+
+  addVpnOptions(
+    vpn
+      .command("mesh <provider>")
+      .description(
+        "Configure a Tailscale or self-hosted Headscale private mesh network and join servers via a hash-approved host plan (reads auth key from OPSCREW_MESH_AUTHKEY, TS_AUTHKEY, or a hidden prompt)",
+      )
+      .option(
+        "--control-url <url>",
+        "HTTPS URL of your self-hosted Headscale control plane (required for headscale)",
+      )
+      .option("--tag <tag>", "Server ACL tag such as tag:opscrew-app (repeatable)", collect)
+      .option(
+        "--operator-tag <tag>",
+        "Operator device ACL tag such as tag:opscrew-ops (repeatable)",
+        collect,
+      )
+      .option("--accept-dns", "Allow servers to accept mesh DNS settings (default off)")
+      .option("--policy", "Print the generated least-privilege HuJSON ACL policy")
+      .option(
+        "--headscale-config",
+        "Print the generated self-hosted Headscale config.yaml and compose.yaml",
+      )
+      .option("--plan-only", "Save mesh settings and show host plans without applying them")
+      .option("--remove", "Leave the mesh network on every server and clear network.mesh"),
+  ).action(async (provider: string, flags: MeshFlags) => {
+    if (provider !== "tailscale" && provider !== "headscale") {
+      throw new Error(`Unknown mesh provider "${provider}". Choose "tailscale" or "headscale".`);
+    }
+    const deps = await vpnDeps(ctx, flags, `vpn mesh ${provider}`);
+    const prompts = promptsOf(ctx);
+    const result = await vpnMesh(deps, {
+      provider,
+      ...(flags.controlUrl !== undefined ? { controlUrl: flags.controlUrl } : {}),
+      ...(flags.tag !== undefined && flags.tag.length > 0 ? { tags: flags.tag } : {}),
+      ...(flags.operatorTag !== undefined && flags.operatorTag.length > 0
+        ? { operatorTags: flags.operatorTag }
+        : {}),
+      ...(flags.acceptDns === true ? { acceptDns: true } : {}),
+      ...(flags.planOnly === true ? { planOnly: true } : {}),
+      ...(flags.remove === true ? { remove: true } : {}),
+      readAuthKey: async () => {
+        const fromEnv = ctx.env.OPSCREW_MESH_AUTHKEY ?? ctx.env.TS_AUTHKEY;
+        if (fromEnv !== undefined && fromEnv.trim() !== "") return fromEnv;
+        if (!ctx.isInteractive) return undefined;
+        const entered = await prompts.password({
+          message: `Pre-auth key for ${provider === "headscale" ? "Headscale" : "Tailscale"} (never saved to disk)`,
+        });
+        return prompts.isCancel(entered) ? undefined : String(entered);
+      },
+      services: servicesOf(ctx).vpn ?? {},
+    });
+    if (flags.policy === true && result.aclPolicy !== "") {
+      ctx.stdout(`\n# Least-privilege mesh ACL policy (HuJSON)\n${result.aclPolicy}`);
+    }
+    if (
+      flags.headscaleConfig === true &&
+      result.headscaleConfig !== undefined &&
+      result.headscaleCompose !== undefined
+    ) {
+      ctx.stdout(
+        `\n# Headscale config.yaml\n${result.headscaleConfig}\n# Headscale compose.yaml\n${result.headscaleCompose}`,
+      );
+    }
   });
 }

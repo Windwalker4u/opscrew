@@ -37,6 +37,8 @@ export interface VpnServices {
   keys?: KeyMaker;
   /** Reads WireGuard on the servers for `vpn list` (default the host adapter's `readWireGuard`). */
   readWireGuard?: ReadNetworkServices["readWireGuard"];
+  /** Reads Tailscale/Headscale status on the servers (default `readTailscaleStatus`). */
+  readTailscaleStatus?: ReadNetworkServices["readTailscaleStatus"];
   /**
    * The look at the server OpsCrew created for apps from other repositories that share it (default:
    * SSH with the deploy key and ssh-host's `inspectHost`).

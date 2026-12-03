@@ -3120,6 +3120,80 @@
               }
             ]
           }
+        },
+        "mesh": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "const": "tailscale"
+                },
+                "tailnet": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "tags": {
+                  "minItems": 1,
+                  "maxItems": 16,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^tag:[a-z][a-z0-9-]{0,47}$"
+                  }
+                },
+                "operatorTag": {
+                  "type": "string",
+                  "pattern": "^tag:[a-z][a-z0-9-]{0,47}$"
+                },
+                "acceptDns": {
+                  "default": false,
+                  "type": "boolean"
+                }
+              },
+              "required": ["provider", "tags"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "const": "headscale"
+                },
+                "controlUrl": {
+                  "type": "string",
+                  "format": "uri"
+                },
+                "version": {
+                  "default": "v0.28.0",
+                  "type": "string",
+                  "pattern": "^v?\\d+\\.\\d+\\.\\d+$"
+                },
+                "tags": {
+                  "minItems": 1,
+                  "maxItems": 16,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^tag:[a-z][a-z0-9-]{0,47}$"
+                  }
+                },
+                "operatorTag": {
+                  "type": "string",
+                  "pattern": "^tag:[a-z][a-z0-9-]{0,47}$"
+                },
+                "acceptDns": {
+                  "default": false,
+                  "type": "boolean"
+                }
+              },
+              "required": ["provider", "controlUrl", "tags"],
+              "additionalProperties": false
+            }
+          ]
         }
       },
       "required": ["range", "members"],

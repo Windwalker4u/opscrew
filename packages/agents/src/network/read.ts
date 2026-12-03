@@ -1,4 +1,10 @@
-import { probePrivilege, readWireGuard, type WireGuardPeer } from "@opscrew/connector-ssh-host";
+import {
+  probePrivilege,
+  readTailscaleStatus,
+  readWireGuard,
+  type TailscaleStatus,
+  type WireGuardPeer,
+} from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { IMAGES } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, networkInterface, readArtifact } from "@opscrew/plan-schema";
@@ -32,6 +38,8 @@ export interface NetworkLink {
 export interface ReadNetworkServices {
   /** Reads a server's interface (default the host adapter's `readWireGuard`). */
   readWireGuard?: typeof readWireGuard;
+  /** Reads a server's Tailscale/Headscale mesh status (default `readTailscaleStatus`). */
+  readTailscaleStatus?: typeof readTailscaleStatus;
   /**
    * The shell on a server (default `serverRemote`, with the owner's login for the monitoring
    * server another environment owns).
@@ -90,6 +98,71 @@ async function memberRemote(
  * environment's login. A server that cannot be reached or read throws nothing: its links are down,
  * with the reason `unreachable`, or `no-root` when its login cannot become root. Reads only.
  */
+/** Reads links for a plan configured with Tailscale or Headscale (`plan.network.mesh`). */
+async function readMeshLinks(
+  deps: EngineDeps,
+  plan: DeployPlan,
+  services: ReadNetworkServices,
+): Promise<NetworkLink[]> {
+  const network = plan.network;
+  if (network === undefined) return [];
+  const remoteOf = services.remote ?? ((server: string) => memberRemote(deps, plan, server));
+  const readStatus = services.readTailscaleStatus ?? readTailscaleStatus;
+  const now = deps.clock.now().getTime();
+  const links: NetworkLink[] = [];
+  for (const member of network.members) {
+    let status: TailscaleStatus | undefined;
+    try {
+      const remote = await remoteOf(member.name);
+      status = await readStatus(remote);
+    } catch {
+      status = undefined;
+    }
+    const expected = [
+      ...network.members
+        .filter((m) => m.name !== member.name)
+        .map((m) => ({
+          name: m.name,
+          hostnames: new Set([`${plan.app.name}-${m.name}`, m.name]),
+          kind: "server" as const,
+        })),
+      ...network.devices.map((d) => ({
+        name: d.name,
+        hostnames: new Set([d.name]),
+        kind: "device" as const,
+      })),
+    ];
+    for (const peer of expected) {
+      if (status === undefined) {
+        links.push({
+          from: member.name,
+          to: peer.name,
+          kind: peer.kind,
+          up: false,
+          reason: "unreachable",
+        });
+        continue;
+      }
+      const match = status.peers.find((p) => peer.hostnames.has(p.hostname));
+      const age =
+        match?.lastHandshake === undefined
+          ? undefined
+          : Math.max(0, Math.floor((now - match.lastHandshake.getTime()) / 1000));
+      const up =
+        status.backendState === "Running" &&
+        (match?.online === true || (age !== undefined && age < HANDSHAKE_FRESH_SECONDS));
+      links.push({
+        from: member.name,
+        to: peer.name,
+        kind: peer.kind,
+        up,
+        ...(age !== undefined ? { handshakeAgeSeconds: age } : {}),
+      });
+    }
+  }
+  return links;
+}
+
 export async function readNetwork(
   deps: EngineDeps,
   plan: DeployPlan,
@@ -97,6 +170,9 @@ export async function readNetwork(
 ): Promise<NetworkLink[]> {
   const network = plan.network;
   if (network === undefined) return [];
+  if (network.mesh !== undefined) {
+    return readMeshLinks(deps, plan, services);
+  }
   const remoteOf = services.remote ?? ((server: string) => memberRemote(deps, plan, server));
   const read = services.readWireGuard ?? readWireGuard;
   /** The pings' round trips by server; `undefined` when the app's server could not be reached. */

@@ -62,10 +62,62 @@ function isNetworkRange(range: string): boolean {
   return size === "24" && ipv4Number(base) % 256 === 0 && inPrivateNetworks(base);
 }
 
+/** A Tailscale / Headscale ACL tag such as `tag:opscrew-shop`. */
+export const MeshTagSchema = z.string().regex(/^tag:[a-z][a-z0-9-]{0,47}$/, {
+  message:
+    "must be a Tailscale/Headscale tag starting with tag: followed by lower-case letters, digits or hyphens (such as tag:opscrew-shop)",
+});
+
+/** Pinned Headscale release tag (e.g. `v0.28.0`). */
+export const HeadscaleVersionSchema = z.string().regex(/^v?\d+\.\d+\.\d+$/, {
+  message: "must be a pinned semantic version such as v0.28.0",
+});
+
+/**
+ * Optional Tailscale or self-hosted Headscale mesh overlay (`network.mesh`, Feature 056 / #82).
+ * Never holds auth keys or pre-auth keys: those are supplied at apply time only via stdin.
+ */
+export const MeshConfigSchema = z.discriminatedUnion("provider", [
+  z.strictObject({
+    provider: z.literal("tailscale"),
+    /** Optional tailnet display name (never a secret). */
+    tailnet: z.string().min(1).max(128).optional(),
+    /** ACL tags advertised by servers joining the tailnet (e.g. `tag:opscrew-shop`). */
+    tags: z.array(MeshTagSchema).min(1).max(16),
+    /** Optional operator device tag allowed to reach servers over SSH and dashboards. */
+    operatorTag: MeshTagSchema.optional(),
+    /** Whether servers accept Tailscale MagicDNS (default false to keep host DNS untouched). */
+    acceptDns: z.boolean().default(false),
+  }),
+  z.strictObject({
+    provider: z.literal("headscale"),
+    /** HTTPS URL of the user's self-hosted Headscale coordination server. */
+    controlUrl: z
+      .string()
+      .url()
+      .refine((u) => u.startsWith("https://"), {
+        message: "Headscale controlUrl must start with https://",
+      }),
+    /** Pinned Headscale version used when rendering self-hosted Headscale assets. */
+    version: HeadscaleVersionSchema.default("v0.28.0"),
+    /** ACL tags advertised by servers joining the Headscale tailnet. */
+    tags: z.array(MeshTagSchema).min(1).max(16),
+    /** Optional operator device tag allowed to reach servers over SSH and dashboards. */
+    operatorTag: MeshTagSchema.optional(),
+    /** Whether servers accept Headscale MagicDNS (default false). */
+    acceptDns: z.boolean().default(false),
+  }),
+]);
+export type MeshConfig = z.output<typeof MeshConfigSchema>;
+
+/** Linux tunnel interface created by `tailscaled` for Tailscale and Headscale meshes. */
+export const TAILSCALE_INTERFACE = "tailscale0";
+
 /**
  * `plan.network`: one WireGuard network per app and environment, a full mesh between its servers
- * that the user's devices join. Only public keys: every private key stays on this computer and its
- * own server or device.
+ * that the user's devices join, with optional Tailscale or self-hosted Headscale mesh coordination
+ * (`mesh`). Only public keys and non-secret mesh metadata: every private key and auth key stays
+ * out of git, plans, logs, and Terraform state.
  */
 export const NetworkSchema = z.strictObject({
   /** A `/24` inside 10.200.0.0/13, such as `10.200.4.0/24`. */
@@ -115,6 +167,8 @@ export const NetworkSchema = z.strictObject({
    * which `opscrew secure --open-public-ssh` restores.
    */
   publicSshAllowedCidrs: z.array(z.union([z.cidrv4(), z.cidrv6()])).optional(),
+  /** Optional Tailscale or self-hosted Headscale mesh backend beside plain WireGuard (056). */
+  mesh: MeshConfigSchema.optional(),
 });
 
 /**
@@ -273,6 +327,17 @@ export function hasRemoteAppCopies(plan: {
 /** A network member's WireGuard interface on its server: `wg-opscrew<port - 51820>`. */
 export function networkInterface(member: { port: number }): string {
   return `wg-opscrew${member.port - FIRST_PORT}`;
+}
+
+/**
+ * The private network interface SSH stays open on when public SSH is closed: `tailscale0` when
+ * `network.mesh` (Tailscale or Headscale) is configured, else the member's WireGuard interface.
+ */
+export function networkSshInterface(
+  network: Pick<Network, "mesh"> | undefined,
+  member: { port: number },
+): string {
+  return network?.mesh !== undefined ? TAILSCALE_INTERFACE : networkInterface(member);
 }
 
 /** What {@link checkPlacement} reads of a plan. */

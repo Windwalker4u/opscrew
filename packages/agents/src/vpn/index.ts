@@ -23,4 +23,9 @@ export {
   type VpnListResult,
   vpnList,
 } from "./list";
+export {
+  type VpnMeshOptions,
+  type VpnMeshResult,
+  vpnMesh,
+} from "./mesh";
 export type { VpnServices } from "./servers";

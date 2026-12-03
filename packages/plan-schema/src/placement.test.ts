@@ -12,14 +12,17 @@ import {
   ExtraServerSchema,
   GRANTABLE_KINDS,
   inPrivateNetworks,
+  MeshConfigSchema,
   MoveSchema,
   NetworkSchema,
   networkInterface,
+  networkSshInterface,
   parseArtifact,
   ServerNameSchema,
   serializeArtifact,
   serverOfService,
   servicesOn,
+  TAILSCALE_INTERFACE,
   VpsProviderSchema,
   WireGuardKeySchema,
 } from "./index";
@@ -778,5 +781,86 @@ describe("033 worker copies local-storage refusals", () => {
         message: expect.stringContaining("storage.files"),
       }),
     );
+  });
+});
+
+describe("056 Tailscale and Headscale private mesh network", () => {
+  it("parses Tailscale and Headscale mesh configs with defaults and refuses invalid shapes", () => {
+    expect(MeshConfigSchema.parse({ provider: "tailscale", tags: ["tag:opscrew-app"] })).toEqual({
+      provider: "tailscale",
+      tags: ["tag:opscrew-app"],
+      acceptDns: false,
+    });
+
+    expect(
+      MeshConfigSchema.parse({
+        provider: "headscale",
+        controlUrl: "https://headscale.example.com",
+        tags: ["tag:opscrew-app"],
+        operatorTag: "tag:opscrew-admin",
+      }),
+    ).toEqual({
+      provider: "headscale",
+      controlUrl: "https://headscale.example.com",
+      version: "v0.28.0",
+      tags: ["tag:opscrew-app"],
+      operatorTag: "tag:opscrew-admin",
+      acceptDns: false,
+    });
+
+    // Headscale requires HTTPS controlUrl
+    expect(
+      MeshConfigSchema.safeParse({ provider: "headscale", tags: ["tag:opscrew-app"] }).success,
+    ).toBe(false);
+    expect(
+      MeshConfigSchema.safeParse({
+        provider: "headscale",
+        controlUrl: "http://headscale.example.com",
+        tags: ["tag:opscrew-app"],
+      }).success,
+    ).toBe(false);
+    // Tailscale refuses a custom controlUrl
+    expect(
+      MeshConfigSchema.safeParse({
+        provider: "tailscale",
+        controlUrl: "https://headscale.example.com",
+        tags: ["tag:opscrew-app"],
+      }).success,
+    ).toBe(false);
+    // Auth keys or unknown fields are never permitted in plan.yaml
+    expect(
+      MeshConfigSchema.safeParse({
+        provider: "tailscale",
+        tags: ["tag:opscrew-app"],
+        authKey: "not-allowed",
+      }).success,
+    ).toBe(false);
+    // Missing or malformed tags are rejected
+    expect(MeshConfigSchema.safeParse({ provider: "tailscale" }).success).toBe(false);
+    expect(
+      MeshConfigSchema.safeParse({
+        provider: "tailscale",
+        tags: ["opscrew-app"],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("round-trips network.mesh through DeployPlanSchema and selects tailscale0 for SSH", async () => {
+    const withMesh = await withNetwork((n) => ({
+      ...n,
+      mesh: {
+        provider: "headscale",
+        controlUrl: "https://hs.example.com",
+        tags: ["tag:opscrew-shop"],
+        operatorTag: "tag:opscrew-ops",
+      },
+    }));
+    const parsed = DeployPlanSchema.parse(withMesh);
+    expect(parsed.network?.mesh?.provider).toBe("headscale");
+    if (parsed.network?.mesh?.provider === "headscale") {
+      expect(parsed.network.mesh.version).toBe("v0.28.0");
+    }
+    expect(networkSshInterface(parsed.network, { port: 51820 })).toBe(TAILSCALE_INTERFACE);
+    expect(networkSshInterface({ mesh: undefined }, { port: 51821 })).toBe("wg-opscrew1");
   });
 });

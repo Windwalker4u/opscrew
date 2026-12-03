@@ -23,6 +23,12 @@ const SourceSchema = z
   });
 
 /**
+ * The network interface on which SSH stays reachable when public SSH is closed: either OpsCrew's
+ * WireGuard interface (`wg-opscrew<N>`) or the Tailscale/Headscale mesh interface (`tailscale0`).
+ */
+export const PublicSshInterfaceSchema = z.union([NetworkInterfaceSchema, z.literal("tailscale0")]);
+
+/**
  * The `public-ssh` step's parameters (contracts/split-placement.md "ssh-host"): open or close
  * public SSH, the network's interface (whose SSH rule stays), the sources that may reach SSH when
  * it is open (`security.sshAllowedCidrs`), the port SSH answers on, and whether OpsCrew created
@@ -31,7 +37,7 @@ const SourceSchema = z
 export const PublicSshParamsSchema = z
   .strictObject({
     open: z.boolean(),
-    interface: NetworkInterfaceSchema,
+    interface: PublicSshInterfaceSchema,
     allowedCidrs: z.array(SourceSchema),
     sshPort: z.int().min(1).max(65535),
     cloudServer: z.boolean(),

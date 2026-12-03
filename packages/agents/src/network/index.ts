@@ -18,7 +18,7 @@ export {
 } from "./apply";
 export { deviceConfig } from "./device";
 export { hasPublicAddress, PREVIOUS_MEMBER, publicEndpoints } from "./endpoints";
-export { networkHostPlan, publicSshHostPlan } from "./host-plans";
+export { networkHostPlan, publicSshHostPlan, tailscaleMeshHostPlan } from "./host-plans";
 export { serverNetworkInputs } from "./inputs";
 export { type KeyMaker, type WireGuardKeyPair, x25519KeyPair } from "./keys";
 export { type MonitoringOwner, monitoringOwner } from "./owner";

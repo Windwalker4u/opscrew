@@ -38,7 +38,10 @@ const PHASE = "secure";
 
 /** The services of closing and opening public SSH; each defaults to the real one, fakes in tests. */
 export interface PublicSshServices
-  extends Pick<VpnServices, "remote" | "host" | "readWireGuard" | "otherApps"> {
+  extends Pick<
+    VpnServices,
+    "remote" | "host" | "readWireGuard" | "readTailscaleStatus" | "otherApps"
+  > {
   /**
    * The infrastructure plan, the workflow and the check rendered again, and the deploy-setup pull
    * request (default `runProvision`).

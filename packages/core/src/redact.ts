@@ -69,6 +69,8 @@ export const TOKEN_PATTERNS = {
     /aws_?secret_?access_?key["']?\s*[=:]\s*["']?([A-Za-z0-9/+=]{40})(?![A-Za-z0-9/+=])/gi,
   "stripe-secret-key": /(?<![A-Za-z0-9_])(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}/g,
   "slack-token": /(?<![A-Za-z0-9_-])xox[abposr]-[A-Za-z0-9-]{10,}/g,
+  /** Tailscale auth, API, and OAuth client keys (`tskey-auth-...`, `tskey-api-...`, `tskey-client-...`). */
+  "tailscale-key": /(?<![A-Za-z0-9_-])tskey-(?:auth|api|client)-[A-Za-z0-9_-]{16,}/g,
   jwt: /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{10,}(?![A-Za-z0-9_-])/g,
   /**
    * `AIza` and 35 of `[0-9A-Za-z_-]`. A dash beside the key separates it (`x-AIza…`); a letter,
@@ -100,6 +102,7 @@ export const DEFAULT_REDACTION_RULES: readonly RedactionRule[] = [
   { id: "aws-secret-access-key", pattern: TOKEN_PATTERNS["aws-secret-access-key"], group: 1 },
   { id: "stripe-secret-key", pattern: TOKEN_PATTERNS["stripe-secret-key"] },
   { id: "slack-token", pattern: TOKEN_PATTERNS["slack-token"] },
+  { id: "tailscale-key", pattern: TOKEN_PATTERNS["tailscale-key"] },
   { id: "jwt", pattern: TOKEN_PATTERNS.jwt },
   { id: "google-api-key", pattern: TOKEN_PATTERNS["google-api-key"] },
   ...CLOUD_PROVIDER_DECLARATIONS.flatMap((declaration) => declaration.credentials.redaction),

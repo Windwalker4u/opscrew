@@ -69,6 +69,14 @@ export function networkStatusLines(
   if (network === undefined) return [];
   const devices = new Set(network.devices.map((device) => device.name));
   const lines = [`Private network (${network.range}):`];
+  if (network.mesh !== undefined) {
+    const providerLabel =
+      network.mesh.provider === "headscale"
+        ? `Headscale ${network.mesh.version} (${network.mesh.controlUrl})`
+        : "Tailscale";
+    const tags = network.mesh.tags?.join(", ");
+    lines.push(`  Mesh: ${providerLabel}${tags ? ` (tags: ${tags})` : ""}`);
+  }
   for (const link of links.filter((l) => !devices.has(l.to))) {
     lines.push(`  ${link.from} to ${link.to}: ${linkText(link)}`);
   }

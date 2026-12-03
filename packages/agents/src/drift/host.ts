@@ -124,6 +124,7 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   "server-firewall": "Server's own firewall (nftables table inet opscrew-firewall)",
   "web-filter": "Web filter (only Cloudflare reaches ports 80 and 443)",
   network: "The private network (WireGuard)",
+  "tailscale-mesh": "The private mesh network (Tailscale / Headscale)",
   "network-filter": "The private network's filter (only the app's servers and granted devices)",
   "public-ssh": "Public SSH (open or closed)",
   grant: "A device's login to a database or cache",
@@ -853,6 +854,7 @@ function stepDetails(facts: HostFacts, step: HostStep, app: string, applied?: Ho
     case "monitoring":
     case "gitea":
     case "previews":
+    case "tailscale-mesh":
       return [];
   }
 }

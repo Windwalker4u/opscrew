@@ -3,8 +3,10 @@ import {
   type HostPlan,
   planNetwork,
   planPublicSsh,
+  planTailscaleMesh,
 } from "@opscrew/connector-ssh-host";
-import { type DeployPlan, networkInterface } from "@opscrew/plan-schema";
+import { defaultMeshServerTag } from "@opscrew/iac-templates";
+import { type DeployPlan, networkSshInterface } from "@opscrew/plan-schema";
 import { serverNetworkInputs } from "./inputs";
 import { networkSteps, type ServerNetworkFacts } from "./steps";
 
@@ -62,7 +64,52 @@ export function publicSshHostPlan(
     facts,
     {
       app: plan.app.name,
-      publicSsh: { open, interface: networkInterface(member), allowedCidrs, sshPort, cloudServer },
+      publicSsh: {
+        open,
+        interface: networkSshInterface(plan.network, member),
+        allowedCidrs,
+        sshPort,
+        cloudServer,
+      },
+    },
+    command,
+  );
+}
+
+/**
+ * The `tailscale-mesh` host plan of the server `name` (`planTailscaleMesh`, feature 056): joins
+ * (or leaves, with `remove: true`) the Tailscale or self-hosted Headscale mesh configured in
+ * `plan.network.mesh`. Holds zero secrets: the pre-auth key is supplied only at apply time on stdin.
+ * @throws Error when the plan has no `network.mesh` configured.
+ */
+export function tailscaleMeshHostPlan(
+  plan: Pick<DeployPlan, "app" | "network">,
+  name: string,
+  facts: HostFacts,
+  input: { sshPort: number; remove?: true },
+  command: string,
+): HostPlan {
+  const mesh = plan.network?.mesh;
+  if (mesh === undefined) {
+    throw new Error("The plan has no Tailscale or Headscale mesh network configured.");
+  }
+  const tags =
+    mesh.tags !== undefined && mesh.tags.length > 0
+      ? mesh.tags
+      : [defaultMeshServerTag(plan.app.name)];
+  return planTailscaleMesh(
+    facts,
+    {
+      app: plan.app.name,
+      mesh: {
+        provider: mesh.provider,
+        ...(mesh.provider === "headscale" ? { controlUrl: mesh.controlUrl } : {}),
+        hostname: `${plan.app.name}-${name}`,
+        tags,
+        sshPort: input.sshPort,
+        acceptDns: mesh.acceptDns ?? false,
+        ...(input.remove === true ? { remove: true } : {}),
+      },
     },
     command,
   );

@@ -127,6 +127,40 @@ OpsCrew keeps no copy of a device's key, so it can't show an old configuration a
   Tunnel](https://www.cloudflare.com/products/tunnel/)): devices connect only to servers the internet reaches, so `vpn add` refuses when the app
   has no such server.
 
+## Optional mesh network: Tailscale and self-hosted Headscale
+
+If your servers sit behind NAT/CGNAT or you already manage laptops and phones in a Tailscale
+tailnet or a self-hosted [Headscale](https://headscale.net/) (`v0.28.0`, BSD-3-Clause) control
+plane, OpsCrew can join your servers to that mesh while keeping the same hash-approved host plans
+and least-privilege boundaries:
+
+```bash
+# Tailscale (export a tagged, ephemeral/single-use auth key first)
+export OPSCREW_MESH_AUTHKEY="tskey-auth-..."
+npx opscrew vpn mesh tailscale --policy
+
+# Self-hosted Headscale (no third-party SaaS account)
+export OPSCREW_MESH_AUTHKEY="..."
+npx opscrew vpn mesh headscale --control-url https://headscale.example.com --policy --headscale-config
+```
+
+- **Tailscale Personal plan notice:** Tailscale's free Personal plan is for non-commercial use only.
+  Commercial or team deployments require a paid Tailscale plan or self-hosted Headscale.
+- **Self-hosted Headscale (`v0.28.0`, BSD-3-Clause):** runs on your own HTTPS control plane URL,
+  uses pinned `ghcr.io/juanfont/headscale:v0.28.0`, and works with the official Tailscale apps on
+  Linux, macOS, Windows, iOS, and Android by pointing them at your custom login server
+  (`--login-server=https://headscale.example.com` or **Use an alternate server** in the mobile app).
+- **Auth key hygiene:** OpsCrew never accepts an auth key as a CLI flag and never writes it to
+  `opscrew/plan.yaml`, cloud-init, Terraform state, host plans, or logs. The key is read from
+  `OPSCREW_MESH_AUTHKEY`, `TS_AUTHKEY`, or a hidden prompt only after you approve the host plan
+  hash, delivered over SSH stdin into a root-only temporary file (`/run/opscrew-tailscale.key`),
+  passed via `tailscale up --auth-key=file:...`, and deleted immediately on exit.
+- **Closing public SSH:** once your servers are on `tailscale0` and your computer can reach them
+  over the mesh, `npx opscrew secure --close-public-ssh` keeps SSH open on `tailscale0` while
+  closing public SSH ports.
+- **Leaving the mesh:** run `npx opscrew vpn mesh tailscale --remove` (or `headscale --remove`) to
+  run a hash-approved removal plan and clear `network.mesh` from `opscrew/plan.yaml`.
+
 ## From Claude Code
 
 The [OpsCrew plugin](claude-code-plugin.md) can list the network's devices with their addresses.
