@@ -273,7 +273,7 @@ and "design N." for its Design sections), [research.md](research.md). Issue #83.
 
 ## Wave 5 (after T5708)
 
-- [ ] T5710 [US3] The CLI commands and the MCP tool
+- [x] T5710 [US3] The CLI commands and the MCP tool
   - **Owns:** `packages/cli/src/commands/db.ts` (new), `packages/cli/src/commands/index.ts`,
     `packages/mcp-server/src/tools/db.ts` (new), `packages/mcp-server/src/server.ts`, and their
     tests (with `packages/mcp-server/src/tool-list-size.test.ts` if the new tool needs it).
