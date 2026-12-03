@@ -350,7 +350,7 @@ describe.each(VPS_PROVIDERS)("a new server's first boot on %s", (provider) => {
       message: `The server at ${HOST} did not open SSH within 5 minutes.`,
     });
     expect(locked.result).toMatchObject({ code: "PROVIDER_ERROR" });
-    const [silentHint, lockedHint] = [silent, locked].map(
+    const [silentHint = "", lockedHint = ""] = [silent, locked].map(
       ({ result }) => (result as OpsCrewError).hint ?? "",
     );
     const powersOff =
