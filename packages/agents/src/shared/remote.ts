@@ -36,15 +36,17 @@ const CONNECT_RETRY_MS = 3_000;
 
 /**
  * ssh's own exit code with its message for a TCP connection that never opened (this computer had
- * no local port, the server refused it, it timed out, or there was no route): no session, so
- * nothing ran on the server and the command is safe to send again, writes included. A drop after
- * the session opened (a reset, a broken pipe, a closed connection) is never one.
+ * no local port, the server refused it, or there was no route): no session, so nothing ran on
+ * the server and the command is safe to send again, writes included. Each of these fails at
+ * once. A timeout is not one: it waited the whole `ConnectTimeout` already, and a server that is
+ * off would make every command wait three times as long. A drop after the session opened (a
+ * reset, a broken pipe, a closed connection) is never one.
  */
 function connectionNeverOpened(result: CommandResult): boolean {
   return (
     result.exitCode === 255 &&
     result.stdout === "" &&
-    /^ssh: connect to host \S+ port \d+: (Address already in use|Connection refused|(Connection|Operation) timed out|Network is unreachable)/m.test(
+    /^ssh: connect to host \S+ port \d+: (Address already in use|Connection refused|Network is unreachable)/m.test(
       result.stderr,
     )
   );

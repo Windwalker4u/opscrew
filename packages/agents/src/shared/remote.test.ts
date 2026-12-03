@@ -269,7 +269,7 @@ describe("SshRemoteExec when the connection doesn't open", () => {
   });
 
   it("tries a command again, 2 to 5 s apart, when ssh couldn't connect, and returns its answer", async () => {
-    const answers = [refused("Address already in use"), refused("Connection timed out")];
+    const answers = [refused("Address already in use"), refused("Network is unreachable")];
     const runner = new ScriptedRunner(
       () => answers.shift() ?? { exitCode: 0, stdout: "ok\n", stderr: "" },
     );
@@ -310,5 +310,18 @@ describe("SshRemoteExec when the connection doesn't open", () => {
     const remote = new SshRemoteExec({ ...target, runner, sleep: async () => undefined });
     expect(await remote.run("uptime")).toEqual(refused("Connection refused"));
     expect(runner.calls).toHaveLength(3);
+  });
+});
+
+describe("SshRemoteExec when the connection timed out", () => {
+  it("tries once: the connection waited its whole timeout already", async () => {
+    const runner = new ScriptedRunner(() => ({
+      exitCode: 255,
+      stdout: "",
+      stderr: "ssh: connect to host 203.0.113.10 port 22: Connection timed out\r\n",
+    }));
+    const remote = new SshRemoteExec({ ...target, runner, sleep: async () => undefined });
+    expect((await remote.run("uptime")).exitCode).toBe(255);
+    expect(runner.calls).toHaveLength(1);
   });
 });

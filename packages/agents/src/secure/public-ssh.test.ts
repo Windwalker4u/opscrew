@@ -335,13 +335,10 @@ describe("opscrew secure --close-public-ssh", () => {
     expect(error.hint).toContain("run `opscrew provision` first");
     expect(await readFile(w.deps.paths.files.plan, "utf8")).toBe(before);
     expect(w.events).toEqual([]);
-    // The probes were new logins at the private addresses, with a 30-second limit; the one whose
-    // connection never opened was tried three times.
+    // The probes were new logins at the private addresses, with a 30-second limit.
     const logins = runner.calls.filter((c) => c.command === "ssh");
     expect(logins.map((c) => c.args.find((arg) => arg.includes("@")))).toEqual([
       `deploy@${prefix}.1`,
-      `deploy@${prefix}.2`,
-      `deploy@${prefix}.2`,
       `deploy@${prefix}.2`,
     ]);
     expect(logins.every((c) => c.args.includes("ControlMaster=no"))).toBe(true);
