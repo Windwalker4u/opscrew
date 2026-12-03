@@ -1,0 +1,189 @@
+# Declaring your app: `opscrew/declared.yaml`
+
+By default, `npx opscrew analyze` inspects your repository to discover your app's port, health
+route, environment variables, builder, workers, cron jobs, services and storage. When you already
+know those facts — or when a tool or template generates an app definition for you — you can write
+them in `opscrew/declared.yaml`.
+
+OpsCrew reads the file during `analyze`, `interview` and `design`, uses every value you declared,
+lets detection fill only what you left out, and prints one line for each detected value the file
+overrode.
+
+## Where the file lives
+
+- **Primary app:** `opscrew/declared.yaml`
+- **A further app** in a repository with [several apps](several-apps.md): `opscrew/apps/<key>/declared.yaml`
+
+All [environments](environments.md) of an app share its `declared.yaml`, just as they share
+`architecture.json`. Commit it with the rest of `opscrew/` so every re-design produces the same
+plan.
+
+## Example
+
+```yaml
+schemaVersion: 1
+
+app:
+  port: 8080
+  healthPath: /healthz
+  buildContext: .
+  releaseCommand: npm run migrate
+  memoryMb: 512
+  maxBodyMb: 25
+  env:
+    - name: APP_MODE
+      optional: true
+    - name: WEBHOOK_SIGNING_KEY
+      secret: true
+  build:
+    builder: railpack
+    runtime:
+      language: node
+      version: "22"
+    probe: bash
+
+processes:
+  workers:
+    - name: mailer
+      command: node dist/mailer.js
+      count: 1
+      memoryMb: 256
+  cron:
+    - name: cleanup
+      schedule: "@daily"
+      command: node dist/cleanup.js
+
+services:
+  - kind: postgres
+    memoryMb: 512
+  - kind: valkey
+    name: cache
+    options:
+      mode: cache
+
+storage:
+  files:
+    dir: uploads
+```
+
+## Every field
+
+Only `schemaVersion: 1` is required. Every other field is optional and uses the exact same type and
+validation rules as `opscrew/plan.yaml`.
+
+### `app`
+
+| Field | What it declares |
+|---|---|
+| `app.port` | Port the app listens on in its container. Declaring it skips the `port-config` code change. |
+| `app.healthPath` | HTTP route that answers when the app is healthy (for example `/healthz`). Declaring it skips the `health-endpoint` code change. |
+| `app.buildContext` | Repository-relative folder the image is built from. |
+| `app.dockerfile` | Repository-relative path to your own Dockerfile. |
+| `app.releaseCommand` | Command run before each new version takes traffic (for example database migrations). |
+| `app.memoryMb` | Memory limit of the web process, in MB. |
+| `app.maxBodyMb` | Largest request body the reverse proxy accepts, in MB. |
+| `app.env[]` | Variables the app reads: `name` (required), plus optional `secret`, `optional` and `buildArg`. Names only — **never put secret values here**. |
+| `app.build.builder` | Image builder: `generated-dockerfile`, `own-dockerfile`, `buildpacks` or `railpack`. Treated as your own choice (`chosen: user`) and checked against what that builder supports. |
+| `app.build.runtime` | Runtime `{ language, version }` handed to the builder. |
+| `app.build.probe` | Tool inside the image used to probe `healthPath`: `node`, `python`, `ruby`, `php`, `wget`, `bash` or `none`. |
+
+### `processes`
+
+| Field | What it declares |
+|---|---|
+| `processes.workers[]` | Background workers: `name` and `command` (required), plus optional `count`, `single` (scheduler running one copy), `stopGraceSeconds`, `memoryMb`, `enabled` (`false` turns off a detected worker) and `servers`. |
+| `processes.cron[]` | Scheduled jobs: `name`, `schedule` (UTC cron expression or `@daily`, `@hourly`, …), either `command` or `route` (GET with generated `CRON_SECRET`), and optional `enabled`. |
+
+### `services[]`
+
+Each entry declares a backing service OpsCrew runs for the app (see [Components](components.md)):
+
+| Field | What it declares |
+|---|---|
+| `kind` | Catalog kind (`postgres`, `mysql`, `mariadb`, `mongodb`, `valkey`, `dragonfly`, `rabbitmq`, `redpanda`, `nats`, `meilisearch`, `typesense`, `clickhouse`, `garage`). |
+| `name` | Compose service and data folder name (optional; defaults to `db` for PostgreSQL, or the mode/kind). |
+| `options` | Kind-specific settings (for example `{ mode: "cache" }` on Valkey, or PostgreSQL extensions/pooler). |
+| `enabled` | Set `false` to turn off a service detection found while keeping its entry. |
+| `memoryMb` | Memory limit in MB (optional; defaults to the catalog minimum). |
+| `server` | Extra server name when placing the service on a [server of its own](split-placement.md). |
+
+Service `version`, `reason`, `licence`, `variable` and `replica` are filled by design from the
+catalog and are not declared here.
+
+### `storage`
+
+| Field | What it declares |
+|---|---|
+| `storage.sqlite.dir` | Folder kept on a persistent volume for a SQLite database (forces the `recreate` deploy strategy). |
+| `storage.files.dir` | Persistent folder kept across deploys for files the app writes. |
+
+When you declare `storage.sqlite.dir` on a Laravel or Prisma app, your declared folder wins and
+OpsCrew does not move the database or override `DB_DATABASE`/`DATABASE_URL`. OpsCrew still checks
+that the folder holds no application files (such as Laravel's `database/` migrations folder) and
+refuses plainly if a volume mount would hide them.
+
+## Precedence and how the phases use it
+
+Precedence is **declared, then detected, then default**, field by field:
+
+1. **`npx opscrew analyze`** validates `opscrew/declared.yaml` up front so mistakes fail early with
+   the file name, field path and fix. It still writes pure detected facts to
+   `opscrew/architecture.json`.
+2. **`npx opscrew interview`** lays `declared.yaml` over the detected facts before building its
+   questions, so it skips questions the file already answers — such as a worker's command, whether
+   to keep a hosted service you declared for OpsCrew to run, and the data-criticality skip rule
+   when you declare a database.
+3. **`npx opscrew design`** applies `declared.yaml` over detection and over edits kept from a
+   previous `plan.yaml`, printing one line for every detected value the file overrode:
+
+   ```text
+   Used app.port 8080 from opscrew/declared.yaml; analyze found 3000.
+   ```
+
+Key rules:
+
+- **Lists merge by name:** `app.env`, `processes.workers`, `processes.cron` and `services` merge by
+  name. A declared entry replaces the detected one of the same name, detected entries you omit stay,
+  and `enabled: false` turns a detected entry off.
+- **Secrets fail closed:** a variable is kept secret whenever **either** detection (including
+  secret-shaped names) **or** `declared.yaml` marks it secret. Setting `secret: false` never unmarks
+  a secret variable.
+- **Release command and down migrations:** if `declared.yaml` overrides `app.releaseCommand` to a
+  command different from what detection found, OpsCrew omits detected `app.migrations` so rollbacks
+  never run a mismatched down-migration command.
+- **Builder refusals:** if a declared `app.build.builder` cannot build the app, design refuses
+  plainly, naming `app.build.builder` in `opscrew/declared.yaml`.
+- **Removing a field later:** design records nothing extra in `plan.yaml`, so removing a field from
+  `declared.yaml` keeps its last value in `opscrew/plan.yaml` as your own edit. To hand a field
+  back to detection, remove it from `plan.yaml` as well and run `npx opscrew design` again.
+
+## How different targets handle unused parts
+
+A `declared.yaml` written for an app works across every target without forcing you to edit it for
+targets that cannot run every part:
+
+- **Servers, Portainer and localhost:** every field applies.
+- **Server-less targets** ([Cloudflare hosting](cloudflare-hosting.md),
+  [GitHub Pages](github-pages.md)): `processes`, `services`, `storage` and image-only `app` fields
+  (`dockerfile`, `releaseCommand`, `memoryMb`, `maxBodyMb`, `build`) are reported as not used there
+  instead of being refused.
+- **Hosting accounts** ([cPanel, Plesk, DirectAdmin or SFTP](hosting-accounts.md)): `processes`,
+  `services` and image-only `app` fields are reported as not used; `storage` and `releaseCommand`
+  still apply.
+- **Managed clouds** ([AWS](aws.md), [Azure](azure.md), [Google Cloud](gcp.md)): `app.port`,
+  `app.healthPath` and `app.env` apply; all other fields are reported as not used there.
+
+## What cannot be declared
+
+`opscrew/declared.yaml` describes the app itself, never where or how it is deployed. Fields that
+only design sets — such as `target`, `dns`, `cicd`, `cost`, `deploy`, `security`, `observability`,
+`app.name`, `app.migrations` or `services[].version` — are refused with a plain message telling you
+to remove them. Environment variable **values** never belong in `declared.yaml`; pass them through
+`.env` or your secret store during `opscrew provision`.
+
+## Validating with JSON Schema
+
+Tools and editors can validate `opscrew/declared.yaml` without running OpsCrew using the generated
+JSON Schema committed beside `plan.schema.json`:
+
+- [`packages/plan-schema/schemas/declared.schema.json`](../../packages/plan-schema/schemas/declared.schema.json)
