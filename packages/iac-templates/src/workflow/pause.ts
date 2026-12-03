@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are bash and GitHub Actions syntax, not JavaScript templates.
 import { sha256Hex } from "@opscrew/core";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, postgresReplica } from "@opscrew/plan-schema";
 import { checkEnvironmentKey } from "../check";
 import { job, opscrew, promoteCommand, promoted, provisionCommand, run } from "./shared";
 
@@ -8,14 +8,20 @@ import { job, opscrew, promoteCommand, promoted, provisionCommand, run } from ".
  * The repository variable that pauses an environment's deploys: JSON,
  * `{ "<app>/<env>": entry }`, one entry per environment ({@link checkEnvironmentKey}). A move's
  * maintenance window writes `{ reason: "move", since }`, a credential rotation
- * `{ reason: "rotation", since, hash }`, and `opscrew rollback`
- * `{ reason: "rollback", since, image, commit, from }`. GitHub reads it when it creates a run.
+ * `{ reason: "rotation", since, hash }`, `opscrew rollback`
+ * `{ reason: "rollback", since, image, commit, from }`, and `opscrew db promote` (057)
+ * `{ reason: "promote", since }`. GitHub reads it when it creates a run.
  */
 export const DEPLOY_PAUSED_VARIABLE = "OPSCREW_DEPLOY_PAUSED";
 
 /** True when {@link DEPLOY_PAUSED_VARIABLE} names the plan's environment (an expression). */
 function pausedTest(plan: DeployPlan): string {
   return `contains(vars.${DEPLOY_PAUSED_VARIABLE}, '"${checkEnvironmentKey(plan)}"')`;
+}
+
+/** True when a database of the plan has a standby (057), which `opscrew db promote` pauses for. */
+function hasStandby(plan: DeployPlan): boolean {
+  return plan.services.some((service) => service.enabled && postgresReplica(service) !== undefined);
 }
 
 /** Offline PostgreSQL maintenance blocks explicit image dispatches as well as push deploys. */
@@ -57,7 +63,7 @@ export function unpaused(plan: DeployPlan, exempt?: string): string {
  * expression; see {@link unpaused}): on GitHub's machines with no permission, it reads the
  * environment's entry in {@link DEPLOY_PAUSED_VARIABLE} with jq and says in a notice and the run's
  * summary why the deploy job is skipped and how deploys resume, for a rollback's pin, a credential
- * rotation's window or a move's.
+ * rotation's window, a database's promotion (with a standby only) or a move's.
  */
 export function pausedJob(plan: DeployPlan, exempt?: string): string[] {
   exempt = exemption(plan, exempt);
@@ -99,6 +105,12 @@ export function pausedJob(plan: DeployPlan, exempt?: string): string[] {
           ? [
               'elif [[ "$(field reason)" == postgres-rebuild ]]; then',
               `  text="Deploys of $KEY are paused for a PostgreSQL upgrade. Resume the approved window with ${provisionCommand(plan)} or cancel a staged upgrade with --cancel-postgres-rebuild."`,
+            ]
+          : []),
+        ...(hasStandby(plan)
+          ? [
+              'elif [[ "$(field reason)" == promote ]]; then',
+              `  text="Deploys of $KEY are paused since $since while a database's promotion is published; \\\`${provisionCommand(plan)}\\\` resumes them once the pull request is merged."`,
             ]
           : []),
         "else",
