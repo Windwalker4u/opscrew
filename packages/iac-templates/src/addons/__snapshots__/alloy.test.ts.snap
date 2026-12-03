@@ -169,6 +169,10 @@ loki.process "mask" {
     replace    = "<opscrew:slack-token>"
   }
   stage.replace {
+    expression = "(?:^|[^A-Za-z0-9_-])((?:tskey-(?:auth|api|client)|hskey-(?:auth|api))-[A-Za-z0-9_-]{16,})"
+    replace    = "<opscrew:tailscale-key>"
+  }
+  stage.replace {
     expression = "(?:^|[^A-Za-z0-9_-])(eyJ[A-Za-z0-9_-]{5,}\\\\.eyJ[A-Za-z0-9_-]{5,}\\\\.[A-Za-z0-9_-]{10,})"
     replace    = "<opscrew:jwt>"
   }
@@ -656,6 +660,10 @@ loki.process "mask" {
     replace    = "<opscrew:slack-token>"
   }
   stage.replace {
+    expression = "(?:^|[^A-Za-z0-9_-])((?:tskey-(?:auth|api|client)|hskey-(?:auth|api))-[A-Za-z0-9_-]{16,})"
+    replace    = "<opscrew:tailscale-key>"
+  }
+  stage.replace {
     expression = "(?:^|[^A-Za-z0-9_-])(eyJ[A-Za-z0-9_-]{5,}\\\\.eyJ[A-Za-z0-9_-]{5,}\\\\.[A-Za-z0-9_-]{10,})"
     replace    = "<opscrew:jwt>"
   }
@@ -1058,6 +1066,10 @@ loki.process "mask" {
   stage.replace {
     expression = "(?:^|[^A-Za-z0-9_-])(xox[abposr]-[A-Za-z0-9-]{10,})"
     replace    = "<opscrew:slack-token>"
+  }
+  stage.replace {
+    expression = "(?:^|[^A-Za-z0-9_-])((?:tskey-(?:auth|api|client)|hskey-(?:auth|api))-[A-Za-z0-9_-]{16,})"
+    replace    = "<opscrew:tailscale-key>"
   }
   stage.replace {
     expression = "(?:^|[^A-Za-z0-9_-])(eyJ[A-Za-z0-9_-]{5,}\\\\.eyJ[A-Za-z0-9_-]{5,}\\\\.[A-Za-z0-9_-]{10,})"
