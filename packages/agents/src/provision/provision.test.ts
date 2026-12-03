@@ -235,7 +235,23 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
     expect(github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBe(pinned);
   });
 
-  it("resumes the deploys a database's promotion paused, once it published the files", async () => {
+  /** `github` answering `opscrew/plan.yaml` on `main` with `text` (and nothing else). */
+  function withBranchPlan(github: FakeGitHub, text: string | undefined) {
+    const read: string[] = [];
+    Object.assign(github, {
+      fileText: async (_owner: string, _repo: string, path: string, ref: string) => {
+        read.push(`${path}@${ref}`);
+        return path === "opscrew/plan.yaml" && ref === "main" ? text : undefined;
+      },
+    });
+    return read;
+  }
+
+  /** A plan file whose database `db` was promoted at `fencedAt` (only the fields read here). */
+  const promotedPlanText = (fencedAt: string) =>
+    `deployment:\n  replicas:\n    db:\n      server: data\n      major: 17\n      fencedAt: "${fencedAt}"\n`;
+
+  it("resumes the deploys a database's promotion paused once main holds the promoted plan, and deploys", async () => {
     const { deps, github, services } = await setup();
     const staging = { reason: "move", since: "2026-10-11T10:00:00.000Z" };
     github.variables.set(
@@ -245,19 +261,44 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
         "shop/prod": { reason: "promote", since: "2026-10-11T11:00:00.000Z" },
       }),
     );
+    const read = withBranchPlan(github, promotedPlanText("2026-10-11T11:00:00.000Z"));
 
-    const result = await runProvision(deps, { services });
+    await runProvision(deps, { services });
 
-    expect(result.prUrl).toBe("https://github.com/acme/shop/pull/7");
+    expect(read).toEqual(["opscrew/plan.yaml@main"]);
     expect(deps.reporter.text()).toContain(
-      "The deploys of shop/prod resume: the database's promotion paused them on 2026-10-11T11:00:00.000Z until its rewritten files were published, as they are now.",
+      "The deploys of shop/prod resume: the database's promotion paused them on 2026-10-11T11:00:00.000Z until main held its rewritten opscrew/plan.yaml, as it does now.",
     );
     expect(JSON.parse(github.variables.get(DEPLOY_PAUSED_VARIABLE) ?? "")).toEqual({
       "shop/staging": staging,
     });
-    expect(deps.audit.entries.map((entry) => entry.action)).toContain(
-      "resume the deploys of shop/prod",
+    expect(github.dispatches).toEqual([{ workflowFile: "opscrew-deploy.yml", ref: "main" }]);
+    expect(deps.reporter.text()).toContain(
+      "Started the deploy workflow (opscrew-deploy.yml on main), which deploys the promoted database's files.",
     );
+    const actions = deps.audit.entries.map((entry) => entry.action);
+    expect(actions).toContain("resume the deploys of shop/prod");
+    expect(actions).toContain("dispatch workflow");
+  });
+
+  it("keeps the deploys a promotion paused while main does not hold the promoted plan", async () => {
+    const { deps, github, services } = await setup();
+    const promoted = JSON.stringify({
+      "shop/prod": { reason: "promote", since: "2026-10-11T11:00:00.000Z" },
+    });
+    github.variables.set(DEPLOY_PAUSED_VARIABLE, promoted);
+    // main holds an older promotion's plan: this one's pull request is not merged yet.
+    withBranchPlan(github, promotedPlanText("2026-09-01T08:00:00.000Z"));
+
+    const result = await runProvision(deps, { services });
+
+    expect(result.prUrl).toBe("https://github.com/acme/shop/pull/7");
+    expect(github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBe(promoted);
+    expect(github.dispatches).toEqual([]);
+    expect(deps.reporter.text()).toContain(
+      "The deploys of shop/prod stay paused: the database's promotion paused them on 2026-10-11T11:00:00.000Z, and main does not hold its rewritten opscrew/plan.yaml yet. Merge the pull request, then run `opscrew provision` again (it resumes the deploys).",
+    );
+    expect(deps.reporter.text()).not.toContain("The deploys of shop/prod resume");
   });
 
   it("keeps the deploys a promotion paused when the files were not pushed", async () => {

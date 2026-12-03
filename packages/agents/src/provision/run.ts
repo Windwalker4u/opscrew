@@ -2101,9 +2101,10 @@ async function provisionFlow(
   for (const line of homeProvisionLines(plan, ownRun?.home)) deps.reporter.info(line);
   const pausedNote = await pausedMergeNote(deps, plan, pinned);
   if (pausedNote !== undefined) deps.reporter.info(pausedNote);
-  // A database's promotion paused the deploys until these files were published (057 plan 19.).
+  // A database's promotion paused the deploys until the branch holds its rewritten plan (057 plan
+  // 19.): then they resume, and a deploy starts.
   if (gitPlatform === undefined && github !== undefined) {
-    await resumePromotedDeploys(deps, github as GitHubSetup, plan, paused, published.published);
+    await resumePromotedDeploys(deps, github as GitHubSetup, plan, paused, rerun);
   }
   // The environment is set up again: a pause of its check (a move's window, a teardown) ends.
   if (github !== undefined) await resumeCheck(deps, github, plan, { command, phase });
