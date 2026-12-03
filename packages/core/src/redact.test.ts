@@ -307,6 +307,20 @@ describe("Redactor", () => {
     });
   });
 
+  describe("Bitbucket API & access tokens (ATBB...)", () => {
+    const token = fakeSecret("bitbucket-token");
+    const masked = "[REDACTED:bitbucket-token]";
+
+    it("masks Bitbucket tokens in env vars and Bearer headers without re-masking", () => {
+      const r = new Redactor();
+      expect(r.redact(`BITBUCKET_TOKEN=${token}\n`)).toBe(`BITBUCKET_TOKEN=${masked}\n`);
+      expect(r.redact(`Authorization: Bearer ${token}`)).toBe(`Authorization: Bearer ${masked}`);
+      const once = r.redact(`token=${token}`);
+      expect(once).toBe(`token=${masked}`);
+      expect(r.redact(once)).toBe(once);
+    });
+  });
+
   it("masks only the secret part of AWS secret assignments and URL passwords", () => {
     const r = new Redactor();
     expect(r.redact(`aws_secret_access_key=${"FAKE".repeat(10)}`)).toBe(

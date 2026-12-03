@@ -46,6 +46,7 @@ import { homeMode, sshHostname, tunnelMode } from "../tunnel";
 import type { RenderedFile } from "../types";
 import { agentUploadEnv, agentUploadLines, WITH_RUN_ID } from "./agent";
 import { REGISTRY_USER_SECRET, renderAzurePipeline } from "./azure-pipelines";
+import { renderBitbucketPipeline } from "./bitbucket-pipelines";
 import { buildReads } from "./build";
 import {
   CLOUDFLARE_DEPLOY_SECRETS,
@@ -139,6 +140,7 @@ export {
   REGISTRY_USER_SECRET,
   renderAzurePipeline,
 } from "./azure-pipelines";
+export { renderBitbucketPipeline } from "./bitbucket-pipelines";
 export {
   CLOUDFLARE_DEPLOY_SECRETS,
   CLOUDFLARE_DEPLOY_SECRETS_NEW,
@@ -1995,7 +1997,9 @@ export function deploySecretNamesFor(plan: DeployPlan): string[] {
   const forgeRegistry =
     plan.cicd.provider === "forgejo-actions" || plan.cicd.provider === "gitea-actions"
       ? [FORGE_REGISTRY_TOKEN_SECRET]
-      : plan.cicd.provider === "azure-pipelines"
+      : plan.cicd.provider === "azure-pipelines" ||
+          (plan.cicd.provider === "bitbucket-pipelines" &&
+            plan.cicd.registry !== "bitbucket-packages")
         ? [REGISTRY_USER_SECRET, FORGE_REGISTRY_TOKEN_SECRET]
         : [];
   return [
@@ -2090,6 +2094,7 @@ export function renderWorkflowFiles(
 ): [RenderedFile, ...RenderedFile[]] {
   if (plan.cicd.provider === "gitlab-ci") return [renderGitLabPipeline(plan, ctx)];
   if (plan.cicd.provider === "azure-pipelines") return [renderAzurePipeline(plan, ctx)];
+  if (plan.cicd.provider === "bitbucket-pipelines") return [renderBitbucketPipeline(plan, ctx)];
   if (plan.cicd.provider === "forgejo-actions" || plan.cicd.provider === "gitea-actions") {
     const inline = (input: DeployPlan, context: RuntimeContext) =>
       renderVpsFiles(input, context, false)[0];

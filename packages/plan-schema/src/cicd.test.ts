@@ -460,3 +460,65 @@ describe("Azure Pipelines (059)", () => {
     );
   });
 });
+
+describe("Bitbucket Pipelines (062)", () => {
+  const bitbucket = (cicd: Record<string, unknown> = {}) => ({
+    provider: "bitbucket-pipelines",
+    branch: "main",
+    ...cicd,
+  });
+
+  it("parses with bitbucket-packages as the default registry and bitbucket-pipelines.yml", () => {
+    const plan = DeployPlanSchema.parse(basePlan({ cicd: bitbucket() }));
+    expect(plan.cicd.provider).toBe("bitbucket-pipelines");
+    expect(plan.cicd.registry).toBe("bitbucket-packages");
+    expect(plan.cicd.workflowPath).toBe("bitbucket-pipelines.yml");
+    expect(workflowPathFor("docs", "staging", "bitbucket-pipelines")).toBe(
+      "bitbucket-pipelines.yml",
+    );
+  });
+
+  it("accepts external registries (ghcr, docker-hub, acr) when registryHost matches their shape", () => {
+    for (const [registry, registryHost] of [
+      ["ghcr", "ghcr.io/acme"],
+      ["docker-hub", "docker.io/acme"],
+      ["acr", "acmeshop.azurecr.io"],
+    ] as const) {
+      const parsed = DeployPlanSchema.safeParse(
+        basePlan({ cicd: bitbucket({ registry, registryHost }) }),
+      );
+      expect(parsed.success, `${registry} ${registryHost}`).toBe(true);
+    }
+    // Missing registryHost for external registry is refused.
+    expect(
+      DeployPlanSchema.safeParse(basePlan({ cicd: bitbucket({ registry: "ghcr" }) })).success,
+    ).toBe(false);
+    // Unsupported registry or Azure-only pool is refused.
+    expect(
+      DeployPlanSchema.safeParse(basePlan({ cicd: bitbucket({ registry: "gitlab-registry" }) }))
+        .success,
+    ).toBe(false);
+    expect(
+      DeployPlanSchema.safeParse(basePlan({ cicd: bitbucket({ pool: "Default" }) })).success,
+    ).toBe(false);
+  });
+
+  it("refuses bitbucket-packages on other CI/CD providers and third-party origin-header edges", () => {
+    expect(
+      DeployPlanSchema.safeParse(
+        basePlan({
+          cicd: { provider: "github-actions", registry: "bitbucket-packages", branch: "main" },
+        }),
+      ).success,
+    ).toBe(false);
+    expect(
+      DeployPlanSchema.safeParse(
+        basePlan({
+          dns: { provider: "bunny", domain: "shop.example.com", proxied: true },
+          security: { httpAllowedFrom: "edge" },
+          cicd: bitbucket(),
+        }),
+      ).success,
+    ).toBe(false);
+  });
+});

@@ -46,6 +46,7 @@ export function isSecretEnvName(name: string): boolean {
  * credential, and variables that hand out credentials indirectly (SSH agent, credential prompts).
  */
 const CREDENTIAL_PARTS = new Set([
+  "BITBUCKET_EMAIL",
   "CLOUDFLARE_EMAIL",
   "NAMECHEAP_API_USER",
   "SSH_AUTH_SOCK",

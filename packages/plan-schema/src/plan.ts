@@ -2558,7 +2558,14 @@ const DeployPlanFieldsSchema = z.strictObject({
   }),
   cicd: z.strictObject({
     provider: z
-      .enum(["github-actions", "gitlab-ci", "forgejo-actions", "gitea-actions", "azure-pipelines"])
+      .enum([
+        "github-actions",
+        "gitlab-ci",
+        "forgejo-actions",
+        "gitea-actions",
+        "azure-pipelines",
+        "bitbucket-pipelines",
+      ])
       .default("github-actions"),
     /**
      * Defaults to the app's environment's own, `workflowPathFor(app.key, environment.name, provider)`.
@@ -2572,7 +2579,15 @@ const DeployPlanFieldsSchema = z.strictObject({
      * Registry, the default), `ghcr` or `docker-hub`.
      */
     registry: z
-      .enum(["ghcr", "gitlab-registry", "forgejo-registry", "gitea-registry", "acr", "docker-hub"])
+      .enum([
+        "ghcr",
+        "gitlab-registry",
+        "forgejo-registry",
+        "gitea-registry",
+        "acr",
+        "docker-hub",
+        "bitbucket-packages",
+      ])
       .optional(),
     /** Self-managed git platform host (e.g. `gitlab.company.internal`, `forgejo.example.com`); absent uses the platform default. */
     host: z.string().min(1).optional(),
@@ -2854,6 +2869,7 @@ const DEFAULT_CICD_REGISTRY = {
   "forgejo-actions": "forgejo-registry",
   "gitea-actions": "gitea-registry",
   "azure-pipelines": "acr",
+  "bitbucket-pipelines": "bitbucket-packages",
 } as const;
 
 /**
@@ -2890,6 +2906,8 @@ function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   const { provider, registry } = plan.cicd;
   if (provider === "azure-pipelines") {
     checkAzurePipelines(plan, ctx);
+  } else if (provider === "bitbucket-pipelines") {
+    checkBitbucketPipelines(plan, ctx);
   } else {
     const expectedRegistry = DEFAULT_CICD_REGISTRY[provider];
     if (registry !== undefined && registry !== expectedRegistry) {
@@ -2919,7 +2937,13 @@ function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       message: `is supported only for cloud server and own-server targets (not "${plan.target.provider}")`,
     });
   }
-  if (provider === "gitlab-ci" || provider === "azure-pipelines") checkSshPipeline(plan, ctx);
+  if (
+    provider === "gitlab-ci" ||
+    provider === "azure-pipelines" ||
+    provider === "bitbucket-pipelines"
+  ) {
+    checkSshPipeline(plan, ctx);
+  }
 }
 
 /**
@@ -2966,6 +2990,49 @@ function checkSshPipeline(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       path: ["security", "httpAllowedFrom"],
       message: `can't be "edge" with ${edge} and cicd.provider "${provider}" yet: ${edge} reaches the server with OpsCrew's origin header, which this pipeline doesn't put on the server; use Cloudflare's proxy (dns.provider "cloudflare"), or set security.httpAllowedFrom to "any" (the server then also answers requests that don't come through ${edge})`,
     });
+  }
+}
+
+/**
+ * Bitbucket Pipelines rules (spec 062): supports native Bitbucket Packages (`crg.apkg.io`, GA on
+ * Standard/Premium org-linked workspaces) or external registries (`ghcr`, `docker-hub`, `acr`) with
+ * `cicd.registryHost` in that registry's shape.
+ */
+function checkBitbucketPipelines(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
+  const issue = (path: string[], message: string) =>
+    ctx.addIssue({ code: "custom", path, message });
+  const registry = plan.cicd.registry ?? DEFAULT_CICD_REGISTRY["bitbucket-pipelines"];
+  if (plan.cicd.pool !== undefined) {
+    issue(
+      ["cicd", "pool"],
+      'is only for cicd.provider "azure-pipelines": the agent pool its pipeline runs on; remove cicd.pool',
+    );
+  }
+  if (registry !== "bitbucket-packages") {
+    if (!Object.hasOwn(AZURE_PIPELINES_REGISTRY_HOSTS, registry)) {
+      const allowed = [
+        '"bitbucket-packages"',
+        ...Object.keys(AZURE_PIPELINES_REGISTRY_HOSTS).map((id) => `"${id}"`),
+      ];
+      issue(
+        ["cicd", "registry"],
+        `must be ${orText(allowed)} when cicd.provider is "bitbucket-pipelines"`,
+      );
+    } else if (plan.cicd.registryHost === undefined) {
+      issue(
+        ["cicd", "registryHost"],
+        `is required when cicd.provider is "bitbucket-pipelines" with cicd.registry "${registry}": set cicd.registryHost to your registry's address`,
+      );
+    } else {
+      const host =
+        AZURE_PIPELINES_REGISTRY_HOSTS[registry as keyof typeof AZURE_PIPELINES_REGISTRY_HOSTS];
+      if (!host.pattern.test(plan.cicd.registryHost)) {
+        issue(
+          ["cicd", "registryHost"],
+          `must be ${host.shape}, in lower case, with cicd.registry "${registry}"; set cicd.registryHost to your registry's address`,
+        );
+      }
+    }
   }
 }
 

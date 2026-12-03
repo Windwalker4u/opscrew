@@ -8,6 +8,7 @@ import {
   definition as azureDevOps,
   wording as azureDevOpsWording,
 } from "@opscrew/git-azure-devops";
+import { definition as bitbucket } from "@opscrew/git-bitbucket";
 import { forgejoDefinition, giteaDefinition } from "@opscrew/git-forgejo-gitea";
 import { definition as github } from "@opscrew/git-github";
 import { definition as gitlab } from "@opscrew/git-gitlab";
@@ -22,6 +23,7 @@ export const GIT_PLATFORMS: readonly GitPlatformDefinition[] = [
   forgejoDefinition,
   giteaDefinition,
   azureDevOps,
+  bitbucket,
 ].map(validateGitPlatform);
 
 /**

@@ -155,9 +155,11 @@ export function registryLoginSecrets(
   plan: Pick<DeployPlan, "cicd">,
   options: { planOnly?: boolean } = {},
 ): Record<string, string> {
-  const { provider } = plan.cicd;
+  const { provider, registry } = plan.cicd;
   const forge = provider === "forgejo-actions" || provider === "gitea-actions";
-  if (!forge && provider !== "azure-pipelines") return {};
+  const externalBitbucketRegistry =
+    provider === "bitbucket-pipelines" && registry !== "bitbucket-packages";
+  if (!forge && provider !== "azure-pipelines" && !externalBitbucketRegistry) return {};
   const token = deps.env[FORGE_REGISTRY_TOKEN_SECRET]?.trim();
   if (token) deps.redactor.addLiteral(token, FORGE_REGISTRY_TOKEN_SECRET);
   if (forge) return token ? { [FORGE_REGISTRY_TOKEN_SECRET]: token } : {};
@@ -169,7 +171,9 @@ export function registryLoginSecrets(
   if (!user || !token) {
     const unset = `${missing.join(" and ")} ${missing.length === 1 ? "is" : "are"} not set`;
     const set = `Set ${REGISTRY_USER_SECRET} to the registry's user name and ${FORGE_REGISTRY_TOKEN_SECRET} to a token that can push and pull the app's image (one limited to that repository where the registry allows it)`;
-    const pushes = `Azure Pipelines pushes the image to your registry ${plan.cicd.registryHost}`;
+    const platformLabel =
+      provider === "bitbucket-pipelines" ? "Bitbucket Pipelines" : "Azure Pipelines";
+    const pushes = `${platformLabel} pushes the image to your registry ${plan.cicd.registryHost}`;
     if (options.planOnly === true) {
       deps.reporter.warn(
         `${pushes}, but ${unset}. ${set} before \`opscrew provision\` stores the deploy secrets.`,

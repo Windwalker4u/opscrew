@@ -536,6 +536,18 @@ importers:
         specifier: ^4.6.5
         version: 4.6.5
 
+  packages/git-platforms/bitbucket:
+    dependencies:
+      '@opscrew/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
+      '@opscrew/core':
+        specifier: workspace:*
+        version: link:../../core
+      zod:
+        specifier: ^4.6.5
+        version: 4.6.5
+
   packages/git-platforms/forgejo-gitea:
     dependencies:
       '@opscrew/contracts':
@@ -583,6 +595,9 @@ importers:
       '@opscrew/git-azure-devops':
         specifier: workspace:*
         version: link:../azure-devops
+      '@opscrew/git-bitbucket':
+        specifier: workspace:*
+        version: link:../bitbucket
       '@opscrew/git-forgejo-gitea':
         specifier: workspace:*
         version: link:../forgejo-gitea
