@@ -35,8 +35,10 @@ gives the same plan.
    Postgres.
 3. **Given** a fragment that declares a variable not secret while its name looks secret, **Then**
    the plan keeps it secret.
-4. **Given** the user removes a field from the fragment, **When** design runs again, **Then** that
-   field comes from detection again.
+4. **Given** the user removes a field from the fragment, **When** design runs again, **Then** the
+   field keeps its last value in `opscrew/plan.yaml`, where it counts as the user's own edit. To
+   hand it back to detection, the user deletes it from `plan.yaml` too (lead decision, 2026-12-03:
+   design records nothing new in the plan, so it can't tell a declared value from an edit).
 
 ### User Story 2 - A mistake in the fragment is caught with a plain message (Priority: P1)
 
