@@ -6,6 +6,7 @@ import * as advise from "./advise";
 import * as analyze from "./analyze";
 import * as app from "./app";
 import * as cloudflare from "./cloudflare";
+import * as db from "./db";
 import * as design from "./design";
 import * as destroy from "./destroy";
 import * as dns from "./dns";
@@ -58,6 +59,7 @@ export const ALL_COMMANDS: readonly CommandModule[] = [
   rollback,
   snapshot,
   restore,
+  db,
   dns,
   domain,
   secure,
