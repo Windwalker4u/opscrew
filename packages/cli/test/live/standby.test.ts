@@ -305,6 +305,8 @@ ${run.tail(lastStatus, 40)}`);
         await envs.provision("prod", "the app's servers");
         await run.deployAny("the first deploy");
         await waitForDatabasePage();
+        // As a user does after the first deploy: verify records it, and status reads the servers from then on.
+        await run.opscrewOk("verify");
         rows = await seedRows(await shellOf(PRIMARY), await run.readPlan());
         log(`seeded the rows: ${rows.split(":")[0]} rows`);
       },
