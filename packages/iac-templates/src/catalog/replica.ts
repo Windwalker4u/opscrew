@@ -138,8 +138,10 @@ export function replicatorSetup(service: PlanService): ServiceInitStep {
  * The deploy's rule for the standbys on `server` (plan 14.), as POSIX sh lines in the app's folder
  * there, after its other services started: each standby's `<db>` (and its pooler) starts, with its
  * restart policy back on, only when its data folder holds `standby.signal`, which a one-off of the
- * same image reads; otherwise it stays stopped with its restart off, so an empty folder never
- * becomes a second primary and a fenced old primary never comes back. None without standbys.
+ * same image reads; when that file is missing it stays stopped with its restart off, so an empty
+ * folder never becomes a second primary and a fenced old primary never comes back. When the
+ * one-off fails otherwise (a pull, a full disk), the step fails and the standby stays as it was.
+ * None without standbys.
  */
 export function standbyStart(plan: DeployPlan, server: string): string[] {
   const where = server === APP_SERVER ? "the app's server" : `the server ${server}`;
@@ -148,9 +150,19 @@ export function standbyStart(plan: DeployPlan, server: string): string[] {
       " ",
     );
     const stopped = `The standby ${service.name} on ${where} holds no copy of its primary (no standby.signal in its data folder), so OpsCrew keeps it stopped. opscrew provision copies it; after a promotion, npx opscrew db replica rebuild does.`;
+    const unchecked = `OpsCrew could not check whether the standby ${service.name} on ${where} holds a copy of its primary: docker compose run failed (above), so OpsCrew left it as it was. Fix the cause (the image's pull, the server's disk), then run the deploy again.`;
     return [
       `ids="$(docker compose ps -aq ${names})"`,
-      `if docker compose run --rm --no-deps -T --entrypoint test ${service.name} -f ${DATA_DIR}/standby.signal < /dev/null > /dev/null 2>&1; then`,
+      // `test` exits 1 when the file is missing; any other failure is Compose's own (a pull, a full
+      // disk), which tells nothing about the folder, so it stops the step and changes nothing.
+      "signal=0",
+      `run_error="$(docker compose run --rm --no-deps -T --entrypoint test ${service.name} -f ${DATA_DIR}/standby.signal 2>&1 < /dev/null > /dev/null)" || signal=$?`,
+      'if [ "$signal" -ne 0 ] && [ "$signal" -ne 1 ]; then',
+      "  printf '%s\\n' \"$run_error\" >&2",
+      `  echo ${shellQuote(unchecked)} >&2`,
+      '  exit "$signal"',
+      "fi",
+      'if [ "$signal" -eq 0 ]; then',
       '  if [ -n "$ids" ]; then docker update --restart=unless-stopped $ids > /dev/null; fi',
       `  docker compose up -d --no-deps --wait ${names}`,
       // A standby that came up without its published port (the port repair never recreates one).
