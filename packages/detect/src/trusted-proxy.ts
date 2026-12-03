@@ -75,25 +75,144 @@ function hasUvicornWildcard(value: string): boolean {
   );
 }
 
+/** Blanks out single-line comment lines (preserving newlines) so commented-out calls are ignored. */
+function stripCommentLines(content: string, style: "js" | "php" | "hash"): string {
+  return content
+    .split("\n")
+    .map((line) => {
+      const trimmed = line.trimStart();
+      if (
+        style === "js" &&
+        (trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*"))
+      ) {
+        return "";
+      }
+      if (
+        style === "php" &&
+        (trimmed.startsWith("//") ||
+          trimmed.startsWith("#") ||
+          trimmed.startsWith("/*") ||
+          trimmed.startsWith("*"))
+      ) {
+        return "";
+      }
+      if (style === "hash" && trimmed.startsWith("#")) {
+        return "";
+      }
+      return line;
+    })
+    .join("\n");
+}
+
+/**
+ * Extracts the balanced argument text inside `(...)` starting at `openParenIndex`, respecting
+ * quoted string literals. Returns `undefined` if parentheses are unbalanced.
+ */
+export function extractBalancedParenArgs(
+  source: string,
+  openParenIndex: number,
+): { args: string; endIndex: number; hasNestedParens: boolean } | undefined {
+  if (source[openParenIndex] !== "(") return undefined;
+  let depth = 0;
+  let quote: string | undefined;
+  let escaped = false;
+  let hasNestedParens = false;
+  for (let i = openParenIndex; i < source.length; i++) {
+    const ch = source[i];
+    if (quote !== undefined) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === quote) {
+        quote = undefined;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "(") {
+      depth++;
+      if (depth > 1) hasNestedParens = true;
+    } else if (ch === ")") {
+      depth--;
+      if (depth === 0) {
+        return {
+          args: source.slice(openParenIndex + 1, i),
+          endIndex: i,
+          hasNestedParens,
+        };
+      }
+    }
+  }
+  return undefined;
+}
+
+/** Joins `\`-continued Dockerfile lines into logical instructions. */
+function joinDockerfileContinuations(content: string): string {
+  return content.replace(/\\[ \t]*\r?\n[ \t]*/g, " ");
+}
+
+/** Extracts `--forwarded-allow-ips` values from a command string (including unquoted comma lists). */
+function extractForwardedAllowIpsFlagValues(command: string): string[] {
+  const matches = [
+    ...command.matchAll(
+      /--forwarded-allow-ips(?:=|\s+|"\s*,\s*)(?:"([^"]+)"|'([^']+)'|([^\s"'\]\\]+))/g,
+    ),
+  ];
+  return matches.map((m) => m[1] ?? m[2] ?? m[3] ?? "").filter((v) => v !== "");
+}
+
+/**
+ * Inspects a uvicorn CLI start command (e.g. from Procfile / package scripts) for wildcard
+ * `--forwarded-allow-ips` or `--no-proxy-headers`.
+ */
+export function inspectUvicornStartCommand(
+  startCommand: string,
+): { state: TrustedProxyState; detail: string } | undefined {
+  if (!UVICORN_CLI.test(startCommand)) return undefined;
+  const values = extractForwardedAllowIpsFlagValues(startCommand);
+  if (values.some((v) => hasUvicornWildcard(v))) {
+    return {
+      state: "unsafe-wildcard",
+      detail: 'start command passes wildcard "*" to --forwarded-allow-ips',
+    };
+  }
+  if (/--no-proxy-headers\b/.test(startCommand)) {
+    return {
+      state: "missing",
+      detail: "start command disables uvicorn proxy headers with --no-proxy-headers",
+    };
+  }
+  return undefined;
+}
+
 function hasFramework(facts: ProjectFacts, name: string): boolean {
   return facts.frameworks.some((f) => f.name.toLowerCase() === name);
 }
 
-/** Inspects an Express source file for `trust proxy` configuration across every call. */
+/** Recognizes safe literal Express `trust proxy` values (number, non-wildcard string, or string array). */
+const EXPRESS_SAFE_LITERAL =
+  /^(?:\d+|(["'`])[^"'`*]+\1|\[\s*(?:(["'`])[^"'`*]+\2(?:\s*,\s*(["'`])[^"'`*]+\3)*\s*,?\s*)?\])$/;
+
+/** Inspects an Express source file for `trust proxy` configuration across every active call. */
 export function inspectExpressTrustedProxy(
   content: string,
 ): { state: TrustedProxyState; detail: string } | undefined {
-  if (!/\bexpress\(\s*\)/.test(content)) return undefined;
+  const active = stripCommentLines(content, "js");
+  if (!/\bexpress\(\s*\)/.test(active)) return undefined;
 
   // Explicit unsafe wildcard form: app.enable("trust proxy")
-  if (/\.enable\(\s*["'`]trust proxy["'`]\s*\)/.test(content)) {
+  if (/\.enable\(\s*["'`]trust proxy["'`]\s*\)/.test(active)) {
     return {
       state: "unsafe-wildcard",
       detail: 'calls enable("trust proxy"), which trusts any upstream proxy (equivalent to "*")',
     };
   }
 
-  const calls = [...content.matchAll(/\.set\(\s*["'`]trust proxy["'`]\s*,\s*([^)\n]+)/g)];
+  const calls = [...active.matchAll(/\.set\(\s*["'`]trust proxy["'`]\s*,\s*([^)\n]+)/g)];
   if (calls.length === 0) {
     return {
       state: "missing",
@@ -110,9 +229,16 @@ export function inspectExpressTrustedProxy(
         detail: `sets "trust proxy" to ${rawValue}, which trusts all proxies and allows X-Forwarded-For spoofing`,
       };
     }
-    if (!/^false\b/.test(rawValue)) {
-      safeValue = rawValue;
+    if (/^false\b/.test(rawValue)) {
+      continue;
     }
+    if (!EXPRESS_SAFE_LITERAL.test(rawValue)) {
+      return {
+        state: "unsafe-wildcard",
+        detail: `sets "trust proxy" to a dynamic expression (${rawValue}) that OpsCrew cannot verify as private-only`,
+      };
+    }
+    safeValue = rawValue;
   }
 
   if (safeValue === undefined) {
@@ -132,10 +258,12 @@ export function inspectLaravelTrustedProxy(
   filePath: string,
   content: string,
 ): { state: TrustedProxyState; detail: string } | undefined {
+  const active = stripCommentLines(content, "php");
+
   if (filePath.endsWith("bootstrap/app.php")) {
-    const calls = [...content.matchAll(/->trustProxies\(([^)]*)\)/gs)];
+    const calls = [...active.matchAll(/->trustProxies\(([^)]*)\)/gs)];
     if (calls.length === 0) {
-      if (!/->withMiddleware\s*\(/.test(content)) return undefined;
+      if (!/->withMiddleware\s*\(/.test(active)) return undefined;
       return {
         state: "missing",
         detail: "bootstrap/app.php does not call $middleware->trustProxies(at: ...)",
@@ -167,7 +295,7 @@ export function inspectLaravelTrustedProxy(
   }
 
   if (filePath.endsWith("app/Http/Middleware/TrustProxies.php")) {
-    const prop = /protected\s+\$proxies(?:\s*=\s*([^;]+))?\s*;/s.exec(content);
+    const prop = /protected\s+\$proxies(?:\s*=\s*([^;]+))?\s*;/s.exec(active);
     if (!prop) {
       return {
         state: "missing",
@@ -201,7 +329,8 @@ export function inspectDjangoTrustedProxy(content: string): {
   state: TrustedProxyState;
   detail: string;
 } {
-  const match = /^\s*SECURE_PROXY_SSL_HEADER\s*=\s*(.+)$/m.exec(content);
+  const active = stripCommentLines(content, "hash");
+  const match = /^\s*SECURE_PROXY_SSL_HEADER\s*=\s*(.+)$/m.exec(active);
   if (!match?.[1]) {
     return {
       state: "missing",
@@ -227,26 +356,20 @@ export function inspectUvicornTrustedProxy(
   content: string,
 ): { state: TrustedProxyState; detail: string } | undefined {
   if (isDockerfilePath(filePath)) {
-    const cmdLine = /^\s*(?:CMD|ENTRYPOINT)\s+.*(?:\buvicorn\b|UvicornWorker\b).*$/im.exec(
-      content,
-    )?.[0];
-    if (!cmdLine) return undefined;
+    const joined = joinDockerfileContinuations(stripCommentLines(content, "hash"));
+    const runtimeLines = [...joined.matchAll(/^\s*(?:CMD|ENTRYPOINT)\s+.*$/gim)].map((m) => m[0]);
+    if (!runtimeLines.some((line) => UVICORN_CLI.test(line))) return undefined;
 
     const envMatches = [
-      ...content.matchAll(
+      ...joined.matchAll(
         /^\s*ENV\s+FORWARDED_ALLOW_IPS(?:\s*=\s*|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))/gim,
       ),
     ];
-    const flagMatches = [
-      ...cmdLine.matchAll(
-        /--forwarded-allow-ips(?:=|\s+|"\s*,\s*)(?:"([^"]+)"|'([^']+)'|([^\s,\]]+))/g,
-      ),
-    ];
-    const values = [
-      ...envMatches.map((m) => m[1] ?? m[2] ?? m[3] ?? ""),
-      ...flagMatches.map((m) => m[1] ?? m[2] ?? m[3] ?? ""),
-    ].filter((v) => v !== "");
-    const disabled = /--no-proxy-headers\b/.test(cmdLine);
+    const flagValues = runtimeLines.flatMap(extractForwardedAllowIpsFlagValues);
+    const values = [...envMatches.map((m) => m[1] ?? m[2] ?? m[3] ?? ""), ...flagValues].filter(
+      (v) => v !== "",
+    );
+    const disabled = runtimeLines.some((line) => /--no-proxy-headers\b/.test(line));
 
     if (values.some((v) => hasUvicornWildcard(v))) {
       return {
@@ -273,27 +396,41 @@ export function inspectUvicornTrustedProxy(
   }
 
   if (PY_SOURCE.test(filePath)) {
-    const call = /\buvicorn\.run\s*\(([\s\S]*?)\)/.exec(content);
-    if (!call?.[1]) return undefined;
-    const args = call[1];
-    const strArg = /forwarded_allow_ips\s*=\s*(["'])([^"']*)\1/.exec(args);
-    const listArg = /forwarded_allow_ips\s*=\s*\[([^\]]*)\]/.exec(args);
-    if (
-      (strArg?.[2] !== undefined && hasUvicornWildcard(strArg[2])) ||
-      (listArg?.[1] !== undefined && hasUvicornWildcard(listArg[1]))
-    ) {
-      return {
-        state: "unsafe-wildcard",
-        detail: `${filePath} calls uvicorn.run() with wildcard "*" in forwarded_allow_ips`,
-      };
+    const active = stripCommentLines(content, "hash");
+    const callStarts = [...active.matchAll(/\buvicorn\.run\s*\(/g)];
+    if (callStarts.length === 0) return undefined;
+
+    let sawSafe = false;
+    let sawDisabled = false;
+    for (const match of callStarts) {
+      const openIdx = match.index + match[0].length - 1;
+      const extracted = extractBalancedParenArgs(active, openIdx);
+      if (!extracted) continue;
+      const args = extracted.args;
+      const strArg = /forwarded_allow_ips\s*=\s*(["'])([^"']*)\1/.exec(args);
+      const listArg = /forwarded_allow_ips\s*=\s*\[([^\]]*)\]/.exec(args);
+      if (
+        (strArg?.[2] !== undefined && hasUvicornWildcard(strArg[2])) ||
+        (listArg?.[1] !== undefined && hasUvicornWildcard(listArg[1]))
+      ) {
+        return {
+          state: "unsafe-wildcard",
+          detail: `${filePath} calls uvicorn.run() with wildcard "*" in forwarded_allow_ips`,
+        };
+      }
+      if (/proxy_headers\s*=\s*False\b/.test(args)) {
+        sawDisabled = true;
+      } else if (/forwarded_allow_ips\s*=\s*/.test(args)) {
+        sawSafe = true;
+      }
     }
-    if (/proxy_headers\s*=\s*False\b/.test(args)) {
+    if (sawDisabled) {
       return {
         state: "missing",
         detail: `${filePath} calls uvicorn.run() with proxy_headers=False`,
       };
     }
-    if (/forwarded_allow_ips\s*=\s*/.test(args)) {
+    if (sawSafe) {
       return {
         state: "safe",
         detail: `${filePath} already sets non-wildcard forwarded_allow_ips in uvicorn.run()`,
@@ -386,12 +523,6 @@ export async function detectTrustedProxy(
   }
 
   // 4. uvicorn / FastAPI
-  // - When a user Dockerfile starts uvicorn (or gunicorn with UvicornWorker), inspect the Dockerfile.
-  // - When no user Dockerfile exists and OpsCrew's generated FastAPI/uvicorn Dockerfile runs the
-  //   CLI (which already sets `ENV FORWARDED_ALLOW_IPS=...`), do not edit dead `uvicorn.run(...)`
-  //   under `if __name__ == "__main__":`.
-  // - Only inspect `.py` `uvicorn.run(...)` when the app actually starts via Python directly (not
-  //   a uvicorn/gunicorn CLI start command and not OpsCrew's generated FastAPI uvicorn CLI).
   const startCmd = facts.build.startCommand;
   const usesUvicorn =
     hasFramework(facts, "fastapi") || (startCmd !== undefined && UVICORN_CLI.test(startCmd));
@@ -405,6 +536,19 @@ export async function detectTrustedProxy(
       if (dfResult) {
         dockerfileStartsUvicorn = true;
         found = { framework: "uvicorn", path: dockerfile, ...dfResult };
+      }
+    }
+    // Check explicit start commands (e.g. Procfile) for wildcard `--forwarded-allow-ips` or
+    // `--no-proxy-headers`, which would override `ENV FORWARDED_ALLOW_IPS`.
+    if (!found && startCmd !== undefined) {
+      const startIssue = inspectUvicornStartCommand(startCmd);
+      if (startIssue) {
+        const procfile = appFiles.find((f) => f === "Procfile" || f.endsWith("/Procfile"));
+        found = {
+          framework: "uvicorn",
+          path: procfile ?? "Procfile",
+          ...startIssue,
+        };
       }
     }
     const startsViaCli =

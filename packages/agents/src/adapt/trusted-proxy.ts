@@ -1,14 +1,15 @@
 /**
  * Deterministic trusted-proxy adaptation for Express, Laravel, Django, and uvicorn (Feature 064 /
  * Issue #78). Configures each framework to trust ONLY private/Docker proxy ranges (never wildcard
- * `"*"`), returning `manual` on unusual file shapes or unreplaceable wildcards so the Code-change
- * agent or user can handle them safely.
+ * `"*"`), returning `manual` on unusual file shapes, commented-out calls, nested parentheses, or
+ * unreplaceable wildcards so the Code-change agent or user can handle them safely.
  */
 import { join } from "node:path";
 import { readTextIfExists } from "@opscrew/core";
 import {
   DJANGO_SETTINGS,
   EXPRESS_SAFE_TRUST_PROXY,
+  extractBalancedParenArgs,
   inspectDjangoTrustedProxy,
   inspectExpressTrustedProxy,
   inspectLaravelTrustedProxy,
@@ -27,8 +28,58 @@ export type TrustedProxyEdit =
 
 const LARAVEL_CIDR_ARRAY = `[${SAFE_TRUSTED_PROXY_CIDRS.map((cidr) => `'${cidr}'`).join(", ")}]`;
 const DJANGO_HEADER_LINE = 'SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")';
+const DJANGO_SETTINGS_PACKAGE = /(?:^|\/)settings\/[^/]+\.py$/;
 
 const manual = (reason: string): TrustedProxyEdit => ({ action: "manual", reason });
+
+/** Returns true when `line` starts with a single-line or block-comment prefix. */
+function isCommentLine(line: string, style: "js" | "php" | "hash"): boolean {
+  const trimmed = line.trimStart();
+  if (style === "js") {
+    return trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*");
+  }
+  if (style === "php") {
+    return (
+      trimmed.startsWith("//") ||
+      trimmed.startsWith("#") ||
+      trimmed.startsWith("/*") ||
+      trimmed.startsWith("*")
+    );
+  }
+  return trimmed.startsWith("#");
+}
+
+/** Replaces the first match on a non-comment line only; returns `undefined` if no active line matched. */
+function replaceOnActiveLine(
+  text: string,
+  style: "js" | "php" | "hash",
+  pattern: RegExp,
+  replacer: string | ((...args: string[]) => string),
+): string | undefined {
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? "";
+    if (isCommentLine(line, style)) continue;
+    if (pattern.test(line)) {
+      lines[i] =
+        typeof replacer === "string"
+          ? line.replace(pattern, replacer)
+          : line.replace(pattern, replacer);
+      return lines.join("\n");
+    }
+  }
+  return undefined;
+}
+
+/** Counts matches of `pattern` across non-comment lines only. */
+function countOnActiveLines(text: string, style: "js" | "php" | "hash", pattern: RegExp): number {
+  let count = 0;
+  for (const line of text.split("\n")) {
+    if (isCommentLine(line, style)) continue;
+    count += [...line.matchAll(pattern)].length;
+  }
+  return count;
+}
 
 /** Deterministic Express `trust proxy` edit using `["loopback", "uniquelocal"]` (never `true` or `"*"`). */
 export function editExpressTrustedProxy(filePath: string, source: string): TrustedProxyEdit {
@@ -42,48 +93,49 @@ export function editExpressTrustedProxy(filePath: string, source: string): Trust
   if (/\r(?!\n)/.test(source)) return manual(`${filePath} has unusual line endings.`);
   const { text, restore } = normalized(source);
 
-  // Never rewrite only one call when multiple `trust proxy` calls exist (e.g. a safe setting
-  // followed by a later wildcard call): leave it for manual review so no wildcard is hidden.
+  // Never rewrite only one call when multiple active `trust proxy` calls exist.
   const expressTrustCalls =
-    [...text.matchAll(/\.enable\(\s*["'`]trust proxy["'`]\s*\)/g)].length +
-    [...text.matchAll(/\.set\(\s*["'`]trust proxy["'`]\s*,/g)].length;
+    countOnActiveLines(text, "js", /\.enable\(\s*["'`]trust proxy["'`]\s*\)/g) +
+    countOnActiveLines(text, "js", /\.set\(\s*["'`]trust proxy["'`]\s*,/g);
   if (expressTrustCalls > 1) {
     return manual(
       `${filePath} calls "trust proxy" multiple times; consolidate them into a single app.set("trust proxy", ${EXPRESS_SAFE_TRUST_PROXY}) manually.`,
     );
   }
 
-  // 1. Replace unsafe `app.enable("trust proxy")`.
+  // 1. Replace unsafe `app.enable("trust proxy")` on an active (non-comment) line.
   const enablePattern = /(\b[A-Za-z_$][\w$]*)\.enable\(\s*(["'`])trust proxy\2\s*\)/;
-  if (enablePattern.test(text)) {
-    const edited = text.replace(
-      enablePattern,
-      (_m, appVar: string, quote: string) =>
-        `${appVar}.set(${quote}trust proxy${quote}, ${EXPRESS_SAFE_TRUST_PROXY})`,
-    );
+  const enableEdited = replaceOnActiveLine(
+    text,
+    "js",
+    enablePattern,
+    (_m, appVar = "app", quote = '"') =>
+      `${appVar}.set(${quote}trust proxy${quote}, ${EXPRESS_SAFE_TRUST_PROXY})`,
+  );
+  if (enableEdited !== undefined) {
     return {
       action: "write",
-      content: restore(edited),
+      content: restore(enableEdited),
       note: `Replaced unsafe enable("trust proxy") with private/Docker ranges (${EXPRESS_SAFE_TRUST_PROXY}) in ${filePath}.`,
     };
   }
 
-  // 2. Replace unsafe `app.set("trust proxy", true | "*" | false)`.
+  // 2. Replace unsafe `app.set("trust proxy", true | "*" | false)` on an active line.
   const setPattern =
     /(\b[A-Za-z_$][\w$]*\.set\(\s*(["'`])trust proxy\2\s*,\s*)(true|false|["'`]\s*\*\s*["'`])(\s*\))/;
-  if (setPattern.test(text)) {
-    const edited = text.replace(setPattern, `$1${EXPRESS_SAFE_TRUST_PROXY}$4`);
+  const setEdited = replaceOnActiveLine(text, "js", setPattern, `$1${EXPRESS_SAFE_TRUST_PROXY}$4`);
+  if (setEdited !== undefined) {
     return {
       action: "write",
-      content: restore(edited),
+      content: restore(setEdited),
       note: `Updated "trust proxy" in ${filePath} to trust only private/Docker proxy ranges (${EXPRESS_SAFE_TRUST_PROXY}).`,
     };
   }
 
-  // Never insert a second call that leaves an unreplaced wildcard setting intact.
-  if (inspected.state === "unsafe-wildcard") {
+  // Never insert a second call that leaves an unreplaced wildcard or dynamic expression intact.
+  if (inspected.state === "unsafe-wildcard" || expressTrustCalls > 0) {
     return manual(
-      `${filePath} configures an unsafe wildcard "trust proxy" in a custom shape; replace it with app.set("trust proxy", ${EXPRESS_SAFE_TRUST_PROXY}) manually.`,
+      `${filePath} configures "trust proxy" in a custom or dynamic shape; replace it with app.set("trust proxy", ${EXPRESS_SAFE_TRUST_PROXY}) manually.`,
     );
   }
 
@@ -125,30 +177,28 @@ export function editLaravelTrustedProxy(filePath: string, source: string): Trust
   const { text, restore } = normalized(source);
 
   if (filePath.endsWith("bootstrap/app.php")) {
-    // Never rewrite only one call when multiple trustProxies() calls exist (e.g. a safe call
-    // followed by a later wildcard call).
-    const trustCalls = [...text.matchAll(/->trustProxies\s*\(/g)].length;
+    // Count only active (non-comment) trustProxies() calls.
+    const trustCalls = countOnActiveLines(text, "php", /->trustProxies\s*\(/g);
     if (trustCalls > 1) {
       return manual(
         `${filePath} calls trustProxies() multiple times; consolidate them into a single $middleware->trustProxies(at: ${LARAVEL_CIDR_ARRAY}); manually.`,
       );
     }
 
-    // Replace simple wildcard or null/empty `trustProxies(at: ...)` call in place.
+    // Replace simple wildcard or null/empty `trustProxies(at: ...)` call on an active line.
     const existingCall =
       /(->trustProxies\(\s*(?:at\s*:\s*)?)(?:['"]\*['"]|\[\s*['"]\*['"]\s*\]|null|\[\s*\])(\s*\))/i;
-    if (existingCall.test(text)) {
-      const edited = text.replace(existingCall, `$1${LARAVEL_CIDR_ARRAY}$2`);
+    const replaced = replaceOnActiveLine(text, "php", existingCall, `$1${LARAVEL_CIDR_ARRAY}$2`);
+    if (replaced !== undefined) {
       return {
         action: "write",
-        content: restore(edited),
+        content: restore(replaced),
         note: `Updated Laravel trustProxies() in ${filePath} to trust only private/Docker CIDR ranges (removed wildcard/empty setting).`,
       };
     }
 
-    // Never insert a second trustProxies() call above an unreplaced wildcard or custom call
-    // (the later wildcard call would still win at runtime and be hidden from re-inspection).
-    if (inspected.state === "unsafe-wildcard" || /->trustProxies\s*\(/.test(text)) {
+    // Never insert a second trustProxies() call above an unreplaced active wildcard or custom call.
+    if (inspected.state === "unsafe-wildcard" || trustCalls > 0) {
       return manual(
         `${filePath} already calls trustProxies() with a custom or wildcard argument; replace its \`at:\` value with ${LARAVEL_CIDR_ARRAY} manually.`,
       );
@@ -178,12 +228,12 @@ export function editLaravelTrustedProxy(filePath: string, source: string): Trust
   // Legacy app/Http/Middleware/TrustProxies.php (Laravel 10 and earlier)
   const propPattern =
     /(protected\s+\$proxies)(?:\s*=\s*(?:null|\[\s*\]|['"]\*['"]|\[\s*['"]\*['"]\s*\]))?\s*;/i;
-  if (!propPattern.test(text)) {
+  const edited = replaceOnActiveLine(text, "php", propPattern, `$1 = ${LARAVEL_CIDR_ARRAY};`);
+  if (edited === undefined) {
     return manual(
       `${filePath} declares $proxies in a custom shape; set protected $proxies = ${LARAVEL_CIDR_ARRAY}; manually.`,
     );
   }
-  const edited = text.replace(propPattern, `$1 = ${LARAVEL_CIDR_ARRAY};`);
   return {
     action: "write",
     content: restore(edited),
@@ -191,15 +241,16 @@ export function editLaravelTrustedProxy(filePath: string, source: string): Trust
   };
 }
 
-/** Deterministic Django `SECURE_PROXY_SSL_HEADER` edit in `settings.py`. */
+/** Deterministic Django `SECURE_PROXY_SSL_HEADER` edit in a standalone `settings.py`. */
 export function editDjangoTrustedProxy(filePath: string, source: string): TrustedProxyEdit {
   const inspected = inspectDjangoTrustedProxy(source);
   if (inspected.state === "safe") {
     return { action: "none", reason: `${inspected.detail}.` };
   }
-  if (filePath === "settings/__init__.py" || filePath.endsWith("/settings/__init__.py")) {
+  // Never guess which module inside a `settings/` package DJANGO_SETTINGS_MODULE loads at runtime.
+  if (DJANGO_SETTINGS_PACKAGE.test(filePath)) {
     return manual(
-      `${filePath} is a Django settings/ package initializer; add ${DJANGO_HEADER_LINE} to your active settings module (for example base.py or production.py) manually so DJANGO_SETTINGS_MODULE reads it.`,
+      `${filePath} is inside a Django settings/ package; add ${DJANGO_HEADER_LINE} to your active production settings module manually so DJANGO_SETTINGS_MODULE reads it.`,
     );
   }
   if (/\r(?!\n)/.test(source)) return manual(`${filePath} has unusual line endings.`);
@@ -225,6 +276,21 @@ export function editDjangoTrustedProxy(filePath: string, source: string): Truste
   };
 }
 
+/** Validates that every JSON-exec `CMD [...]` / `ENTRYPOINT [...]` line in `content` parses as JSON. */
+function allDockerfileJsonExecLinesValid(content: string): boolean {
+  for (const line of content.split("\n")) {
+    const match = /^\s*(?:CMD|ENTRYPOINT)\s+(\[.*)$/i.exec(line);
+    if (!match?.[1]) continue;
+    try {
+      const parsed = JSON.parse(match[1].trim());
+      if (!Array.isArray(parsed)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Deterministic uvicorn trusted-proxy edit for user `Dockerfile` (`ENV FORWARDED_ALLOW_IPS=...`,
  * working uniformly for uvicorn CLI, `sh -c`, and gunicorn `UvicornWorker`) or Python
@@ -244,6 +310,18 @@ export function editUvicornTrustedProxy(filePath: string, source: string): Trust
   const { text, restore } = normalized(source);
 
   if (isDockerfilePath(filePath)) {
+    const rawLines = text.split("\n");
+    const cmdLines = rawLines.filter((l) => /^\s*(?:CMD|ENTRYPOINT)\s+/i.test(l));
+    const hasContinuedRuntime = cmdLines.some((l) => /\\[ \t]*$/.test(l));
+    const hasBothEntrypointAndCmd =
+      cmdLines.some((l) => /^\s*ENTRYPOINT\s+/i.test(l)) &&
+      cmdLines.some((l) => /^\s*CMD\s+/i.test(l));
+    if (hasContinuedRuntime || hasBothEntrypointAndCmd) {
+      return manual(
+        `${filePath} uses a multi-line or split ENTRYPOINT/CMD uvicorn invocation; configure ENV FORWARDED_ALLOW_IPS="${UVICORN_SAFE_FORWARDED_ALLOW_IPS}" and remove any wildcard --forwarded-allow-ips flag manually.`,
+      );
+    }
+
     let edited = text;
     let changed = false;
 
@@ -254,15 +332,15 @@ export function editUvicornTrustedProxy(filePath: string, source: string): Trust
       changed = true;
     }
 
-    // 2. Replace explicit wildcard `--forwarded-allow-ips "*"` / `=*` / `"--forwarded-allow-ips", "*"`
-    // so a CLI flag does not override `ENV FORWARDED_ALLOW_IPS`.
+    // 2. Replace explicit wildcard `--forwarded-allow-ips` in JSON-array or shell form, preserving
+    // paired quotes so `"--forwarded-allow-ips=*"` keeps its closing JSON quote intact.
     const jsonWildcard = /("--forwarded-allow-ips"\s*,\s*)"\*"/;
-    const flagWildcard = /(--forwarded-allow-ips(?:=|\s+))["']?\*["']?/;
+    const flagWildcard = /(--forwarded-allow-ips(?:=|\s+))(["']?)\*\2(?=(?:[\s"'\]]|$))/;
     if (jsonWildcard.test(edited)) {
       edited = edited.replace(jsonWildcard, `$1"${UVICORN_SAFE_FORWARDED_ALLOW_IPS}"`);
       changed = true;
     } else if (flagWildcard.test(edited)) {
-      edited = edited.replace(flagWildcard, `$1${UVICORN_SAFE_FORWARDED_ALLOW_IPS}`);
+      edited = edited.replace(flagWildcard, `$1$2${UVICORN_SAFE_FORWARDED_ALLOW_IPS}$2`);
       changed = true;
     }
 
@@ -281,7 +359,6 @@ export function editUvicornTrustedProxy(filePath: string, source: string): Trust
 
     // 4. If `FORWARDED_ALLOW_IPS` / `--forwarded-allow-ips` is still absent, insert a single
     // `ENV FORWARDED_ALLOW_IPS="..."` line right before the uvicorn `CMD` / `ENTRYPOINT` line.
-    // This avoids breaking `gunicorn -k uvicorn.workers.UvicornWorker` or `CMD ["sh", "-c", ...]`.
     if (inspectUvicornTrustedProxy(filePath, edited)?.state !== "safe") {
       const cmdMatch = /^([ \t]*)(?:CMD|ENTRYPOINT)\s+.*(?:\buvicorn\b|UvicornWorker\b).*$/im.exec(
         edited,
@@ -294,7 +371,11 @@ export function editUvicornTrustedProxy(filePath: string, source: string): Trust
       }
     }
 
-    if (!changed || inspectUvicornTrustedProxy(filePath, edited)?.state !== "safe") {
+    if (
+      !changed ||
+      !allDockerfileJsonExecLinesValid(edited) ||
+      inspectUvicornTrustedProxy(filePath, edited)?.state !== "safe"
+    ) {
       return manual(
         `${filePath} starts uvicorn in a custom format; add ENV FORWARDED_ALLOW_IPS="${UVICORN_SAFE_FORWARDED_ALLOW_IPS}" manually.`,
       );
@@ -306,18 +387,39 @@ export function editUvicornTrustedProxy(filePath: string, source: string): Trust
     };
   }
 
-  // Python source file with `uvicorn.run(...)`
-  let edited = text;
+  // Python source file with `uvicorn.run(...)`: only edit a single, one-line, active call with no
+  // nested parentheses so we never inject arguments into a nested call such as `int(os.environ.get(...))`.
+  const activeCallCount = countOnActiveLines(text, "hash", /\buvicorn\.run\s*\(/g);
+  if (activeCallCount !== 1) {
+    return manual(
+      `${filePath} has ${activeCallCount} active uvicorn.run() calls; add proxy_headers=True and forwarded_allow_ips="${UVICORN_SAFE_FORWARDED_ALLOW_IPS}" manually.`,
+    );
+  }
+  const lines = text.split("\n");
+  const lineIdx = lines.findIndex(
+    (line) => !isCommentLine(line, "hash") && /\buvicorn\.run\s*\(/.test(line),
+  );
+  const targetLine = lineIdx >= 0 ? (lines[lineIdx] ?? "") : "";
+  const match = /\buvicorn\.run\s*\(/.exec(targetLine);
+  const openIdx = match ? match.index + match[0].length - 1 : -1;
+  const extracted = openIdx >= 0 ? extractBalancedParenArgs(targetLine, openIdx) : undefined;
+  if (!extracted || extracted.hasNestedParens || extracted.args.includes("\n")) {
+    return manual(
+      `${filePath} calls uvicorn.run() with nested calls or across multiple lines; add proxy_headers=True and forwarded_allow_ips="${UVICORN_SAFE_FORWARDED_ALLOW_IPS}" manually.`,
+    );
+  }
+
+  let updatedArgs = extracted.args;
   let changed = false;
-  if (/forwarded_allow_ips\s*=\s*(["'])\s*\*\s*\1/.test(edited)) {
-    edited = edited.replace(
+  if (/forwarded_allow_ips\s*=\s*(["'])\s*\*\s*\1/.test(updatedArgs)) {
+    updatedArgs = updatedArgs.replace(
       /(forwarded_allow_ips\s*=\s*)(["'])\s*\*\s*\2/,
       `$1$2${UVICORN_SAFE_FORWARDED_ALLOW_IPS}$2`,
     );
     changed = true;
   }
-  if (/proxy_headers\s*=\s*False\b/.test(edited)) {
-    edited = edited.replace(/proxy_headers\s*=\s*False\b/, "proxy_headers=True");
+  if (/proxy_headers\s*=\s*False\b/.test(updatedArgs)) {
+    updatedArgs = updatedArgs.replace(/proxy_headers\s*=\s*False\b/, "proxy_headers=True");
     changed = true;
   }
   if (inspected.state === "unsafe-wildcard" && !changed) {
@@ -325,23 +427,23 @@ export function editUvicornTrustedProxy(filePath: string, source: string): Trust
       `${filePath} sets a wildcard forwarded_allow_ips in uvicorn.run(); replace it with "${UVICORN_SAFE_FORWARDED_ALLOW_IPS}" manually.`,
     );
   }
-  if (inspectUvicornTrustedProxy(filePath, edited)?.state !== "safe") {
-    const singleLine = /(\buvicorn\.run\([^)\n]+?)(\s*\))/;
-    if (singleLine.test(edited)) {
-      edited = edited.replace(singleLine, (_m, head: string, close: string) => {
-        const hasProxy = /\bproxy_headers\s*=/.test(head);
-        const comma = head.trimEnd().endsWith(",") ? " " : ", ";
-        const extra = hasProxy
-          ? `${comma}forwarded_allow_ips="${UVICORN_SAFE_FORWARDED_ALLOW_IPS}"`
-          : `${comma}proxy_headers=True, forwarded_allow_ips="${UVICORN_SAFE_FORWARDED_ALLOW_IPS}"`;
-        return `${head}${extra}${close}`;
-      });
-      changed = true;
-    }
+  if (!/\bforwarded_allow_ips\s*=/.test(updatedArgs)) {
+    const hasProxy = /\bproxy_headers\s*=/.test(updatedArgs);
+    const trimmed = updatedArgs.trimEnd();
+    const comma = trimmed.length === 0 ? "" : trimmed.endsWith(",") ? " " : ", ";
+    const extra = hasProxy
+      ? `${comma}forwarded_allow_ips="${UVICORN_SAFE_FORWARDED_ALLOW_IPS}"`
+      : `${comma}proxy_headers=True, forwarded_allow_ips="${UVICORN_SAFE_FORWARDED_ALLOW_IPS}"`;
+    updatedArgs = `${trimmed}${extra}`;
+    changed = true;
   }
+
+  lines[lineIdx] =
+    `${targetLine.slice(0, openIdx + 1)}${updatedArgs}${targetLine.slice(extracted.endIndex)}`;
+  const edited = lines.join("\n");
   if (!changed || inspectUvicornTrustedProxy(filePath, edited)?.state !== "safe") {
     return manual(
-      `${filePath} calls uvicorn.run() across multiple lines; add proxy_headers=True and forwarded_allow_ips="${UVICORN_SAFE_FORWARDED_ALLOW_IPS}" manually.`,
+      `${filePath} calls uvicorn.run() in a custom shape; add proxy_headers=True and forwarded_allow_ips="${UVICORN_SAFE_FORWARDED_ALLOW_IPS}" manually.`,
     );
   }
   return {

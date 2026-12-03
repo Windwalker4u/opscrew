@@ -236,6 +236,24 @@ describe("detectStack", () => {
     );
     expect(flaskGunicorn).not.toContain("FORWARDED_ALLOW_IPS");
     expect(dockerfileOf(djangoApp)).not.toContain("FORWARDED_ALLOW_IPS");
+
+    // Strips wildcard --forwarded-allow-ips and --no-proxy-headers from Procfile startCommand so
+    // they cannot override OpsCrew's safe ENV FORWARDED_ALLOW_IPS.
+    const strippedWildcard = dockerfileOf(
+      facts({
+        languages: ["python"],
+        packageManager: "pip",
+        appKind: "api",
+        port: 8000,
+        build: {
+          startCommand: "uvicorn app:app --forwarded-allow-ips='*' --no-proxy-headers --port 8000",
+        },
+      }),
+    );
+    expect(strippedWildcard).toContain(safeRanges);
+    expect(strippedWildcard).not.toContain("--forwarded-allow-ips");
+    expect(strippedWildcard).not.toContain("--no-proxy-headers");
+    expect(strippedWildcard).toContain('CMD ["sh", "-c", "uvicorn app:app --port 8000"]');
   });
 
   it("runs the release command from the image's working folder", () => {

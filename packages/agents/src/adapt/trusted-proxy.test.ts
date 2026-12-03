@@ -85,6 +85,31 @@ describe("trusted-proxy deterministic editors (never wildcard '*')", () => {
     const laterWildcard =
       'const app = express();\napp.set("trust proxy", ["loopback"]);\napp.set("trust proxy", true);\n';
     expect(editExpressTrustedProxy("src/server.js", laterWildcard).action).toBe("manual");
+
+    // Commented-out wildcard calls are NOT rewritten inside the comment; an active call is added instead.
+    const commentedEnable = 'const app = express();\n// app.enable("trust proxy");\n';
+    const fixedCommentEnable = editExpressTrustedProxy("src/server.js", commentedEnable);
+    expect(fixedCommentEnable.action).toBe("write");
+    if (fixedCommentEnable.action === "write") {
+      expect(fixedCommentEnable.content).toContain('// app.enable("trust proxy");');
+      expect(fixedCommentEnable.content).toContain(
+        'app.set("trust proxy", ["loopback", "uniquelocal"]);',
+      );
+    }
+
+    const commentedSet = "const app = express();\n// app.set('trust proxy', true);\n";
+    const fixedCommentSet = editExpressTrustedProxy("src/server.js", commentedSet);
+    expect(fixedCommentSet.action).toBe("write");
+    if (fixedCommentSet.action === "write") {
+      expect(fixedCommentSet.content).toContain("// app.set('trust proxy', true);");
+      expect(fixedCommentSet.content).toContain(
+        'app.set("trust proxy", ["loopback", "uniquelocal"]);',
+      );
+    }
+
+    // Dynamic expression returns manual instead of falsely reporting safe/none.
+    const dynamicExpr = 'const app = express();\napp.set("trust proxy", isProd ? true : false);\n';
+    expect(editExpressTrustedProxy("src/server.js", dynamicExpr).action).toBe("manual");
   });
 
   it("configures Laravel 11+ and Laravel 10 safely, replaces simple '*', and returns manual on unreplaceable wildcards", () => {
@@ -129,6 +154,18 @@ describe("trusted-proxy deterministic editors (never wildcard '*')", () => {
     const laterWildcard =
       "<?php\nreturn Application::configure(basePath: dirname(__DIR__))\n    ->withMiddleware(function (Middleware $middleware) {\n        $middleware->trustProxies(at: ['10.0.0.0/8']);\n        $middleware->trustProxies(at: '*');\n    })\n    ->create();\n";
     expect(editLaravelTrustedProxy("bootstrap/app.php", laterWildcard).action).toBe("manual");
+
+    // Commented-out trustProxies() is NOT edited in the comment; an active call is inserted instead.
+    const commentedLaravel =
+      "<?php\nreturn Application::configure(basePath: dirname(__DIR__))\n    ->withMiddleware(function (Middleware $middleware) {\n        // $middleware->trustProxies(at: '*');\n    })\n    ->create();\n";
+    const fixedCommentLaravel = editLaravelTrustedProxy("bootstrap/app.php", commentedLaravel);
+    expect(fixedCommentLaravel.action).toBe("write");
+    if (fixedCommentLaravel.action === "write") {
+      expect(fixedCommentLaravel.content).toContain("// $middleware->trustProxies(at: '*');");
+      expect(fixedCommentLaravel.content).toContain(
+        "$middleware->trustProxies(at: ['127.0.0.0/8', '::1/128', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7']);",
+      );
+    }
 
     const legacyStar =
       "<?php\nclass TrustProxies extends Middleware\n{\n    protected $proxies = '*';\n}\n";
@@ -232,6 +269,58 @@ describe("trusted-proxy deterministic editors (never wildcard '*')", () => {
       expect(dfFixed.content).toContain(`"--forwarded-allow-ips", "${LITERAL_RANGES}"`);
       expect(dfFixed.content).not.toContain('"*"');
     }
+
+    // 5. `--forwarded-allow-ips=*` inside JSON CMD preserves closing JSON quotes (valid JSON).
+    const dfJsonEq = 'FROM python:3.12\nCMD ["uvicorn", "app:app", "--forwarded-allow-ips=*"]\n';
+    const dfJsonEqEdited = editUvicornTrustedProxy("Dockerfile", dfJsonEq);
+    expect(dfJsonEqEdited.action).toBe("write");
+    if (dfJsonEqEdited.action === "write") {
+      const cmdJson =
+        dfJsonEqEdited.content
+          .split("\n")
+          .find((l) => l.startsWith("CMD "))
+          ?.slice(4) ?? "";
+      expect(JSON.parse(cmdJson)).toEqual([
+        "uvicorn",
+        "app:app",
+        `--forwarded-allow-ips=${LITERAL_RANGES}`,
+      ]);
+    }
+
+    const dfShEq =
+      'FROM python:3.12\nCMD ["sh", "-c", "uvicorn app:app --forwarded-allow-ips=*"]\n';
+    const dfShEqEdited = editUvicornTrustedProxy("Dockerfile", dfShEq);
+    expect(dfShEqEdited.action).toBe("write");
+    if (dfShEqEdited.action === "write") {
+      const cmdJson =
+        dfShEqEdited.content
+          .split("\n")
+          .find((l) => l.startsWith("CMD "))
+          ?.slice(4) ?? "";
+      expect(JSON.parse(cmdJson)).toEqual([
+        "sh",
+        "-c",
+        `uvicorn app:app --forwarded-allow-ips=${LITERAL_RANGES}`,
+      ]);
+    }
+
+    // 6. Nested parentheses in `uvicorn.run(...)` return `manual` instead of corrupting inner call.
+    const pyNested = 'uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8000")))\n';
+    expect(editUvicornTrustedProxy("main.py", pyNested).action).toBe("manual");
+
+    // 7. Continued `\` CMD and split ENTRYPOINT/CMD Dockerfiles return `manual`.
+    expect(
+      editUvicornTrustedProxy(
+        "Dockerfile",
+        "FROM python:3.12\nCMD uvicorn app:app \\\n  --forwarded-allow-ips=10.0.0.1,*\n",
+      ).action,
+    ).toBe("manual");
+    expect(
+      editUvicornTrustedProxy(
+        "Dockerfile",
+        'FROM python:3.12\nENTRYPOINT ["uvicorn"]\nCMD ["app:app", "--forwarded-allow-ips", "10.0.0.1,*"]\n',
+      ).action,
+    ).toBe("manual");
   });
 });
 
@@ -386,6 +475,32 @@ describe("design + adapt trusted-proxy target gating and runAdapt integration", 
       djangoFacts,
     );
     expect(djangoEdit.action).toBe("manual");
+
+    // 3. Django settings/ package WITHOUT __init__.py also returns manual (never guesses development.py).
+    const djangoNoInitDir = path.join(root, "django-pkg-no-init");
+    await mkdir(path.join(djangoNoInitDir, "proj", "settings"), { recursive: true });
+    await writeFile(
+      path.join(djangoNoInitDir, "proj", "settings", "development.py"),
+      "DEBUG = True\n",
+      "utf8",
+    );
+    await writeFile(
+      path.join(djangoNoInitDir, "proj", "settings", "production.py"),
+      "DEBUG = False\n",
+      "utf8",
+    );
+    const noInitSignals = await collectCodeChangeSignals(djangoNoInitDir, djangoFacts);
+    const noInitChange = deriveCodeChanges(
+      djangoFacts,
+      "generated-dockerfile",
+      undefined,
+      noInitSignals,
+      "hetzner",
+    ).find((c) => c.kind === "trusted-proxy");
+    expect(noInitChange?.path).toBe("proj/settings/development.py");
+    expect(
+      (await trustedProxyEdit(djangoNoInitDir, noInitChange?.path ?? "", djangoFacts)).action,
+    ).toBe("manual");
   });
 
   it.skipIf(GIT === undefined)(

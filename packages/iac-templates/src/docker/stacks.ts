@@ -1121,6 +1121,18 @@ export function djangoDockerfile(
   ].join("\n");
 }
 
+/**
+ * Drops `--forwarded-allow-ips` and `--no-proxy-headers` from a uvicorn start command rendered in
+ * `pythonGenericDockerfile` so a Procfile wildcard cannot override OpsCrew's `ENV FORWARDED_ALLOW_IPS`.
+ */
+function stripUvicornProxyFlags(command: string): string {
+  return command
+    .replace(/\s+--forwarded-allow-ips(?:=|\s+)(?:"[^"]*"|'[^']*'|\S+)/g, "")
+    .replace(/\s+--no-proxy-headers\b/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
 export function pythonGenericDockerfile(
   facts: ProjectFacts,
   planFile: string,
@@ -1129,8 +1141,9 @@ export function pythonGenericDockerfile(
   cron?: PinArch,
   kept: KeptFolders = {},
 ): string {
-  const start = pythonStart(facts) ?? "python main.py";
-  const usesUvicorn = /\buvicorn\b|UvicornWorker\b/i.test(start);
+  const rawStart = pythonStart(facts) ?? "python main.py";
+  const usesUvicorn = /\buvicorn\b|UvicornWorker\b/i.test(rawStart);
+  const start = usesUvicorn ? stripUvicornProxyFlags(rawStart) : rawStart;
   return [
     ...pythonBase("python-generic", port, facts, base, cron, planFile),
     ...(usesUvicorn

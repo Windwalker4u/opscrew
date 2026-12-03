@@ -63,6 +63,19 @@ describe("trusted-proxy inspectors (already configured vs missing vs unsafe wild
         'const app = express();\napp.set("trust proxy", ["loopback"]);\napp.set("trust proxy", true);\n',
       ),
     ).toMatchObject({ state: "unsafe-wildcard" });
+    // Commented-out wildcard calls are ignored (treated as missing, never rewritten in comment).
+    expect(
+      inspectExpressTrustedProxy('const app = express();\n// app.enable("trust proxy");\n'),
+    ).toMatchObject({ state: "missing" });
+    expect(
+      inspectExpressTrustedProxy("const app = express();\n// app.set('trust proxy', true);\n"),
+    ).toMatchObject({ state: "missing" });
+    // Dynamic expression is not treated as safe.
+    expect(
+      inspectExpressTrustedProxy(
+        'const app = express();\napp.set("trust proxy", isProd ? true : false);\n',
+      ),
+    ).toMatchObject({ state: "unsafe-wildcard" });
   });
 
   it("inspects Laravel 11+ bootstrap/app.php and legacy TrustProxies.php", () => {
@@ -85,6 +98,12 @@ describe("trusted-proxy inspectors (already configured vs missing vs unsafe wild
     const bootLaterWildcard = `<?php\nreturn Application::configure(basePath: dirname(__DIR__))\n  ->withMiddleware(function (Middleware $middleware) {\n    $middleware->trustProxies(at: ['10.0.0.0/8']);\n    $middleware->trustProxies(at: '*');\n  })\n  ->create();\n`;
     expect(inspectLaravelTrustedProxy("bootstrap/app.php", bootLaterWildcard)).toMatchObject({
       state: "unsafe-wildcard",
+    });
+
+    // Commented-out trustProxies() is ignored (treated as missing, never rewritten in comment).
+    const bootCommented = `<?php\nreturn Application::configure(basePath: dirname(__DIR__))\n  ->withMiddleware(function (Middleware $middleware) {\n    // $middleware->trustProxies(at: '*');\n  })\n  ->create();\n`;
+    expect(inspectLaravelTrustedProxy("bootstrap/app.php", bootCommented)).toMatchObject({
+      state: "missing",
     });
 
     // Classic Laravel 10 bootstrap/app.php has no ->withMiddleware() and returns undefined.
@@ -181,6 +200,39 @@ describe("trusted-proxy inspectors (already configured vs missing vs unsafe wild
       inspectUvicornTrustedProxy(
         "main.py",
         'uvicorn.run(app, host="0.0.0.0", port=8000, forwarded_allow_ips="10.0.0.1,*")\n',
+      ),
+    ).toMatchObject({ state: "unsafe-wildcard" });
+    // Unquoted comma-separated list with `*` (shell form and inside JSON `sh -c`) is flagged unsafe-wildcard.
+    expect(
+      inspectUvicornTrustedProxy(
+        "Dockerfile",
+        "FROM python:3.12\nCMD uvicorn app:app --forwarded-allow-ips=10.0.0.1,*\n",
+      ),
+    ).toMatchObject({ state: "unsafe-wildcard" });
+    expect(
+      inspectUvicornTrustedProxy(
+        "Dockerfile",
+        'FROM python:3.12\nCMD ["sh", "-c", "uvicorn app:app --forwarded-allow-ips=10.0.0.1,*"]\n',
+      ),
+    ).toMatchObject({ state: "unsafe-wildcard" });
+    // Continued `\` CMD and split ENTRYPOINT + CMD both surface wildcards.
+    expect(
+      inspectUvicornTrustedProxy(
+        "Dockerfile",
+        "FROM python:3.12\nCMD uvicorn app:app \\\n  --forwarded-allow-ips=10.0.0.1,*\n",
+      ),
+    ).toMatchObject({ state: "unsafe-wildcard" });
+    expect(
+      inspectUvicornTrustedProxy(
+        "Dockerfile",
+        'FROM python:3.12\nENTRYPOINT ["uvicorn"]\nCMD ["app:app", "--forwarded-allow-ips", "10.0.0.1,*"]\n',
+      ),
+    ).toMatchObject({ state: "unsafe-wildcard" });
+    // Nested parens in uvicorn.run() still inspect the full argument list.
+    expect(
+      inspectUvicornTrustedProxy(
+        "main.py",
+        'uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8000")), forwarded_allow_ips="*")\n',
       ),
     ).toMatchObject({ state: "unsafe-wildcard" });
   });
@@ -366,6 +418,27 @@ describe("detectTrustedProxy across repository fixtures", () => {
         framework: "uvicorn",
         path: "Dockerfile",
         state: "missing",
+      }),
+    ]);
+
+    // Wildcard flag in startCommand (e.g. Procfile) is flagged as unsafe-wildcard even without a Dockerfile.
+    const procFiles = await writeFixture({
+      Procfile: "web: uvicorn app:app --forwarded-allow-ips='*'\n",
+    });
+    expect(
+      await detectTrustedProxy(
+        root,
+        baseFacts({
+          languages: ["python"],
+          build: { startCommand: "uvicorn app:app --forwarded-allow-ips='*'" },
+        }),
+        procFiles,
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        framework: "uvicorn",
+        path: "Procfile",
+        state: "unsafe-wildcard",
       }),
     ]);
   });
