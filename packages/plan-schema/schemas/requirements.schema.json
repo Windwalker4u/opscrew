@@ -43,6 +43,7 @@
         "linode",
         "vultr",
         "scaleway",
+        "upcloud",
         "own",
         "portainer",
         "localhost",

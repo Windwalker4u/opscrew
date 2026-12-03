@@ -226,6 +226,7 @@ Each cloud provider's token, by the provider's id:
 | `linode` | `LINODE_TOKEN` |
 | `vultr` | `VULTR_API_KEY` |
 | `scaleway` | `SCW_ACCESS_KEY`, `SCW_SECRET_KEY` and `SCW_DEFAULT_PROJECT_ID`, all three |
+| `upcloud` | `UPCLOUD_TOKEN` |
 <!-- /opscrew:generated -->
 
 The other tokens:

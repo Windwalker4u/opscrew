@@ -427,6 +427,10 @@ loki.process "mask" {
     expression = "(?:^|[^A-Za-z0-9])(SCW[A-Z0-9]{17})"
     replace    = "<opscrew:scaleway-access-key>"
   }
+  stage.replace {
+    expression = "(?i)(?:^|[^A-Za-z0-9_])(ucat_[0-9A-HJKMNP-TV-Z]{26})"
+    replace    = "<opscrew:upcloud-token>"
+  }
   forward_to = [loki.secretfilter.default.receiver]
 }
 
@@ -696,6 +700,10 @@ loki.process "mask" {
   stage.replace {
     expression = "(?:^|[^A-Za-z0-9])(SCW[A-Z0-9]{17})"
     replace    = "<opscrew:scaleway-access-key>"
+  }
+  stage.replace {
+    expression = "(?i)(?:^|[^A-Za-z0-9_])(ucat_[0-9A-HJKMNP-TV-Z]{26})"
+    replace    = "<opscrew:upcloud-token>"
   }
   // 25% of the log lines (grafanaCloud.logSampling in the plan).
   stage.sampling {

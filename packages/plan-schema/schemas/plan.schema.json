@@ -340,7 +340,8 @@
                 "kamatera",
                 "linode",
                 "vultr",
-                "scaleway"
+                "scaleway",
+                "upcloud"
               ]
             },
             "mode": {
@@ -417,7 +418,8 @@
                     "kamatera",
                     "linode",
                     "vultr",
-                    "scaleway"
+                    "scaleway",
+                    "upcloud"
                   ]
                 }
               },
@@ -1526,7 +1528,8 @@
                       "kamatera",
                       "linode",
                       "vultr",
-                      "scaleway"
+                      "scaleway",
+                      "upcloud"
                     ]
                   },
                   "mode": {
@@ -4016,7 +4019,8 @@
                         "kamatera",
                         "linode",
                         "vultr",
-                        "scaleway"
+                        "scaleway",
+                        "upcloud"
                       ]
                     },
                     "mode": {
@@ -4093,7 +4097,8 @@
                             "kamatera",
                             "linode",
                             "vultr",
-                            "scaleway"
+                            "scaleway",
+                            "upcloud"
                           ]
                         }
                       },

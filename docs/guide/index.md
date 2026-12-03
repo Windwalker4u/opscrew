@@ -14,6 +14,7 @@ an app yet.
 - [Deploy to Akamai Cloud (Linode)](linode.md)
 - [Deploy to Vultr](vultr.md)
 - [Deploy to Scaleway](scaleway.md)
+- [Deploy to UpCloud](upcloud.md)
 <!-- /opscrew:generated -->
 - [Deploy to Amazon Web Services (AWS)](aws.md)
 - [Deploy to Microsoft Azure](azure.md)
