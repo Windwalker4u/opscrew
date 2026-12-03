@@ -27,16 +27,9 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { readServerAddresses } from "@opscrew/agents";
 import type { ServerSnapshotApi, VpsConnector } from "@opscrew/contracts";
-import { Redactor } from "@opscrew/core";
 import { cloudTarget, FIRST_BOOT_LOG, IMAGES, SERVER_FIREWALL_TABLE } from "@opscrew/iac-templates";
 import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
-import {
-  readUpcloudCredentials,
-  STATIC_PLANS,
-  UPCLOUD_ENV,
-  UpcloudClient,
-} from "@opscrew/provider-upcloud";
-import { cloudProvider } from "@opscrew/providers";
+import { CLOUD_PROVIDERS, cloudProvider } from "@opscrew/providers";
 import { describe, expect } from "vitest";
 import { z } from "zod";
 import { minutes } from "./cloud";
@@ -55,8 +48,12 @@ import { missingVariables } from "./support";
 
 const ENV = process.env;
 const GATE = "OPSCREW_E2E_UPCLOUD";
+/** UpCloud's one variable, its API token, as OpsCrew reads it. */
+const [TOKEN = "UPCLOUD_TOKEN"] = cloudProvider("upcloud").credentials.envVars;
+/** UpCloud's API, which the test reads only to check what OpsCrew did there. */
+const UPCLOUD_API = "https://api.upcloud.com/1.3";
 const VARIABLES = [
-  UPCLOUD_ENV.token,
+  TOKEN,
   "OPSCREW_E2E_GITHUB_REPO",
   "OPSCREW_E2E_GITHUB_TOKEN",
   "OPSCREW_E2E_CLOUDFLARE_TOKEN",
@@ -173,9 +170,9 @@ describe.skipIf(MISSING.length > 0)(
     const envs = new AppEnvironments(run, "");
     const { log } = run;
     const credentials: Record<string, string> = {
-      [UPCLOUD_ENV.token]: ENV[UPCLOUD_ENV.token]?.trim() ?? "",
+      [TOKEN]: ENV[TOKEN]?.trim() ?? "",
     };
-    run.scrubber.add(ENV[UPCLOUD_ENV.token], UPCLOUD_ENV.token);
+    run.scrubber.add(ENV[TOKEN], TOKEN);
     const app = `e2e-upc-${run.runId}`;
     const before = `value-${run.runId}-before`;
     const after = `value-${run.runId}-after`;
@@ -188,7 +185,6 @@ describe.skipIf(MISSING.length > 0)(
     /** The whole-server snapshot of step 6, which step 7 restores. */
     let snapshot = "";
     let connector: VpsConnector | undefined;
-    let upcloudClient: UpcloudClient | undefined;
 
     /** OpsCrew's own UpCloud connector, with the token, built on first use. */
     function upcloudConnector(): VpsConnector {
@@ -203,14 +199,20 @@ describe.skipIf(MISSING.length > 0)(
       return api;
     }
 
-    /** The package's API client, for what the server API doesn't read. */
-    function client(): UpcloudClient {
-      if (upcloudClient !== undefined) return upcloudClient;
-      const redactor = new Redactor();
-      const read = readUpcloudCredentials(credentials, redactor);
-      if ("problem" in read) throw new Error(read.problem);
-      upcloudClient = new UpcloudClient({ token: read.token, redactor });
-      return upcloudClient;
+    /**
+     * `GET path` of UpCloud's API with the token, its answer parsed with `schema`: what OpsCrew's
+     * server API doesn't read. The test reaches the provider package only through the registry.
+     */
+    async function upcloudGet<S extends z.ZodType>(path: string, schema: S): Promise<z.output<S>> {
+      const answer = await fetch(`${UPCLOUD_API}${path}`, {
+        headers: { Authorization: `Bearer ${credentials[TOKEN]}`, "User-Agent": "opscrew-e2e" },
+      });
+      if (!answer.ok) {
+        throw new Error(
+          `UpCloud answered HTTP ${answer.status} to GET ${path}: ${await answer.text()}`,
+        );
+      }
+      return schema.parse(await answer.json());
     }
 
     /**
@@ -218,7 +220,7 @@ describe.skipIf(MISSING.length > 0)(
      * `<title> (<uuid> in <zone>)`.
      */
     async function serversLeft(): Promise<string[]> {
-      const { servers } = await client().get("/server", serverListSchema);
+      const { servers } = await upcloudGet("/server", serverListSchema);
       return servers.server
         .filter(({ title }) => title === app || title.startsWith(`${app}-`))
         .map(({ title, uuid, zone }) => `${title} (${uuid} in ${zone})`);
@@ -226,7 +228,7 @@ describe.skipIf(MISSING.length > 0)(
 
     /** Every backup of the account titled `opscrew-<app>-…`: the ones OpsCrew took for the run. */
     async function backupsLeft(): Promise<string[]> {
-      const { storages } = await client().get("/storage/backup", backupListSchema);
+      const { storages } = await upcloudGet("/storage/backup", backupListSchema);
       return storages.storage
         .filter(({ title }) => title.startsWith(`opscrew-${app}-`))
         .map(({ title, uuid, size }) => `${title} (${uuid}, ${size} GB)`);
@@ -247,10 +249,12 @@ describe.skipIf(MISSING.length > 0)(
         log(`observed: the token check ${check.ok ? "passed" : "failed"}: ${check.message}`);
         expect(check.ok, `UpCloud's token check: ${check.message}`).toBe(true);
         // Only two Premium names are in UpCloud's sources (decision 24): the list settles the rest.
-        const { plans } = await client().get("/plan", planListSchema);
+        const { plans } = await upcloudGet("/plan", planListSchema);
         const names = plans.plan.map(({ name }) => name);
         expect(
-          STATIC_PLANS.map(({ id }) => id).filter((id) => !names.includes(id)),
+          (await upcloudConnector().catalog().listOffers(ZONE))
+            .map(({ id }) => id)
+            .filter((id) => !names.includes(id)),
           "OpsCrew's Premium plans UpCloud doesn't list",
         ).toEqual([]);
         log(
@@ -260,20 +264,11 @@ describe.skipIf(MISSING.length > 0)(
         await run.prepareRepo({
           commit: `e2e: examples/${EXAMPLE} on UpCloud`,
           env: { ...credentials, CLOUDFLARE_API_TOKEN: SETTINGS.cloudflareToken },
-          // Only UpCloud's token, so the interview has no other provider to choose.
-          drop: [
-            "CNTB_OAUTH2_CLIENT_ID",
-            "CNTB_OAUTH2_CLIENT_SECRET",
-            "CNTB_OAUTH2_USER",
-            "CNTB_OAUTH2_PASS",
-            "OVH_ENDPOINT",
-            "OVH_CLIENT_ID",
-            "OVH_CLIENT_SECRET",
-            "OVH_CLOUD_PROJECT_SERVICE",
-            "KAMATERA_API_CLIENT_ID",
-            "KAMATERA_API_SECRET",
-            "IONOS_TOKEN",
-          ],
+          // Only UpCloud's token, so the interview has no other provider to choose: every other
+          // built-in provider's variables are left out.
+          drop: CLOUD_PROVIDERS.filter(({ id }) => id !== "upcloud").flatMap(
+            ({ credentials: other }) => other.envVars,
+          ),
         });
         await envs.snapshotGithub();
         await run.initFix();
@@ -358,7 +353,7 @@ describe.skipIf(MISSING.length > 0)(
         ).toEqual([[app, false]]);
         serverId = servers[0]?.id ?? "";
         expect(await serversLeft(), "every server titled after the app").toHaveLength(1);
-        const { server } = await client().get(`/server/${serverId}`, serverSchema);
+        const { server } = await upcloudGet(`/server/${serverId}`, serverSchema);
         expect(
           {
             plan: server.plan,
