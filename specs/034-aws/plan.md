@@ -67,3 +67,19 @@
 - Standalone Opus 5.5 high-effort review over the entire `034-aws` diff (strict focus on plugin install/provenance security, IAM/OIDC least privilege, secret-out-of-state, and approval/plan-hash boundaries).
 - Full-repo merge gate (`gate exit 0`).
 
+
+## Decisions after 0.2.13 (#87)
+
+- **`lambda-web` before its first image (2026-12-03, lead).** Lambda takes an image only from a
+  private Amazon ECR repository in its own region, and not from a pull-through cache ("AWS Lambda
+  doesn't support pulling container images from Amazon ECR using a pull through cache rule",
+  ECR User Guide, pull through cache considerations). Replication copies only images pushed after
+  its rule exists and can take 30 minutes. So no public placeholder works. The smallest
+  solution is to leave the function out until the app's own image exists:
+  - provision's first plan creates the repository, roles and the rest, without the function or
+    the resources that need it;
+  - the first deploy builds and pushes the image, and says that provision must run once more;
+  - the next provision sees the image and plans the function from its digest.
+  This costs one extra `provision` on a Lambda app's first setup. It needs no bootstrap image, no
+  copy code and no Docker on the user's computer. A bootstrap image OpsCrew would copy or host
+  was rejected: it needs registry-copy code or an OpsCrew-run AWS account in every region.
