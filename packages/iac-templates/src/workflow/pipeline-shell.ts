@@ -5,6 +5,8 @@ import {
   additionsPath,
   appDir,
   BASIC_AUTH_FILE,
+  basicAuthShellCheck,
+  basicAuthShellRender,
   basicAuthSiteFor,
   EDGE_DIR,
   edgeProxy,
@@ -227,19 +229,12 @@ function basicAuthWriteLines(plan: DeployPlan, on: (cmd: string) => string): str
   const tlsDir = `${EDGE_DIR}/tls/${plan.app.name}`;
   const file = BASIC_AUTH_FILE[proxy];
   const missing = `Missing or invalid ${authVar} (expected <username>:<bcrypt-hash>). Run \\\`${provisionCommand(plan)}\\\` again to set it, then deploy again.`;
-  const render =
-    proxy === "caddy"
-      ? `printf '@opscrew_basic_auth {\\n\\tnot path ${site.healthPath}\\n}\\nbasic_auth @opscrew_basic_auth bcrypt "${site.realm}" {\\n\\t%s %s\\n}\\n' "$_ba_user" "$_ba_hash"`
-      : `printf '%s:%s\\n' "$_ba_user" "$_ba_hash"`;
+  const render = basicAuthShellRender(proxy, site);
   return [
     [
       `BASIC_AUTH_CONTENT="$(${readVar(authVar)})"`,
       "IFS=: read -r _ba_user _ba_hash <<OPSCREW_BA_EOF\n$BASIC_AUTH_CONTENT\nOPSCREW_BA_EOF",
-      'case "$_ba_user:$_ba_hash" in',
-      `  "" | :* | *[!A-Za-z0-9._-]*:*) echo "${missing}" >&2; exit 1 ;;`,
-      `  *:*'$2'[aby]'$'*) ;;`,
-      `  *) echo "${missing}" >&2; exit 1 ;;`,
-      "esac",
+      basicAuthShellCheck(`echo "${missing}" >&2; exit 1`),
       `${render} | ${on(`umask 077 && mkdir -p ${tlsDir} && chmod 700 ${tlsDir} && cat > ${tlsDir}/${file}.new`)}`,
       "unset BASIC_AUTH_CONTENT _ba_user _ba_hash",
     ].join("\n"),

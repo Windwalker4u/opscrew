@@ -21,7 +21,13 @@ import {
 } from "../catalog";
 import type { ServiceSpec } from "../catalog/types";
 import { isBuildValue } from "../docker";
-import { BASIC_AUTH_FILE, basicAuthSiteFor, CADDY_MEMORY_MB } from "../edge";
+import {
+  BASIC_AUTH_FILE,
+  basicAuthShellCheck,
+  basicAuthShellRender,
+  basicAuthSiteFor,
+  CADDY_MEMORY_MB,
+} from "../edge";
 import { offsiteVariables } from "../offsite";
 import { IMAGES } from "../pins";
 import { previousValueVariables } from "../previous-values";
@@ -583,11 +589,10 @@ function caddySecretEntrypoint(
   }
   if (o.basicAuth !== undefined) {
     const variable = PORTAINER_STACK_VARIABLES.basicAuth;
-    const exempt = `${o.basicAuth.healthPath} ${PORTAINER_VERSION_PATH}`;
     lines.push(
       `IFS=: read -r _ba_user _ba_hash <<EOF\n$${variable}\nEOF`,
-      `case "$_ba_user:$_ba_hash" in *:*'$2'[aby]'$'*) ;; *) echo "OPSCREW_BASIC_AUTH is missing or invalid" >&2; exit 1 ;; esac`,
-      `printf '@opscrew_basic_auth {\\n\\tnot path ${exempt}\\n}\\nbasic_auth @opscrew_basic_auth bcrypt "${o.basicAuth.realm}" {\\n\\t%s %s\\n}\\n' "$_ba_user" "$_ba_hash" > "${dir}/${BASIC_AUTH_FILE.caddy}"`,
+      basicAuthShellCheck('echo "OPSCREW_BASIC_AUTH is missing or invalid" >&2; exit 1'),
+      `${basicAuthShellRender("caddy", o.basicAuth, [PORTAINER_VERSION_PATH])} > "${dir}/${BASIC_AUTH_FILE.caddy}"`,
       `unset _ba_user _ba_hash ${variable}`,
     );
   }

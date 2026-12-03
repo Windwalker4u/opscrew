@@ -18,11 +18,6 @@ export {
   isAgeRecipient,
 } from "./crypto/age";
 export {
-  BCRYPT_DEFAULT_COST,
-  BCRYPT_MAX_COST,
-  BCRYPT_MAX_PASSWORD_BYTES,
-  BCRYPT_MIN_COST,
-  BCRYPT_MIN_PASSWORD_LENGTH,
   formatHtpasswdLine,
   hashBasicAuthPassword,
   isBcryptHash,

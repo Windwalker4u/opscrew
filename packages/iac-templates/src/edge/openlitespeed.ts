@@ -29,6 +29,13 @@ const CONF = `${LSWS}/conf`;
 const SITES = `${CONF}/sites`;
 
 /**
+ * Container-only copies of per-app HTTP Basic Auth files (`0750 root:nogroup` directory, `0640
+ * root:nogroup` files) copied from `/etc/opscrew/tls/<app>/basic-auth.htpasswd` during `check()`
+ * so OpenLiteSpeed's `nobody:nogroup` workers can read them without exposing them world-readable.
+ */
+const AUTH_DIR = `${CONF}/auth`;
+
+/**
  * Every virtual host's root: it holds the folder of OpsCrew's error page and certbot's webroot
  * ({@link ACME_WEBROOT}), and a virtual host serves no file outside it.
  */
@@ -634,8 +641,14 @@ const FUNCTIONS = [
   `  cp ${OPENLITESPEED_INPUT.conf} ${CONF}/httpd_config.conf`,
   `  cp ${OPENLITESPEED_INPUT.catchAll} ${CONF}/catchall.conf`,
   `  cat ${OPENLITESPEED_INPUT.errorPage} > ${SERVED}${ERROR_PAGE}`,
-  `  rm -rf ${SITES}`,
+  `  rm -rf ${SITES} ${AUTH_DIR}`,
   `  cp -R ${OPENLITESPEED_INPUT.sites} ${SITES}`,
+  `  install -d -m 0750 -o root -g nogroup ${AUTH_DIR}`,
+  `  for _ba_src in ${OPENLITESPEED_INPUT.tls}/*/basic-auth.htpasswd; do`,
+  '    [ -f "$_ba_src" ] || continue',
+  '    _ba_app="$(basename "$(dirname "$_ba_src")")"',
+  `    install -m 0640 -o root -g nogroup "$_ba_src" "${AUTH_DIR}/$_ba_app.htpasswd"`,
+  "  done",
   `  if [ ! -s ${PLACEHOLDER.key} ]; then`,
   `    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 -subj /CN=default.invalid -keyout ${PLACEHOLDER.key} -out ${PLACEHOLDER.certificate} 2> /dev/null`,
   "  fi",
@@ -645,6 +658,14 @@ const FUNCTIONS = [
   "  done",
   '  if [ -n "$missing" ]; then',
   '    echo "OpenLiteSpeed refused the configuration: these certificate files are missing or empty:$missing" >&2',
+  "    return 2",
+  "  fi",
+  "  missing_auth=''",
+  `  for f in $(awk '$1 == "location" && $2 ~ /^\\/usr\\/local\\/lsws\\/conf\\/auth\\// { print $2 }' ${SITES}/*.vhconf 2> /dev/null); do`,
+  '    if [ ! -s "$f" ]; then missing_auth="$missing_auth $f"; fi',
+  "  done",
+  '  if [ -n "$missing_auth" ]; then',
+  '    echo "OpenLiteSpeed refused the configuration: these Basic Auth files are missing or empty:$missing_auth" >&2',
   "    return 2",
   "  fi",
   `  out="$(${BIN} -t 2>&1)"`,

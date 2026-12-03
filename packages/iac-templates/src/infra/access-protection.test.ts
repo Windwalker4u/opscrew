@@ -56,11 +56,11 @@ describe("Cloudflare Access environment protection (055)", () => {
     expect(main).toContain("app_health_path                   = var.app_health_path");
     expect(main).toContain("depends_on = [module.access]");
     expect(vars).toContain('variable "access_applications"');
-    expect(vars).toContain('variable "protected_route_records"');
+    expect(vars).not.toContain('variable "protected_route_records"');
     expect(tfvars.app_allowed_emails).toEqual(["alice@example.com", "bob@example.com"]);
     expect(tfvars.app_health_path).toBe("/healthz");
     expect(tfvars.access_applications).toBe(true);
-    expect(tfvars.protected_route_records).toBe(true);
+    expect(tfvars.protected_route_records).toBeUndefined();
     expect(tfvars.one_time_pin_identity_provider_id).toBe(
       testCloudflareAccount().oneTimePinIdentityProviderId,
     );
@@ -86,7 +86,7 @@ describe("Cloudflare Access environment protection (055)", () => {
     expect(() => renderInfra(plan, noPinCtx)).toThrow(/one-time PIN login method/);
   });
 
-  it("renders standalone module.access with protected_route_records on a proxied cloud server", () => {
+  it("renders standalone module.access with module.dns depends_on = [module.access] and no unused protected_route_records on a proxied cloud server", () => {
     const base = testPlan({ domain: "staging.example.com" });
     const plan = DeployPlanSchema.parse({
       ...base,
@@ -105,10 +105,14 @@ describe("Cloudflare Access environment protection (055)", () => {
     expect(main).toContain('module "access"');
     expect(main).toContain('source = "../modules/cloudflare-access"');
     expect(main).toContain("app_hostnames                     = [var.domain]");
+    // module.dns depends on module.access so the first provision never exposes the site before Access exists.
+    const dnsBlock = main.slice(main.indexOf('module "dns"'), main.indexOf('module "access"'));
+    expect(dnsBlock).toContain("depends_on = [module.access]");
     expect(vars).toContain('variable "access_applications"');
-    expect(vars).toContain('variable "protected_route_records"');
+    expect(vars).not.toContain('variable "protected_route_records"');
     expect(tfvars.app_allowed_emails).toEqual(["ops@example.com"]);
-    expect(tfvars.protected_route_records).toBe(true);
+    expect(tfvars.access_applications).toBe(true);
+    expect(tfvars.protected_route_records).toBeUndefined();
     expect(files.some((f) => f.path.endsWith("/modules/cloudflare-access/main.tf"))).toBe(true);
   });
 

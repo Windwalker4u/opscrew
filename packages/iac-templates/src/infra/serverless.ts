@@ -314,14 +314,14 @@ function workerAccessHost(plan: DeployPlan, ctx: RenderContext): SiteHost {
         type: "string",
         description: "Id of the account's one-time PIN login method for Cloudflare Access.",
       },
-      ...ACCESS_HOLD_VARIABLES,
+      ACCESS_HOLD_VARIABLES[0] as VariableSpec,
     ],
     tfvars: {
       app_name: plan.app.name,
       app_allowed_emails: access?.allowedEmails ?? [],
       ...(healthPath === undefined ? {} : { app_health_path: healthPath }),
       one_time_pin_identity_provider_id: pin,
-      ...ACCESS_HOLD_TFVARS,
+      access_applications: true,
     },
   };
 }

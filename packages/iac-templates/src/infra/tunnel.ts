@@ -135,7 +135,7 @@ function standaloneAppAccessPieces(plan: DeployPlan, ctx: RenderContext): Tunnel
         type: "string",
         description: "Id of the account's one-time PIN login method for Cloudflare Access.",
       },
-      ...ACCESS_HOLD_VARIABLES,
+      ACCESS_HOLD_VARIABLES[0] as VariableSpec,
     ],
     outputs: [],
     tfvars: {
@@ -143,7 +143,7 @@ function standaloneAppAccessPieces(plan: DeployPlan, ctx: RenderContext): Tunnel
       app_allowed_emails: plan.security.cloudflareAccess?.allowedEmails ?? [],
       ...(healthPath === undefined ? {} : { app_health_path: healthPath }),
       one_time_pin_identity_provider_id: pin,
-      ...ACCESS_HOLD_TFVARS,
+      access_applications: true,
     },
     modules: ["cloudflare-access"],
   };

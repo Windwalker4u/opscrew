@@ -57,10 +57,12 @@ import {
 } from "./openlitespeed";
 
 export {
+  BASIC_AUTH_ENTRY_ERE,
   BASIC_AUTH_FILE,
   type BasicAuthSite,
   basicAuthContainerPath,
-  basicAuthServerPath,
+  basicAuthShellCheck,
+  basicAuthShellRender,
   basicAuthSiteFor,
   basicAuthSnippet,
 } from "./basic-auth";

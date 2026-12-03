@@ -20,6 +20,8 @@ import {
   additionsPath,
   appDir,
   BASIC_AUTH_FILE,
+  basicAuthShellCheck,
+  basicAuthShellRender,
   basicAuthSiteFor,
   EDGE_DIR,
   edgeProxy,
@@ -639,17 +641,10 @@ function basicAuthUpload(plan: DeployPlan, dir: string, on: On): string[] {
   if (site === undefined) return [];
   const file = BASIC_AUTH_FILE[proxy];
   const missing = basicAuthMissing(plan);
-  const render =
-    proxy === "caddy"
-      ? `printf '@opscrew_basic_auth {\\n\\tnot path ${site.healthPath}\\n}\\nbasic_auth @opscrew_basic_auth bcrypt "${site.realm}" {\\n\\t%s %s\\n}\\n' "$_ba_user" "$_ba_hash"`
-      : `printf '%s:%s\\n' "$_ba_user" "$_ba_hash"`;
+  const render = basicAuthShellRender(proxy, site);
   return [
     `    IFS=: read -r _ba_user _ba_hash <<< "\${${DEPLOY_SECRETS.basicAuth}:-}"`,
-    '    case "$_ba_user:$_ba_hash" in',
-    `      "" | :* | *[!A-Za-z0-9._-]*:*) echo "${missing}"; exit 1 ;;`,
-    `      *:*'$2'[aby]'$'*) ;;`,
-    `      *) echo "${missing}"; exit 1 ;;`,
-    "    esac",
+    `    ${basicAuthShellCheck(`echo "${missing}"; exit 1`)}`,
     `    ${render} | ${on(`umask 077 && mkdir -p ${dir} && chmod 700 ${dir} && cat > ${dir}/${file}.new`)}`,
     "    unset _ba_user _ba_hash",
   ];

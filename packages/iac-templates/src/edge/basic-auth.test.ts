@@ -1,4 +1,5 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: Compose and GitHub Actions syntax in test assertions.
+import { spawnSync } from "node:child_process";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { testContext, testPlan } from "../__fixtures__/plans";
@@ -11,7 +12,8 @@ import { renderPreviewRecipe } from "../previews";
 import { renderCaddyfile, renderEdgeSite } from "../runtime";
 import { renderWorkflow, renderWorkflowFiles } from "../workflow";
 import { switchCommands } from "../workflow/switch";
-import { basicAuthSnippet } from "./basic-auth";
+import { BASIC_AUTH_ENTRY_ERE, basicAuthShellCheck, basicAuthSnippet } from "./basic-auth";
+import { OPENLITESPEED_CHECK } from "./openlitespeed";
 
 const BCRYPT_HASH = "$2b$10$.TtQJ4Jr6isd4Hp.mVfZeuh6Gws4rOQ/vdBczhDx.19NFK0Y84Dle";
 
@@ -119,7 +121,8 @@ describe("HTTP Basic Auth across Caddy, nginx, and OpenLiteSpeed (055)", () => {
     expect(stack.content).toContain("import /etc/caddy/tls/shop/basic-auth.caddy");
     expect(stack.content).toContain("not path /health /.well-known/opscrew-version");
     // Compose interpolates entrypoint strings, so `$` is doubled to `$$` in the rendered YAML.
-    expect(stack.content).toContain("'$$2'[aby]'$$'");
+    expect(stack.content).toContain("grep -Eq");
+    expect(stack.content).toContain(BASIC_AUTH_ENTRY_ERE.replace(/\$/g, () => "$$"));
     expect(stack.content).not.toContain(BCRYPT_HASH);
   });
 
@@ -145,7 +148,7 @@ describe("HTTP Basic Auth across Caddy, nginx, and OpenLiteSpeed (055)", () => {
     );
   });
 
-  it("renders OpenLiteSpeed realm, userDB in /etc/opscrew/tls, protected context /, and exact health regex context", () => {
+  it("renders OpenLiteSpeed realm using container auth copy, protected context /, and exact health regex context", () => {
     const plan = withBasicAuth({
       edge: "openlitespeed",
       domain: "staging.example.com",
@@ -158,22 +161,32 @@ describe("HTTP Basic Auth across Caddy, nginx, and OpenLiteSpeed (055)", () => {
     expect(files.some((f) => f.path.endsWith(".htpasswd"))).toBe(false);
     expect(vhconf?.content).toContain("realm opscrew_basic_auth {");
     expect(vhconf?.content).toContain(
-      "location              /etc/opscrew/tls/shop/basic-auth.htpasswd",
+      "location              /usr/local/lsws/conf/auth/shop.htpasswd",
     );
     expect(vhconf?.content).toContain("realm                   opscrew_basic_auth");
     expect(vhconf?.content).toContain('authName                "Private Beta"');
     expect(vhconf?.content).toContain("required                valid-user");
     expect(vhconf?.content).toContain("context exp:^/api/health\\.json$ {");
+    // OpenLiteSpeed's root check() copies basic-auth.htpasswd into 0750/0640 root:nogroup for nobody workers.
+    expect(OPENLITESPEED_CHECK).toContain(
+      "install -d -m 0750 -o root -g nogroup /usr/local/lsws/conf/auth",
+    );
+    expect(OPENLITESPEED_CHECK).toContain(
+      'install -m 0640 -o root -g nogroup "$_ba_src" "/usr/local/lsws/conf/auth/$_ba_app.htpasswd"',
+    );
+    expect(OPENLITESPEED_CHECK).toContain(
+      "OpenLiteSpeed refused the configuration: these Basic Auth files are missing or empty:$missing_auth",
+    );
   });
 
-  it("uploads OPSCREW_BASIC_AUTH in GitHub Actions workflow and rolls back Basic Auth both ON and OFF", () => {
+  it("uploads OPSCREW_BASIC_AUTH in GitHub Actions workflow, cleans up other proxy files, and keeps non-auth scripts unchanged", () => {
     const caddyPlan = withBasicAuth({ edge: "caddy", domain: "staging.example.com" });
     const workflow = renderWorkflowFiles(caddyPlan, ctx)
       .map((f) => f.content)
       .join("\n");
     expect(workflow).toContain("OPSCREW_BASIC_AUTH: ${{ secrets.OPSCREW_BASIC_AUTH }}");
     expect(workflow).toContain("basic-auth.caddy.new");
-    expect(workflow).toContain("'$2'[aby]'$'");
+    expect(workflow).toContain(`grep -Eq '${BASIC_AUTH_ENTRY_ERE}'`);
 
     const nginxPlan = withBasicAuth({ edge: "nginx", domain: "staging.example.com" });
     const turningOn = switchCommands(nginxPlan, [], {
@@ -190,17 +203,27 @@ describe("HTTP Basic Auth across Caddy, nginx, and OpenLiteSpeed (055)", () => {
     expect(turningOn).toContain(
       'if [ -f "$EDGE_DIR"/tls/shop/basic-auth.htpasswd.previous ]; then mv -f "$EDGE_DIR"/tls/shop/basic-auth.htpasswd.previous "$EDGE_DIR"/tls/shop/basic-auth.htpasswd; else rm -f "$EDGE_DIR"/tls/shop/basic-auth.htpasswd; fi',
     );
+    // Switching from Caddy to nginx cleans up stale basic-auth.caddy after reload succeeds.
+    expect(turningOn).toContain('"$EDGE_DIR"/tls/shop/basic-auth.caddy');
 
     const base = testPlan({ domain: "staging.example.com" });
     const plainNginx = DeployPlanSchema.parse({
       ...base,
       target: { ...base.target, edge: "nginx" },
     });
-    const turningOff = switchCommands(plainNginx, [], {
+    // Plans without Basic Auth emit no basic-auth lines at all (preserving existing deploy snapshots).
+    const withoutBasicAuth = switchCommands(plainNginx, [], {
       originTls: false,
       additions: false,
     }).join("\n");
-    // Turning Basic Auth OFF still backs up any existing file and restores it if reload fails.
+    expect(withoutBasicAuth).not.toContain("basic-auth");
+
+    // Explicit removal backs up and removes the file, restoring on reload failure.
+    const turningOff = switchCommands(plainNginx, [], {
+      originTls: false,
+      additions: false,
+      basicAuth: "removed",
+    }).join("\n");
     expect(turningOff).toContain(
       'mv -f "$EDGE_DIR"/tls/shop/basic-auth.htpasswd "$EDGE_DIR"/tls/shop/basic-auth.htpasswd.previous',
     );
@@ -219,7 +242,7 @@ describe("HTTP Basic Auth across Caddy, nginx, and OpenLiteSpeed (055)", () => {
     const gitlab = renderWorkflow(gitlabPlan, ctx).content;
     expect(gitlab).toContain("OPSCREW_BASIC_AUTH");
     expect(gitlab).toContain("basic-auth.caddy.new");
-    expect(gitlab).toContain("'$2'[aby]'$'");
+    expect(gitlab).toContain(`grep -Eq '${BASIC_AUTH_ENTRY_ERE}'`);
 
     const azurePlan = DeployPlanSchema.parse({
       ...base,
@@ -233,6 +256,22 @@ describe("HTTP Basic Auth across Caddy, nginx, and OpenLiteSpeed (055)", () => {
     const azure = renderWorkflow(azurePlan, ctx).content;
     expect(azure).toContain("OPSCREW_BASIC_AUTH");
     expect(azure).toContain("basic-auth.caddy.new");
-    expect(azure).toContain("'$2'[aby]'$'");
+    expect(azure).toContain(`grep -Eq '${BASIC_AUTH_ENTRY_ERE}'`);
+  });
+
+  it("rejects malformed hashes with spaces, braces, or extra tokens in basicAuthShellCheck", () => {
+    const sh = spawnSync("sh", ["-c", "command -v grep"], { encoding: "utf8" });
+    if (sh.status !== 0) return;
+    const runCheck = (raw: string) =>
+      spawnSync("sh", ["-c", `IFS=: read -r _ba_user _ba_hash; ${basicAuthShellCheck("exit 1")}`], {
+        input: `${raw}\n`,
+        encoding: "utf8",
+      }).status;
+    expect(runCheck(`preview:${BCRYPT_HASH}`)).toBe(0);
+    expect(runCheck(`preview:${BCRYPT_HASH} }\nrespond "pwn"`)).not.toBe(0);
+    expect(runCheck(`preview:${BCRYPT_HASH} extra`)).not.toBe(0);
+    expect(runCheck("preview:$2b$10$short")).not.toBe(0);
+    expect(runCheck(`bad user:${BCRYPT_HASH}`)).not.toBe(0);
+    expect(runCheck("")).not.toBe(0);
   });
 });

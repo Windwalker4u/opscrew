@@ -98,12 +98,14 @@ export async function setEnvironment(
     }
     plan = parsed.data;
   }
+  const planChanged = canonicalJson(plan) !== canonicalJson(before);
+  if (planChanged) {
+    await writePlan(deps, paths.files.plan, plan);
+  }
   if (basicAuthEntry !== undefined) {
     await changeGenerated(deps, ({ basicAuth: _prev, ...rest }) =>
       basicAuthEntry === null ? rest : { ...rest, basicAuth: basicAuthEntry },
     );
   }
-  if (canonicalJson(plan) === canonicalJson(before)) return before;
-  await writePlan(deps, paths.files.plan, plan);
-  return plan;
+  return planChanged ? plan : before;
 }
