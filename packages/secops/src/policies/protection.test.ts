@@ -173,5 +173,32 @@ describe("environment protection SecOps policies (055)", () => {
     const ok = evaluatePlanPolicies(partialPlanJson, plan);
     expect(ok.find((r) => r.policyId === "cloudflare-access-applied")?.passed).toBe(true);
     expect(blockingPolicyFailures(ok)).toEqual([]);
+
+    // During a Cloudflare account move while B's zone is pending, shadow-plans sets
+    // `access_applications = false` so only the Access policy is planned.
+    const heldBackPlanJson = {
+      variables: { access_applications: { value: false } },
+      planned_values: {
+        root_module: {
+          child_modules: [
+            {
+              address: "module.access",
+              resources: [
+                {
+                  address: "module.access.cloudflare_zero_trust_access_policy.app[0]",
+                  mode: "managed",
+                  type: "cloudflare_zero_trust_access_policy",
+                  name: "app",
+                  values: { decision: "allow" },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+    const heldBack = evaluatePlanPolicies(heldBackPlanJson, plan);
+    expect(heldBack.find((r) => r.policyId === "cloudflare-access-applied")?.passed).toBe(true);
+    expect(blockingPolicyFailures(heldBack)).toEqual([]);
   });
 });

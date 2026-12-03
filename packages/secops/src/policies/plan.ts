@@ -877,7 +877,7 @@ export function evaluatePlanPolicies(
       }
     }
   }
-  results.push(...environmentProtectionPolicies(resources, deployPlan));
+  results.push(...environmentProtectionPolicies(resources, deployPlan, planJson));
   return results;
 }
 
@@ -888,11 +888,13 @@ export function evaluatePlanPolicies(
  * - warns that Basic Auth / Cloudflare Access blocks webhooks, OAuth callbacks and unauthenticated
  *   API or mobile clients unless exempted or disabled;
  * - verifies Cloudflare Access plans include an allow policy and self-hosted application covering
- *   the environment's hostnames.
+ *   the environment's hostnames (accepting held-back Access applications while a Cloudflare
+ *   account move sets `access_applications = false` on a pending zone).
  */
 function environmentProtectionPolicies(
   resources: readonly PlannedResourceJson[],
   deployPlan: DeployPlan,
+  planJson?: unknown,
 ): PolicyResult[] {
   const results: PolicyResult[] = [];
   const { basicAuth, cloudflareAccess } = deployPlan.security;
@@ -938,7 +940,14 @@ function environmentProtectionPolicies(
       }
     }
     const missing = expectedHosts.filter((host) => !coveredHosts.has(host));
-    const ok = allowPolicies.length > 0 && apps.length > 0 && missing.length === 0;
+    const accessApplicationsHeldBack =
+      isRecord(planJson) &&
+      isRecord(planJson.variables) &&
+      isRecord(planJson.variables.access_applications) &&
+      planJson.variables.access_applications.value === false;
+    const ok = accessApplicationsHeldBack
+      ? allowPolicies.length > 0
+      : allowPolicies.length > 0 && apps.length > 0 && missing.length === 0;
     results.push(
       result(
         "cloudflare-access-applied",
@@ -946,7 +955,9 @@ function environmentProtectionPolicies(
         "high",
         ok,
         ok
-          ? `Cloudflare Access policy and self-hosted application protect ${listText(expectedHosts)} for ${cloudflareAccess.allowedEmails.length} allowed email(s).`
+          ? accessApplicationsHeldBack
+            ? `Cloudflare Access allow policy is planned for ${cloudflareAccess.allowedEmails.length} allowed email(s); Access applications are held back (access_applications = false) until the new zone is active.`
+            : `Cloudflare Access policy and self-hosted application protect ${listText(expectedHosts)} for ${cloudflareAccess.allowedEmails.length} allowed email(s).`
           : `security.cloudflareAccess is enabled, but the infrastructure plan is missing a Cloudflare Access allow policy or application covering ${listText(missing.length > 0 ? missing : expectedHosts)}. Run \`opscrew provision\` again to render module.access.`,
       ),
     );

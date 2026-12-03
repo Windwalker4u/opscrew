@@ -28,8 +28,8 @@ interface Protected {
   tunnel: string;
   /** The service token's application (SSH, Portainer's webhook), else a login by one-time PIN. */
   service: boolean;
-  /** True for `kind === "app"` (may be on a Worker or proxied server without a Cloudflare Tunnel). */
-  tunnelOptional?: boolean;
+  /** True when the hostname is routed through `tunnel` and needs a proxied tunnel CNAME in B. */
+  tunnelRoute: boolean;
 }
 
 /** The app's name in `environment`'s resources: prod's, else `<name>-<environment>`. */
@@ -47,14 +47,20 @@ function protectedOf(mark: MoveMark, zone: string): Protected[] {
   return mark.access.map(({ hostname, kind, environment }) => {
     const name = appName(mark, environment);
     const own = { hostname, app: mark.app, tunnel: `opscrew-${name}` };
-    if (kind === "app") {
+    if (kind === "app" || kind === "app-tunnel") {
       const words = `OpsCrew app (${name})`;
-      return { ...own, name: words, policy: words, service: false, tunnelOptional: true };
+      return {
+        ...own,
+        name: words,
+        policy: words,
+        service: false,
+        tunnelRoute: kind === "app-tunnel",
+      };
     }
     if (kind !== "service") {
       const label = kind === "portainer" ? "Portainer" : "Beszel";
       const words = `OpsCrew ${label} (${name})`;
-      return { ...own, name: words, policy: words, service: false };
+      return { ...own, name: words, policy: words, service: false, tunnelRoute: true };
     }
     const webhook = hostname === `portainer-${name}.${zone}`;
     return {
@@ -63,6 +69,7 @@ function protectedOf(mark: MoveMark, zone: string): Protected[] {
       policy: `OpsCrew deploy (${name})`,
       ...(webhook ? { tunnel: `opscrew-${name}-portainer` } : {}),
       service: true,
+      tunnelRoute: true,
     };
   });
 }
@@ -93,18 +100,28 @@ export async function protectInB(
   const wanted = marks.flatMap((read) => protectedOf(read.mark, session.zone));
   if (wanted.length === 0) return;
   const apps = await b.client.listAccessApplications(b.accountId);
-  const seenNames = new Set<string>();
-  const toMake = wanted.filter((one) => {
-    if (seenNames.has(one.name)) return false;
-    seenNames.add(one.name);
-    return !apps.some((app) => app.domain?.toLowerCase() === one.hostname);
-  });
+  // Group entries sharing an Access application name (e.g. apex + www for `kind: "app"` /
+  // `"app-tunnel"`) so one self-hosted Access application covers every destination in B.
+  const grouped = new Map<string, { meta: Protected; hostnames: string[] }>();
+  for (const one of wanted) {
+    const existing = grouped.get(one.name);
+    if (existing !== undefined) {
+      if (!existing.hostnames.includes(one.hostname)) existing.hostnames.push(one.hostname);
+    } else {
+      grouped.set(one.name, { meta: one, hostnames: [one.hostname] });
+    }
+  }
+  const toMake = [...grouped.values()].filter(
+    ({ hostnames }) =>
+      !hostnames.every((hostname) => apps.some((app) => app.domain?.toLowerCase() === hostname)),
+  );
   if (toMake.length > 0) {
     const policies = await b.client.listAccessPolicies(b.accountId);
-    const pin = toMake.some((one) => !one.service)
+    const pin = toMake.some(({ meta }) => !meta.service)
       ? (await b.client.accessIdentityProviders(b.accountId)).find((p) => p.type === "onetimepin")
       : undefined;
-    for (const one of toMake) {
+    for (const { meta: one, hostnames } of toMake) {
+      const primary = hostnames[0] as string;
       const policy = policies.find((p) => p.name === one.policy);
       if (policy === undefined) throw missing(session, `Access policy ${one.policy}`, one.app);
       if (!one.service && pin === undefined) {
@@ -112,7 +129,8 @@ export async function protectInB(
       }
       const input: AccessInput = {
         name: one.name,
-        domain: one.hostname,
+        domain: primary,
+        ...(hostnames.length > 1 ? { destinations: hostnames } : {}),
         appLauncherVisible: false,
         sessionDuration: "24h",
         policies: [{ id: policy.id, precedence: 1 }],
@@ -120,13 +138,15 @@ export async function protectInB(
           ? { serviceAuth401Redirect: true }
           : { allowedIdps: [pin?.id as string], autoRedirectToIdentity: true }),
       };
-      deps.reporter.step(`Protecting ${one.hostname} with Cloudflare Access in the new account`);
+      deps.reporter.step(
+        `Protecting ${hostnames.join(", ")} with Cloudflare Access in the new account`,
+      );
       await b.client.createAccessApplication(b.accountId, input);
       await moveAudit(deps, {
         kind: "provider-call",
         action: "Access application created",
         target: session.zone,
-        detail: `${one.name} for ${one.hostname} in the account ${b.accountId}`,
+        detail: `${one.name} for ${hostnames.join(", ")} in the account ${b.accountId}`,
       });
     }
   }
@@ -135,9 +155,9 @@ export async function protectInB(
   const tunnels = await b.client.listTunnels(b.accountId);
   const create = [];
   for (const one of wanted) {
+    if (!one.tunnelRoute) continue;
     const tunnel = tunnels.find((t) => t.name === one.tunnel);
     if (tunnel === undefined) {
-      if (one.tunnelOptional === true) continue;
       throw missing(session, `Cloudflare Tunnel ${one.tunnel}`, one.app);
     }
     const content = `${tunnel.id}.cfargotunnel.com`;

@@ -2946,6 +2946,15 @@ function checkEnvironmentProtection(plan: DeployPlanFields, ctx: z.RefinementCtx
       });
       return;
     }
+    if (target.provider === "portainer") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["security", "cloudflareAccess"],
+        message:
+          "is not supported on Portainer targets (OpsCrew does not provision Cloudflare Access for Portainer app hostnames); use security.basicAuth instead or remove security.cloudflareAccess",
+      });
+      return;
+    }
     if (target.provider === "cloudflare-workers") {
       if (target.workersDev) {
         ctx.addIssue({
@@ -2965,9 +2974,7 @@ function checkEnvironmentProtection(plan: DeployPlanFields, ctx: z.RefinementCtx
       }
       return;
     }
-    const ownTunnel = target.provider === "own" && target.access === "tunnel";
-    const portainerTunnel = target.provider === "portainer" && target.web.mode === "tunnel";
-    const usesServerTunnel = ownTunnel || portainerTunnel;
+    const usesServerTunnel = target.provider === "own" && target.access === "tunnel";
     const proxiedOnCloudflare =
       dns.provider === "cloudflare" &&
       dns.edge === undefined &&

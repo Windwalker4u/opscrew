@@ -18,6 +18,7 @@ import {
   portainerHostname,
   portainerWebhookHostname,
   sshHostname,
+  tunnelMode,
   workerCustomDomainAddresses,
 } from "@opscrew/iac-templates";
 import {
@@ -38,6 +39,10 @@ const MAX_CONTENT = 2048;
 const VERSION = "1";
 
 const NameSchema = z.string().regex(/^[a-z0-9][a-z0-9-]*$/);
+const AccessHostnameSchema = z.union([
+  FqdnSchema,
+  z.string().regex(/^\*\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/),
+]);
 
 const MoveMarkSchema = z.strictObject({
   app: NameSchema,
@@ -49,12 +54,13 @@ const MoveMarkSchema = z.strictObject({
    * Each hostname behind Cloudflare Access, which the switch protects in B right after activation
    * (B refuses Access applications on a pending zone): a service token's (a tunnel's SSH,
    * Portainer's webhook), Portainer's or Beszel's subdomain, or an app's own Access-protected
-   * hostnames (`security.cloudflareAccess`), with its environment.
+   * hostnames (`security.cloudflareAccess`, `"app-tunnel"` when served over the app's tunnel,
+   * `"app"` otherwise, including wildcard preview zones), with its environment.
    */
   access: z.array(
     z.strictObject({
-      hostname: FqdnSchema,
-      kind: z.enum(["service", "portainer", "beszel", "app"]),
+      hostname: AccessHostnameSchema,
+      kind: z.enum(["service", "portainer", "beszel", "app", "app-tunnel"]),
       environment: EnvironmentNameSchema,
     }),
   ),
@@ -99,16 +105,25 @@ export function accessHostnames(
 ): Omit<MoveMark["access"][number], "environment">[] {
   const zoned: DeployPlan = { ...plan, dns: { ...plan.dns, zone } };
   const inZone = (hostname: string) => hostname === zone || hostname.endsWith(`.${zone}`);
+  const appKind: MoveMark["access"][number]["kind"] = tunnelMode(plan) ? "app-tunnel" : "app";
   const appHosts: [MoveMark["access"][number]["kind"], string][] =
-    plan.security.cloudflareAccess !== undefined &&
-    plan.environment?.previews === undefined &&
-    plan.dns.domain !== undefined &&
-    inZone(plan.dns.domain)
-      ? [
-          ["app", plan.dns.domain],
-          ...(plan.dns.www ? ([["app", `www.${plan.dns.domain}`]] as ["app", string][]) : []),
-        ]
-      : [];
+    plan.security.cloudflareAccess === undefined
+      ? []
+      : plan.environment?.previews !== undefined
+        ? inZone(plan.environment.previews.domain)
+          ? [["app", `*.${plan.environment.previews.domain}`]]
+          : []
+        : plan.dns.domain !== undefined && inZone(plan.dns.domain)
+          ? [
+              [appKind, plan.dns.domain],
+              ...(plan.dns.www
+                ? ([[appKind, `www.${plan.dns.domain}`]] as [
+                    MoveMark["access"][number]["kind"],
+                    string,
+                  ][])
+                : []),
+            ]
+          : [];
   const found: [MoveMark["access"][number]["kind"], string | undefined][] = [
     ["service", sshHostname(zoned)],
     ["service", portainerWebhookHostname(zoned)],

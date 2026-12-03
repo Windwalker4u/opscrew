@@ -1,6 +1,6 @@
 import {
   portainerWebhookHostname,
-  usesTunnel,
+  tunnelMode,
   workerCustomDomainAddresses,
 } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
@@ -19,6 +19,7 @@ const ACCESS_RESOURCES: Readonly<Record<MoveMark["access"][number]["kind"], stri
   portainer: "portainer",
   beszel: "beszel",
   app: "app",
+  "app-tunnel": "app",
 };
 
 /** A piece of the main root the switch made in B: its address and, when B has it, its import id. */
@@ -74,7 +75,7 @@ async function accessPieces(
     dns: { ...environment.plan.dns, zone: session.zone },
   };
   const webhook = portainerWebhookHostname(inZone);
-  const tunnelBacked = usesTunnel(environment.plan);
+  const tunnelBacked = tunnelMode(environment.plan);
   const seenApps = new Set<string>();
   return access.flatMap(({ hostname, kind }) => {
     const app = apps.find((one) => one.domain?.toLowerCase() === hostname);
@@ -91,7 +92,8 @@ async function accessPieces(
         ...(app === undefined ? {} : { id: `accounts/${b.accountId}/${app.id}` }),
       });
     }
-    if (kind !== "app" || tunnelBacked) {
+    const isAppKind = kind === "app" || kind === "app-tunnel";
+    if (!isAppKind || tunnelBacked) {
       adopted.push({
         address: `module.${tunnel}.cloudflare_dns_record.route[${JSON.stringify(hostname)}]`,
         ...(record === undefined ? {} : { id: `${zoneId}/${record.id}` }),

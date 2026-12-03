@@ -247,5 +247,45 @@ describe("environment protection schema (055)", () => {
       }),
     );
     expect(empty.success).toBe(false);
+
+    for (const web of [{ mode: "caddy" }, { mode: "tunnel" }]) {
+      const portainer = DeployPlanSchema.safeParse(
+        basePlan({
+          target: {
+            provider: "portainer",
+            mode: "portainer-stack",
+            environmentId: 1,
+            arch: "amd64",
+            redeploy: "updater",
+            web,
+          },
+          security: { cloudflareAccess: { allowedEmails: ["a@example.com"] } },
+        }),
+      );
+      expect(portainer.success).toBe(false);
+      if (!portainer.success) {
+        expect(
+          portainer.error.issues.some(
+            (i) =>
+              i.path.join(".") === "security.cloudflareAccess" && i.message.includes("Portainer"),
+          ),
+        ).toBe(true);
+      }
+    }
+
+    const portainerBasicAuth = DeployPlanSchema.safeParse(
+      basePlan({
+        target: {
+          provider: "portainer",
+          mode: "portainer-stack",
+          environmentId: 1,
+          arch: "amd64",
+          redeploy: "updater",
+          web: { mode: "caddy" },
+        },
+        security: { basicAuth: { username: "reviewer" } },
+      }),
+    );
+    expect(portainerBasicAuth.success).toBe(true);
   });
 });
