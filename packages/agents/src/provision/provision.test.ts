@@ -235,6 +235,57 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
     expect(github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBe(pinned);
   });
 
+  it("resumes the deploys a database's promotion paused, once it published the files", async () => {
+    const { deps, github, services } = await setup();
+    const staging = { reason: "move", since: "2026-10-11T10:00:00.000Z" };
+    github.variables.set(
+      DEPLOY_PAUSED_VARIABLE,
+      JSON.stringify({
+        "shop/staging": staging,
+        "shop/prod": { reason: "promote", since: "2026-10-11T11:00:00.000Z" },
+      }),
+    );
+
+    const result = await runProvision(deps, { services });
+
+    expect(result.prUrl).toBe("https://github.com/acme/shop/pull/7");
+    expect(deps.reporter.text()).toContain(
+      "The deploys of shop/prod resume: the database's promotion paused them on 2026-10-11T11:00:00.000Z until its rewritten files were published, as they are now.",
+    );
+    expect(JSON.parse(github.variables.get(DEPLOY_PAUSED_VARIABLE) ?? "")).toEqual({
+      "shop/staging": staging,
+    });
+    expect(deps.audit.entries.map((entry) => entry.action)).toContain(
+      "resume the deploys of shop/prod",
+    );
+  });
+
+  it("keeps the deploys a promotion paused when the files were not pushed", async () => {
+    const { deps, github, services } = await setup();
+    const promoted = JSON.stringify({
+      "shop/prod": { reason: "promote", since: "2026-10-11T11:00:00.000Z" },
+    });
+    github.variables.set(DEPLOY_PAUSED_VARIABLE, promoted);
+
+    await runProvision(deps, { services, push: false });
+
+    expect(github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBe(promoted);
+    expect(deps.reporter.text()).not.toContain("The deploys of shop/prod resume");
+  });
+
+  it("leaves a move's pause to the move", async () => {
+    const { deps, github, services } = await setup();
+    const moving = JSON.stringify({
+      "shop/prod": { reason: "move", since: "2026-10-11T11:00:00.000Z" },
+    });
+    github.variables.set(DEPLOY_PAUSED_VARIABLE, moving);
+
+    await runProvision(deps, { services });
+
+    expect(github.variables.get(DEPLOY_PAUSED_VARIABLE)).toBe(moving);
+    expect(deps.reporter.text()).not.toContain("The deploys of shop/prod resume");
+  });
+
   it("names prod in the resume command once the app has another environment", async () => {
     const { deps, github, services } = await setup();
     const prod = testPlan();

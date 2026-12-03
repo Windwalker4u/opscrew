@@ -4,7 +4,9 @@
  * key is there. A move's maintenance window pauses the app's deploys (`move`); a credential
  * rotation pauses them until it or its undo is run to its end (`rotation`, feature 025; a whole-server
  * restore's re-rotation too, marked `restore`); a rollback
- * pins the environment to the version it went back to (`rollback`). One entry per environment.
+ * pins the environment to the version it went back to (`rollback`); a database's promotion
+ * (feature 057) pauses them until the next `opscrew provision` publishes the rewritten files
+ * (`promote`). One entry per environment.
  */
 import { posix } from "node:path";
 import type { GitHubClient } from "@opscrew/connector-github";
@@ -25,6 +27,7 @@ import { pollUntil } from "./wait";
 /** An environment's entry in `OPSCREW_DEPLOY_PAUSED`. It holds no secret. */
 export type DeployPause =
   | { reason: "move"; since: string }
+  | { reason: "promote"; since: string }
   | { reason: "postgres-rebuild"; since: string; hash: string }
   | {
       reason: "rotation";
@@ -48,6 +51,7 @@ export type DeployPause =
 /** An environment's entry in `OPSCREW_DEPLOY_PAUSED`, as OpsCrew reads it. */
 export const DeployPauseSchema: z.ZodType<DeployPause> = z.discriminatedUnion("reason", [
   z.object({ reason: z.literal("move"), since: z.string() }),
+  z.object({ reason: z.literal("promote"), since: z.string() }),
   z.object({
     reason: z.literal("postgres-rebuild"),
     since: z.string(),
@@ -143,7 +147,8 @@ async function readPauses(
 
 /** The entry as OpsCrew writes it, its keys always in this order. */
 function stored(entry: DeployPause): DeployPause {
-  if (entry.reason === "move") return { reason: "move", since: entry.since };
+  if (entry.reason === "move" || entry.reason === "promote")
+    return { reason: entry.reason, since: entry.since };
   if (entry.reason === "postgres-rebuild")
     return { reason: entry.reason, since: entry.since, hash: entry.hash };
   if (entry.reason === "rotation") {
@@ -252,6 +257,14 @@ export async function rotationPauseRefusal(
           : `${finish} first, then run \`${command}\` again.`,
     },
   );
+}
+
+/**
+ * A database promotion's pause in words, as status and refusals say it ("a database's promotion:
+ * `opscrew provision` ends it once it publishes the rewritten files"), `flags` the command's.
+ */
+export function promoteWindowText(flags: string): string {
+  return `a database's promotion: \`opscrew provision${flags}\` ends it once it publishes the rewritten files`;
 }
 
 /**

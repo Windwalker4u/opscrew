@@ -3,9 +3,10 @@ import type { GitClient } from "@opscrew/connector-github";
 import type { IacEngine, PhaseName } from "@opscrew/contracts";
 import { OpsCrewError, toPosixRelative } from "@opscrew/core";
 import { engineLabel } from "@opscrew/iac-engine";
-import { checkEnvironmentKey } from "@opscrew/iac-templates";
+import { checkEnvironmentKey, DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema, type OneTimeCost } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { failureReason } from "../destroy/deletion";
 import { workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import {
@@ -17,6 +18,7 @@ import {
   writePlanIfChanged,
 } from "../shared";
 import {
+  clearDeployPause,
   type DeployPause,
   pinnedText,
   readableDeployPause,
@@ -346,4 +348,32 @@ export async function reportPausedMerge(
 ): Promise<void> {
   const note = await pausedMergeNote(deps, plan, await readableDeployPause(github, plan));
   if (note !== undefined) deps.reporter.info(note);
+}
+
+/**
+ * Resumes the deploys a database's promotion paused (`pause`, read before the run; 057 plan 19.)
+ * once this run's files reached GitHub (`published`: pushed, or GitHub had them already), saying so
+ * in one line. A move's, a rotation's or a rollback's pause stays for its own command to end. A
+ * failure is a warning saying how to resume them by hand.
+ */
+export async function resumePromotedDeploys(
+  deps: Pick<PhaseDeps, "audit" | "reporter">,
+  github: GitHubSetup,
+  plan: DeployPlan,
+  pause: DeployPause | undefined,
+  published: PublishResult,
+): Promise<void> {
+  if (pause?.reason !== "promote" || (published.published && !published.pushed)) return;
+  const key = checkEnvironmentKey(plan);
+  try {
+    if (!(await clearDeployPause(deps, github, plan, "promote"))) return;
+  } catch (error) {
+    deps.reporter.warn(
+      `OpsCrew could not resume the deploys of ${key} (${failureReason(error)}). Remove ${key} from the repository variable ${DEPLOY_PAUSED_VARIABLE} (Settings → Secrets and variables → Actions → Variables), or the deploys stay paused.`,
+    );
+    return;
+  }
+  deps.reporter.info(
+    `The deploys of ${key} resume: the database's promotion paused them on ${pause.since} until its rewritten files were published, as they are now.`,
+  );
 }

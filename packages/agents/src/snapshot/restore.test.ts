@@ -482,7 +482,7 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore across the app's servers (D8, D1
     );
     await store(world, "data", about([{ ...DB }]));
     await restoreSnapshot(world.deps, ID, { services: world.services, only: "db" });
-    expect(world.deps.reporter.text()).toContain(
+    expect(world.handler.requests.at(-1)?.details).toContain(
       "The standby of db on the app's server follows this restore through replication: it needs nothing more.",
     );
   });
