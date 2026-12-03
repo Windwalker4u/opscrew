@@ -21,6 +21,7 @@ import {
   httpRequest,
   minutes,
   type RootShell,
+  sleep,
   waitFor,
 } from "./cloud";
 import { AppEnvironments, designProd } from "./environment-checks";
@@ -174,7 +175,36 @@ describe.skipIf(MISSING.length > 0)(
     };
     /** The last `opscrew status` output a step read, logged (scrubbed) when the step fails. */
     let lastStatus = "";
-    const shellOf = (name: string): Promise<RootShell> => serverShell(run, envs, name);
+    /**
+     * `deploy`'s login to a server for the test's own reads, which tries a command again (up to
+     * three times, 5 s apart) when this computer couldn't open the connection: Windows answers
+     * "Address already in use" when its local ports run short under load.
+     */
+    const shellOf = async (name: string): Promise<RootShell> => {
+      const shell = await serverShell(run, envs, name);
+      const local = /Address already in use|Connection reset|Connection timed out/;
+      const retried = async (command: string | undefined, timeoutMs?: number) => {
+        let result = await shell.run(command, timeoutMs);
+        for (let tries = 1; tries < 3 && result.exitCode === 255; tries++) {
+          if (!local.test(result.stderr)) break;
+          await sleep(5_000);
+          result = await shell.run(command, timeoutMs);
+        }
+        return result;
+      };
+      return {
+        run: retried,
+        async ok(command: string, timeoutMs?: number) {
+          const result = await retried(command, timeoutMs);
+          if (result.exitCode !== 0) {
+            throw new Error(
+              `\`${command}\` as deploy failed (exit ${result.exitCode}): ${result.stderr.trim().slice(-500)}`,
+            );
+          }
+          return result.stdout.trim();
+        },
+      } as unknown as RootShell;
+    };
     /**
      * After a failed step: for each server, whether its port 22 answers from here and what SSH
      * itself says (its last error line, scrubbed), so a dropped login is told from a ban.
@@ -382,12 +412,15 @@ ${run.tail(lastStatus, 40)}`);
           15_000,
         );
         log(`observed: status: ${line}`);
-        const advise = (await run.opscrew("advise")).output;
-        if (/standby|replica|slot/i.test(advise)) {
-          const said = advise
-            .split(/\r?\n/)
-            .filter((line) => /standby|replica|slot/i.test(line))
-            .map((line) => run.scrub(line.trim()));
+        // Advise's progress lines (◆) and its closing "Checked:" list name what it read, the
+        // standby included; only a proposal or a warning about it counts.
+        const said = (await run.opscrew("advise")).output
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => !line.startsWith("◆") && !line.startsWith("Checked:"))
+          .filter((line) => /standby|replica|slot/i.test(line))
+          .map((line) => run.scrub(line));
+        if (said.length > 0) {
           run.findings.push(
             `step 3: advise mentions the standby while it streams: ${said.join(" | ")}`,
           );
