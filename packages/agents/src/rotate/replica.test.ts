@@ -91,6 +91,51 @@ describe("rotating a database with a standby", () => {
     }
   });
 
+  it("writes the database's env file on the standby's server too, running nothing there", async () => {
+    const p = plan();
+    const steps = serviceSteps(p, db(p));
+    const standby = steps.filter((step) => step.standby === true);
+    expect(standby).toHaveLength(1);
+    expect(standby[0]).toMatchObject({
+      server: "app",
+      step: {
+        service: "db",
+        envFile: "db.env",
+        mode: "dual",
+        secrets: [],
+        begin: [],
+        finish: [],
+        recreate: false,
+      },
+    });
+    // The primary's own steps are as before, on its server.
+    expect(steps.filter((step) => step.standby !== true).map((step) => step.server)).toEqual([
+      "data",
+    ]);
+    const app = serverRuns(p, steps).find((run) => run.server === "app");
+    // rotate.sh writes db.env there.
+    expect(app?.script).toContain("> db.env.new");
+    // Nothing on the standby is created again: neither the database nor its pooler.
+    expect(app?.script).not.toMatch(/up -d --no-deps --wait( --force-recreate)? db/);
+
+    const { deps } = await withValues();
+    const rotation: RotationPlan = {
+      services: db(p),
+      values: await newRotationValues(deps, db(p)),
+      runs: serverRuns(p, steps),
+      secrets: [{ name: "OPSCREW_STAGING_APP_ENV" }],
+    };
+    await approveRotation(deps, p, rotation, rotationHash(deps, p, rotation), "opscrew rotate db");
+    const details = (deps.approvalHandler as ScriptedApprovalHandler).requests[0]?.details ?? "";
+    expect(details).toContain(
+      "db's standby on the app's server: its env file db.env gets the new values too, so they are there if it becomes the primary; nothing restarts there.",
+    );
+    expect(details).not.toContain("db (PostgreSQL) on the app's server, its :");
+
+    // Without a standby, no such step.
+    expect(serviceSteps(plan(false), db(plan(false))).some((step) => step.standby)).toBe(false);
+  });
+
   it("says in the list of credentials that replicator-password is kept, and why", async () => {
     const { deps } = await withValues();
     const listed = (p: DeployPlan) =>

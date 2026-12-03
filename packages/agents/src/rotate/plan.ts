@@ -23,6 +23,7 @@ import {
   type PlanService,
   poolerName,
   postgresPooler,
+  replicasOn,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import type { SecretPlace } from "../provision/secrets";
@@ -68,6 +69,12 @@ export interface ServiceStep {
   device?: string;
   /** The step `rotate.sh` runs. */
   step: RotateStep;
+  /**
+   * True for the step on a PostgreSQL standby's server (057): its env file only, so the values are
+   * there when it becomes the primary; nothing runs or restarts there (the standby replays the
+   * primary's change, and a promotion creates its pooler again).
+   */
+  standby?: true;
 }
 
 /**
@@ -105,13 +112,19 @@ export function startsMatch(
 
 /**
  * The steps of the running ones of `services` (an off service changes on this computer only), in
- * their order, each service's in its recipe's order.
+ * their order, each service's in its recipe's order, then the env file of each one's standby on
+ * the standby's server ({@link standbyStep}).
  * @throws OpsCrewError where a recipe refuses the service (Garage's key without a bucket).
  */
 export function serviceSteps(plan: DeployPlan, services: readonly PlanService[]): ServiceStep[] {
-  return services
-    .filter((service) => service.enabled)
-    .flatMap((service) => {
+  const running = services.filter((service) => service.enabled);
+  const standbys = [APP_SERVER, ...extraServers(plan)].flatMap((server) =>
+    replicasOn(plan, server)
+      .filter((service) => running.includes(service))
+      .map((service) => standbyStep(service, server)),
+  );
+  return [
+    ...running.flatMap((service) => {
       const ctx = rotationContext(plan, service);
       return serviceRotation(service).secrets.map((rotation) => ({
         service,
@@ -128,7 +141,39 @@ export function serviceSteps(plan: DeployPlan, services: readonly PlanService[])
           ...(rotation.undo === undefined ? {} : { undo: rotation.undo(ctx) }),
         },
       }));
-    });
+    }),
+    ...standbys,
+  ];
+}
+
+/**
+ * The step on `server`, where `service`'s standby runs (057): `rotate.sh` writes its env file with
+ * the new values, and nothing else. No command runs in the standby (it replays the primary's
+ * change and takes no write), and neither it nor its pooler is created again: a fenced old primary
+ * stays stopped, and a promotion creates the pooler again on the new values.
+ */
+function standbyStep(service: PlanService, server: string): ServiceStep {
+  return {
+    service,
+    server,
+    standby: true,
+    rotation: {
+      secrets: [],
+      mode: "dual",
+      recreate: false,
+      begin: () => [],
+      finish: () => [],
+    },
+    step: {
+      service: service.name,
+      envFile: `${service.name}.env`,
+      mode: "dual",
+      secrets: [],
+      begin: [],
+      finish: [],
+      recreate: false,
+    },
+  };
 }
 
 /**
@@ -299,12 +344,21 @@ function credentialLines(plan: DeployPlan, input: RotationPlan): string[] {
         ];
       }
       const kept = replicatorKept(service);
+      const mine = steps.filter(
+        (step) => step.service.name === service.name && step.device === undefined,
+      );
       return [
-        ...steps
-          .filter((step) => step.service.name === service.name && step.device === undefined)
+        ...mine
+          .filter((step) => step.standby !== true)
           .map(
             (step) =>
               `${service.name} (${title})${where(step)}, its ${listText([...step.rotation.secrets])}: ${costText(step)}`,
+          ),
+        ...mine
+          .filter((step) => step.standby === true)
+          .map(
+            (step) =>
+              `${service.name}'s standby on ${serverWords(step.server)}: its env file ${step.step.envFile} gets the new values too, so they are there if it becomes the primary; nothing restarts there.`,
           ),
         ...(kept === undefined ? [] : [kept]),
       ];
