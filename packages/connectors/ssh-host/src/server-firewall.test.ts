@@ -91,12 +91,14 @@ describe("serverFirewallRulesFile and serverFirewallNetworksJson", () => {
         { ssh: WORLD, web: WORLD },
         { ssh: NARROWED, web: CLOUDFLARE, wireguardPort: 51820 },
         { ssh: [], web: [], wireguardPort: 51821 },
+        { ssh: [], web: WORLD, meshSshPort: 22 },
       ];
       for (const params of cases) {
         const rendered = template
           .replace("${ssh_sources}", params.ssh.join(" "))
           .replace("${web_sources}", params.web.join(" "))
           .replace("${wireguard_port}", params.wireguardPort ? String(params.wireguardPort) : "")
+          .replace("${mesh_ssh_port}", params.meshSshPort ? String(params.meshSshPort) : "")
           .replace(/\nopscrew_server_firewall\s*$/, "\nopscrew_firewall_rules\n");
         const h = new ShellHarness();
         const res = h.run(rendered);

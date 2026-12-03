@@ -23,9 +23,20 @@ import {
   serviceSpec,
   WORKER_DB_ENV,
 } from "@opscrew/iac-templates";
-import { APP_SERVER, appCopyServers, type DeployPlan, servicesOn } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  appCopyServers,
+  type DeployPlan,
+  isMeshOnlyNetwork,
+  servicesOn,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
-import { networkHostPlan, publicEndpoints, tailscaleMeshHostPlan } from "../network";
+import {
+  meshNetworkFilterHostPlan,
+  networkHostPlan,
+  publicEndpoints,
+  tailscaleMeshHostPlan,
+} from "../network";
 import type { ProvisionServices } from "../provision/types";
 import { committedText } from "../shared";
 import { networkSshPort } from "../shared/server-address";
@@ -120,7 +131,7 @@ function meshDifferences(
   plan: DeployPlan,
   name: string,
   facts: HostFacts,
-  sshPort: number,
+  input: { sshPort: number; own: boolean },
 ): HostDifference[] {
   const mesh = plan.network?.mesh;
   if (mesh === undefined) return [];
@@ -128,7 +139,7 @@ function meshDifferences(
     plan,
     name,
     facts,
-    { sshPort },
+    { sshPort: input.sshPort },
     `opscrew vpn mesh ${mesh.provider}`,
   );
   const out: HostDifference[] = [];
@@ -152,6 +163,33 @@ function meshDifferences(
       detail: `${finding.message} ${finding.hint}`,
       restoredByProvision: false,
     });
+  }
+  // In mesh-only mode, also compare the host-side `network-filter` on `tailscale0` whenever the
+  // server's mesh node is recorded and we could inspect root network state.
+  if (
+    isMeshOnlyNetwork(plan.network) &&
+    facts.network !== null &&
+    mesh.nodes.some((n) => n.name === name)
+  ) {
+    const alone = !input.own || otherActiveApps(facts.apps, plan.app.name).length === 0;
+    const filterPlan = meshNetworkFilterHostPlan(plan, name, facts, { alone }, "opscrew provision");
+    for (const step of filterPlan.steps) {
+      if (step.state !== "change") continue;
+      out.push({
+        area: step.id,
+        title: AREA_TITLES[step.id],
+        detail: networkDetail(facts, step),
+        restoredByProvision: true,
+      });
+    }
+    for (const finding of filterPlan.findings) {
+      out.push({
+        area: "server" as const,
+        title: "What OpsCrew found",
+        detail: `${finding.message} ${finding.hint}`,
+        restoredByProvision: false,
+      });
+    }
   }
   return out;
 }
@@ -252,9 +290,11 @@ export async function serversDrift(
       const own = shell.login.own;
       const facts = await inspect(shell.remote, own ? {} : { rootImage: IMAGES.caddy.ref });
       const sshPort = networkSshPort(facts, shell.login.port);
-      if (hasWireGuard && facts.network === null) {
+      if ((hasWireGuard || isMeshOnlyNetwork(plan.network)) && facts.network === null) {
         notes.push(
-          `OpsCrew could not read the private network's state on server ${name} (its login does not become root without a password), so its WireGuard interface and filter were not compared.`,
+          hasWireGuard
+            ? `OpsCrew could not read the private network's state on server ${name} (its login does not become root without a password), so its WireGuard interface and filter were not compared.`
+            : `OpsCrew could not read the private network's state on server ${name} (its login does not become root without a password), so its tailscale0 filter was not compared.`,
         );
       }
       const found = [
@@ -265,7 +305,7 @@ export async function serversDrift(
               own,
             })
           : []),
-        ...meshDifferences(plan, name, facts, sshPort),
+        ...meshDifferences(plan, name, facts, { sshPort, own }),
         ...(name === APP_SERVER ? [] : await extraServerFiles(deps, plan, name, facts)),
       ];
       differences.push(...namedDifferences(plan, name, found));

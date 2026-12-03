@@ -75,6 +75,16 @@ export function checkKeyArgument(checkKey: boolean): (readonly [string, string])
   return checkKey ? [[CHECK_KEY_LINE, `var.${CHECK_KEY_LINE}`]] : [];
 }
 
+export function meshSshArgument(
+  plan: DeployPlan,
+  provider: CloudProviderDefinition,
+): (readonly [string, string])[] {
+  if (provider.texts.secops.firewallCheck !== "server" || plan.network?.mesh === undefined) {
+    return [];
+  }
+  return [["mesh_ssh_port", "22"]];
+}
+
 /** `wireguard_port = <port>` for a member of the plan's private network; none without one. */
 export function wireguardArgument(plan: DeployPlan, member: string): (readonly [string, string])[] {
   const port = plan.network?.members.find((m) => m.name === member)?.port;
@@ -359,6 +369,7 @@ export function extraServerModules(
           }),
           ["web", "false"],
           ...wireguardArgument(plan, call.name),
+          ...meshSshArgument(plan, call.provider),
           ["ssh_key_id", shared.sshKeyId],
           ...checkKeyArgument(checkKey),
         ],

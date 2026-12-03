@@ -815,4 +815,52 @@ describe("056 vpnMesh (Tailscale & Headscale)", () => {
       hint: /OPSCREW_MESH_AUTHKEY/,
     });
   });
+
+  it("never claims pre-existing identical user ACL rules in appliedPolicy, so --remove never deletes them", async () => {
+    const { deps, services } = await setup();
+    const { buildMeshAclPolicy } = await import("@opscrew/iac-templates");
+    const initialPlan = await readArtifact("plan", deps.paths.files.plan);
+    const previewPlan = {
+      ...initialPlan,
+      network: {
+        members: [],
+        devices: [],
+        grants: [],
+        publicSsh: true,
+        mesh: {
+          provider: "tailscale" as const,
+          tags: ["tag:opscrew-demo"],
+          operatorTag: "tag:opscrew-demo-operator",
+          acceptDns: false,
+          nodes: [],
+        },
+      },
+    };
+    const userAuthored = `${JSON.stringify(buildMeshAclPolicy(previewPlan, { sshPort: 22 }), null, 2)}\n`;
+    const writtenPolicies: string[] = [];
+    const fakePolicy = {
+      getPolicy: async () => ({ policyText: userAuthored, etag: '"etag-user"' }),
+      validatePolicy: async () => {},
+      setPolicy: async (policyJson: string) => {
+        writtenPolicies.push(policyJson);
+      },
+    };
+    deps.env.OPSCREW_MESH_AUTHKEY = fakeSecret("tailscale-key", "user-rules");
+
+    await vpnMesh(deps, {
+      provider: "tailscale",
+      services: { ...services, tailscalePolicy: fakePolicy },
+    });
+    const afterJoin = await readArtifact("plan", deps.paths.files.plan);
+    expect(writtenPolicies).toEqual([]);
+    expect(afterJoin.network?.mesh?.appliedPolicy).toBeUndefined();
+
+    // Removing the mesh MUST leave the user's identical ACL rules untouched.
+    await vpnMesh(deps, {
+      provider: "tailscale",
+      remove: true,
+      services: { ...services, tailscalePolicy: fakePolicy },
+    });
+    expect(writtenPolicies).toEqual([]);
+  });
 });

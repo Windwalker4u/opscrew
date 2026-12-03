@@ -132,7 +132,8 @@ describe("056 Tailscale and Headscale ssh-host step", () => {
     expect(JSON.stringify(plan)).not.toContain("tskey-");
 
     const scripts = stepScripts(plan, step as NonNullable<typeof step>);
-    expect(scripts.secrets).toEqual({ names: ["tailscaleAuthKey"], required: true });
+    expect(scripts.secrets).toEqual({ names: ["tailscaleAuthKey"], required: false });
+    expect(scripts.apply).toContain("Missing Tailscale/Headscale auth key on standard input.");
     expect(scripts.apply).toContain('--auth-key="file:$KEY_FILE"');
     expect(scripts.apply).toContain('--login-server="$CONTROL_URL"');
     expect(scripts.apply).toContain("--netfilter-mode=off");
@@ -504,5 +505,75 @@ describe("056 Tailscale and Headscale ssh-host step", () => {
     expect(await readHeadscalePolicy(remote)).toBe('{"acls":[]}\n');
     expect(fakeSecret("tailscale-key")).toMatch(/^tskey-auth-/);
     expect(fakeSecret("headscale-key")).toMatch(/^hskey-auth-/);
+  });
+
+  it("binds tailscale0 network-filter ACCEPT rules to -i tailscale0 (anti-spoofing) and flags spoofable rules in parser", async () => {
+    const { networkFilterRuleSpecs } = await import("./network-filter");
+    const { parseNetworkFilterRules } = await import("./parse");
+    const specs = networkFilterRuleSpecs({
+      interface: "tailscale0",
+      address: "100.64.0.11",
+      rules: [{ port: 5432, sources: ["100.64.0.10"] }],
+    });
+    expect(specs[0]).toBe(
+      "-i tailscale0 -s 100.64.0.10/32 -p tcp -m conntrack --ctstate NEW --ctorigdst 100.64.0.11 --ctorigdstport 5432 --ctdir ORIGINAL -j ACCEPT",
+    );
+    // Drop rules stay interface-agnostic so spoofed packets on eth0/other interfaces are dropped.
+    expect(specs[1]).not.toContain("-i tailscale0");
+    expect(specs[2]).not.toContain("-i tailscale0");
+
+    // Parser accepts `-i tailscale0` rules and rejects rules missing `-i tailscale0` when required.
+    const withIface = specs.map((s) => `-A OPSCREW-tailscale0 ${s}`);
+    expect(parseNetworkFilterRules(withIface, "tailscale0")).toEqual([
+      { port: 5432, sources: ["100.64.0.10"] },
+    ]);
+    const spoofable = [
+      "-A OPSCREW-tailscale0 -s 100.64.0.10/32 -p tcp -m conntrack --ctstate NEW --ctorigdst 100.64.0.11 --ctorigdstport 5432 --ctdir ORIGINAL -j ACCEPT",
+      "-A OPSCREW-tailscale0 -p tcp -m conntrack --ctstate NEW --ctorigdst 100.64.0.11 --ctorigdstport 5432 --ctdir ORIGINAL -j DROP",
+    ];
+    expect(parseNetworkFilterRules(spoofable, "tailscale0")).toEqual([]);
+  });
+
+  it("uses tailscale set --netfilter-mode=off without demanding a fresh pre-auth key on an already-joined node", async () => {
+    const { tailscaleMeshStepScripts } = await import("./tailscale");
+    const plan = planTailscaleMesh(
+      {
+        ...BASE_FACTS,
+        tailscale: {
+          installed: true,
+          running: true,
+          backendState: "Running",
+          hostname: "shop-app",
+          ips: ["100.64.0.10"],
+          dnsName: null,
+          tags: ["tag:opscrew-shop"],
+          headscaleInstalled: false,
+          controlUrl: "https://controlplane.tailscale.com",
+          netfilterMode: "on",
+          dockerDropInPresent: true,
+        },
+      },
+      {
+        app: "shop",
+        mesh: {
+          provider: "tailscale",
+          hostname: "shop-app",
+          tags: ["tag:opscrew-shop"],
+          sshPort: 22,
+          acceptDns: false,
+        },
+      },
+      "opscrew vpn mesh tailscale",
+    );
+    const step = plan.steps[0];
+    expect(step?.state).toBe("change");
+    if (step === undefined) return;
+    const scripts = tailscaleMeshStepScripts(step);
+    expect(scripts.secrets).toEqual({ names: ["tailscaleAuthKey"], required: false });
+    expect(scripts.apply).toContain("self_mesh_identity_matches");
+    expect(scripts.apply).toContain(
+      'tailscale set --netfilter-mode=off --accept-dns="$ACCEPT_DNS"',
+    );
+    expect(scripts.apply).toContain("ufw allow in proto udp to any port 41641");
   });
 });

@@ -23,17 +23,20 @@ export interface ServerFirewallRules {
   webSources: readonly string[];
   /** The private network's WireGuard port, open to everyone; none without the network. */
   wireguardPort?: number | undefined;
+  /** SSH port admitted on `tailscale0` (plus `iifname "tailscale0" accept` in forward) when the server is a mesh node. */
+  meshSshPort?: number | undefined;
 }
 
 /**
  * Renders `server-firewall.sh.tftpl` the way the module's `templatefile` does: each list as one
- * string, space-separated, and no WireGuard port as an empty one.
+ * string, space-separated, and no WireGuard or mesh SSH port as an empty one.
  */
 export function renderServerFirewall(rules: ServerFirewallRules): string {
   return templatefile(SERVER_MODULE_FILES[SERVER_FIREWALL_FILE] ?? "", {
     ssh_sources: rules.sshSources.join(" "),
     web_sources: rules.webSources.join(" "),
     wireguard_port: rules.wireguardPort === undefined ? "" : String(rules.wireguardPort),
+    mesh_ssh_port: rules.meshSshPort === undefined ? "" : String(rules.meshSshPort),
   });
 }
 
@@ -63,6 +66,7 @@ export function serverFirewallTable({
   sshSources,
   webSources,
   wireguardPort,
+  meshSshPort,
 }: ServerFirewallRules): string[] {
   const inside = [
     'iifname "docker0" accept',
@@ -84,10 +88,12 @@ export function serverFirewallTable({
       `${source(network)} udp dport 443 accept`,
     ]),
     ...(wireguardPort === undefined ? [] : [`udp dport ${wireguardPort} accept`]),
+    ...(meshSshPort === undefined ? [] : [`iifname "tailscale0" tcp dport ${meshSshPort} accept`]),
     "}",
     "chain forward {",
     "type filter hook forward priority filter; policy accept;",
     ...inside,
+    ...(meshSshPort === undefined ? [] : ['iifname "tailscale0" accept']),
     ...webSources.flatMap((network) => DNAT_WEB.map((dnat) => `${dnat} ${source(network)} accept`)),
     "ct direction original ct status dnat drop",
     // From outside to Docker's networks without Docker's DNAT: only the containers' replies.

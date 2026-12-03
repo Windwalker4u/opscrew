@@ -268,7 +268,7 @@ export function parseNetworkState(text: string): NetworkFacts {
     filterUnit,
     filters: [...filters.values()].map(({ lines, ...item }) => ({
       ...item,
-      rules: parseNetworkFilterRules(lines),
+      rules: parseNetworkFilterRules(lines, item.name === "tailscale0" ? "tailscale0" : undefined),
     })),
   };
 }
@@ -1066,8 +1066,15 @@ export function networkHolds(network: string, address: string): boolean {
  * drop, by port. A port without a drop, or that accepts every source, is not filtered and is left
  * out.
  */
-export function parseNetworkFilterRules(lines: readonly string[]): NetworkFilterRule[] {
+export function parseNetworkFilterRules(
+  lines: readonly string[],
+  requiredInInterface?: string,
+): NetworkFilterRule[] {
   const ports = new Map<number, { sources: string[]; dropped: boolean; open: boolean }>();
+  const ifaceRe =
+    requiredInInterface === undefined
+      ? undefined
+      : new RegExp(`\\s-i ${requiredInInterface.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\s|$)`);
   for (const line of lines) {
     if (!line.startsWith("-A ") || !/\s--ctstate NEW(?:\s|$)/.test(line)) continue;
     const port = /\s--ctorigdstport (\d{1,5})(?:\s|$)/.exec(line)?.[1];
@@ -1079,7 +1086,12 @@ export function parseNetworkFilterRules(lines: readonly string[]): NetworkFilter
       if (target === "DROP" && source === undefined) entry.dropped = true;
       else if (target === "ACCEPT" && source === undefined) entry.open = true;
       else if (target === "ACCEPT" && source !== undefined) {
-        entry.sources.push(source.replace(/\/32$/, ""));
+        if (ifaceRe !== undefined && !ifaceRe.test(line)) {
+          // An ACCEPT without `-i <iface>` on tailscale0 allows spoofed sources on other interfaces.
+          entry.open = true;
+        } else {
+          entry.sources.push(source.replace(/\/32$/, ""));
+        }
       }
     }
     ports.set(Number(port), entry);

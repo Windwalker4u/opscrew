@@ -306,6 +306,13 @@ export interface MergedAclPolicy {
   hadComments: boolean;
   /** Human-readable unified-style diff lines between `beforeJson` and `afterJson` (formatted the same way). */
   diffLines: string[];
+  /**
+   * The exact subset of `desired` that OpsCrew itself wrote/updated (or already owned via
+   * `options.previous` and retained), never including pre-existing user-authored entries.
+   * Present on `mergeMeshAclPolicy` results so callers record only OpsCrew-owned rules in
+   * `network.mesh.appliedPolicy`.
+   */
+  written?: MeshAclPolicy;
 }
 
 /**
@@ -362,6 +369,7 @@ export function mergeMeshAclPolicy(
 
   const merged: Record<string, unknown> = { ...parsed };
 
+  const writtenGroups: Record<string, string[]> = {};
   if (desired.groups !== undefined) {
     const existingGroups = isPlainObject(parsed[groupsKey])
       ? { ...(parsed[groupsKey] as Record<string, unknown>) }
@@ -369,6 +377,7 @@ export function mergeMeshAclPolicy(
     for (const [group, members] of Object.entries(desired.groups)) {
       if (!(group in existingGroups)) {
         existingGroups[group] = [...members];
+        writtenGroups[group] = [...members];
       } else {
         const current = existingGroups[group];
         const prevMembers = previous?.groups?.[group];
@@ -378,6 +387,7 @@ export function mergeMeshAclPolicy(
           sameStringSet(current, prevMembers)
         ) {
           existingGroups[group] = [...members];
+          writtenGroups[group] = [...members];
         }
       }
     }
@@ -387,6 +397,7 @@ export function mergeMeshAclPolicy(
   const existingTagOwners = isPlainObject(parsed[tagOwnersKey])
     ? { ...(parsed[tagOwnersKey] as Record<string, unknown>) }
     : {};
+  const writtenTagOwners: Record<string, string[]> = {};
   // Clean up any tagOwner OpsCrew previously wrote that is no longer in `desired.tagOwners`.
   for (const [prevTag, prevOwners] of Object.entries(previous?.tagOwners ?? {})) {
     if (prevTag in desired.tagOwners) continue;
@@ -402,9 +413,15 @@ export function mergeMeshAclPolicy(
       const matchesDesired = isStringArray(current) && sameStringSet(current, desiredOwners);
       const matchesPrevious =
         prevOwners !== undefined && isStringArray(current) && sameStringSet(current, prevOwners);
-      if (matchesDesired) continue;
+      if (matchesDesired) {
+        // Keep ownership ONLY if OpsCrew already owned this tag in `previous`; never claim a
+        // user-authored identical tagOwner.
+        if (matchesPrevious) writtenTagOwners[tag] = [...desiredOwners];
+        continue;
+      }
       if (matchesPrevious) {
         existingTagOwners[tag] = [...desiredOwners];
+        writtenTagOwners[tag] = [...desiredOwners];
       } else {
         throw new Error(
           `Tailnet policy conflict: ${tagOwnersKey}["${tag}"] already defines ${JSON.stringify(current)}, which differs from OpsCrew's expected ${JSON.stringify(desiredOwners)}. OpsCrew will not overwrite an existing tag owner; update or remove that entry in your tailnet policy first.`,
@@ -412,6 +429,7 @@ export function mergeMeshAclPolicy(
       }
     } else {
       existingTagOwners[tag] = [...desiredOwners];
+      writtenTagOwners[tag] = [...desiredOwners];
     }
   }
   merged[tagOwnersKey] = existingTagOwners;
@@ -433,11 +451,23 @@ export function mergeMeshAclPolicy(
   );
   const missingRules = desired.acls.filter((d) => !keptAcls.some((rule) => sameAclRule(rule, d)));
   merged[aclsKey] = [...keptAcls, ...missingRules];
+  // Record ONLY rules OpsCrew actually wrote now or already owned from `previous` (never rules
+  // that already existed in the user's policy without being in `previous`).
+  const retainedOwnedAcls = desired.acls.filter(
+    (d) =>
+      !missingRules.includes(d) &&
+      previous?.acls.some((prevRule) => sameAclRule(d, prevRule)) === true,
+  );
+  const written: MeshAclPolicy = {
+    ...(Object.keys(writtenGroups).length > 0 ? { groups: writtenGroups } : {}),
+    tagOwners: writtenTagOwners,
+    acls: [...retainedOwnedAcls, ...missingRules],
+  };
 
   const afterJson = `${JSON.stringify(merged, null, 2)}\n`;
   const changed = beforeJson !== afterJson;
   const diffLines = changed ? simpleLineDiff(beforeJson, afterJson) : [];
-  return { beforeText, beforeJson, afterJson, changed, wasEmpty, hadComments, diffLines };
+  return { beforeText, beforeJson, afterJson, changed, wasEmpty, hadComments, diffLines, written };
 }
 
 /**

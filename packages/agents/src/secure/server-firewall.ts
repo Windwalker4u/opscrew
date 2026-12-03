@@ -109,6 +109,7 @@ export function serverFirewallCheck(
   const cloudflare = web && !open && webOnlyFromCloudflare(plan);
   const sshSources = plan.security.sshAllowedCidrs.map(listed);
   const wireguardPort = plan.network?.members.find((member) => member.name === server)?.port;
+  const meshSshPort = plan.network?.mesh !== undefined ? 22 : undefined;
   const tfvars = `${plan.infra.dir}/terraform.tfvars.json`;
   const remediation = `${provider.name} has no cloud firewall, so this is the server's only one. If the plan's networks changed (the web ports' are \`http_allowed_cidrs\` in ${tfvars}), run \`opscrew provision\` to update ${FIREWALL_RULES} and reload ${FIREWALL_UNIT} in place with a hash-approved host plan. If the rules on the server changed outside OpsCrew, as root on the server (from ${provider.texts.runbook.console}), \`systemctl restart ${FIREWALL_UNIT}\` loads them again as written in ${FIREWALL_RULES}. Then run \`opscrew secure\` again.`;
   const base = {
@@ -147,13 +148,21 @@ export function serverFirewallCheck(
         };
       }
       const live = tableLines(result.stdout);
-      const expected = serverFirewallTable({ sshSources, webSources: plannedWeb, wireguardPort });
+      const expected = serverFirewallTable({
+        sshSources,
+        webSources: plannedWeb,
+        wireguardPort,
+        meshSshPort,
+      });
       if (live.join("\n") === expected.join("\n")) {
         const from = open ? "everyone" : cloudflare ? "Cloudflare only" : "the plan's networks";
         const allowed = [
           sshSources.length === 0 ? "no SSH from outside" : "SSH from the plan's networks",
           ...(web ? [`the web ports from ${from}`] : []),
           ...(wireguardPort === undefined ? [] : [`WireGuard's port ${wireguardPort}`]),
+          ...(meshSshPort === undefined
+            ? []
+            : [`SSH (port ${meshSshPort}) and forwarded traffic on tailscale0`]),
         ];
         return check(
           "pass",

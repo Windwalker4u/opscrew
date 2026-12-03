@@ -149,7 +149,7 @@ const MINUTE = 60_000;
  *   and ufw).
  * Using `--peers=false` avoids any peer entries in the JSON so no custom JSON parser is needed.
  */
-export const SELF_MESH_CHECK_HELPER = `self_mesh_matches() {
+export const SELF_MESH_CHECK_HELPER = `self_mesh_identity_matches() {
   _st="$1"; _host="$2"; _tags="$3"; _ctrl="\${4%/}"; _prefs="$5"
   [ -n "$_prefs" ] || return 1
   if command -v jq >/dev/null 2>&1; then
@@ -160,7 +160,6 @@ export const SELF_MESH_CHECK_HELPER = `self_mesh_matches() {
       printf '%s' "$_st" | jq -e --arg t "$_t" '((.Self.Tags // []) | index($t)) != null' >/dev/null 2>&1 || { IFS="$_old_ifs"; return 1; }
     done
     IFS="$_old_ifs"
-    printf '%s' "$_prefs" | jq -e '.NetfilterMode == 0 or .NetfilterMode == "off"' >/dev/null 2>&1 || return 1
     _live_ctrl=$(printf '%s' "$_prefs" | jq -r '.ControlURL // ""' 2>/dev/null || true)
     _live_ctrl="\${_live_ctrl%/}"
     if [ -n "$_ctrl" ]; then
@@ -178,7 +177,6 @@ export const SELF_MESH_CHECK_HELPER = `self_mesh_matches() {
     printf '%s' "$_st" | grep -q '"'"$_t"'"' || { IFS="$_old_ifs"; return 1; }
   done
   IFS="$_old_ifs"
-  printf '%s' "$_prefs" | grep -qE '"NetfilterMode"[[:space:]]*:[[:space:]]*(0|"off")([[:space:],}]|$)' || return 1
   if printf '%s' "$_prefs" | grep -q '"ControlURL"'; then
     _live_ctrl=$(printf '%s' "$_prefs" | sed -n 's/.*"ControlURL"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' | head -n 1)
     _live_ctrl="\${_live_ctrl%/}"
@@ -188,6 +186,14 @@ export const SELF_MESH_CHECK_HELPER = `self_mesh_matches() {
       return 1
     fi
   fi
+}
+self_mesh_matches() {
+  self_mesh_identity_matches "$1" "$2" "$3" "$4" "$5" || return 1
+  if command -v jq >/dev/null 2>&1; then
+    printf '%s' "$5" | jq -e '.NetfilterMode == 0 or .NetfilterMode == "off"' >/dev/null 2>&1 || return 1
+    return 0
+  fi
+  printf '%s' "$5" | grep -qE '"NetfilterMode"[[:space:]]*:[[:space:]]*(0|"off")([[:space:],}]|$)' || return 1
 }`;
 
 /**
@@ -304,6 +310,7 @@ if command -v tailscale >/dev/null 2>&1; then
 fi
 if command -v ufw >/dev/null 2>&1; then
   ufw --force delete allow in on "$IFACE" to any port "$SSH_PORT" proto tcp >/dev/null 2>&1 || true
+  ufw --force delete allow in proto udp to any port 41641 >/dev/null 2>&1 || true
 fi
 if [ -f "$DOCKER_DROP_IN" ]; then
   rm -f "$DOCKER_DROP_IN"
@@ -341,7 +348,6 @@ ${APT_FUNCTIONS}
 ${SELF_MESH_CHECK_HELPER}
 umask 077
 IFS= read -r AUTH_KEY || true
-[ -n "$AUTH_KEY" ] || fail 'Missing Tailscale/Headscale auth key on standard input.'
 KEY_FILE=/run/opscrew-tailscale.key
 POLICY_TMP=/run/opscrew-headscale-policy.hujson
 cleanup_temp() { rm -f "$KEY_FILE" "$POLICY_TMP"; }
@@ -363,17 +369,26 @@ if ! command -v tailscale >/dev/null 2>&1; then
   apt_get install tailscale || fail 'Installing tailscale package failed.'
 fi
 systemctl enable --now tailscaled || fail 'tailscaled service failed to start.'
-printf '%s' "$AUTH_KEY" > "$KEY_FILE"
-chmod 0600 "$KEY_FILE"
-unset AUTH_KEY
-if [ -n "$CONTROL_URL" ]; then
-  tailscale up --auth-key="file:$KEY_FILE" --login-server="$CONTROL_URL" --hostname="$HOSTNAME" --advertise-tags="$TAGS_CSV" --accept-dns="$ACCEPT_DNS" --netfilter-mode=off ||
-    fail 'tailscale up failed against the Headscale control plane.'
+live_st=$(tailscale status --json --peers=false 2>/dev/null || true)
+live_prefs=$(tailscale debug prefs 2>/dev/null || true)
+if [ -n "$live_st" ] && self_mesh_identity_matches "$live_st" "$HOSTNAME" "$TAGS_CSV" "$CONTROL_URL" "$live_prefs"; then
+  unset AUTH_KEY
+  tailscale set --netfilter-mode=off --accept-dns="$ACCEPT_DNS" ||
+    fail 'tailscale set --netfilter-mode=off failed on the already-joined node.'
 else
-  tailscale up --auth-key="file:$KEY_FILE" --hostname="$HOSTNAME" --advertise-tags="$TAGS_CSV" --accept-dns="$ACCEPT_DNS" --netfilter-mode=off ||
-    fail 'tailscale up failed against Tailscale.'
+  [ -n "$AUTH_KEY" ] || fail 'Missing Tailscale/Headscale auth key on standard input.'
+  printf '%s' "$AUTH_KEY" > "$KEY_FILE"
+  chmod 0600 "$KEY_FILE"
+  unset AUTH_KEY
+  if [ -n "$CONTROL_URL" ]; then
+    tailscale up --auth-key="file:$KEY_FILE" --login-server="$CONTROL_URL" --hostname="$HOSTNAME" --advertise-tags="$TAGS_CSV" --accept-dns="$ACCEPT_DNS" --netfilter-mode=off ||
+      fail 'tailscale up failed against the Headscale control plane.'
+  else
+    tailscale up --auth-key="file:$KEY_FILE" --hostname="$HOSTNAME" --advertise-tags="$TAGS_CSV" --accept-dns="$ACCEPT_DNS" --netfilter-mode=off ||
+      fail 'tailscale up failed against Tailscale.'
+  fi
+  rm -f "$KEY_FILE"
 fi
-rm -f "$KEY_FILE"
 install -d -m 0755 "$(dirname "$DOCKER_DROP_IN")"
 printf '%s' "$DOCKER_DROP_IN_B64" | base64 -d > "$DOCKER_DROP_IN"
 chmod 0644 "$DOCKER_DROP_IN"
@@ -381,6 +396,7 @@ systemctl daemon-reload >/dev/null 2>&1 || true
 if command -v ufw >/dev/null 2>&1; then
   ufw allow in on "$IFACE" to any port "$SSH_PORT" proto tcp comment "$SSH_COMMENT" >/dev/null ||
     fail "Could not add ufw SSH rule on $IFACE."
+  ufw allow in proto udp to any port 41641 comment "opscrew-tailscale-direct" >/dev/null 2>&1 || true
 fi`;
 
   return {
@@ -407,7 +423,7 @@ ${verifyBody}
 }
 verify_state || fail 'The server is not connected to the mesh network as planned.' 5`,
     ),
-    secrets: { names: ["tailscaleAuthKey"], required: true },
+    secrets: { names: ["tailscaleAuthKey"], required: false },
     doing: `joining the ${p.provider === "headscale" ? "Headscale" : "Tailscale"} mesh network`,
     timeoutMs: 10 * MINUTE,
   };

@@ -318,4 +318,38 @@ describe("the server firewall's check", () => {
     expect(unread.status).toBe("fail");
     expect(unread.message).toContain("Cannot connect to the Docker daemon");
   });
+
+  it("admits tailscale0 SSH and forwarded mesh traffic on a mesh-only server, including with public SSH closed", () => {
+    const base = testPlan({ sshAllowedCidrs: [], httpAllowedFrom: "any" });
+    const meshClosed = DeployPlanSchema.parse({
+      ...base,
+      network: {
+        members: [],
+        devices: [],
+        grants: [],
+        publicSsh: false,
+        mesh: {
+          provider: "tailscale",
+          tags: ["tag:opscrew-demo"],
+          nodes: [{ name: "app", address: "100.64.0.10", filtered: true }],
+        },
+      },
+    });
+    const expectedRules: ServerFirewallRules = {
+      sshSources: [],
+      webSources: WORLD,
+      meshSshPort: 22,
+    };
+    const pass = evaluate(meshClosed, WORLD, answer(listing(expectedRules)));
+    expect(pass.status).toBe("pass");
+    expect(pass.message).toContain("tailscale0");
+    // Without the tailscale0 rules, secure fails closed.
+    const missing = evaluate(
+      meshClosed,
+      WORLD,
+      answer(listing({ sshSources: [], webSources: WORLD })),
+    );
+    expect(missing.status).toBe("fail");
+    expect(missing.message).toContain('iifname "tailscale0" tcp dport 22 accept');
+  });
 });

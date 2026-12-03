@@ -148,10 +148,13 @@ export const NetworkFilterFieldsSchema = z
  * private address.
  */
 export function networkFilterRuleSpecs(params: NetworkFilterParams): string[] {
+  // On tailscale0 (where Tailscale runs with --netfilter-mode=off), bind every ACCEPT rule to
+  // `-i tailscale0` so a spoofed 100.64.0.0/10 source arriving on another interface hits DROP.
+  const inIface = params.interface === TAILSCALE_INTERFACE ? `-i ${TAILSCALE_INTERFACE} ` : "";
   const ports = sortedRules(params.rules).flatMap((rule) => {
     const match = `-p tcp -m conntrack --ctstate NEW --ctorigdst ${params.address} --ctorigdstport ${rule.port} --ctdir ORIGINAL`;
     return [
-      ...rule.sources.map((source) => `-s ${source}/32 ${match} -j ACCEPT`),
+      ...rule.sources.map((source) => `${inIface}-s ${source}/32 ${match} -j ACCEPT`),
       `${match} -j DROP`,
     ];
   });
