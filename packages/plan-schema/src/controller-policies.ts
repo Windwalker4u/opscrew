@@ -8,6 +8,7 @@
  */
 import { z } from "zod";
 import { APP_SERVER, ServerNameSchema } from "./components";
+import { onOneServer } from "./enums";
 import { replicasOn, servicesOn } from "./placement";
 import { AppNameSchema, type DeployPlan, EnvironmentNameSchema } from "./plan";
 
@@ -186,4 +187,174 @@ export function validateAutoscalePolicyForPlan(
     throw new Error(`Invalid autoscaling policy for plan: ${result.issues.join("; ")}`);
   }
   return result.policy;
+}
+
+/**
+ * Pure facts checked before installing a version 1 scaling controller on a target (ADR 0042 D3,
+ * D4, D7, D8, and decided point 4).
+ */
+export interface ControllerInstallFacts {
+  /** Autoscaling policy being installed (omit when installing crash-loop rollback alone). */
+  autoscale?: AutoscalePolicyInput;
+  /** Crash-loop rollback policy being installed (omit when installing autoscaling alone). */
+  crashLoop?: CrashLoopRollbackPolicyInput;
+  /** Other apps detected on `app` or any server in `statelessCopies` (D4 isolation check). */
+  otherApps?: readonly string[];
+  /** True when pull-request previews of another environment share `app` or a copy server (D4). */
+  sharedWithPreviews?: boolean;
+  /** True when another app's self-hosted runner runs on `app` or a copy server (D4). */
+  otherAppRunner?: boolean;
+  /** True when the copy-control key's public half appears outside this app's copies or without its forced command (D4). */
+  copyKeyMisplaced?: boolean;
+  /**
+   * Whether an alert path is active for this environment (D7: 017's check with its key on the
+   * server, or 046's server reports). Defaults to `plan.observability?.check?.enabled === true`.
+   */
+  hasAlertPath?: boolean;
+  /**
+   * Load balancer kind for this environment (`"edge"`, `"provider"`, or `"cloudflare"`).
+   * Version 1 autoscaling supports `"edge"` only (D3).
+   */
+  loadBalancerKind?: "edge" | "provider" | "cloudflare";
+  /**
+   * Monthly total of the whole kept pool (every server in the environment, running or not), in the
+   * policy's currency (0 for own servers already paid for), checked against `monthlyBudgetCap` (D8).
+   */
+  fullPoolMonthlyCost?: { amount: number; currency: "EUR" | "USD" };
+}
+
+/**
+ * Checks every ADR 0042 version 1 install precondition for a plan and its inspected facts:
+ * - target kind (single/multi-server Linux targets only; home server allows crash-loop only);
+ * - no preview environment;
+ * - D4 isolation: no shared server (`target.shares` or `otherApps`), no shared previews, no other
+ *   app's runner, no misplaced copy-control key;
+ * - D7 alert path required;
+ * - D7 crash-loop policy valid and no `opscrew-previous-tag` on a server target;
+ * - D3/D8/point 4 autoscaler policy valid against plan, `edge` load balancer only, no unmeasured
+ *   `request_latency_ms` trigger, and full kept pool monthly cost within `monthlyBudgetCap`.
+ *
+ * Returns an empty array when installation is allowed, or one plain-English refusal per issue.
+ */
+export function controllerInstallIssues(
+  plan: Pick<
+    DeployPlan,
+    "app" | "target" | "services" | "servers" | "storage" | "move" | "environment" | "observability"
+  >,
+  facts: ControllerInstallFacts,
+): string[] {
+  if (facts.autoscale === undefined && facts.crashLoop === undefined) {
+    return ["Specify at least one controller policy (autoscale or crashLoop) to check."];
+  }
+
+  const issues: string[] = [];
+  const isServer = onOneServer(plan.target.provider);
+  const isHomeServer = plan.target.provider === "own" && plan.target.home !== undefined;
+  const isSharedServer = plan.target.provider === "own" && plan.target.shares !== undefined;
+
+  // D4: target kind
+  if (!isServer) {
+    issues.push(
+      `Autonomous scaling controllers only run on a cloud server OpsCrew created or your own Linux server (not ${plan.target.provider}).`,
+    );
+  } else if (isHomeServer && facts.autoscale !== undefined) {
+    issues.push(
+      "A home server can run crash-loop rollback, but not the autoscaler (home hosting supports one server only).",
+    );
+  }
+
+  // D4: preview environments
+  if (plan.environment?.previews !== undefined) {
+    issues.push("Autonomous controllers cannot be installed in a preview environment.");
+  }
+
+  // D4: isolation on `app` and copy servers
+  if (isSharedServer) {
+    issues.push(
+      "Cannot install an autonomous controller on a shared server (target.shares): Docker access reaches every container on the host.",
+    );
+  }
+  const others = (facts.otherApps ?? []).filter((name) => name.trim().length > 0);
+  if (others.length > 0) {
+    issues.push(
+      `Cannot install an autonomous controller on a server shared with other app(s) (${others.join(", ")}): Docker access reaches every container on the host.`,
+    );
+  }
+  if (facts.sharedWithPreviews === true) {
+    issues.push(
+      "Cannot install an autonomous controller on a server shared with pull-request previews.",
+    );
+  }
+  if (facts.otherAppRunner === true) {
+    issues.push(
+      "Cannot install an autonomous controller on a server running another app's deploy runner.",
+    );
+  }
+  if (facts.copyKeyMisplaced === true) {
+    issues.push(
+      "The copy-control SSH key is installed outside this app's copy servers or without its forced command.",
+    );
+  }
+
+  // D7: alert path required
+  const hasAlertPath = facts.hasAlertPath ?? plan.observability?.check?.enabled === true;
+  if (!hasAlertPath) {
+    issues.push(
+      "An alert path (scheduled check with its check key on the server, or server uptime reports) is required before installing an autonomous controller.",
+    );
+  }
+
+  // D7: crash-loop rollback checks
+  if (facts.crashLoop !== undefined) {
+    const parsedCrashLoop = CrashLoopRollbackPolicySchema.safeParse(facts.crashLoop);
+    if (!parsedCrashLoop.success) {
+      for (const issue of parsedCrashLoop.error.issues) {
+        issues.push(`crashLoop.${issue.path.join(".") || "policy"}: ${issue.message}`);
+      }
+    } else if (isServer && parsedCrashLoop.data.previousReleaseSource === "opscrew-previous-tag") {
+      issues.push(
+        'crashLoop.previousReleaseSource: "opscrew-previous-tag" is not supported on a server target because reading the registry would require a registry credential on the server; use "recorded-digest".',
+      );
+    }
+  }
+
+  // D3, D8 & decided point 4: autoscaler version 1 checks
+  if (facts.autoscale !== undefined) {
+    const checked = checkAutoscalePolicyForPlan(facts.autoscale, plan);
+    if (!checked.ok) {
+      issues.push(...checked.issues);
+    } else {
+      const policy = checked.policy;
+      if (facts.loadBalancerKind !== undefined && facts.loadBalancerKind !== "edge") {
+        issues.push(
+          `Version 1 autoscaling only supports the edge load balancer (not ${facts.loadBalancerKind}), because ${facts.loadBalancerKind} load balancer members are managed in OpenTofu state.`,
+        );
+      }
+      if (policy.triggers.some((t) => t.metric === "request_latency_ms")) {
+        issues.push(
+          'Version 1 autoscaling cannot measure "request_latency_ms"; use "cpu_percent" or "memory_percent".',
+        );
+      }
+      if (facts.fullPoolMonthlyCost === undefined) {
+        issues.push(
+          `The kept pool's full monthly cost in ${policy.monthlyBudgetCap.currency} is required to verify it fits monthlyBudgetCap (${policy.monthlyBudgetCap.amount} ${policy.monthlyBudgetCap.currency}).`,
+        );
+      } else if (
+        !Number.isFinite(facts.fullPoolMonthlyCost.amount) ||
+        facts.fullPoolMonthlyCost.amount < 0
+      ) {
+        issues.push("The kept pool's full monthly cost must be a finite non-negative amount.");
+      } else if (facts.fullPoolMonthlyCost.currency !== policy.monthlyBudgetCap.currency) {
+        issues.push(
+          `The kept pool's full monthly cost currency (${facts.fullPoolMonthlyCost.currency}) does not match monthlyBudgetCap (${policy.monthlyBudgetCap.currency}).`,
+        );
+      } else if (facts.fullPoolMonthlyCost.amount > policy.monthlyBudgetCap.amount) {
+        issues.push(
+          `The kept pool's full monthly cost (${facts.fullPoolMonthlyCost.amount.toFixed(2)} ${facts.fullPoolMonthlyCost.currency}) exceeds monthlyBudgetCap (${policy.monthlyBudgetCap.amount} ${policy.monthlyBudgetCap.currency}).`,
+        );
+      }
+    }
+  }
+
+  return issues;
 }

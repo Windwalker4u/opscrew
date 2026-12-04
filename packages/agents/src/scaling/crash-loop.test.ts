@@ -111,6 +111,65 @@ describe("058 crash-loop auto-rollback policy evaluator (Wave B)", () => {
     expect(missingMarkers).toMatchObject({ action: "stop-schema-unknown", alertOwner: true });
   });
 
+  it("decides schema compatibility from 0028 D9 migration records (ADR 0042 point 2)", () => {
+    const policy = basePolicy({ previousReleaseSource: "recorded-digest" });
+    const now = 1_120_000;
+    const RECORD_A = "1".repeat(64);
+    const RECORD_B = "2".repeat(64);
+
+    // Identical migration records -> compatible even when releaseCommandRanSincePrevious is true
+    const sameRecord = evaluateCrashLoopRollback(
+      policy,
+      { disarmed: false, rolledBackReleases: [] },
+      baseObservation({
+        releaseMarkers: {
+          releaseCommandRanSincePrevious: true,
+          currentMigrationRecord: RECORD_A,
+          previousMigrationRecord: RECORD_A,
+        },
+      }),
+      { recordedDigestImage: PREV_DIGEST },
+      now,
+    );
+    expect(sameRecord).toMatchObject({
+      action: "rollback-once",
+      toDigest: PREV_DIGEST,
+      resolvedFrom: "recorded-digest",
+    });
+
+    // Different migration records -> stop-schema-unknown (even if booleans say false)
+    const changedRecord = evaluateCrashLoopRollback(
+      policy,
+      { disarmed: false, rolledBackReleases: [] },
+      baseObservation({
+        releaseMarkers: {
+          releaseCommandRanSincePrevious: false,
+          migrationsRanSincePrevious: false,
+          currentMigrationRecord: RECORD_B,
+          previousMigrationRecord: RECORD_A,
+        },
+      }),
+      { recordedDigestImage: PREV_DIGEST },
+      now,
+    );
+    expect(changedRecord).toMatchObject({ action: "stop-schema-unknown", alertOwner: true });
+
+    // Only one release has a migration record -> stop-schema-unknown
+    const oneSided = evaluateCrashLoopRollback(
+      policy,
+      { disarmed: false, rolledBackReleases: [] },
+      baseObservation({
+        releaseMarkers: {
+          releaseCommandRanSincePrevious: true,
+          currentMigrationRecord: RECORD_A,
+        },
+      }),
+      { recordedDigestImage: PREV_DIGEST },
+      now,
+    );
+    expect(oneSided).toMatchObject({ action: "stop-schema-unknown", alertOwner: true });
+  });
+
   it("rolls back once via 019 path, requests rollback deploy pause, and disarms controller to prevent chaining (B->A->Z)", () => {
     const policy = basePolicy();
     const now = 1_120_000;

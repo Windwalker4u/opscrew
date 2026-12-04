@@ -27,6 +27,7 @@ function basePolicy(overrides: Partial<AutoscalePolicyInput> = {}): AutoscalePol
 }
 
 const PRICING: AutoscalePricing = {
+  billing: "per-copy",
   provider: "hetzner",
   serverType: "cx22",
   fixedMonthlyCost: 15,
@@ -119,11 +120,116 @@ describe("058 bounded autoscaling policy evaluator (Wave B)", () => {
       targetCopies: 2,
       targetStatelessCopies: ["web-2"],
       ensureCopy: "web-2",
+      billing: "per-copy",
       provider: "hetzner",
       serverType: "cx22",
       projectedMonthlyCost: 35,
       leaseHolder: "eval-1",
     });
+  });
+
+  it("supports billing: kept pricing (ADR 0042 point 3) for kept cloud pools and own servers", () => {
+    const policy = basePolicy();
+    const state = { activeStatelessCopies: [] };
+    const hot = { cpu_percent: { value: 90, sustainedSeconds: 60 } };
+
+    // Own server kept pool (monthlyTotal: 0) -> allowed
+    const ownOk = evaluateAutoscaleDecision(
+      policy,
+      state,
+      hot,
+      { billing: "kept", provider: "own", serverType: "own", monthlyTotal: 0, currency: "EUR" },
+      NOW,
+      LEASE,
+    );
+    expect(ownOk).toMatchObject({
+      action: "scale-out",
+      targetCopies: 2,
+      ensureCopy: "web-2",
+      billing: "kept",
+      provider: "own",
+      serverType: "own",
+      projectedMonthlyCost: 0,
+    });
+
+    // Cloud kept pool within cap -> constant monthlyTotal regardless of targetCopies
+    const keptOk = evaluateAutoscaleDecision(
+      policy,
+      { activeStatelessCopies: ["web-2"] },
+      hot,
+      {
+        billing: "kept",
+        provider: "hetzner",
+        serverType: "cx22",
+        monthlyTotal: 45,
+        currency: "EUR",
+      },
+      NOW,
+      LEASE,
+    );
+    expect(keptOk).toMatchObject({
+      action: "scale-out",
+      targetCopies: 3,
+      ensureCopy: "web-3",
+      billing: "kept",
+      projectedMonthlyCost: 45,
+    });
+
+    // Cloud kept pool over cap -> refused-budget
+    expect(
+      evaluateAutoscaleDecision(
+        policy,
+        state,
+        hot,
+        {
+          billing: "kept",
+          provider: "hetzner",
+          serverType: "cx22",
+          monthlyTotal: 65,
+          currency: "EUR",
+        },
+        NOW,
+        LEASE,
+      ).action,
+    ).toBe("refused-budget");
+
+    // Negative / NaN monthlyTotal / wrong currency -> refused-budget
+    expect(
+      evaluateAutoscaleDecision(
+        policy,
+        state,
+        hot,
+        { billing: "kept", provider: "own", serverType: "own", monthlyTotal: -1, currency: "EUR" },
+        NOW,
+        LEASE,
+      ).action,
+    ).toBe("refused-budget");
+    expect(
+      evaluateAutoscaleDecision(
+        policy,
+        state,
+        hot,
+        {
+          billing: "kept",
+          provider: "own",
+          serverType: "own",
+          monthlyTotal: Number.NaN,
+          currency: "EUR",
+        },
+        NOW,
+        LEASE,
+      ).action,
+    ).toBe("refused-budget");
+    expect(
+      evaluateAutoscaleDecision(
+        policy,
+        state,
+        hot,
+        { billing: "kept", provider: "own", serverType: "own", monthlyTotal: 0, currency: "USD" },
+        NOW,
+        LEASE,
+      ).action,
+    ).toBe("refused-budget");
   });
 
   it("enforces concurrency leases, cooldowns, non-finite state refusal, and sustained durations", () => {

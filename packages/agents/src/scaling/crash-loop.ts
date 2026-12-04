@@ -28,15 +28,33 @@ export function crashLoopPolicyHash(policy: CrashLoopRollbackPolicyInput): strin
   return sha256Hex(canonicalJson(valid));
 }
 
+const MigrationRecordHashSchema = z
+  .string()
+  .regex(/^[0-9a-f]{64}$/, "must be a 64-character lowercase SHA-256 hex digest");
+
 /**
- * Per-release markers (feature 0028) used to determine schema compatibility deterministically.
- * Compatibility is established ONLY when BOTH fields are explicitly `false`.
+ * Per-release markers (feature 0028 D9, ADR 0042 D7 & decided point 2) used to determine schema
+ * compatibility deterministically.
+ *
+ * Compatibility is established when:
+ * - both releases carry a recorded 0028 D9 migration record digest (`currentMigrationRecord` and
+ *   `previousMigrationRecord`) and they are identical (whatever the release command did, since
+ *   rollback runs no release command), OR
+ * - neither a release command nor migrations ran (`releaseCommandRanSincePrevious === false &&
+ *   migrationsRanSincePrevious === false`) and no conflicting migration records exist.
+ *
+ * Tools without migration records stay unknown when a release command ran, so the controller stops
+ * and alerts the owner.
  */
 export const ReleaseSchemaMarkersSchema = z.strictObject({
   /** True if a release command ran since the previous known-good release; false if none ran. */
   releaseCommandRanSincePrevious: z.boolean().optional(),
   /** True if database migrations ran since the previous known-good release; false if none ran. */
   migrationsRanSincePrevious: z.boolean().optional(),
+  /** SHA-256 hex digest of the running release's 0028 D9 migration record, when present. */
+  currentMigrationRecord: MigrationRecordHashSchema.optional(),
+  /** SHA-256 hex digest of the previous release's 0028 D9 migration record, when present. */
+  previousMigrationRecord: MigrationRecordHashSchema.optional(),
 });
 export type ReleaseSchemaMarkers = z.infer<typeof ReleaseSchemaMarkersSchema>;
 
@@ -265,16 +283,31 @@ export function evaluateCrashLoopRollback(
     };
   }
 
-  // Deterministic schema compatibility check: compatible ONLY when neither a release command nor
-  // migrations ran since the previous release.
-  const { releaseCommandRanSincePrevious, migrationsRanSincePrevious } = validObs.releaseMarkers;
-  const schemaCompatible =
+  // Deterministic schema compatibility check (ADR 0042 D7 & decided point 2):
+  // compatible when the 0028 D9 migration record is identical across both releases (whatever the
+  // release command did, since rollback runs no release command), or when neither a release command
+  // nor migrations ran and no conflicting migration records exist.
+  const {
+    releaseCommandRanSincePrevious,
+    migrationsRanSincePrevious,
+    currentMigrationRecord,
+    previousMigrationRecord,
+  } = validObs.releaseMarkers;
+  const hasBothRecords =
+    currentMigrationRecord !== undefined && previousMigrationRecord !== undefined;
+  const recordsMatch = hasBothRecords && currentMigrationRecord === previousMigrationRecord;
+  const recordsDiffer = hasBothRecords && currentMigrationRecord !== previousMigrationRecord;
+  const noReleaseOrMigrationRan =
     releaseCommandRanSincePrevious === false && migrationsRanSincePrevious === false;
+  const schemaCompatible = !recordsDiffer && (recordsMatch || noReleaseOrMigrationRan);
   if (!schemaCompatible) {
-    const why =
-      releaseCommandRanSincePrevious === true || migrationsRanSincePrevious === true
-        ? "a release command or database migration ran since the previous release"
-        : "per-release migration/release-command markers are absent or incomplete";
+    const why = recordsDiffer
+      ? "the migration record changed between the previous and running release"
+      : currentMigrationRecord !== undefined || previousMigrationRecord !== undefined
+        ? "only one of the two releases carries a migration record"
+        : releaseCommandRanSincePrevious === true || migrationsRanSincePrevious === true
+          ? "a release command or database migration ran since the previous release without matching migration records"
+          : "per-release migration/release-command markers are absent or incomplete";
     const alertMessage = `Release ${validObs.releaseDigest} of ${valid.app} (${valid.environment}) crossed ${valid.restartThreshold} restarts, but schema compatibility with ${toDigest} cannot be established because ${why}. Controller stopped without rolling back; inspect logs and run \`opscrew rollback\` manually if safe.`;
     return {
       action: "stop-schema-unknown",

@@ -71,11 +71,8 @@ export const AutoscaleMetricsSchema = z.strictObject({
 });
 export type AutoscaleMetrics = z.infer<typeof AutoscaleMetricsSchema>;
 
-/**
- * Live pricing snapshot required to prove projected spend stays within `monthlyBudgetCap`.
- * Any non-finite, zero, or negative unit cost, or non-finite/negative fixed cost, fails closed.
- */
-export const AutoscalePricingSchema = z.strictObject({
+const PerCopyPricingSchema = z.strictObject({
+  billing: z.literal("per-copy").default("per-copy"),
   /** Cloud provider identifier whose rate was priced (carried into the decision). */
   provider: z.string().min(1),
   /** Server type / size identifier whose rate was priced (carried into the decision). */
@@ -86,7 +83,29 @@ export const AutoscalePricingSchema = z.strictObject({
   fixedMonthlyCost: z.number().finite().nonnegative(),
   currency: z.enum(["EUR", "USD"]),
 });
-export type AutoscalePricing = z.infer<typeof AutoscalePricingSchema>;
+
+const KeptPoolPricingSchema = z.strictObject({
+  billing: z.literal("kept"),
+  /** Cloud provider identifier or `"own"` (carried into the decision). */
+  provider: z.string().min(1),
+  /** Server type / size identifier (carried into the decision). */
+  serverType: z.string().min(1),
+  /** Constant monthly total of the kept pool (0 allowed for own servers already paid for). */
+  monthlyTotal: z.number().finite().nonnegative(),
+  currency: z.enum(["EUR", "USD"]),
+});
+
+/**
+ * Live pricing snapshot required to prove projected spend stays within `monthlyBudgetCap`
+ * (ADR 0042 D8 & decided point 3):
+ * - `billing: "per-copy"` (default): `fixedMonthlyCost + targetCopies * unitMonthlyCost`, refusing
+ *   zero, negative, or non-finite unit costs.
+ * - `billing: "kept"`: constant `monthlyTotal` for a kept server pool (0 allowed for own servers).
+ * Only the hashed recipe sets `billing`, never the run.
+ */
+export const AutoscalePricingSchema = z.union([KeptPoolPricingSchema, PerCopyPricingSchema]);
+export type AutoscalePricing = z.input<typeof AutoscalePricingSchema>;
+export type ParsedAutoscalePricing = z.output<typeof AutoscalePricingSchema>;
 
 export type AutoscaleDecision =
   | { action: "noop"; reason: string }
@@ -101,7 +120,8 @@ export type AutoscaleDecision =
       targetStatelessCopies: string[];
       /** Specific named copy from `policy.statelessCopies` to add to reach `targetCopies`. */
       ensureCopy: string;
-      /** Provider and server type that were priced for this decision. */
+      /** Provider, server type, and billing mode that were priced for this decision. */
+      billing: "per-copy" | "kept";
       provider: string;
       serverType: string;
       projectedMonthlyCost: number;
@@ -251,12 +271,15 @@ export function evaluateAutoscaleDecision(
     if (!parsedPricing.success || parsedPricing.data.currency !== valid.monthlyBudgetCap.currency) {
       return {
         action: "refused-budget",
-        reason: `Refusing to scale out: valid positive unit pricing and non-negative fixed pricing in ${valid.monthlyBudgetCap.currency} are required to check against monthlyBudgetCap (${valid.monthlyBudgetCap.amount} ${valid.monthlyBudgetCap.currency}).`,
+        reason: `Refusing to scale out: valid pricing (billing: "per-copy" with positive unitMonthlyCost, or billing: "kept" with non-negative monthlyTotal) in ${valid.monthlyBudgetCap.currency} is required to check against monthlyBudgetCap (${valid.monthlyBudgetCap.amount} ${valid.monthlyBudgetCap.currency}).`,
       };
     }
     const priced = parsedPricing.data;
     const targetCopies = Math.min(valid.maxCopies, currentCopies + 1);
-    const projectedMonthlyCost = priced.fixedMonthlyCost + targetCopies * priced.unitMonthlyCost;
+    const projectedMonthlyCost =
+      priced.billing === "kept"
+        ? priced.monthlyTotal
+        : priced.fixedMonthlyCost + targetCopies * priced.unitMonthlyCost;
     if (
       !Number.isFinite(projectedMonthlyCost) ||
       projectedMonthlyCost > valid.monthlyBudgetCap.amount
@@ -274,11 +297,12 @@ export function evaluateAutoscaleDecision(
       targetCopies,
       targetStatelessCopies,
       ensureCopy: nextCopy,
+      billing: priced.billing,
       provider: priced.provider,
       serverType: priced.serverType,
       projectedMonthlyCost,
       leaseHolder: activeCallerLease.holder,
-      reason: `${hotTrigger.metric} (${obs?.value}) exceeded ${hotTrigger.scaleOutAbove}; target copies = ${targetCopies} (ensure ${nextCopy} on ${priced.provider} ${priced.serverType}) within budget cap.`,
+      reason: `${hotTrigger.metric} (${obs?.value}) exceeded ${hotTrigger.scaleOutAbove}; target copies = ${targetCopies} (ensure ${nextCopy} on ${priced.provider} ${priced.serverType}, ${priced.billing}) within budget cap.`,
     };
   }
 
