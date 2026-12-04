@@ -661,8 +661,14 @@ async function readInputs(deps: PhaseDeps, facts?: ProjectFacts): Promise<Design
   const requirements = answered.provider === "localhost" ? onThisComputer(answered) : answered;
   await requireChosenApp(paths, rawFacts, requirements);
   const file = toPosixRelative(paths.root, paths.files.declared);
+  const serverlessKind =
+    requirements.provider === "github-pages" ||
+    (requirements.provider === "cloudflare-workers" &&
+      (await detectSite(paths.root, rawFacts))?.render === "static")
+      ? "serverless-static"
+      : "serverless";
   const trimmed = isServerlessProvider(requirements.provider)
-    ? declaredForTarget(rawDeclared, "serverless", serverlessName(requirements.provider), file)
+    ? declaredForTarget(rawDeclared, serverlessKind, serverlessName(requirements.provider), file)
     : requirements.provider === "hosting"
       ? declaredForTarget(rawDeclared, "hosting", "a hosting account", file)
       : { declared: rawDeclared, notUsed: [] };
@@ -691,26 +697,23 @@ async function componentsFor(
   warn: (text: string) => void,
   vcpus: number | undefined,
 ): Promise<Designed> {
-  const declaredSqlite = declared?.storage?.sqlite?.dir;
   const designed = designComponents({
     facts,
     requirements,
     previous,
     vcpus,
-    ...(declaredSqlite === undefined ? {} : { declaredSqlite }),
+    ...(declared === undefined
+      ? {}
+      : {
+          merge: (planned) => withDeclaredComponents(planned, declared, rawFacts, deps.paths.app),
+        }),
   });
-  const components = withDeclaredComponents(
-    designed.components,
-    declared,
-    rawFacts,
-    deps.paths.app,
-  );
-  const { sqlite, files } = components.storage ?? {};
+  const { sqlite, files } = designed.components.storage ?? {};
   if (sqlite !== undefined) await checkSqliteFolder(deps.paths.root, rawFacts, sqlite.dir);
   if (files !== undefined) await checkKeptFolder(deps.paths.root, rawFacts, files.dir);
   const { warnings, ...rest } = designed;
   for (const warning of warnings) warn(warning);
-  return { ...rest, components };
+  return rest;
 }
 
 /**
@@ -1331,7 +1334,6 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       ...(build !== undefined ? { build } : {}),
       components: planned,
       placed: edits.placed,
-      ...(inputs.declared?.storage?.sqlite === undefined ? {} : { declaredSqlite: true }),
     });
   let planned = components;
   let fresh = planFor(planned);

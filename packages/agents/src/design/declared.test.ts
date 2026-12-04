@@ -15,6 +15,7 @@ import { runAnalyze } from "../analyze";
 import { loadAwsPlugin } from "../aws/loader";
 import { loadAzurePlugin } from "../azure/loader";
 import { loadGcpPlugin } from "../gcp/loader";
+import { sqliteVariableValue } from "../shared";
 import { createTestPhaseDeps, euCatalog, makeFacts, makeRequirements } from "../testing";
 import { runDesign } from "./run";
 
@@ -176,6 +177,14 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
     expect(first.lines).toContain(
       "Used app.dockerfile Dockerfile.prod from opscrew/declared.yaml; analyze found Dockerfile.",
     );
+    // Component lines describe the merged services, workers, cron jobs and storage.
+    const summary = first.lines.join("\n");
+    expect(summary).toContain("PostgreSQL");
+    expect(summary).toContain("512 MB");
+    expect(summary).toContain("Valkey");
+    expect(summary).toContain("Worker mailer (256 MB): node dist/mailer.js");
+    expect(summary).toContain("Cron job cleanup (@daily, UTC): node dist/cleanup.js");
+    expect(summary).toContain("uploads/ on a persistent volume");
 
     // SC-6601: re-design with the same fragment keeps the exact same plan.
     const planBefore = await readFile(deps.paths.files.plan, "utf8");
@@ -215,7 +224,7 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
     expect(await exists(deps.paths.files.plan)).toBe(false);
   });
 
-  it("honours a declared SQLite folder on Laravel without sqliteMove clobbering DB_DATABASE, and refuses a folder holding migrations", async () => {
+  it("mounts a declared SQLite folder on Laravel, keeps DB_DATABASE pointed into it, and refuses a folder holding migrations", async () => {
     const facts = makeFacts({
       languages: ["php"],
       frameworks: [{ name: "laravel", path: "." }],
@@ -244,7 +253,7 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
     expect(refused).toBeInstanceOf(OpsCrewError);
     expect((refused as OpsCrewError).message).toContain("database/");
 
-    // 2. Declaring a clean folder `var/db` overrides Laravel's sqliteMove cleanly.
+    // 2. Declaring a clean folder `var/db` mounts it and keeps DB_DATABASE pointing into it.
     await writeDeclared(
       deps.paths.files.declared,
       "schemaVersion: 1\nstorage:\n  sqlite:\n    dir: var/db\n",
@@ -252,14 +261,20 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
     const result = await runDesign(deps, { catalog: euCatalog() });
     expect(result.plan.storage?.sqlite).toEqual({ dir: "var/db" });
     expect(result.plan.deploy.strategy).toBe("recreate");
-    expect(result.plan.app.env.find((v) => v.name === "DB_DATABASE")).toBeUndefined();
-    expect(result.lines.join("\n")).not.toContain("The database moves there from");
+    expect(result.plan.app.env.find((v) => v.name === "DB_DATABASE")).toEqual({
+      name: "DB_DATABASE",
+      secret: false,
+      source: "derived",
+    });
+    expect(sqliteVariableValue("DB_DATABASE", result.plan)).toBe("/app/var/db/database.sqlite");
+    expect(result.lines.join("\n")).toContain("var/db/ on a persistent volume");
+    expect(result.lines.join("\n")).toContain("DB_DATABASE points Laravel at it.");
     expect(result.lines).toContain(
       "Used storage.sqlite.dir var/db from opscrew/declared.yaml; analyze found database.",
     );
   });
 
-  it("drops detected app.migrations when declared.yaml overrides app.releaseCommand, across first design and re-design", async () => {
+  it("drops detected app.migrations when declared.yaml overrides app.releaseCommand, and keeps hand-written migrations on re-design", async () => {
     const facts = makeFacts({
       build: {
         releaseCommand: "npx knex migrate:latest",
@@ -291,9 +306,23 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
     expect(second.plan.app.releaseCommand).toBe("./scripts/migrate.sh");
     expect(second.plan.app.migrations).toBeUndefined();
     expect(second.plan).toEqual(first.plan);
+
+    // User adds hand-written migrations to plan.yaml for their declared releaseCommand: re-design keeps them.
+    const handWritten = {
+      tool: "knex" as const,
+      status: "./scripts/migrate-status.sh",
+      down: "./scripts/migrate-down.sh",
+    };
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...second.plan,
+      app: { ...second.plan.app, migrations: handWritten },
+    });
+    const third = await runDesign(deps, { catalog: euCatalog() });
+    expect(third.plan.app.releaseCommand).toBe("./scripts/migrate.sh");
+    expect(third.plan.app.migrations).toEqual(handWritten);
   });
 
-  it("strips processes, services and storage on Cloudflare Workers and reports them as not used", async () => {
+  it("strips port, healthPath, processes, services and storage on static Cloudflare hosting and reports them as not used", async () => {
     const { deps } = await setupFixture(
       "static-vite",
       makeRequirements({
@@ -308,6 +337,8 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
       [
         "schemaVersion: 1",
         "app:",
+        "  port: 8080",
+        "  healthPath: /healthz",
         "  env:",
         "    - name: PUBLIC_SITE_NAME",
         "  releaseCommand: npm run migrate",
@@ -331,6 +362,14 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
     expect(result.plan.storage).toBeUndefined();
     expect(result.plan.app.releaseCommand).toBeUndefined();
     expect(result.plan.app.env.some((v) => v.name === "PUBLIC_SITE_NAME")).toBe(true);
+    expect(result.lines).toContain(
+      "app.port from opscrew/declared.yaml is not used on Cloudflare hosting.",
+    );
+    expect(result.lines).toContain(
+      "app.healthPath from opscrew/declared.yaml is not used on Cloudflare hosting.",
+    );
+    expect(result.lines.some((line) => line.startsWith("Used app.port "))).toBe(false);
+    expect(result.lines.some((line) => line.startsWith("Used app.healthPath "))).toBe(false);
     expect(result.lines).toContain(
       "processes from opscrew/declared.yaml is not used on Cloudflare hosting.",
     );

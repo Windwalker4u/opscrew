@@ -46,16 +46,17 @@ applies it after its keep rules, reporting each override. Nothing new is stored 
      same for the parts they can't use.
 5. **Decisions recorded in T6604:**
    - **Declared `storage.sqlite.dir` vs. Laravel/Prisma `sqliteMove`:** when the fragment declares
-     `storage.sqlite.dir`, the declared folder wins (FR-6604) and suppresses `sqliteMove`'s automatic
-     relocation (`storage/database` / `data`) and `DB_DATABASE` / `DATABASE_URL` derivation.
-     `checkSqliteFolder` still validates the declared folder against the repository, so declaring a
-     folder that holds application files (such as Laravel's `database/`) is refused plainly while a
-     clean folder is mounted as declared without overriding the app's own path variable.
+     `storage.sqlite.dir`, the declared folder wins for the persistent volume mount (FR-6604), while
+     `sqliteMove` still keeps `DB_DATABASE` (Laravel) or `DATABASE_URL` (Prisma) derived so
+     `sqliteVariableValue` points the framework into the declared folder on the volume rather than
+     leaving it writing inside the image. `checkSqliteFolder` still validates the declared folder
+     against the repository, refusing a folder that holds application files (such as Laravel's
+     `database/`).
    - **`app.migrations` with a declared `app.releaseCommand`:** when the fragment declares
-     `app.releaseCommand`, `applyDeclared` keeps `migrationsInImage` only if the declared command
-     matches what detection found for the image; if the fragment overrides `app.releaseCommand` to a
-     different command, `app.migrations` is omitted so rollbacks never run a different tool's down
-     migration against the declared command (and re-designs stay idempotent under SC-6601).
+     `app.releaseCommand`, `applyDeclared` preserves `plan.app.migrations` if `own.releaseCommand`
+     matches `merged.app.releaseCommand` (keeping hand-written migrations on re-design) or matches
+     what detection found for the image; if the fragment changes `app.releaseCommand` to a different
+     command, `app.migrations` is omitted so rollbacks never run a mismatched down-migration command.
 6. **Docs:** `docs/guide/declared-app.md`, linked from the guide index.
 
 ## Waves

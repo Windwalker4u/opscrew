@@ -100,6 +100,28 @@ describe("declaredForTarget (066 T6604)", () => {
     );
   });
 
+  it("also strips app.port and app.healthPath on static serverless targets", () => {
+    const result = declaredForTarget(
+      FULL,
+      "serverless-static",
+      "GitHub Pages",
+      "opscrew/declared.yaml",
+    );
+    expect(result.declared).toEqual({
+      schemaVersion: 1,
+      app: {
+        buildContext: "apps/web",
+        env: [{ name: "APP_MODE", optional: true }],
+      },
+    });
+    expect(result.notUsed).toContain(
+      "app.port from opscrew/declared.yaml is not used on GitHub Pages.",
+    );
+    expect(result.notUsed).toContain(
+      "app.healthPath from opscrew/declared.yaml is not used on GitHub Pages.",
+    );
+  });
+
   it("strips processes, services and image-only fields on hosting accounts while keeping storage", () => {
     const result = declaredForTarget(FULL, "hosting", "a hosting account", "opscrew/declared.yaml");
     expect(result.declared?.storage).toEqual(FULL.storage);
@@ -161,5 +183,29 @@ describe("applyDeclared app.migrations following declared releaseCommand (066 T6
     );
     expect(plan.app.releaseCommand).toBe("npx knex migrate:latest");
     expect(plan.app.migrations).toEqual(knexMigrations);
+  });
+
+  it("preserves hand-written app.migrations when declared.yaml declares the same releaseCommand as plan.yaml", () => {
+    const base = testPlan();
+    const customMigrations = {
+      tool: "knex" as const,
+      status: "./scripts/status.sh",
+      down: "./scripts/down.sh",
+    };
+    const planWithHandWritten = DeployPlanSchema.parse({
+      ...base,
+      app: {
+        ...base.app,
+        releaseCommand: "./scripts/custom-migrate.sh",
+        migrations: customMigrations,
+      },
+    });
+    const { plan } = applyDeclared(
+      planWithHandWritten,
+      { schemaVersion: 1, app: { releaseCommand: "./scripts/custom-migrate.sh" } },
+      knexFacts(),
+    );
+    expect(plan.app.releaseCommand).toBe("./scripts/custom-migrate.sh");
+    expect(plan.app.migrations).toEqual(customMigrations);
   });
 });
