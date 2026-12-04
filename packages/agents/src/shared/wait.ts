@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { devNull, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type {
   ApprovalRequest,
@@ -224,15 +225,10 @@ export interface PinnedHostKey {
  * after explicit confirmation.
  */
 export async function pinHostKey(options: PinHostKeyOptions): Promise<PinnedHostKey> {
-  const scan = await options.runner.run(
-    "ssh-keyscan",
-    ["-T", "10", "-t", "ed25519", options.host],
-    {
-      timeoutMs: 30_000,
-    },
-  );
-  const lines = parseKeyscan(scan.stdout);
+  const scan = await readHostKeys(options.runner, { host: options.host, types: ["ed25519"] });
+  const lines = scan.keys.map(({ type, key }) => `${options.host} ${type} ${key}`);
   if (lines.length === 0) {
+    if (scan.keyExchangeFailed) throw keyExchangeError(options.host);
     throw new OpsCrewError(
       "COMMAND_FAILED",
       `Could not read the SSH host key of ${options.host}.`,
@@ -794,9 +790,21 @@ function keyRank(type: string): number {
   return 3;
 }
 
+/** What {@link scanHostKeys} read. */
+export interface HostKeyScan {
+  /** Ed25519 first; empty when no key could be read. */
+  keys: ScannedHostKey[];
+  /**
+   * The server answered, but this computer's `ssh-keyscan` could not run the key exchange it asked
+   * for, and `ssh` read no key either: the keys are empty although the server is reachable.
+   */
+  keyExchangeFailed: boolean;
+}
+
 /**
  * The host keys the server at `host:port` presents (`ssh-keyscan`), Ed25519 first, each with its
- * SHA-256 fingerprint. Empty when the server did not answer. `ssh-keyscan` alone cannot tell a
+ * SHA-256 fingerprint. No keys when the server did not answer, or when this computer's SSH client
+ * could not agree a key exchange with it (`keyExchangeFailed`). `ssh-keyscan` alone cannot tell a
  * real server from a man in the middle: a caller pins a key only after the user confirmed its
  * fingerprint (or named it with `--host-key`).
  */
@@ -804,22 +812,126 @@ export async function scanHostKeys(options: {
   host: string;
   port?: number;
   runner: CommandRunner;
-}): Promise<ScannedHostKey[]> {
-  const scan = await options.runner.run(
+}): Promise<HostKeyScan> {
+  const scan = await readHostKeys(options.runner, {
+    host: options.host,
+    port: options.port ?? 22,
+    types: ["ed25519", "ecdsa", "rsa"],
+  });
+  const keys = scan.keys.map((key) => ({ ...key, fingerprint: hostKeyFingerprint(key.key) }));
+  return {
+    keys: keys.sort((a, b) => keyRank(a.type) - keyRank(b.type)),
+    keyExchangeFailed: scan.keyExchangeFailed,
+  };
+}
+
+/** A host key type `ssh-keyscan -t` asks for, and the `HostKeyAlgorithms` that ask `ssh` for it. */
+const HOST_KEY_ALGORITHMS = {
+  ed25519: "ssh-ed25519",
+  ecdsa: "ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521",
+  rsa: "rsa-sha2-512,rsa-sha2-256,ssh-rsa",
+} as const;
+type HostKeyType = keyof typeof HOST_KEY_ALGORITHMS;
+
+/**
+ * What an `ssh-keyscan` prints when it offers a key exchange it cannot run: Windows' built-in
+ * OpenSSH 9.5 against a server that lists `sntrup761x25519-sha512@openssh.com` first.
+ */
+const UNSUPPORTED_KEX = /unsupported KEX method/i;
+
+/**
+ * The `type key` pairs of the host keys of `types` that the server at `host` presents, each key
+ * once: read with `ssh-keyscan` (on `port` when given) and, when that fails on a key exchange it
+ * cannot run, with `ssh` itself ({@link sshHostKeys}).
+ */
+async function readHostKeys(
+  runner: CommandRunner,
+  input: { host: string; port?: number; types: readonly HostKeyType[] },
+): Promise<{ keys: { type: string; key: string }[]; keyExchangeFailed: boolean }> {
+  const { host, port, types } = input;
+  const scan = await runner.run(
     "ssh-keyscan",
-    ["-T", "10", "-p", String(options.port ?? 22), "-t", "ed25519,ecdsa,rsa", options.host],
+    ["-T", "10", ...(port === undefined ? [] : ["-p", String(port)]), "-t", types.join(","), host],
     { timeoutMs: 30_000 },
   );
-  const seen = new Set<string>();
-  const keys: ScannedHostKey[] = [];
-  for (const line of parseKeyscan(scan.stdout)) {
-    const [, type, key] = line.split(/\s+/);
+  let lines = parseKeyscan(scan.stdout);
+  const unsupportedKex = lines.length === 0 && UNSUPPORTED_KEX.test(scan.stderr);
+  if (unsupportedKex) lines = await sshHostKeys(runner, { host, port: port ?? 22, types });
+  const keys = new Map<string, string>();
+  for (const line of lines) {
+    const [type, key] = keyOf(line).split(" ");
     if (type === undefined || key === undefined || !/^[A-Za-z0-9+/]+={0,3}$/.test(key)) continue;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    keys.push({ type, key, fingerprint: hostKeyFingerprint(key) });
+    if (!keys.has(key)) keys.set(key, type);
   }
-  return keys.sort((a, b) => keyRank(a.type) - keyRank(b.type));
+  return {
+    keys: [...keys].map(([key, type]) => ({ type, key })),
+    keyExchangeFailed: unsupportedKex && keys.size === 0,
+  };
+}
+
+/**
+ * The known_hosts lines `ssh` writes for the server's host keys of `types`, one connection per
+ * type, into a throwaway known_hosts file in a temporary folder that is removed afterwards. No
+ * login is tried (`PreferredAuthentications=none`, no key, no agent), so `ssh` ends refused (exit
+ * status 255) once the key is written; only the written key counts.
+ */
+async function sshHostKeys(
+  runner: CommandRunner,
+  input: { host: string; port: number; types: readonly HostKeyType[] },
+): Promise<string[]> {
+  const dir = await mkdtemp(join(tmpdir(), "opscrew-hostkey-"));
+  try {
+    const found = await Promise.all(
+      input.types.map(async (type) => {
+        const file = join(dir, `known_hosts_${type}`);
+        await runner.run(
+          "ssh",
+          [
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "StrictHostKeyChecking=accept-new",
+            "-o",
+            `UserKnownHostsFile="${file}"`,
+            "-o",
+            `GlobalKnownHostsFile="${devNull}"`,
+            "-o",
+            `HostKeyAlgorithms=${HOST_KEY_ALGORITHMS[type]}`,
+            "-o",
+            "ConnectTimeout=10",
+            "-o",
+            "PreferredAuthentications=none",
+            "-p",
+            String(input.port),
+            "-l",
+            "opscrew-hostkey",
+            input.host,
+            "true",
+          ],
+          { timeoutMs: 30_000 },
+        );
+        return parseKeyscan((await readTextIfExists(file)) ?? "");
+      }),
+    );
+    return found.flat();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * The stop for a server whose key exchange this computer's SSH client could not run
+ * ({@link HostKeyScan.keyExchangeFailed}): never "could not reach", since the server answered.
+ * `where` names the server; `after` is a sentence added to the message.
+ */
+export function keyExchangeError(where: string, after?: string): OpsCrewError {
+  return new OpsCrewError(
+    "COMMAND_FAILED",
+    `This computer's SSH client could not agree a key exchange with ${where}, so OpsCrew could not read its host key.${after === undefined ? "" : ` ${after}`}`,
+    {
+      hint: "The server answered, but this computer's ssh-keyscan cannot run the key exchange the server asks for (Windows' built-in OpenSSH is one such client), and ssh read no key either. Put Git for Windows' OpenSSH (its usr\\bin folder) or a newer OpenSSH first on PATH, then try again.",
+    },
+  );
 }
 
 /**
