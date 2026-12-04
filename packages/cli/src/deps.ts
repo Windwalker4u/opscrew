@@ -2,6 +2,7 @@ import type { Readable, Writable } from "node:stream";
 import {
   type AdaptGitHub,
   type AddonServices,
+  type AffectedRevision,
   buildPhaseDeps,
   type DestroyServices,
   type DomainServices,
@@ -159,6 +160,8 @@ export interface CliServices {
   endProcess?: () => void;
   /** Standard input for `values set` (default: the process's). */
   valueInput?: ValueInput;
+  /** Affected template revisions override for `workflows check` tests (default: `AFFECTED_REVISIONS`). */
+  workflowsAffected?: readonly AffectedRevision[];
 }
 
 const services = new WeakMap<CliContext, CliServices>();
