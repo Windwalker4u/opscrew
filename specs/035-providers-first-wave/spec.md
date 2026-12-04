@@ -387,10 +387,6 @@ a business account and the founder's go-ahead, proves the same on one `vcpu-2-4`
 3. **Then** the MCP tools accept `ionos` wherever they accept a cloud provider, and the deploy and
    snapshot skills say what differs on IONOS Cloud.
 
-### User Story 11 - UpCloud (Priority: later phase, not built now)
-
-UpCloud follows IONOS Cloud, in the same way.
-
 ### Edge Cases
 
 - **A region OVHcloud's EU zone doesn't serve in OpsCrew's terms** (`eu-north`, `us-east`,
