@@ -30,6 +30,10 @@ async function withTempCheckout(fn: (tempRoot: string) => Promise<void>): Promis
       recursive: true,
     });
     await cp(path.join(ROOT, ".agents"), path.join(tempRoot, ".agents"), { recursive: true });
+    // The marketplace lists the companion plugins too, so they must be there for a clean result.
+    for (const companion of ["plugin-aws", "plugin-azure", "plugin-gcp"]) {
+      await cp(path.join(ROOT, companion), path.join(tempRoot, companion), { recursive: true });
+    }
     await fn(tempRoot);
   } finally {
     await rm(tempRoot, { recursive: true, force: true });
@@ -76,7 +80,7 @@ describe("the Google Antigravity plugin (051)", () => {
     expect(agGuide.replace(/\r\n/g, "\n")).toContain(`\`\`\`json\n${expected}\n\`\`\``);
   });
 
-  it("preserves bundled skill references on plugin install and keeps Antigravity-only bug-reporting guidance", async () => {
+  it("preserves bundled skill references on plugin install and offers bug reporting in every app (060)", async () => {
     const deployDir = path.join(ROOT, "plugin/skills/opscrew-deploy");
     const deploySkill = (await readFile(path.join(deployDir, "SKILL.md"), "utf8")).replace(
       /\s+/g,
@@ -85,12 +89,11 @@ describe("the Google Antigravity plugin (051)", () => {
     const bugDoc = (
       await readFile(path.join(deployDir, "references/bug-reporting.md"), "utf8")
     ).replace(/\s+/g, " ");
-    expect(deploySkill).toContain(
-      "Only in Google Antigravity; in any other app, don't offer a public report.",
-    );
-    expect(bugDoc).toContain(
-      "Only in Google Antigravity; in any other app, don't offer a public report.",
-    );
+    expect(deploySkill).not.toMatch(/only in google antigravity/i);
+    expect(bugDoc).not.toMatch(/only in google antigravity/i);
+    expect(bugDoc).toContain("In your app");
+    for (const app of ["Claude Code", "Codex", "Antigravity"]) expect(bugDoc).toContain(app);
+    expect(bugDoc).toContain("https://github.com/opscrew-hub/opscrew/security/advisories/new");
     expect(bugDoc).toContain(".github/ISSUE_TEMPLATE/bug-report.yml");
     expect(bugDoc).toContain("opscrew_bug_report_publish");
     expect(bugDoc).toContain("Never run `opscrew bug-report publish` in a shell");
@@ -121,6 +124,7 @@ describe("the Google Antigravity plugin (051)", () => {
       const origAg = JSON.parse(await readFile(agFile, "utf8"));
       const origMcp = JSON.parse(await readFile(mcpFile, "utf8"));
       const origSkill = await readFile(skillFile, "utf8");
+      expect((await validatePlugin(tempRoot)).errors).toEqual([]);
 
       // 1. Version drift, unknown field, and over-160-char description.
       await writeFile(
@@ -162,6 +166,28 @@ describe("the Google Antigravity plugin (051)", () => {
         expect.stringMatching(/references\/missing\.md: referenced file is missing or empty/),
       );
       await writeFile(skillFile, origSkill);
+
+      // 4. A skill file that limits a flow to one app (SC-6002), also when the line wraps.
+      const bugFile = path.join(
+        tempRoot,
+        "plugin/skills/opscrew-deploy/references/bug-reporting.md",
+      );
+      const origBug = await readFile(bugFile, "utf8");
+      await writeFile(bugFile, `${origBug}\nOnly in Google\nAntigravity; elsewhere, skip it.\n`);
+      const gateErrs = (await validatePlugin(tempRoot)).errors;
+      expect(gateErrs).toContainEqual(
+        expect.stringMatching(/references\/bug-reporting\.md: limits a flow to one app/),
+      );
+      await writeFile(
+        bugFile,
+        `${origBug}\nSkip this flow if not running in\nGoogle Antigravity.\n`,
+      );
+      const skipGateErrs = (await validatePlugin(tempRoot)).errors;
+      expect(skipGateErrs).toContainEqual(
+        expect.stringMatching(/references\/bug-reporting\.md: limits a flow to one app/),
+      );
+      await writeFile(bugFile, origBug);
+      expect((await validatePlugin(tempRoot)).errors).toEqual([]);
     });
   });
 });

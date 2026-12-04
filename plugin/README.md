@@ -94,6 +94,10 @@ server's environment, never from the chat, so Claude never sees them. Opening Be
 deleting its history stay in your terminal (`npx opscrew addon open beszel`,
 `npx opscrew addon disable beszel`).
 
+When a command points to a bug in OpsCrew, the plugin can draft a redacted report for
+`opscrew-hub/opscrew`, which you review and approve before it is posted with your GitHub CLI. See
+[Reporting an OpsCrew bug from your AI app](../docs/guide/bug-reports.md).
+
 ## Data and the services it talks to
 
 The MCP server runs on your computer. It never calls a model and sends nothing to OpsCrew: there is

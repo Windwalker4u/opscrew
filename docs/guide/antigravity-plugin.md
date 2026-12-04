@@ -134,41 +134,11 @@ English ("deploy my app", "scan my repo for security issues").
 - **Destructive removal stays in your terminal:** `npx opscrew destroy` requires typed confirmation
   of the server name in your terminal.
 
-## Reporting an OpsCrew bug from Antigravity
+## Reporting an OpsCrew bug
 
-When an OpsCrew command or tool produces concrete evidence of a likely OpsCrew product bug (not a
-normal configuration error or an existing open issue), the plugin can help you draft and publish a
-redacted bug report to `opscrew-hub/opscrew` using `.github/ISSUE_TEMPLATE/bug-report.yml` and the
-`bug` label:
-
-- **GitHub CLI checks:** If `gh` is missing or blocked under Antigravity's permissions, OpsCrew
-  skips the public publishing offer. If `gh` is installed but signed out of `github.com`, OpsCrew
-  keeps your draft and offers `gh auth login --hostname github.com`.
-- **Account selection and username-only memory:** On first use with multiple signed-in
-  `github.com` accounts, OpsCrew asks which account should post (or lets you sign in to another).
-  After a successful post, OpsCrew stores **only** the `github.com` username in local per-user
-  settings (`~/.opscrew/settings.json` or `$OPSCREW_HOME/settings.json`, never tokens) and reuses it
-  on the next report when still available. If that account signs out or becomes unavailable,
-  OpsCrew retains the draft and asks you to pick an available account or sign in again — it never
-  silently switches accounts.
-- **Automatic personal redaction, permission-gated publish, and identity recheck:** Before posting,
-  OpsCrew automatically redacts tokens as well as local personal details (your home directory,
-  repository path, git remote owner/repo, every `server.json` address, `own.home.sshFrom`,
-  `own.user`, and `own.shares.root` under `.opscrew/`, including `deployment.ipv4`/`ipv6`, retarget
-  records, environments, and further apps, plus any remaining public IPv4/IPv6 addresses replaced
-  with `<ip>`) from both
-  duplicate-issue searches and the report draft. It shows the selected `@username`, the complete
-  redacted report, its SHA-256 `reviewHash`, and the public destination (`opscrew-hub/opscrew`) with
-  options to change accounts or sign in to another account. From an AI agent, publishing goes **only**
-  through the `opscrew_bug_report_publish` MCP tool (fixed destination `opscrew-hub/opscrew`, marked
-  as a public write) so Antigravity's native tool-permission dialog displays the exact account,
-  title, `reviewHash`, and draft before allowing it. In a human terminal, `npx opscrew bug-report
-  publish --input <temp-file> --account <user> --approve <reviewHash>` refuses non-interactive runs
-  and `--input -`, asks for explicit `[y/N]` confirmation, rechecks the effective GitHub identity
-  (`gh api user`), restores your previous active `gh` account afterwards if it switched, and pauses
-  with the draft unposted on any mismatch. If your account cannot apply the `bug` label through
-  `gh`, OpsCrew gives you a prefilled link to the repository's bug form (or instructs you to paste
-  the redacted body if the prefilled URL exceeds GitHub's URL length limit).
+When an OpsCrew command or tool points to a bug in OpsCrew, the plugin can draft a redacted report
+for you to review and post. It works as in the other apps: see
+[Reporting an OpsCrew bug from your AI app](bug-reports.md).
 
 ## Data and privacy
 

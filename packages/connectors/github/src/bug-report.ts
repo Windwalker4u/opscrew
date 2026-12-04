@@ -176,8 +176,15 @@ function dedupeAccounts(accounts: readonly GitHubAccountInfo[]): GitHubAccountIn
   return [...byLower.values()];
 }
 
-/** Parses `gh auth status --hostname github.com --json hosts` output without reading tokens. */
-export function parseGhAuthStatusJson(stdout: string): GitHubAccountInfo[] | undefined {
+const NETWORK_BLOCKED_PATTERN =
+  /dial tcp|operation not permitted|proxy|could not resolve|connection refused|timeout|network is unreachable|no such host/i;
+
+interface GhAuthStatusInspection {
+  accounts: GitHubAccountInfo[];
+  networkBlocked: boolean;
+}
+
+function inspectGhAuthStatusJson(stdout: string): GhAuthStatusInspection | undefined {
   try {
     const parsed = JSON.parse(stdout) as {
       hosts?: Record<
@@ -186,12 +193,13 @@ export function parseGhAuthStatusJson(stdout: string): GitHubAccountInfo[] | und
           login?: string;
           active?: boolean;
           state?: string;
+          error?: string;
           tokenSource?: string;
         }>
       >;
     };
     const entries = parsed.hosts?.["github.com"];
-    if (!Array.isArray(entries)) return [];
+    if (!Array.isArray(entries)) return { accounts: [], networkBlocked: false };
     const accounts: GitHubAccountInfo[] = [];
     for (const entry of entries) {
       if (typeof entry.login !== "string") continue;
@@ -202,10 +210,24 @@ export function parseGhAuthStatusJson(stdout: string): GitHubAccountInfo[] | und
         ...(typeof entry.tokenSource === "string" ? { tokenSource: entry.tokenSource } : {}),
       });
     }
-    return dedupeAccounts(accounts);
+    const deduped = dedupeAccounts(accounts);
+    const networkBlocked =
+      deduped.length === 0 &&
+      entries.length > 0 &&
+      entries.some(
+        (entry) =>
+          entry.state === "timeout" ||
+          (typeof entry.error === "string" && NETWORK_BLOCKED_PATTERN.test(entry.error)),
+      );
+    return { accounts: deduped, networkBlocked };
   } catch {
     return undefined;
   }
+}
+
+/** Parses `gh auth status --hostname github.com --json hosts` output without reading tokens. */
+export function parseGhAuthStatusJson(stdout: string): GitHubAccountInfo[] | undefined {
+  return inspectGhAuthStatusJson(stdout)?.accounts;
 }
 
 /**
@@ -244,8 +266,14 @@ export async function probeGitHubCli(deps: BugReportRunnerDeps = {}): Promise<Gi
       ["auth", "status", "--hostname", "github.com", "--json", "hosts"],
       runOpts,
     );
-    accounts = parseGhAuthStatusJson(jsonStatus.stdout);
-    if (accounts === undefined) {
+    if (jsonStatus.timedOut) {
+      return {
+        status: "blocked",
+        reason: "GitHub CLI (`gh`) cannot reach github.com under current network permissions.",
+      };
+    }
+    const inspected = inspectGhAuthStatusJson(jsonStatus.stdout);
+    if (inspected === undefined) {
       const combined = `${jsonStatus.stderr}\n${jsonStatus.stdout}`.trim();
       if (/unknown flag.*--json/i.test(combined)) {
         return {
@@ -254,12 +282,25 @@ export async function probeGitHubCli(deps: BugReportRunnerDeps = {}): Promise<Gi
             "Installed GitHub CLI (`gh`) does not support `gh auth status --json hosts`; upgrade `gh` to report bugs from OpsCrew.",
         };
       }
+      if (NETWORK_BLOCKED_PATTERN.test(combined)) {
+        return {
+          status: "blocked",
+          reason: "GitHub CLI (`gh`) cannot reach github.com under current network permissions.",
+        };
+      }
       return {
         status: "signed-out",
         loginCommand: GH_LOGIN_COMMAND,
         reason: "GitHub CLI is installed but not signed in to github.com.",
       };
     }
+    if (inspected.networkBlocked) {
+      return {
+        status: "blocked",
+        reason: "GitHub CLI (`gh`) cannot reach github.com under current network permissions.",
+      };
+    }
+    accounts = inspected.accounts;
   } catch (err) {
     const status = classifySpawnFailure(err);
     return {

@@ -1,35 +1,40 @@
-# User-Reviewed OpsCrew Bug Reporting (Google Antigravity)
-
-> **Only in Google Antigravity; in any other app, don't offer a public report.**
->
-> This first rollout is scoped strictly to Google Antigravity and built on OpsCrew's reusable
-> bug-reporting engine (`opscrew_bug_report_publish` MCP tool, `npx opscrew bug-report`,
-> `@opscrew/core`, and `@opscrew/connector-github`) so Feature 060 can port the same flow to
-> Claude Code, Codex, and other supported harnesses later.
+# User-reviewed OpsCrew bug reporting
 
 When an OpsCrew command or MCP tool gives you **concrete evidence of a likely OpsCrew product
 defect**, you may offer to prepare a redacted public bug report for `opscrew-hub/opscrew` (using the
 repository's `.github/ISSUE_TEMPLATE/bug-report.yml` fields and the `bug` label).
 
+## In your app
+
+Run every `npx opscrew bug-report` and `gh` command the way your app runs any command:
+
+- **Claude Code:** through the normal command prompt. If the sandbox refuses the network, treat it
+  as `blocked`.
+- **Codex:** ask for the network escalation `gh` needs. If the user declines, or `gh` still can't
+  reach GitHub, treat it as `blocked`.
+- **Antigravity:** through its normal command permissions.
+
+Never ask the user to change sandbox or permission settings for a report.
+
 ## When to skip offering a public bug report
 
 Do **not** offer to publish a public issue when:
 
-- You are not running in Google Antigravity.
 - The failure is a normal user configuration error, missing token, wrong input, or expected safety
   refusal.
-- The problem is a **potential security vulnerability**: never file it publicly — direct the user to
-  the project's private security reporting channel instead.
+- The problem is a **potential security vulnerability**: never draft or file it publicly; give the
+  user the private reporting form instead:
+  https://github.com/opscrew-hub/opscrew/security/advisories/new
 - An existing issue in `opscrew-hub/opscrew` already describes the same defect (link that issue
   instead of filing a duplicate).
-- GitHub CLI (`gh`) is missing or blocked under Antigravity's permissions (skip the public
+- GitHub CLI (`gh`) is missing, or blocked by your app's permissions or sandbox (skip the public
   publishing offer silently).
 
 ## Step-by-step workflow
 
 1. **Check GitHub CLI and remembered posting account (without exposing credentials):**
 
-   Run through Antigravity's normal command permissions:
+   Run, as described under "In your app":
 
    ```bash
    npx opscrew bug-report status --json
@@ -74,7 +79,8 @@ Do **not** offer to publish a public issue when:
    - `title` (prefixed with `[Bug] `)
    - `opscrewVersion` (CLI or plugin version)
    - `commandOrTool` (command or MCP tool name and sanitized options)
-   - `harness` (e.g. `Google Antigravity` and version if known)
+   - `harness` (the app you run in and its version, as you know them, e.g. `Claude Code`,
+     `Codex`, `Google Antigravity`)
    - `environment` (OS, runtime, generic deployment target)
    - `expected` (expected behavior)
    - `actual` (actual behavior and impact)

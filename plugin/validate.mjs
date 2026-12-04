@@ -19,6 +19,11 @@ export const REQUIRED_DEPLOY_REFERENCES = [
   "references/day2-and-operations.md",
   "references/bug-reporting.md",
 ];
+/** Patterns limiting a flow to one of the apps that load the shared skills (060 SC-6002). */
+const APP_GATES = [
+  /\bonly in (google )?(antigravity|claude code|codex)\b/i,
+  /\bnot running in (google )?(antigravity|claude code|codex)\b/i,
+];
 
 /**
  * Validates the OpsCrew plugin checkout at `repoRoot`. Returns a list of error strings (empty when
@@ -146,6 +151,16 @@ export async function validatePlugin(repoRoot = defaultRepoRoot) {
         if (!body.includes(marker)) {
           errors.push(`skills/${skill}/SKILL.md: missing core guidance for \`${marker}\``);
         }
+      }
+    }
+    // Every app loads the same skills, so no skill file limits a flow to one of them (060 SC-6002).
+    const mdFiles = readdirSync(skillRoot, { recursive: true }).filter((f) => f.endsWith(".md"));
+    for (const rel of mdFiles) {
+      const text = readFileSync(join(skillRoot, rel), "utf8").replace(/\s+/g, " ");
+      if (APP_GATES.some((pattern) => pattern.test(text))) {
+        errors.push(
+          `skills/${skill}/${rel.replace(/\\/g, "/")}: limits a flow to one app; every app loads this skill`,
+        );
       }
     }
     for (const rel of referenced) {

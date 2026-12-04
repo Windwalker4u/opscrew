@@ -42,7 +42,13 @@ function sampleDraft(overrides: Partial<BugReportDraft> = {}): BugReportDraft {
 interface FakeGhState {
   installed?: boolean;
   blocked?: boolean;
-  accounts: Array<{ username: string; active: boolean; state?: string; tokenSource?: string }>;
+  accounts: Array<{
+    username: string;
+    active: boolean;
+    state?: string;
+    error?: string;
+    tokenSource?: string;
+  }>;
   effectiveLogin?: string;
   unsupportedJsonFlag?: boolean;
   createStderr?: string;
@@ -92,6 +98,7 @@ function fakeGhRunner(state: FakeGhState): CommandRunner {
                 login: a.username,
                 active: a.active,
                 state: a.state ?? "success",
+                ...(a.error !== undefined ? { error: a.error } : {}),
                 tokenSource: a.tokenSource ?? "keyring",
               })),
             },
@@ -213,6 +220,57 @@ describe("GitHub CLI bug-report adapter (@opscrew/connector-github)", () => {
       keepDraft: true,
       savedAccountUnavailable: false,
     });
+  });
+
+  it("treats network-blocked gh auth status entries (sandbox/offline) as blocked, not signed out", async () => {
+    const sandboxed = await checkBugReportAccountStatus({
+      runner: fakeGhRunner(
+        makeState({
+          accounts: [
+            {
+              username: "dev-user",
+              active: true,
+              state: "error",
+              error:
+                'Get "https://api.github.com/": dial tcp: lookup api.github.com: operation not permitted',
+            },
+          ],
+        }),
+      ),
+      env: { OPSCREW_HOME: homeDir },
+    });
+    expect(sandboxed.probe.status).toBe("blocked");
+    expect(sandboxed.decision).toMatchObject({ action: "skip-offer", status: "blocked" });
+
+    const timedOut = await checkBugReportAccountStatus({
+      runner: fakeGhRunner(
+        makeState({
+          accounts: [{ username: "dev-user", active: true, state: "timeout" }],
+        }),
+      ),
+      env: { OPSCREW_HOME: homeDir },
+    });
+    expect(timedOut.probe.status).toBe("blocked");
+    expect(timedOut.decision).toMatchObject({ action: "skip-offer", status: "blocked" });
+
+    // A non-network auth failure (e.g. revoked token) still offers login.
+    const invalidToken = await checkBugReportAccountStatus({
+      runner: fakeGhRunner(
+        makeState({
+          accounts: [
+            {
+              username: "dev-user",
+              active: true,
+              state: "error",
+              error: "HTTP 401: Bad credentials",
+            },
+          ],
+        }),
+      ),
+      env: { OPSCREW_HOME: homeDir },
+    });
+    expect(invalidToken.probe.status).toBe("signed-out");
+    expect(invalidToken.decision).toMatchObject({ action: "offer-login" });
   });
 
   it("binds publish to exact reviewHash: refuses edited draft, different --private set, or different account without creating an issue", async () => {

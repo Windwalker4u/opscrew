@@ -44,7 +44,8 @@ export function registerBugReportTool(server: McpServer, deps: ResolvedMcpDeps):
       }),
       annotations: {
         readOnlyHint: false,
-        destructiveHint: false,
+        // A public post can't be taken back, so Codex asks before every call (060 D3).
+        destructiveHint: true,
         openWorldHint: true,
       },
     },
