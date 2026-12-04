@@ -50,9 +50,7 @@ export const skipOtherAppsCheckInput = {
   skipOtherAppsCheck: z
     .boolean()
     .optional()
-    .describe(
-      "The CLI's --skip-other-apps-check, only on the user's explicit choice; approves nothing.",
-    ),
+    .describe("--skip-other-apps-check (user choice only)."),
 };
 
 /** ` --skip-other-apps-check` when `skip`, for the terminal command that repeats a tool call. */

@@ -17,7 +17,7 @@ Per `https://antigravity.google/docs/build-plugins.md`:
 - All component directories (`skills/`, `assets/`, `README.md`, `mcp_config.json`, `rules/`, `agents/`, `hooks.json`) live directly under `<plugin-root>`.
 - In multi-tool repositories, Antigravity safely ignores `.mcp.json`, `.claude-plugin/`, `.codex-plugin/`, `package.json`, and `package-lock.json` (`agy plugin validate` emits non-fatal warnings for other-tool files while validating all Antigravity components).
 
-This allows OpsCrew to keep **one single copy** of `plugin/skills/` shared across Claude Code, Codex, Antigravity, and Gemini CLI with zero duplication.
+This allows OpsCrew to keep **one single copy** of `plugin/skills/` shared across Claude Code, Codex, and Antigravity with zero duplication.
 
 ## 2. Official Manifest Schema (`plugin/.antigravity-plugin/plugin.json`)
 
@@ -45,7 +45,7 @@ Per `https://antigravity.google/docs/mcp.md` and `https://antigravity.google/doc
 - Plugin MCP servers live at `<plugin-root>/mcp_config.json` under `"mcpServers"`.
 - Global MCP servers across Antigravity App, Antigravity CLI (`agy`), and Antigravity IDE live at **`~/.gemini/config/mcp_config.json`** (and workspace-scoped at `<workspace>/.agents/mcp_config.json`).
 - **Stdio transport properties:** `command` (required), `args` (optional `string[]`), `env` (optional object), `cwd`, `timeoutSeconds` (optional integer), `disabled`, `enabledTools`, `disabledTools`, `tools`.
-- **Server command:** Because Antigravity does not run `npm install` from a plugin's `package.json`, the plugin pins the release with `npx -y opscrew@<version> mcp` (identical to Codex and Gemini CLI, no floating `@latest`).
+- **Server command:** Because Antigravity does not run `npm install` from a plugin's `package.json`, the plugin pins the release with `npx -y opscrew@<version> mcp` (identical to Codex, no floating `@latest`).
 - **Timeouts (`timeoutSeconds`):** Antigravity defaults to 300 s to connect and **180 s (3 minutes) per tool call**. Infrastructure `opscrew_plan` / `opscrew_apply` runs can exceed 3 minutes, so setting `"timeoutSeconds": 1800` (30 minutes, matching Codex's `tool_timeout_sec: 1800`) prevents premature cancellation.
 - **Environment variable forwarding vs. `variables`:**
   - **Unverified:** Antigravity's official docs state that `env` entries in `mcp_config.json` are

@@ -348,24 +348,35 @@ describe("bug-report user settings persistence", () => {
       expect(prepared.body).not.toContain(leaked);
     }
     expect(prepared.body).toContain("<ip>");
-    // Private, loopback, link-local, and unreferenced documentation ranges stay readable.
-    for (const kept of [
-      "10.200.4.1",
-      "192.168.1.5",
-      "127.0.0.1",
-      "::1",
-      "169.254.1.2",
-      "fe80::1",
-      "192.0.2.9",
-      "2001:db8:ffff::1",
-    ]) {
-      expect(prepared.body).toContain(kept);
-    }
+    expect(prepared.body).toContain(
+      "kept private 10.200.4.1, 192.168.1.5, loopback 127.0.0.1 / ::1, link-local 169.254.1.2 / fe80::1, doc 192.0.2.9 / 2001:db8:ffff::1.",
+    );
 
     const query = redactBugReportQuery(
       "connect failed 93.184.216.34 198.51.100.42 2606:2800:220:1:248:1893:25c8:1946 127.0.0.1",
       { personal },
     );
     expect(query).toBe("connect failed <ip> <ip> <ip> 127.0.0.1");
+  });
+
+  it("masks IPv4 ending a sentence, masks IPv6 beside single colons, and leaves :: namespace text untouched", () => {
+    expect(redactBugReportQuery("deployed to 5.6.7.8.")).toBe("deployed to <ip>.");
+    expect(redactBugReportQuery("version 1.2.3.4.5 stays")).toBe("version 1.2.3.4.5 stays");
+    expect(redactBugReportQuery("connect to 2a01:4f8::1: Connection refused")).toBe(
+      "connect to <ip>: Connection refused",
+    );
+    expect(redactBugReportQuery("ip:2a01:4f8::1")).toBe("ip:<ip>");
+    expect(redactBugReportQuery("x :2a01:4f8::1: failed")).toBe("x :<ip>: failed");
+    expect(redactBugReportQuery("std::string abc::def Foo::bar")).toBe(
+      "std::string abc::def Foo::bar",
+    );
+
+    const prepared = prepareBugReport(
+      sampleDraft({
+        actual: "compiler error in std::string abc::def Foo::bar",
+      }),
+    );
+    expect(prepared.hadRedactions).toBe(false);
+    expect(prepared.body).toContain("compiler error in std::string abc::def Foo::bar");
   });
 });

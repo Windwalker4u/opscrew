@@ -26,7 +26,7 @@ Ship an official Google Antigravity plugin alongside OpsCrew's Claude Code and C
    - Restore the user's previously active `gh` account in a `finally` block whenever `publish` switched accounts, and fall back to the prefilled `bug-report.yml` URL (with paste-body guidance when URL exceeds 7,500 chars) only on label-application errors.
    - Design the core/connector/MCP/CLI layers to be reused directly by Feature 060 across Claude Code, Codex, and other harnesses.
 5. **Validator & unit tests (`plugin/validate.mjs`, `packages/cli/src/mcp-clients/antigravity-plugin.test.ts`):**
-   - Export `validatePlugin(repoRoot)` from `plugin/validate.mjs` covering the Antigravity manifest, description length, logo asset, `mcp_config.json`, 24,000-byte UTF-8 skill budget, bundled reference files, and lockstep versions/skills across Claude Code, Codex, Antigravity, and Gemini CLI.
+   - Export `validatePlugin(repoRoot)` from `plugin/validate.mjs` covering the Antigravity manifest, description length, logo asset, `mcp_config.json`, 24,000-byte UTF-8 skill budget, bundled reference files, and lockstep versions/skills across Claude Code, Codex, and Antigravity.
    - Run `validatePlugin` in Vitest against both the live repo and mutated temp checkouts (no duplicated validator logic).
 6. **CLI install/uninstall (`opscrew mcp install|uninstall --client antigravity`):**
    - Detect Antigravity via `~/.gemini/config` or `~/.gemini/antigravity`.

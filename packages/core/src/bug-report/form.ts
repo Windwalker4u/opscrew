@@ -351,11 +351,12 @@ function isPublicIpv4(ip: string): boolean {
   return true;
 }
 
-/** True for a public IPv6 address (not unspecified, loopback, ULA, link-local, multicast, or RFC 3849 docs). */
+/** True for a public IPv6 address (not ::/96, ULA, link-local, multicast, or RFC 3849 docs). */
 function isPublicIpv6(ip: string): boolean {
   const value = expandIpv6ToBigInt(ip);
   if (value === undefined) return false;
-  if (value === 0n || value === 1n) return false; // :: and ::1
+  // ::/96 (unspecified ::, loopback ::1, deprecated IPv4-compatible) has no public IPv6 hosts.
+  if (value >> 32n === 0n) return false;
   // IPv4-mapped ::ffff:0:0/96
   if (value >> 32n === 0xffffn) {
     const v4 = Number(value & 0xffffffffn);
@@ -371,9 +372,40 @@ function isPublicIpv6(ip: string): boolean {
   return true;
 }
 
-const IPV4_CANDIDATE_RE = /(?<![0-9.])(\d{1,3}(?:\.\d{1,3}){3})(?![0-9.])/g;
+const IPV4_CANDIDATE_RE = /(?<![0-9.])(\d{1,3}(?:\.\d{1,3}){3})(?!\d|\.\d)/g;
 const IPV6_CANDIDATE_RE =
-  /(?<![0-9A-Fa-f:])([0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?:\.\d{1,3}){0,3}(?:%[A-Za-z0-9_.-]+)?)(?![0-9A-Fa-f:])/g;
+  /(?<![A-Za-z0-9_])([0-9A-Fa-f:]{2,}(?:\.\d{1,3}){0,3}(?:%[A-Za-z0-9_.-]+)?)(?![A-Za-z0-9_])/g;
+
+/** Pure-letter `a::b` namespace identifiers (e.g. `abc::def`) have no digits and no single-colon groups. */
+function isNamespacePath(bare: string): boolean {
+  return !/\d/.test(bare) && !/(?<!:):(?!:)/.test(bare);
+}
+
+function tryMaskIpv6(candidate: string, cidrs: readonly ParsedCidr[]): string | undefined {
+  const bare = candidate.replace(/%.*$/, "");
+  if (!bare.includes(":") || isNamespacePath(bare)) return undefined;
+  const value = expandIpv6ToBigInt(bare);
+  if (value === undefined) return undefined;
+  return isPublicIpv6(bare) || inCidrs(6, value, cidrs) ? "<ip>" : candidate;
+}
+
+function maskIpv6Match(match: string, cidrs: readonly ParsedCidr[]): string {
+  const direct = tryMaskIpv6(match, cidrs);
+  if (direct !== undefined) return direct;
+  const lead =
+    match.startsWith(":") && (!match.startsWith("::") || match.startsWith(":::")) ? ":" : "";
+  const trail = match.endsWith(":") && (!match.endsWith("::") || match.endsWith(":::")) ? ":" : "";
+  if (lead === "" && trail === "") return match;
+  const attempts: Array<[string, string, string]> = [];
+  if (lead !== "") attempts.push([lead, match.slice(1), ""]);
+  if (trail !== "") attempts.push(["", match.slice(0, -1), trail]);
+  if (lead !== "" && trail !== "") attempts.push([lead, match.slice(1, -1), trail]);
+  for (const [prefix, core, suffix] of attempts) {
+    const masked = tryMaskIpv6(core, cidrs);
+    if (masked !== undefined) return `${prefix}${masked}${suffix}`;
+  }
+  return match;
+}
 
 /**
  * Replaces every public IPv4/IPv6 address (and any address inside a collected `sshFrom` CIDR
@@ -381,13 +413,7 @@ const IPV6_CANDIDATE_RE =
  */
 function maskPublicIpAddresses(text: string, rawCidrs: readonly string[] = []): string {
   const cidrs = rawCidrs.map(parseCidr).filter((c): c is ParsedCidr => c !== undefined);
-  let out = text.replace(IPV6_CANDIDATE_RE, (match) => {
-    const bare = match.replace(/%.*$/, "");
-    const value = expandIpv6ToBigInt(bare);
-    if (value === undefined) return match;
-    if (isPublicIpv6(bare) || inCidrs(6, value, cidrs)) return "<ip>";
-    return match;
-  });
+  let out = text.replace(IPV6_CANDIDATE_RE, (match) => maskIpv6Match(match, cidrs));
   out = out.replace(IPV4_CANDIDATE_RE, (match) => {
     const v4 = ipv4ToUint32(match);
     if (v4 === undefined) return match;

@@ -18,7 +18,7 @@
 ## Verification Plan
 
 - `pnpm --filter opscrew run gen:manifests` (verifies generated Antigravity manifest & MCP config stay fresh).
-- `node plugin/validate.mjs` and `node --test scripts/gemini-extension.test.mjs`.
+- `node plugin/validate.mjs`.
 - `pnpm exec biome check` on all touched TS/JS/JSON files.
 - `pnpm turbo run typecheck`.
 - Vitest: `@opscrew/core` (`paths.test.ts`, `bug-report.test.ts`), `@opscrew/connector-github` (`bug-report.test.ts`), `opscrew` (`manifests.test.ts`, `src/mcp-clients/`, `src/commands/mcp.test.ts`, `src/commands/bug-report.test.ts`, `src/program.test.ts`).

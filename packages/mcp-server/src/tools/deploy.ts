@@ -213,25 +213,13 @@ function deepLines(runs: readonly DeepToolResult[]): string[] {
 const PASSWORD_LOGINS_INPUT = z.enum(["off", "keep"]).optional();
 
 /** The CLI's `--public-image` (true) and `--private-image` (false) for the user's Portainer. */
-const PUBLIC_IMAGE_INPUT = z
-  .boolean()
-  .optional()
-  .describe(
-    "Portainer, only when the user says so: is the app's image public? Same for plan and apply.",
-  );
+const PUBLIC_IMAGE_INPUT = z.boolean().optional();
 
 /** The CLI's `--replace-token repository|registry` for the user's Portainer. */
-const REPLACE_TOKENS_INPUT = z
-  .array(z.enum(REPLACEABLE_TOKENS))
-  .max(2)
-  .optional()
-  .describe("Portainer, after the user rotated a token: resend it. Same for plan and apply.");
+const REPLACE_TOKENS_INPUT = z.array(z.enum(REPLACEABLE_TOKENS)).max(2).optional();
 
 /** The CLI's `--pages-verification <value>` for a site on GitHub Pages. */
-const PAGES_VERIFICATION_INPUT = z
-  .string()
-  .optional()
-  .describe("GitHub Pages, when asked: the user's verification value. Same for plan and apply.");
+const PAGES_VERIFICATION_INPUT = z.string().optional();
 
 /** What to do about a missing or damaged saved plan through MCP. */
 const PLAN_AGAIN =
@@ -521,12 +509,10 @@ export function registerDeployTools(
           .enum(["auto", "tofu", "terraform"])
           .optional()
           .describe("IaC engine; default the plan's choice."),
-        passwordLogins: PASSWORD_LOGINS_INPUT.describe(
-          "Own server, when OpsCrew asked: the user's choice.",
-        ),
-        publicImage: PUBLIC_IMAGE_INPUT,
-        replaceTokens: REPLACE_TOKENS_INPUT,
-        pagesVerification: PAGES_VERIFICATION_INPUT,
+        passwordLogins: PASSWORD_LOGINS_INPUT.describe("Own server: user's choice."),
+        publicImage: PUBLIC_IMAGE_INPUT.describe("Portainer: is the image public?"),
+        replaceTokens: REPLACE_TOKENS_INPUT.describe("Portainer: resend rotated token(s)."),
+        pagesVerification: PAGES_VERIFICATION_INPUT.describe("GitHub Pages verification value."),
         ...skipOtherAppsCheckInput,
       }),
       annotations: {
@@ -840,7 +826,7 @@ export function registerDeployTools(
           .string()
           .optional()
           .describe("GitHub Pages: the verification plan's hash."),
-        passwordLogins: PASSWORD_LOGINS_INPUT.describe("The same choice given to opscrew_plan."),
+        passwordLogins: PASSWORD_LOGINS_INPUT,
         publicImage: PUBLIC_IMAGE_INPUT,
         replaceTokens: REPLACE_TOKENS_INPUT,
         pagesVerification: PAGES_VERIFICATION_INPUT,

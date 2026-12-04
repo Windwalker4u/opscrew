@@ -33,13 +33,13 @@ export function registerBugReportTool(server: McpServer, deps: ResolvedMcpDeps):
     "opscrew_bug_report_publish",
     {
       title: "Publish a public OpsCrew bug report",
-      description: `Public write to ${BUG_REPORT_REPO}: publish one user-reviewed, redacted OpsCrew bug report (label: bug). Destination is fixed to ${BUG_REPORT_REPO}; requires the exact reviewHash from opscrew bug-report prepare.`,
+      description: `Public write to ${BUG_REPORT_REPO} (label: bug): publish a reviewed, redacted bug report with its prepare reviewHash.`,
       inputSchema: z.object({
         ...projectDirInput,
         account: z.string().trim().min(1),
         title: z.string().trim().min(1),
         reviewHash: z.string().trim().min(1),
-        draft: draftInputSchema,
+        draft: z.record(z.string(), z.unknown()),
         privateValues: z.array(z.string().min(1)).optional(),
       }),
       annotations: {
@@ -48,8 +48,22 @@ export function registerBugReportTool(server: McpServer, deps: ResolvedMcpDeps):
         openWorldHint: true,
       },
     },
-    ({ projectDir, account, title, reviewHash, draft, privateValues }) =>
+    ({ projectDir, account, title, reviewHash, draft: rawDraft, privateValues }) =>
       runTool(deps, "opscrew_bug_report_publish", projectDir, async (call) => {
+        const parsedDraft = draftInputSchema.safeParse(rawDraft);
+        if (!parsedDraft.success) {
+          const issues = parsedDraft.error.issues
+            .map((issue) => `${issue.path.join(".") || "draft"}: ${issue.message}`)
+            .join("; ");
+          throw new OpsCrewError(
+            "INVALID_INPUT",
+            `The bug report draft is invalid (${issues}). Nothing was published.`,
+            {
+              hint: "Pass the exact draft fields prepared by `opscrew bug-report prepare`.",
+            },
+          );
+        }
+        const draft = parsedDraft.data;
         if (draft.title !== undefined && normalizeTitle(draft.title) !== normalizeTitle(title)) {
           throw new OpsCrewError(
             "INVALID_INPUT",

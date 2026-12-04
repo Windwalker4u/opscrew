@@ -12,6 +12,9 @@ The plugin shares the same skills (`plugin/skills/`) and the same MCP tools as
 infrastructure change still waits for your approval of its exact plan hash inside OpsCrew's server
 or CLI, regardless of Antigravity's own command-execution policy.
 
+> **Coming from Gemini CLI:** Google retired Gemini CLI in favor of Antigravity CLI (`agy`).
+> Install the OpsCrew plugin in Antigravity with `agy plugin install` below instead.
+
 ## Install
 
 ### As an Antigravity plugin (skills + MCP server)
