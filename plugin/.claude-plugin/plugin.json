@@ -23,6 +23,7 @@
     "vultr",
     "scaleway",
     "upcloud",
+    "ionos",
     "cloudflare",
     "security",
     "supabase"

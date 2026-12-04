@@ -13,6 +13,7 @@ export const CLOUD_PROVIDER_IDS = [
   "vultr",
   "scaleway",
   "upcloud",
+  "ionos",
 ] as const;
 
 /** The id of a built-in cloud server provider. */
@@ -164,6 +165,20 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
     agentPolicy: {
       commands: ["upctl"],
       configDirs: ["upctl.yaml"],
+    },
+  },
+  {
+    contractVersion: 1,
+    id: "ionos",
+    order: 100,
+    defaultImage: "Ubuntu 24.04",
+    credentials: {
+      envPrefixes: ["IONOS"],
+      redaction: [],
+    },
+    agentPolicy: {
+      commands: ["ionosctl"],
+      configDirs: ["ionosctl"],
     },
   },
 ];

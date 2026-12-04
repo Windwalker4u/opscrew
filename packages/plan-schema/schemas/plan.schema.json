@@ -341,7 +341,8 @@
                 "linode",
                 "vultr",
                 "scaleway",
-                "upcloud"
+                "upcloud",
+                "ionos"
               ]
             },
             "mode": {
@@ -419,7 +420,8 @@
                     "linode",
                     "vultr",
                     "scaleway",
-                    "upcloud"
+                    "upcloud",
+                    "ionos"
                   ]
                 }
               },
@@ -1529,7 +1531,8 @@
                       "linode",
                       "vultr",
                       "scaleway",
-                      "upcloud"
+                      "upcloud",
+                      "ionos"
                     ]
                   },
                   "mode": {
@@ -4020,7 +4023,8 @@
                         "linode",
                         "vultr",
                         "scaleway",
-                        "upcloud"
+                        "upcloud",
+                        "ionos"
                       ]
                     },
                     "mode": {
@@ -4098,7 +4102,8 @@
                             "linode",
                             "vultr",
                             "scaleway",
-                            "upcloud"
+                            "upcloud",
+                            "ionos"
                           ]
                         }
                       },

@@ -15,6 +15,7 @@ an app yet.
 - [Deploy to Vultr](vultr.md)
 - [Deploy to Scaleway](scaleway.md)
 - [Deploy to UpCloud](upcloud.md)
+- [Deploy to IONOS Cloud](ionos.md)
 <!-- /opscrew:generated -->
 - [Deploy to Amazon Web Services (AWS)](aws.md)
 - [Deploy to Microsoft Azure](azure.md)
