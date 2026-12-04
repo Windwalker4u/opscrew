@@ -45,7 +45,7 @@
 
 ## Wave 2
 
-- [ ] T6103 Renderers name their template, and the guard test
+- [x] T6103 Renderers name their template, and the guard test
   - **Owns:** `packages/iac-templates/src/types.ts`, the renderers of research R1 in
     `packages/iac-templates/src/{workflow,check,hosting}/**`, a new
     `packages/iac-templates/src/markers/revisions.test.ts` and its recorded table.
