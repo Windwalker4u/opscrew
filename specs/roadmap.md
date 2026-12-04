@@ -1237,9 +1237,9 @@ feature, Gemini and the protocols open models are served through as runtimes for
 use a model (the Analyst and the Code-change agent). Placed after the Bitbucket adapter (062).
 
 **What it builds:**
-- **The plugin,** as 032 did for Codex: one copy of the skills and the deterministic MCP server
-  (`opscrew mcp`), packaged the way Gemini CLI loads extensions (and Antigravity, if it reads the
-  same), pinned to the release like the other plugins and bumped in `docs/releasing.md`'s step 6.
+- **The plugin:** dropped on 2026-12-03. Google retired Gemini CLI for consumers on 2026-06-18 in
+  favour of Antigravity CLI (Google Developers Blog, 2026-05-19), so the Gemini CLI extension was
+  removed before any release; Antigravity's own plugin is 051.
 - **A Gemini runtime** behind the `AgentRuntime` contract, like 044's: the Gemini API with
   `GEMINI_API_KEY`, and Vertex AI with the cloud's own login.
 - **Open models:** a runtime for the OpenAI-compatible Chat Completions API that most model servers
@@ -1250,8 +1250,7 @@ use a model (the Analyst and the Code-change agent). Placed after the Bitbucket 
   redaction, structured output validated with zod, spend in the cost ledger (a local model costs
   nothing, and the ledger says so) and `--max-budget` honoured.
 
-**Research first** (official sources only): how Gemini CLI and Antigravity install extensions,
-skills and MCP servers; the Gemini API's tool calling and structured output, its default model and
+**Research first** (official sources only): the Gemini API's tool calling and structured output, its default model and
 prices; which servers implement Chat Completions' tool calls and JSON output fully; and which
 open models handle OpsCrew's tool loop well enough to recommend, with design refusing or warning
 for a model too weak for the Code-change agent.
