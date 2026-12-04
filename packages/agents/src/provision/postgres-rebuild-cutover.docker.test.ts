@@ -313,6 +313,11 @@ it.skipIf(!enabled)(
           "SET ROLE app_runtime; SET enable_seqscan = off; SELECT tag FROM labels WHERE tag='čaša'",
         ),
       ).toBe("čaša");
+      expect(
+        sql(
+          "SET ROLE app_runtime; INSERT INTO labels(note_id, tag) VALUES (1, 'naïve') RETURNING id",
+        ),
+      ).toBe("4");
       for (const refused of [
         "SET ROLE app_runtime; INSERT INTO labels(note_id, tag) VALUES (1, 'čaša');",
         "SET ROLE app_runtime; INSERT INTO labels(note_id, tag) VALUES (1, '   ');",
@@ -320,11 +325,6 @@ it.skipIf(!enabled)(
       ]) {
         expect(trySql(refused).status, refused).not.toBe(0);
       }
-      expect(
-        sql(
-          "SET ROLE app_runtime; INSERT INTO labels(note_id, tag) VALUES (1, 'naïve') RETURNING id",
-        ),
-      ).toBe("4");
       expect(
         sql(
           [
@@ -401,7 +401,7 @@ it.skipIf(!enabled)(
       );
       const signature = () => shell(`final=${dbName}; ${databaseFingerprint('"$final"')}`);
       const intact = await signature();
-      sql("ALTER TABLE notes DROP CONSTRAINT notes_pkey");
+      sql("ALTER TABLE notes DROP CONSTRAINT notes_pkey CASCADE");
       expect(await signature()).not.toBe(intact);
     } finally {
       await remote.run("sh -s", {

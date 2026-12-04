@@ -4,6 +4,7 @@ import type { ApprovalRequest, RemoteExec } from "@opscrew/contracts";
 import { DEPLOY_PAUSED_VARIABLE, IMAGES } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema, postgresGenerationFolder } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
+import { generatedValuesFile } from "../shared/app-secrets";
 import { setDeployPause } from "../shared/deploy-pause";
 import {
   createProject,
@@ -93,6 +94,7 @@ async function setupProject(
     answer?: (req: ApprovalRequest) => boolean;
     remote?: RemoteExec;
     github?: FakeGitHub;
+    generatedGenerations?: Record<string, string> | null;
   } = {},
 ) {
   const created = await createProject(plan);
@@ -104,6 +106,15 @@ async function setupProject(
     runner: projectRunner(),
     approvalHandler: handler,
   });
+  const generations =
+    options.generatedGenerations === undefined
+      ? plan.deployment.postgresDataGenerations
+      : options.generatedGenerations;
+  if (generations !== null && generations !== undefined) {
+    const valuesPath = generatedValuesFile(deps);
+    await mkdir(dirname(valuesPath), { recursive: true });
+    await writeFile(valuesPath, JSON.stringify({ postgresDataGenerations: generations }), "utf8");
+  }
   const github = options.github ?? new FakeGitHub();
   return { ...created, deps, handler, github };
 }
@@ -418,5 +429,164 @@ describe("opscrew db retire-source (045)", () => {
       }),
     ).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
     expect(removed).toBe(false);
+  });
+
+  it("refuses before scanning or approval when generated_values.postgresDataGenerations is missing or mismatched", async () => {
+    const plan = migratedPlan();
+    let remoteCalled = false;
+    const remote: RemoteExec = {
+      host: "198.51.100.10",
+      async run() {
+        remoteCalled = true;
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    };
+    for (const generatedGenerations of [null, { db: "d".repeat(64) }] as const) {
+      const { deps, handler, github } = await setupProject(plan, {
+        remote,
+        generatedGenerations: generatedGenerations === null ? null : { ...generatedGenerations },
+      });
+      await expect(
+        retirePostgresSource(deps, {
+          services: { github, postgresRebuildRemote: async () => remote },
+        }),
+      ).rejects.toThrow(/verified PostgreSQL data generation recorded/i);
+      expect(handler.requests).toHaveLength(0);
+      expect(remoteCalled).toBe(false);
+    }
+  });
+
+  it("refuses before approval when a retained path is mounted by a running container", async () => {
+    const plan = migratedPlan();
+    const liveFolder = postgresGenerationFolder(plan.app.name, "db", GENERATION);
+    const retainedMount = `/srv/data/${plan.app.name}/db.original-${WINDOW}`;
+    const remote: RemoteExec = {
+      host: "198.51.100.10",
+      async run(_cmd, opts) {
+        const body = opts?.input ?? _cmd;
+        if (body.includes(".opscrew-postgres-release.json")) {
+          return { exitCode: 0, stdout: "absent\n", stderr: "" };
+        }
+        return {
+          exitCode: 0,
+          stdout: scanStdout(plan, { activeMounts: [liveFolder, retainedMount] }),
+          stderr: "",
+        };
+      },
+    };
+    const { deps, handler, github } = await setupProject(plan, { remote });
+    await expect(
+      retirePostgresSource(deps, {
+        services: { github, postgresRebuildRemote: async () => remote },
+      }),
+    ).rejects.toThrow(/currently mounted by a running container/i);
+    expect(handler.requests).toHaveLength(0);
+  });
+
+  it("refuses and deletes nothing when artifacts or live container drift between approval and removal", async () => {
+    const plan = migratedPlan();
+    let scans = 0;
+    let removed = false;
+    const remote: RemoteExec = {
+      host: "198.51.100.10",
+      async run(_cmd, opts) {
+        const body = opts?.input ?? _cmd;
+        if (body.includes(".opscrew-postgres-release.json")) {
+          return { exitCode: 0, stdout: "absent\n", stderr: "" };
+        }
+        if (body.includes("rm -rf --")) {
+          removed = true;
+          return { exitCode: 0, stdout: "retired 3\n", stderr: "" };
+        }
+        scans++;
+        return {
+          exitCode: 0,
+          stdout: scanStdout(
+            plan,
+            scans === 1
+              ? {}
+              : {
+                  artifacts: [
+                    { name: `db.original-${WINDOW}`, kind: "dir", sizeBytes: 524_288_001 },
+                    { name: "db.pgvector-17", kind: "dir", sizeBytes: 104_857_600 },
+                    { name: ".opscrew-rebuild-db.dump", kind: "file", sizeBytes: 26_214_400 },
+                  ],
+                },
+          ),
+          stderr: "",
+        };
+      },
+    };
+    const { deps, handler, github } = await setupProject(plan, { remote });
+    await expect(
+      retirePostgresSource(deps, {
+        services: { github, postgresRebuildRemote: async () => remote },
+      }),
+    ).rejects.toThrow(/changed after approval/i);
+    expect(handler.requests).toHaveLength(1);
+    expect(scans).toBe(2);
+    expect(removed).toBe(false);
+  });
+
+  it("surfaces the full plan-only details and hash without deleting anything", async () => {
+    const plan = migratedPlan();
+    const liveFolder = postgresGenerationFolder(plan.app.name, "db", GENERATION);
+    let removed = false;
+    const remote: RemoteExec = {
+      host: "198.51.100.10",
+      async run(_cmd, opts) {
+        const body = opts?.input ?? _cmd;
+        if (body.includes(".opscrew-postgres-release.json")) {
+          return { exitCode: 0, stdout: "absent\n", stderr: "" };
+        }
+        if (body.includes("rm -rf --")) {
+          removed = true;
+          return { exitCode: 0, stdout: "retired 3\n", stderr: "" };
+        }
+        return { exitCode: 0, stdout: scanStdout(plan), stderr: "" };
+      },
+    };
+    const captured: ApprovalRequest[] = [];
+    const created = await createProject(plan);
+    tempDirs.push(created.root);
+    const deps = await createTestPhaseDeps({
+      root: created.root,
+      env: { ...process.env, OPSCREW_HOME: join(created.root, ".home") },
+      runner: projectRunner(),
+      approvalHandler: {
+        async request(req) {
+          captured.push(req);
+          return {
+            approved: false,
+            approver: "user",
+            decidedAt: "2026-12-03T00:00:00.000Z",
+            reason: "Stopped before applying (--plan-only).",
+          };
+        },
+      },
+    });
+    const valuesPath = generatedValuesFile(deps);
+    await mkdir(dirname(valuesPath), { recursive: true });
+    await writeFile(
+      valuesPath,
+      JSON.stringify({ postgresDataGenerations: plan.deployment.postgresDataGenerations }),
+      "utf8",
+    );
+    const github = new FakeGitHub();
+
+    await expect(
+      retirePostgresSource(deps, {
+        services: { github, postgresRebuildRemote: async () => remote },
+      }),
+    ).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
+    expect(removed).toBe(false);
+    expect(captured).toHaveLength(1);
+    const planRequest = captured[0] as ApprovalRequest;
+    expect(planRequest.details).toContain(`Retire retained PostgreSQL rebuild artifacts for db`);
+    expect(planRequest.details).toContain(`Untouched: live generation ${liveFolder}`);
+    expect(planRequest.details).toContain(`/srv/data/${plan.app.name}/db.original-${WINDOW}`);
+    expect(planRequest.details).toContain(`Total disk space to reclaim: 625.0 MiB`);
+    expect(planRequest.details).toContain(`Source retirement hash: ${planRequest.planHash}`);
+    expect(planRequest.details).toContain("Typing db approves it.");
   });
 });

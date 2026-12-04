@@ -17,8 +17,8 @@
 
 ## Follow-ups (Issue `#76`)
 
-- [x] **T4508 — Snapshot-based rebuild, same-image trusted extension enablement, and source retirement**:
+- [ ] **T4508 — Snapshot-based rebuild, same-image trusted extension enablement, and source retirement**:
   - Snapshot-backed logical rebuild for adding `vector` to a populated stock PostgreSQL 17 service on one Linux Docker server with separate logins (online rehearsal, staged runtime under deploy pause, fenced source copy, cutover with ownership/RLS/index/constraint/sequence verification, cold restore).
   - Hash-approved same-image in-place enablement for trusted extensions (`postgres-enable-extension.ts`), checking `pg_available_extension_versions.trusted` dynamically on the running server and running `SET LOCAL ROLE app_owner; CREATE EXTENSION IF NOT EXISTS ... CASCADE;`.
   - Separate hash-approved `opscrew db retire-source [db]` CLI command (`postgres-rebuild-retire.ts`, `allowDestroy: true` + typed DB name) refusing while checkpoints/pauses are open or the new generation is not verified live.
-- [x] **T4509 — `postgis_topology` runtime grants**: Designed and implemented safe non-superuser grants on `topology` (`app_owner` DML + `topology_id_seq` usage, `app_runtime` read-only `SELECT` on `topology.topology` & `topology.layer`, neither role given `CREATE` on `topology`, applied in `loginsSetup`/`loginsGrants`/`loginsLoad` and verified in `loginsCheck`), re-enabled `postgis_topology` in `@opscrew/plan-schema`, and added Docker test coverage in `postgres-extensions.docker.test.ts`.
+- [ ] **T4509 — `postgis_topology` runtime grants**: Designed and implemented safe non-superuser grants on `topology` (`app_owner` DML + `topology_id_seq` usage, `app_runtime` read-only `SELECT` on `topology.topology` & `topology.layer`, neither role given `CREATE` on `topology`, applied in `loginsSetup`/`loginsGrants`/`loginsLoad` and verified in `loginsCheck`), re-enabled `postgis_topology` in `@opscrew/plan-schema`, and added Docker test coverage in `postgres-extensions.docker.test.ts`.

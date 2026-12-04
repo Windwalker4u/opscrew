@@ -17,7 +17,7 @@
  *   container.
  */
 import type { RemoteExec } from "@opscrew/contracts";
-import { canonicalJson, errorMessage, OpsCrewError, sha256Hex } from "@opscrew/core";
+import { canonicalJson, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { appDir, IMAGES, shellQuote } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
@@ -32,6 +32,8 @@ import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { againCommand } from "../replica/rebuild";
 import { withoutData } from "../retarget/server-ops";
+import { readStrict } from "../rotate/values-pending";
+import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { deployPauseOf } from "../shared/deploy-pause";
 import { requireGitRepo } from "../shared/github";
 import { hasDeployment, serverRemote } from "../shared/server-address";
@@ -215,7 +217,7 @@ export function retireScanScript(app: string, service: string, generation: strin
     "for entry in /scan/* /scan/.*; do",
     '  [ -e "$entry" ] || continue',
     '  [ ! -L "$entry" ] || continue',
-    '  base="${entry#/scan/}"',
+    `  base="\${entry#/scan/}"`,
     '  [ "$base" != "." ] && [ "$base" != ".." ] || continue',
     matcher,
     '  if [ -d "$entry" ]; then kind=dir; else kind=file; fi',
@@ -566,6 +568,16 @@ export async function retirePostgresSource(
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `${service.name} runs on extra server ${service.server}, and PostgreSQL source retirement covers the app server only. Nothing was changed.`,
+    );
+  }
+  const kept = (await readStrict(generatedValuesFile(deps), GeneratedValuesSchema)) ?? {};
+  if (kept.postgresDataGenerations?.[service.name] !== generation) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `This machine has no matching verified PostgreSQL data generation recorded for ${service.name} in local generated values. OpsCrew deletes nothing until the cutover generation has been verified locally. Nothing was changed.`,
+      {
+        hint: `Run \`${RETIRE_COMMAND}\` from the machine that completed the PostgreSQL cutover (or recover the environment's local generated values first).`,
+      },
     );
   }
 

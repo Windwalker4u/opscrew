@@ -238,7 +238,7 @@ export async function postgresExtensionsStep(
               },
             );
           }
-          off = ` OpsCrew can enable trusted extensions in place on ${service.name} only when ${enableReasons.join("; ")}.`;
+          off = ` OpsCrew can enable trusted extensions in place on ${service.name} only on a narrow path, and ${enableReasons.join("; ")}.`;
         } else {
           const reasons = rebuildRefusals(plan, change, { ownerKept, others: 0 });
           if (reasons.length === 0) return postgresRebuildStep(plan, change, o.rebuild);

@@ -353,15 +353,27 @@ After a `pgvector` cutover has been live and your retention policy allows reclai
 run `npx opscrew db retire-source` (or `npx opscrew db retire-source <db>` when an app has more
 than one migrated database):
 
-1. Run `npx opscrew db retire-source --plan-only`. OpsCrew verifies that no rebuild checkpoint or
-   deploy pause is open and that the new generation container is running the pinned `pgvector`
-   image, mounting its verified generation folder, and passing `pg_isready`. It then lists every
-   retained pre-cutover folder and dump archive, its measured size, the total reclaimable disk
-   space, and the source retirement hash, changing nothing.
+1. Run `npx opscrew db retire-source --plan-only`. OpsCrew verifies that this machine's local
+   generated values record the matching verified generation, that no rebuild checkpoint or deploy
+   pause is open, and that the new generation container is running the pinned `pgvector` image,
+   mounting its verified generation folder, and passing `pg_isready`. It then lists every retained
+   pre-cutover folder and dump archive, its measured size, the total reclaimable disk space, and
+   the source retirement hash, changing nothing.
 2. Approve the permanent removal in a terminal by typing the database name (or in a script with
    `npx opscrew db retire-source --approve <hash> --confirm <db>`). OpsCrew re-verifies the live
-   database and removes only the approved retained paths, leaving the live generation folder and
-   source fence intact.
+   database and removes only the approved retained paths.
+
+What `retire-source` removes and what stays untouched:
+
+- **Standard layout (`/srv/data/<app>/`):** removes retained pre-cutover folders (`<db>.original-<hash>`),
+  rehearsal candidate folders (`<db>.pgvector-17`), and dump archives (`.opscrew-rebuild-<db>.dump`).
+  The live generation folder (`<db>.pgvector-17-<generation>`) and the `<db>` source fence marker
+  stay untouched.
+- **Private layout (`/srv/data/.opscrew-rebuild.<app>.<db>/`):** removes the rehearsal and cutover
+  working artifacts inside that private folder (`data`, `source.dump`, `receipt`, `identity`,
+  `container`, `archive.sha256`, `cutover-*`, `window-*`, and `returned-*`). The live generation
+  folder (`live-<generation>`) and the fenced host-owned original directory at
+  `/srv/data/<app>/<db>` stay untouched.
 
 ## A connection pooler for PHP apps
 

@@ -102,18 +102,29 @@ function probeOutput(
   return `${lines.join("\n")}\n`;
 }
 
+function requirePostgres(plan: DeployPlan) {
+  const service = plan.services.find((s) => s.kind === "postgres");
+  if (service === undefined) throw new Error("Expected a postgres service in test plan.");
+  return service;
+}
+
+function requireFacts(look: ReturnType<typeof parseEnableProbe>) {
+  if (look.facts === undefined) throw new Error("Expected parsed probe facts in test.");
+  return look.facts;
+}
+
 describe("same-image trusted PostgreSQL extension enablement (045)", () => {
   it("classifies additive same-image changes vs image switches and removals", () => {
-    const stock = makePlan({ logins: "separate", extensions: ["pg_trgm"] }).services.find(
-      (s) => s.kind === "postgres",
-    )!;
-    const vec = makePlan({ logins: "separate", extensions: ["vector", "pg_trgm"] }).services.find(
-      (s) => s.kind === "postgres",
-    )!;
-    const geo = makePlan({
-      logins: "separate",
-      extensions: ["postgis", "postgis_raster"],
-    }).services.find((s) => s.kind === "postgres")!;
+    const stock = requirePostgres(makePlan({ logins: "separate", extensions: ["pg_trgm"] }));
+    const vec = requirePostgres(
+      makePlan({ logins: "separate", extensions: ["vector", "pg_trgm"] }),
+    );
+    const geo = requirePostgres(
+      makePlan({
+        logins: "separate",
+        extensions: ["postgis", "postgis_raster"],
+      }),
+    );
 
     expect(
       isSameImageExtensionAddition({ service: stock, recorded: [], planned: ["pg_trgm"] }),
@@ -182,7 +193,7 @@ describe("same-image trusted PostgreSQL extension enablement (045)", () => {
 
   it("generates transactional SET LOCAL ROLE app_owner DDL with dynamic trust re-check and extensionsCheck", () => {
     const plan = makePlan({ logins: "separate", extensions: ["pgcrypto", "pg_trgm"] });
-    const service = plan.services.find((s) => s.kind === "postgres")!;
+    const service = requirePostgres(plan);
     const look = parseEnableProbe(
       "db",
       probeOutput({
@@ -196,7 +207,7 @@ describe("same-image trusted PostgreSQL extension enablement (045)", () => {
       change: { service, recorded: ["pgcrypto"], planned: ["pgcrypto", "pg_trgm"] },
       added: ["pg_trgm"],
       planned: ["pg_trgm", "pgcrypto"],
-      facts: look.facts!,
+      facts: requireFacts(look),
     });
     expect(script).toContain("BEGIN;");
     expect(script).toContain("pg_available_extension_versions");
@@ -433,7 +444,7 @@ describe("same-image trusted PostgreSQL extension enablement (045)", () => {
 
   it("checks static refusals cleanly", () => {
     const plan = makePlan({ logins: undefined, extensions: ["pg_trgm"] });
-    const service = plan.services.find((s) => s.kind === "postgres")!;
+    const service = requirePostgres(plan);
     const reasons = enableExtensionRefusals(
       plan,
       { service, recorded: [], planned: ["pg_trgm"] },
@@ -447,7 +458,7 @@ describe("same-image trusted PostgreSQL extension enablement (045)", () => {
         change: { service, recorded: [], planned: ["pg_trgm"] },
         added: ["pg_trgm"],
         planned: ["pg_trgm"],
-        facts: parseEnableProbe("db", probeOutput()).facts!,
+        facts: requireFacts(parseEnableProbe("db", probeOutput())),
       }).hash,
     ).toMatch(/^[0-9a-f]{64}$/);
   });
