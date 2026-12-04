@@ -16,8 +16,10 @@ Adding `options.extensions` on a PostgreSQL service lets an app declare the exte
 In `0.2.12`, extensions are set up **at database creation only** (no in-place image switch):
 - `CREATE EXTENSION` runs as superuser before `loginsSetup` transfers schema ownership to `app_owner`, avoiding running third-party extension DDL inside an `app_owner`-controlled schema (ADR 0037) and avoiding PostgreSQL's `ERROR: invalid collation version change` when changing from Alpine musl (`datcollversion IS NULL`) to Debian glibc.
 - `provision` records each database's extension set in `generated_values.json`. Any attempt to add or remove extensions on a database that already has data (`neverRan`) is refused before anything changes.
-- `postgis_topology` is deferred past `0.2.12` (until `topology.CreateTopology()` grants are designed). Supported PostGIS extensions in `0.2.12`: `postgis`, `postgis_raster`, `postgis_sfcgal`.
-- Rebuilding an existing database via snapshot into a fresh volume on a new image is tracked as a follow-up task in `tasks.md`, outside `0.2.12`.
+- `postgis_topology` is supported alongside `postgis`, `postgis_raster`, and `postgis_sfcgal` with safe non-superuser grants under `logins: separate` (T4509).
+- Existing databases support:
+  - hash-approved in-place enablement of same-image trusted extensions (verified dynamically via `pg_available_extension_versions.trusted`) executed as `app_owner`;
+  - hash-approved snapshot-backed logical rebuild from stock PostgreSQL 17 to `pgvector/pgvector` (T4508), plus `opscrew db retire-source [db]` for separately approved post-cutover cleanup of retained folders and archives.
 
 ## User Scenarios & Testing
 
