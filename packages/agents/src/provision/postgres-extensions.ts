@@ -22,8 +22,13 @@ import type { PhaseDeps } from "../context";
 import { requirePostgisArch } from "../design/postgres-extensions";
 import { readStrict } from "../rotate/values-pending";
 import { planFile } from "../runners/words";
-import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
+import { changeGenerated, GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { hasDeployment } from "../shared/server-address";
+import {
+  enableExtensionRefusals,
+  isSameImageExtensionAddition,
+  postgresEnableExtensionStep,
+} from "./postgres-enable-extension";
 import type { LoginsSnapshot } from "./postgres-logins";
 import {
   type PostgresRebuild,
@@ -208,17 +213,37 @@ export async function postgresExtensionsStep(
   if (blocked.length === 1) {
     const [only] = blocked;
     if (only !== undefined) {
-      // T4508: the supported image change gets a separately approved rebuild.
+      // T4508: same-image trusted extensions can be enabled in place as `app_owner`;
+      // supported stock -> pgvector image switches get a separately approved rebuild.
       const service = plan.services.find((each) => each.name === only.name);
       let off = "";
       if (service !== undefined && o.rebuild !== undefined) {
         const change = { service, recorded: only.recorded, planned: only.planned };
-        const reasons = rebuildRefusals(plan, change, {
-          ownerKept: kept.services?.[service.name]?.[POSTGRES_OWNER_SECRET] !== undefined,
-          others: 0,
-        });
-        if (reasons.length === 0) return postgresRebuildStep(plan, change, o.rebuild);
-        off = rebuildOffHint(change, reasons);
+        const ownerKept = kept.services?.[service.name]?.[POSTGRES_OWNER_SECRET] !== undefined;
+        if (isSameImageExtensionAddition(change)) {
+          const enableReasons = enableExtensionRefusals(plan, change, { ownerKept, others: 0 });
+          if (enableReasons.length === 0) {
+            return postgresEnableExtensionStep(
+              plan,
+              change,
+              o.rebuild,
+              async (serviceName, enabledExtensions) => {
+                await changeGenerated(deps, (values) => ({
+                  ...values,
+                  postgresExtensions: {
+                    ...GeneratedValuesSchema.parse(values).postgresExtensions,
+                    [serviceName]: [...enabledExtensions].sort(),
+                  },
+                }));
+              },
+            );
+          }
+          off = ` OpsCrew can enable trusted extensions in place on ${service.name} only on a narrow path, and ${enableReasons.join("; ")}.`;
+        } else {
+          const reasons = rebuildRefusals(plan, change, { ownerKept, others: 0 });
+          if (reasons.length === 0) return postgresRebuildStep(plan, change, o.rebuild);
+          off = rebuildOffHint(change, reasons);
+        }
       }
       throw new OpsCrewError(
         "INVALID_INPUT",

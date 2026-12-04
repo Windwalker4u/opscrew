@@ -455,11 +455,12 @@ describe("the PostgreSQL rebuild's plan (T4508)", () => {
       [makePlan(), keptValues({ owner: false, recorded: [] }), /separate logins yet/],
       [makePlan({ version: "16" }), keptValues({ recorded: [] }), /PostgreSQL 16/],
       [makePlan({ pooler: true }), keptValues({ recorded: [] }), /PgBouncer/],
-      [makePlan({ extensions: ["pg_trgm"] }), keptValues({ recorded: [] }), /^((?!rebuild).)*$/s],
-      // Already on the pgvector image.
+      // Switching to PostGIS is an image switch not covered by the pgvector rebuild.
+      [makePlan({ extensions: ["postgis"] }), keptValues({ recorded: [] }), /^((?!rebuild).)*$/s],
+      // Already on PostGIS (not the stock PostgreSQL image) switching to vector.
       [
-        makePlan({ extensions: ["vector", "pg_trgm"] }),
-        keptValues({ recorded: ["vector"] }),
+        makePlan({ extensions: ["vector"] }),
+        keptValues({ recorded: ["postgis"] }),
         /doesn't run the stock PostgreSQL image/,
       ],
       [
