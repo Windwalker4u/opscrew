@@ -83,6 +83,7 @@ import {
   storageDrift,
 } from "./infra";
 import type { DriftOptions, DriftReport, PortainerDifference } from "./types";
+import { workflowDrift } from "./workflow";
 
 /** Said when the plan has no Cloudflare root and the state holds nothing either. */
 const NO_CLOUDFLARE_NOTE =
@@ -696,6 +697,11 @@ export async function portainerDrift(
     )),
   );
 
+  const workflows = await workflowDrift(deps, current, { github: github.api }, undefined, {
+    owner: github.owner,
+    repo: github.repo,
+  });
+
   return finishDriftReport(deps, plan, {
     drift,
     pending,
@@ -714,6 +720,7 @@ export async function portainerDrift(
       })),
     },
     ...(cloudflareRules !== undefined ? { cloudflareRules } : {}),
+    ...(workflows !== undefined ? { workflows } : {}),
     engine: engine.info,
     provider: "portainer",
     notes,
