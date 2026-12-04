@@ -41,8 +41,9 @@ Nothing is posted until you approve the exact report.
   is allowed; the plugin then makes no offer.
 - **Codex:** Codex's default sandbox has no network, so the agent asks your permission to run `gh`
   outside it. If you decline, no offer is made. Codex asks again when the report is posted.
-- **Google Antigravity:** commands run under Antigravity's usual permissions, and posting shows its
-  tool-permission dialog with the report.
+- **Google Antigravity:** commands run under Antigravity's usual permissions. You review the
+  redacted report in the agent's approval block first; posting then opens Antigravity's MCP
+  tool-permission dialog showing the draft and any private values passed to the tool.
 
 ## The account it remembers
 

@@ -178,6 +178,14 @@ describe("the Google Antigravity plugin (051)", () => {
       expect(gateErrs).toContainEqual(
         expect.stringMatching(/references\/bug-reporting\.md: limits a flow to one app/),
       );
+      await writeFile(
+        bugFile,
+        `${origBug}\nSkip this flow if not running in\nGoogle Antigravity.\n`,
+      );
+      const skipGateErrs = (await validatePlugin(tempRoot)).errors;
+      expect(skipGateErrs).toContainEqual(
+        expect.stringMatching(/references\/bug-reporting\.md: limits a flow to one app/),
+      );
       await writeFile(bugFile, origBug);
       expect((await validatePlugin(tempRoot)).errors).toEqual([]);
     });

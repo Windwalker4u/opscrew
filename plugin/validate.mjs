@@ -19,8 +19,11 @@ export const REQUIRED_DEPLOY_REFERENCES = [
   "references/day2-and-operations.md",
   "references/bug-reporting.md",
 ];
-/** A line limiting a flow to one of the apps that load the shared skills. */
-const APP_GATE = /\bonly in (google )?(antigravity|claude code|codex|gemini cli)\b/i;
+/** Patterns limiting a flow to one of the apps that load the shared skills (060 SC-6002). */
+const APP_GATES = [
+  /\bonly in (google )?(antigravity|claude code|codex)\b/i,
+  /\bnot running in (google )?(antigravity|claude code|codex)\b/i,
+];
 
 /**
  * Validates the OpsCrew plugin checkout at `repoRoot`. Returns a list of error strings (empty when
@@ -154,9 +157,9 @@ export async function validatePlugin(repoRoot = defaultRepoRoot) {
     const mdFiles = readdirSync(skillRoot, { recursive: true }).filter((f) => f.endsWith(".md"));
     for (const rel of mdFiles) {
       const text = readFileSync(join(skillRoot, rel), "utf8").replace(/\s+/g, " ");
-      if (APP_GATE.test(text)) {
+      if (APP_GATES.some((pattern) => pattern.test(text))) {
         errors.push(
-          `skills/${skill}/${rel.replace(/\\/g, "/")}: limits a flow to one app ("Only in <app>"); every app loads this skill`,
+          `skills/${skill}/${rel.replace(/\\/g, "/")}: limits a flow to one app; every app loads this skill`,
         );
       }
     }
