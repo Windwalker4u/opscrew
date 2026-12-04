@@ -101,8 +101,13 @@ function nicFirewallRules({ values }: PlannedResourceJson): PlannedFirewallRule[
   ];
 }
 
+/** The NIC firewall's directions that filter incoming traffic; absent is IONOS's INGRESS. */
+const INCOMING_FIREWALL_TYPES = new Set([undefined, null, "INGRESS", "BIDIRECTIONAL"]);
+
 /**
- * True when the server's NIC has its firewall on and one of `firewalls` is a rule on the server:
+ * True when the server's NIC has its firewall on, filtering incoming traffic (an EGRESS firewall
+ * filters only outgoing traffic, so every incoming port stays open), and one of `firewalls` is a
+ * rule on the server:
  * by the server's id once both are known, or by the rule's reference to it in the configuration.
  * A NIC without `firewall_active` lets everything in.
  */
@@ -113,7 +118,13 @@ function nicFirewallAttached(
 ): boolean {
   const nics = Array.isArray(server.values.nic) ? server.values.nic : [];
   const active =
-    nics.length > 0 && nics.every((nic) => isRecord(nic) && nic.firewall_active === true);
+    nics.length > 0 &&
+    nics.every(
+      (nic) =>
+        isRecord(nic) &&
+        nic.firewall_active === true &&
+        INCOMING_FIREWALL_TYPES.has(nic.firewall_type as string | null | undefined),
+    );
   if (!active) return false;
   const id = server.values.id;
   if (typeof id === "string" && firewalls.some(({ values }) => values.server_id === id)) {
@@ -133,7 +144,7 @@ const SECOPS: ProviderSecOps = {
   attached: nicFirewallAttached,
   attachedText: "The server's IONOS Cloud NIC firewall is active, with OpsCrew's rules.",
   unattachedText:
-    "The server's NIC firewall is off, or none of OpsCrew's firewall rules is on it, so IONOS would let every port be reached from the internet. Run `opscrew provision` again: it writes the server's module with the firewall on and its rules.",
+    "The server's NIC firewall is off, or filtering outgoing traffic only, or none of OpsCrew's firewall rules is on it, so IONOS would let every port be reached from the internet. Run `opscrew provision` again: it writes the server's module with the firewall on and its rules.",
   keylessText:
     "The server has no SSH key; IONOS needs one (or a password, which OpsCrew never sets) to create a Linux server. Add the deploy key.",
   backupsText:
@@ -151,16 +162,17 @@ export const definition: CloudProviderDefinition = {
   sizeNoun: "size",
   consoleUrl: DCD_URL,
   accountUrl: DCD_URL,
-  // IONOS Cloud's own "Try now" link (cloud.ionos.com, read 2026-12-03). It sells to businesses
-  // only, so the page may offer a consultation rather than an account at once.
-  signupUrl: "https://cloud.ionos.com/compute/sign-up",
+  // IONOS Cloud has no self-service sign-up: it sells to businesses only, and its old sign-up
+  // address now leads to this consultation request (the lead on #139, 2026-12-04).
+  signupUrl: "https://cloud.ionos.com/product-consultation",
   pricingUrl: "https://cloud.ionos.com/prices",
   credentials: {
     envVars: Object.values(IONOS_ENV),
     labels: { [IONOS_ENV.token]: "IONOS Cloud token" },
     mode: "any",
     createUrl: IONOS_CREDENTIALS.createUrl,
-    // IONOS documents no format for its tokens.
+    // IONOS documents no format for its tokens. They are JWTs, whose shape core's built-in `jwt`
+    // rule masks; the client also registers the exact token with the redactor.
     tokenRules: [],
     envPrefixes: declaration.credentials.envPrefixes,
     apiPattern: /api\.ionos\.com|cloudapi\/v6|ionoscloud_/i,

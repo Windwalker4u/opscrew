@@ -1,7 +1,7 @@
 {
   "contractVersion": 1,
   "id": "ionos",
-  "order": 90,
+  "order": 100,
   "defaultImage": "Ubuntu 24.04",
   "credentials": {
     "envPrefixes": ["IONOS"],

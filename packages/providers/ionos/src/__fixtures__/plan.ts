@@ -7,6 +7,8 @@ export interface IonosPlanOptions {
   module?: string;
   /** The NIC's `firewall_active`; absent leaves it out of the NIC, as a module that never set it. */
   firewallActive?: boolean;
+  /** The NIC's `firewall_type`; `null` leaves it out (IONOS then filters incoming traffic). */
+  firewallType?: string | null;
   /** The networks the module's SSH rules come from (`ssh_allowed_cidrs`, IPv4 only). */
   sshCidrs?: string[];
   /** The networks the module's web rules come from (`http_allowed_cidrs`, IPv4 only). */
@@ -78,7 +80,7 @@ export function ionosPlanJson(options: IonosPlanOptions = {}): unknown {
     dhcp: true,
     dhcpv6: null,
     firewall: [],
-    firewall_type: "INGRESS",
+    ...(options.firewallType === null ? {} : { firewall_type: options.firewallType ?? "INGRESS" }),
     name: "public",
     security_groups_ids: [],
     ...(options.firewallActive === undefined ? {} : { firewall_active: options.firewallActive }),

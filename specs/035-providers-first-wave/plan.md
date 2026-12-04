@@ -461,7 +461,8 @@ stay on the user's computer.
 
 ### 13. The IONOS Cloud package (`packages/providers/ionos`, `@opscrew/provider-ionos`)
 
-IONOS Cloud is the sixth, `ionos`, stacked on Kamatera's branch. It needs **no contract change**:
+IONOS Cloud is `ionos`, a provider package in ADR 0041's shape (`035-ionos-pkg`, into `main`, after
+UpCloud). It needs **no contract change**:
 its Terraform provider is the vendor's (`ionos-cloud/ionoscloud`, pinned `~> 6.7.42`) and covers
 the data centre, the server, its disk, its NIC and the NIC's firewall rules (R5 §2).
 
@@ -475,9 +476,9 @@ the data centre, the server, its disk, its NIC and the NIC's firewall rules (R5 
   - **Errors:** the body is `{ httpStatus, messages: [{ errorCode, message }] }` (R5 §10); a 401 says
     the token is wrong or expired and how to make one; a 403 names the missing privilege; a 422 or
     a limit names it and says support raises it; a 429 waits on reads only; no `post` is retried.
-- **`static-prices.ts`**: the EUR price list v2026-10-29 (R5 §7): vCPU 0.012 an hour, RAM 0.002 a GB
-  an hour, Essential disk 0.04 a GB per 30 days, snapshot 0.04 a GB per 30 days, 2 TB of traffic a
-  month per contract then 0.030 a GB. The sizes (decision 16), each with its hourly price and the
+- **`static-prices.ts`**: the EUR price list v2026-12-01, the same prices as v2026-10-29 (R5 §7): vCPU 0.012 an hour, RAM 0.002 a GB
+  an hour, Essential disk 0.04 a GB per 30 days, snapshot 0.04 a GB per 30 days, 2 TB (2048 GB) of
+  traffic a month per contract then 0.030 a GB. The sizes (decision 16), each with its hourly price and the
   730-hour figure, the disk counted at 730/720 of its 30-day price:
   - `vcpu-1-2` (1 vCPU, 2 GB, 40 GB), `vcpu-2-4` (2, 4 GB, 80 GB), `vcpu-4-8` (4, 8 GB, 160 GB),
     `vcpu-2-8` (2, 8 GB, 80 GB), `vcpu-4-16` (4, 16 GB, 160 GB).
@@ -503,10 +504,12 @@ the data centre, the server, its disk, its NIC and the NIC's firewall rules (R5 
   - `snapshots: { kind: "per-gb", … }` at 0.04 a GB, `serverSnapshotsOutliveServer: true`;
   - `deleteProtection: false`, `resize: false`, `removal: { kind: "delete" }`;
   - `firewallResourceType: "ionoscloud_firewall"`, with SecOps's `rules` and `attached` reading
-    the planned rules and the NIC's `firewall_active` (decision 17);
+    the planned rules and the NIC's `firewall_active` and `firewall_type`: absent, `INGRESS` or
+    `BIDIRECTIONAL`, since an `EGRESS` firewall leaves every incoming port open (decision 17);
   - `lifecycleIgnored` with the server's `image_name` and `ssh_keys` and the disk's `user_data`,
     which IONOS can't change after creation;
-  - `tokenRules: []`, `envPrefixes: ["IONOS"]`;
+  - `tokenRules: []` (core's built-in `jwt` rule masks the token's shape), `envPrefixes` from the
+    declaration;
   - the regions of decision 15, with their notes;
   - `unavailable` and `serverLimit` patterns from IONOS's words, unverified until the live pass;
   - every text in plain English, and the destroy texts say the data centre goes with everything in
@@ -519,16 +522,22 @@ the data centre, the server, its disk, its NIC and the NIC's firewall rules (R5 
   - `ionoscloud_server` (`type = "VCPU"`, the size's cores and RAM, a label with the app), its boot
     volume (Essential, the size's disk, `user_data` = the cloud-config, base64-encoded if the
     provider doesn't encode it, which the implementer reads in the provider's source), `ssh_keys`
-    with the deploy key, and its NIC on the LAN with `dhcp = true` and `firewall_active = true`;
+    with the deploy key, and its NIC on the LAN with `dhcp = true`, `firewall_active = true` and
+    `firewall_type = "INGRESS"`;
   - one `ionoscloud_firewall` per allowed IPv4 network and port (`for_each`), never an inline list
     (R5 §2); the server has no IPv6, so IPv6 networks are left out of the rules;
   - the outputs the other modules have; `server_id` is `<datacenter id>/<server id>`.
 
-### 14. IONOS's id joins the lists, and its variables never reach the agent (lead)
+### 14. IONOS's id joins the lists, and its variables never reach the agent
 
-`ionos` in `ProviderId`, `VpsProviderId`, `VpsProviderSchema`, `DEFAULT_IMAGES`, `CLOUD_PROVIDERS`
-(after `kamatera`), the plugin's credential lists and the lockfile, as for Kamatera.
-`packages/core/src/env.ts` gains `IONOS_` among the prefixes the agent never gets.
+No list is edited by hand (ADR 0041). `packages/providers/ionos/declaration.json` gives the id,
+`order` 100 (after UpCloud's 90), the default image, `envPrefixes: ["IONOS"]` and the agent's
+blocked command `ionosctl` and folder `~/.config/ionosctl`. `pnpm install && pnpm gen:providers &&
+pnpm install && pnpm gen:providers` writes the contracts' and registry's generated lists, the plan
+schemas, both plugin manifests, the guide's and README's generated blocks and the lockfile; core
+reads the prefixes from there, so the agent never gets `IONOS_*`. `~/.ionos`, the SDK's and
+Terraform provider's own folder, can't be declared yet; the lead adds `agentPolicy.homeDirs` after
+this merges, and IONOS then declares `.ionos` (#139).
 
 ### 15. The guide, the plugin, the live pass, and the tests (IONOS Cloud)
 
@@ -625,7 +634,11 @@ the data centre, the server, its disk, its NIC and the NIC's firewall rules (R5 
     Dedicated Core is dearer; neither is offered now.
 17. **The NIC firewall, not a security group.** It is documented, its Terraform resource is read,
     and an active firewall with no rule blocks everything (R5 §4), which fails closed. Security
-    groups' resource names are unverified.
+    groups' resource names are unverified. Its type is `INGRESS`, and SecOps refuses an `EGRESS`
+    one. **If the live pass finds it stateless** (replies to the server's own outbound traffic
+    blocked, so apt and image pulls hang), the fix is never to open ephemeral ports: switch to a
+    Network Security Group, which IONOS documents as stateful (`security_groups_ids` on the server,
+    in the pinned provider) (the lead on #139, 2026-12-04).
 18. **EUR.** The contract holds one currency per provider; IONOS CLOUD GmbH's list is in EUR. A US
     contract pays in USD, which design and the guide say; a currency per account is a later
     contract change if users ask.

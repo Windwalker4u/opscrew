@@ -107,7 +107,9 @@ rule per allowed network and port:
   nothing in, so the server is never open while the rules are made.
 - **Incoming traffic only.** Outgoing traffic isn't filtered.
 - **IPv4 only.** The server has no IPv6 address, so the rules hold IPv4 networks only, and IPv6
-  networks you allow are left out.
+  networks you allow are left out. If you allow SSH only from IPv6 networks, the server gets no SSH
+  rule, and `npx opscrew provision` can't reach it: allow at least one IPv4 network, such as your
+  own address.
 - **Changed in place.** Each rule is its own resource, so a change to the networks you allow
   changes only the rules concerned at the next `npx opscrew provision`.
 - **Checked:** `npx opscrew secure` fails when the firewall is off or none of OpsCrew's rules is on
@@ -128,7 +130,7 @@ server on its own, and OpsCrew offers these five. Each has at least 40 GB of dis
 design asks for at least. An app with a PostgreSQL database needs 60 GB, so on IONOS it gets at
 least a `vcpu-2-4`.
 
-- **Before VAT,** from IONOS CLOUD GmbH's EUR price list, version v2026-10-29. IONOS has no price
+- **Before VAT,** from IONOS CLOUD GmbH's EUR price list, version v2026-12-01. IONOS has no price
   API, so design shows this dated table and says so. OpsCrew checks it against IONOS's list before
   each release.
 - **What each price holds:** the vCPUs (0.012 EUR an hour each), the memory (0.002 EUR a GB an

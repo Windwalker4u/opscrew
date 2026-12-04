@@ -32,7 +32,7 @@ const REGIONS = ["eu-central", "eu-north", "us-east", "us-west", "ap-southeast"]
 const DCD_URL = "https://dcd.ionos.com/";
 const PRICING_URL = "https://cloud.ionos.com/prices";
 /** IONOS Cloud's own "Try now" link on cloud.ionos.com. */
-const SIGNUP_URL = "https://cloud.ionos.com/compute/sign-up";
+const SIGNUP_URL = "https://cloud.ionos.com/product-consultation";
 /** Nothing in a unit test reaches the network. */
 const offline: FetchLike = () => Promise.reject(new Error("no request in this test"));
 
@@ -755,6 +755,16 @@ describe("IONOS Cloud's security checks", () => {
       expect(findings.attached, String(firewallActive)).toBe(false);
     }
     expect(secops.unattachedText).toContain("every port");
+  });
+
+  it("fail a plan whose NIC firewall filters outgoing traffic only, and pass the incoming ones", () => {
+    const egress = secopsFindings(ionosPlanJson({ firewallActive: true, firewallType: "EGRESS" }));
+    expect(egress.attached).toBe(false);
+    expect(secops.unattachedText).toContain("filtering outgoing traffic only");
+    for (const firewallType of ["INGRESS", "BIDIRECTIONAL", null]) {
+      const findings = secopsFindings(ionosPlanJson({ firewallActive: true, firewallType }));
+      expect(findings.attached, String(firewallType)).toBe(true);
+    }
   });
 
   it("fail a plan that opens SSH to everyone", () => {

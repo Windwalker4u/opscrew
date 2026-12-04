@@ -78,7 +78,7 @@ describe("IonosCatalog offers", () => {
   });
 
   it("keeps the list's rates, its date and the month's hours", () => {
-    expect(STATIC_PRICES_AS_OF).toBe("2026-10-29T00:00:00.000Z");
+    expect(STATIC_PRICES_AS_OF).toBe("2026-12-01T00:00:00.000Z");
     expect(HOURS_A_MONTH).toBe(730);
     expect(HOURS_PER_30_DAYS).toBe(720);
     expect(STATIC_RATES).toEqual({
@@ -89,7 +89,7 @@ describe("IonosCatalog offers", () => {
       snapshotGbPer30Days: 0.04,
       trafficPerGbOver: 0.03,
     });
-    expect(TRAFFIC_INCLUDED_GB_A_MONTH).toBe(2000);
+    expect(TRAFFIC_INCLUDED_GB_A_MONTH).toBe(2048);
     expect(STATIC_SIZES.map((s) => s.id)).toEqual(SIZES.map(([id]) => id));
   });
 

@@ -8,7 +8,7 @@ describe("IONOS Cloud's declaration", () => {
     expect(declaration).toEqual({
       contractVersion: 1,
       id: "ionos",
-      order: 90,
+      order: 100,
       defaultImage: "Ubuntu 24.04",
       // No token format of its own: IONOS documents none, and a JWT is already masked by core's
       // generic rule; the client registers the exact value with the redactor.
