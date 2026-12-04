@@ -57,7 +57,7 @@
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates`.
   - **Effort:** high.
 
-- [ ] T6104 Core's pins follow the dormant workflow
+- [x] T6104 Core's pins follow the dormant workflow
   - **Owns:** `packages/iac-templates/src/pins.test.ts` (or a new `pins-workflow.test.ts`),
     `packages/iac-templates/scripts/update-pins.mjs` and its test.
   - **Depends:** T6101.
