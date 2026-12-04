@@ -10,6 +10,7 @@ import { definition as linodeDefinition } from "@opscrew/provider-linode";
 import { definition as vultrDefinition } from "@opscrew/provider-vultr";
 import { definition as scalewayDefinition } from "@opscrew/provider-scaleway";
 import { definition as upcloudDefinition } from "@opscrew/provider-upcloud";
+import { definition as ionosDefinition } from "@opscrew/provider-ionos";
 
 /** Every built-in cloud server provider's definition, in order; the registry validates each. */
 export const CLOUD_PROVIDER_DEFINITIONS: readonly CloudProviderDefinition[] = [
@@ -22,4 +23,5 @@ export const CLOUD_PROVIDER_DEFINITIONS: readonly CloudProviderDefinition[] = [
   vultrDefinition,
   scalewayDefinition,
   upcloudDefinition,
+  ionosDefinition,
 ];
