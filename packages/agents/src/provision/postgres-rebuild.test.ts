@@ -478,7 +478,7 @@ describe("the PostgreSQL rebuild's plan (T4508)", () => {
         rebuild: rebuildContext(remote),
       });
       await expect(run).rejects.toThrow(
-        /db already has data.*can't add or remove extensions.*keep `extensions` as it was/i,
+        /db already has data.*can't make this extension change.*keep `extensions` as it was/i,
       );
       await expect(run).rejects.toSatisfy((error: { hint?: string }) =>
         hint.test(error.hint ?? ""),

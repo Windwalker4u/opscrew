@@ -178,7 +178,7 @@ export async function postgresExtensionsStep(
       if (only !== undefined) {
         throw new OpsCrewError(
           "INVALID_INPUT",
-          `${only.name} already has data, and this machine has no record of which extensions it was created with (local generated values are missing). OpsCrew can't add or remove extensions on an existing database yet. Nothing was changed.`,
+          `${only.name} already has data, and this machine has no record of which extensions it was created with (local generated values are missing). OpsCrew can't make this extension change on an existing database. Nothing was changed.`,
           {
             hint: `Run \`${o.command}\` from the machine that provisioned this environment, or remove \`extensions\` from ${only.name} in ${file} if it wasn't created with them, then run \`${o.command}\` again.`,
           },
@@ -188,7 +188,7 @@ export async function postgresExtensionsStep(
     const names = listText(blocked.map((service) => service.name));
     throw new OpsCrewError(
       "INVALID_INPUT",
-      `${names} already have data, and this machine has no record of which extensions they were created with (local generated values are missing). OpsCrew can't add or remove extensions on an existing database yet. Nothing was changed.`,
+      `${names} already have data, and this machine has no record of which extensions they were created with (local generated values are missing). OpsCrew can't make this extension change on an existing database. Nothing was changed.`,
       {
         hint: `Run \`${o.command}\` from the machine that provisioned this environment, or remove \`extensions\` in ${file} if they weren't created with them, then run \`${o.command}\` again.`,
       },
@@ -247,7 +247,7 @@ export async function postgresExtensionsStep(
       }
       throw new OpsCrewError(
         "INVALID_INPUT",
-        `${only.name} already has data, and OpsCrew can't add or remove extensions on an existing database yet: keep \`extensions\` as it was (${formatExtensionSet(only.recorded)}) in ${file}. A new database gets them at creation. Nothing was changed.`,
+        `${only.name} already has data, and OpsCrew can't make this extension change on an existing database: keep \`extensions\` as it was (${formatExtensionSet(only.recorded)}) in ${file}. A new database gets them at creation. Nothing was changed.`,
         {
           hint: `Put ${only.name}'s \`extensions\` back to ${formatExtensionSet(only.recorded)} in ${file}, then run \`${o.command}\` again.${off}`,
         },
@@ -260,7 +260,7 @@ export async function postgresExtensionsStep(
     .join("; ");
   throw new OpsCrewError(
     "INVALID_INPUT",
-    `${names} already have data, and OpsCrew can't add or remove extensions on an existing database yet: keep \`extensions\` as it was (${keep}) in ${file}. A new database gets them at creation. Nothing was changed.`,
+    `${names} already have data, and OpsCrew can't make this extension change on an existing database: keep \`extensions\` as it was (${keep}) in ${file}. A new database gets them at creation. Nothing was changed.`,
     {
       hint: `Restore the original \`extensions\` in ${file}, then run \`${o.command}\` again.`,
     },
