@@ -133,6 +133,7 @@ import {
   serverRollbackCommands,
   switchCommands,
 } from "./switch";
+import { templateOf } from "./template";
 
 export {
   azureSecureFileName,
@@ -2274,7 +2275,12 @@ function renderVpsFiles(
     "",
   ];
   return [
-    { path: plan.cicd.workflowPath, content: lines.join("\n"), kind: "workflow" },
+    {
+      path: plan.cicd.workflowPath,
+      content: lines.join("\n"),
+      kind: "workflow",
+      template: templateOf("gha-deploy"),
+    },
     ...moved.files,
   ];
 }
