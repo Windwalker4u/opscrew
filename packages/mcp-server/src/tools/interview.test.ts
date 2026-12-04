@@ -194,6 +194,37 @@ describe("the interview tools and the app's components", () => {
   });
 });
 
+describe("opscrew_save_requirements answer names", () => {
+  it("takes names a model wrapped in quotes as the names the questions list (#142)", async () => {
+    const { call, root } = await connect({});
+    const saved = await call("opscrew_save_requirements", {
+      answers: {
+        '"expectedMonthlyUsers"': "<1k",
+        "'budgetMonthly'": "10 EUR",
+        " region ": "eu-central",
+        "`uptime`": "best-effort",
+        dataCriticality: "none",
+        '"provider"': "hetzner",
+      },
+    });
+    expect(saved.isError).toBeFalsy();
+    const { files } = resolveProjectPaths(root, { env: {} });
+    const requirements = await readArtifact("requirements", files.requirements);
+    expect(requirements).toMatchObject({ provider: "hetzner", region: "eu-central" });
+  });
+
+  it("refuses a name given twice, once quoted, naming both", async () => {
+    const { call } = await connect({});
+    const saved = await call("opscrew_save_requirements", {
+      answers: { ...ANSWERS, region: "eu-central", '"region"': "us-east" },
+    });
+    expect(saved.isError).toBe(true);
+    expect(textOf(saved)).toContain(
+      'The answer region is given twice, as "region" and "\\"region\\"".',
+    );
+  });
+});
+
 describe("opscrew_save_requirements provider summary", () => {
   it("reports DigitalOcean when no provider is given and only DIGITALOCEAN_TOKEN is set", async () => {
     const token = fakeSecret("digitalocean-token");

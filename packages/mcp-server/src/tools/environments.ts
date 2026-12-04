@@ -19,6 +19,7 @@ import { formatMoney, isUserFacingError, OpsCrewError } from "@opscrew/core";
 import { readArtifact } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
+import { bareAnswerNames } from "./answers";
 import { type CallExtra, registerDialogTool } from "./dialog-tool";
 import { dialogHandler, REQUIRES_USER, requireDialogs } from "./elicitation";
 import {
@@ -112,7 +113,7 @@ export function registerEnvironmentTools(
         const appKey = await toolApp(call.projectDir, app);
         const phase = await call.phaseDeps({ app: appKey, environment: name });
         const { design } = await addEnvironment(phase, {
-          answers: answers ?? {},
+          answers: bareAnswerNames(answers ?? {}),
           design: {
             ...(optionId === undefined ? {} : { optionId }),
             ...(options.catalog === undefined ? {} : { catalog: options.catalog }),

@@ -39,6 +39,7 @@ import {
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
+import { bareAnswerNames } from "./answers";
 import { type CallExtra, registerDialogTool } from "./dialog-tool";
 import { andApp, appInput, projectDirInput, runTool, toolApp, withHint } from "./shared";
 
@@ -471,10 +472,12 @@ export function registerInterviewTools(
           ...(ctx.supportsForms ? { confirmCertificate: certificateDialog(deps, ctx) } : {}),
         };
         const isPrivate = await repositoryPrivate(phase);
+        // Names a model wrapped in quotes are taken as the names the questions list (#142).
+        const given: Record<string, unknown> = bareAnswerNames(answers);
         let result: Awaited<ReturnType<typeof runInterview>>;
         try {
           result = await runInterview(phase, {
-            answers: answers as Record<string, unknown>,
+            answers: given,
             portainer,
             ...(isPrivate !== undefined ? { repositoryPrivate: isPrivate } : {}),
           });
