@@ -1383,7 +1383,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     const { plan, added } = previous
       ? keepPlanSettings(edited.plan, previous, requirements)
       : { plan: edited.plan, added: [] };
-    const applied = applyDeclared(shaped(plan), inputs.declared, inputs.rawFacts, previous?.app);
+    const applied = applyDeclared(shaped(plan), inputs.declared, inputs.rawFacts, edits?.app);
     return {
       plan: applied.plan,
       lines: edited.lines,

@@ -52,8 +52,9 @@ applies it after its keep rules, reporting each override. Nothing new is stored 
      leaving it writing inside the image. `checkSqliteFolder` still validates the declared folder
      against the repository, refusing a folder that holds application files (such as Laravel's
      `database/`).
-   - **`app.migrations` with a declared `app.releaseCommand`:** `applyDeclared` takes the previous
-     plan's `app` when available. When the fragment declares `app.releaseCommand`, it keeps
+   - **`app.migrations` with a declared `app.releaseCommand`:** `applyDeclared` takes the `app` of
+     the plan whose settings design keeps (the previous plan on prod, or the prod/source plan on
+     another environment). When the fragment declares `app.releaseCommand`, it keeps
      `previousApp.migrations` if `previousApp.releaseCommand` equals the declared command and
      `previousApp.migrations` is set (preserving hand-written migrations even when they match what
      detection would propose); else if the declared command matches detection, it uses

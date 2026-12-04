@@ -321,6 +321,21 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
     const third = await runDesign(deps, { catalog: euCatalog() });
     expect(third.plan.app.releaseCommand).toBe("./scripts/migrate.sh");
     expect(third.plan.app.migrations).toEqual(handWrittenSameAsDetected);
+
+    // Another environment sharing prod's settings keeps prod's hand-written app.migrations on
+    // first design (when staging has no previous plan of its own) and on re-design.
+    const staging = await createTestPhaseDeps({
+      root: deps.paths.root,
+      env: deps.env,
+      environment: "staging",
+    });
+    const stagingFirst = await runDesign(staging, { catalog: euCatalog() });
+    expect(stagingFirst.plan.app.releaseCommand).toBe("./scripts/migrate.sh");
+    expect(stagingFirst.plan.app.migrations).toEqual(handWrittenSameAsDetected);
+
+    const stagingSecond = await runDesign(staging, { catalog: euCatalog() });
+    expect(stagingSecond.plan.app.releaseCommand).toBe("./scripts/migrate.sh");
+    expect(stagingSecond.plan.app.migrations).toEqual(handWrittenSameAsDetected);
   });
 
   it("strips port, healthPath, processes, services and storage on static Cloudflare hosting and reports them as not used", async () => {
