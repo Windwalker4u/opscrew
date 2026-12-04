@@ -145,7 +145,18 @@ registry, and the Codex plugin downloads that version with npx.
    the plugin's README and [the plugin's guide page](guide/claude-code-plugin.md) give still holds.
 5. Commit as `chore(plugin): <version>` and push. Watch the CI runs the push starts.
 
-## 7. Announce it on the forum
+## 7. Update the organisation's profile
+
+The profile at github.com/opscrew-hub (`profile/README.md` in `opscrew-hub/.github`) lists only
+what a released version has. Once npm has the version:
+
+1. Bring its lists in line with this release: the cloud server providers (as `npx opscrew
+providers --json` from the new version lists them), the managed clouds, the Git platforms and the AI
+apps the plugins support. Link each to its guide page, as the existing entries do.
+2. Check its other facts against the changelog, and drop or reword any the release changed.
+3. Commit to `opscrew-hub/.github` and push, then open the profile to check it.
+
+## 8. Announce it on the forum
 
 Once npm has the version, post it in the Announcements category of
 [OpsCrew's forum](https://discuss.opscrew.dev). The script makes the post from the changelog's
