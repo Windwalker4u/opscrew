@@ -82,8 +82,9 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
     one; until then, the MCP entry plus the skills where it reads them.
   - **Antigravity:** the IDE and its CLI both get 051's plugin. Check both.
   - **Each app:** a live check, a guide section, and its row in `docs/e2e-coverage.md`.
-- **`066` A declared app as input to the setup** (the founder, 2026-12-03; first of three, in this
-  order). Today design derives the services, variables and storage from analysing the repository
+- **`066` A declared app as input to the setup** (the founder, 2026-12-03; first of three: `067`
+  and `068` are built side by side after it, `068` first to land since it alone unblocks
+  worker-only apps; lead decision, 2026-12-04). Today design derives the services, variables and storage from analysing the repository
   and keeps only some of the user's edits (port, health route, release command, service options).
   A user or a tool can now hand analyse, interview and design a plan fragment (the app's services,
   variables, storage, builder and health probe). Design takes it as given, and analysis fills only
