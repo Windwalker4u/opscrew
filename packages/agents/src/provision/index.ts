@@ -65,6 +65,12 @@ export { isPostgresExtensionEnableRequest } from "./postgres-enable-extension";
 export { PostgresRecoveryError } from "./postgres-rebuild-activate";
 export { isPostgresRehearsalRequest } from "./postgres-rebuild-execute";
 export {
+  type RetainedArtifact,
+  type RetirePostgresSourceOptions,
+  type RetirePostgresSourceResult,
+  retirePostgresSource,
+} from "./postgres-rebuild-retire";
+export {
   chooseDeployBranch,
   DEPLOY_SETUP_BRANCH,
   type DeployBranch,
