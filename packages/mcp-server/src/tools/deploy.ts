@@ -7,6 +7,7 @@ import {
   describeChanges,
   describePlan,
   findSavedPlan,
+  isPostgresExtensionEnableRequest,
   isPostgresRehearsalRequest,
   OFFSITE_KEY_VARS,
   OWN_SERVER_BACKUPS_NOTE,
@@ -920,7 +921,9 @@ export function registerDeployTools(
             approvalHandler: {
               async request(request) {
                 if (
-                  (request.kind !== "iac-apply" && !isPostgresRehearsalRequest(request)) ||
+                  (request.kind !== "iac-apply" &&
+                    !isPostgresRehearsalRequest(request) &&
+                    !isPostgresExtensionEnableRequest(request)) ||
                   request.planHash?.toLowerCase() !== hash
                 )
                   throw new OpsCrewError(

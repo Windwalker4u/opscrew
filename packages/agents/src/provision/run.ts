@@ -2583,7 +2583,8 @@ async function loginsFirst(
           (rebuild.cancelled === true ||
             rebuild.preparedChecksum !== undefined ||
             rebuild.releaseStaged === true ||
-            rebuild.activated === true),
+            rebuild.activated === true ||
+            rebuild.extensionsEnabled === true),
         ...(rebuild.cancelled ? { postgresCancelled: true } : {}),
         ...(rebuild.cancellationStaged ? { postgresCancellationStaged: true } : {}),
         ...(rebuild.cutover ? { postgresCutover: true } : {}),
