@@ -102,7 +102,6 @@ catalogue. Its schema is
 - [AI models: Anthropic, OpenAI, Gemini and open models](ai-models.md)
 - [OpsCrew in Claude Code: the plugin](claude-code-plugin.md)
 - [OpsCrew in Codex: the plugin](codex-plugin.md)
-- [OpsCrew in Gemini CLI: the extension](gemini-cli.md)
 - [OpsCrew in other AI apps: Claude Desktop, Codex, Cursor and VS Code](mcp-clients.md)
 
 ## Contributing
