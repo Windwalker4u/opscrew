@@ -1,16 +1,12 @@
 /**
- * One-Time Crash-Loop Auto-Rollback Policy Evaluator (Feature 058).
+ * One-Time Crash-Loop Auto-Rollback Policy Evaluator (Feature 058, ADR 0042).
  *
  * Pure policy evaluation library: validates post-deploy restart observations, resolves the
- * rollback target from the declared release source (`opscrew-<env>-previous` or recorded digest),
- * checks deterministic release/migration markers, and emits a one-time rollback decision that
+ * rollback target from the recorded previous digest (ADR 0042 D7), checks deterministic 0028 D9
+ * migration records (ADR 0042 decided point 2), and emits a one-time rollback decision that
  * disarms the controller until the owner re-arms it and requests feature 019's deploy pause.
- *
- * Installing/running a controller on a target, credential isolation, host-plan approvals, and
- * alerting transport are intentionally out of scope here and follow the controller ADR.
  */
 import type { AuditLog } from "@opscrew/contracts";
-import { canonicalJson, sha256Hex } from "@opscrew/core";
 import {
   type CrashLoopRollbackPolicy,
   type CrashLoopRollbackPolicyInput,
@@ -18,39 +14,21 @@ import {
   imageRepositoryOf,
   type PinnedReleaseDigest,
   PinnedReleaseDigestSchema,
-  previousReleaseTag,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
-
-/** Computes the canonical SHA-256 hash of a crash-loop rollback policy. */
-export function crashLoopPolicyHash(policy: CrashLoopRollbackPolicyInput): string {
-  const valid = CrashLoopRollbackPolicySchema.parse(policy);
-  return sha256Hex(canonicalJson(valid));
-}
 
 const MigrationRecordHashSchema = z
   .string()
   .regex(/^[0-9a-f]{64}$/, "must be a 64-character lowercase SHA-256 hex digest");
 
 /**
- * Per-release markers (feature 0028 D9, ADR 0042 D7 & decided point 2) used to determine schema
- * compatibility deterministically.
+ * Per-release 0028 D9 migration record digests (ADR 0042 D7 & decided point 2).
  *
- * Compatibility is established when:
- * - both releases carry a recorded 0028 D9 migration record digest (`currentMigrationRecord` and
- *   `previousMigrationRecord`) and they are identical (whatever the release command did, since
- *   rollback runs no release command), OR
- * - neither a release command nor migrations ran (`releaseCommandRanSincePrevious === false &&
- *   migrationsRanSincePrevious === false`) and no conflicting migration records exist.
- *
- * Tools without migration records stay unknown when a release command ran, so the controller stops
- * and alerts the owner.
+ * Schema compatibility is established ONLY when both releases carry a recorded migration record
+ * digest and both digests are identical. Tools without migration records stay unknown, so the
+ * controller stops and alerts the owner.
  */
 export const ReleaseSchemaMarkersSchema = z.strictObject({
-  /** True if a release command ran since the previous known-good release; false if none ran. */
-  releaseCommandRanSincePrevious: z.boolean().optional(),
-  /** True if database migrations ran since the previous known-good release; false if none ran. */
-  migrationsRanSincePrevious: z.boolean().optional(),
   /** SHA-256 hex digest of the running release's 0028 D9 migration record, when present. */
   currentMigrationRecord: MigrationRecordHashSchema.optional(),
   /** SHA-256 hex digest of the previous release's 0028 D9 migration record, when present. */
@@ -68,19 +46,17 @@ export const CrashLoopObservationSchema = z.strictObject({
   deployedAtMs: z.number().finite().nonnegative(),
   /** Observed container restart count since deploy. */
   restartCount: z.number().int().nonnegative(),
-  /** Deterministic per-release schema/migration markers. */
+  /** Deterministic per-release migration record digests. */
   releaseMarkers: ReleaseSchemaMarkersSchema,
 });
 export type CrashLoopObservation = z.infer<typeof CrashLoopObservationSchema>;
 
 /**
- * Candidate previous release digests read from OpsCrew's declared sources.
+ * Candidate previous release digest read from the recorded `.release.previous` file (ADR 0042 D7).
  * Raw strings are validated against {@link PinnedReleaseDigestSchema} during evaluation so
- * unpinned or malformed references (such as `attacker/image:latest`) fail closed.
+ * unpinned or malformed references fail closed.
  */
 export interface CrashLoopReleaseSources {
-  /** Image resolved from `opscrew-<env>-previous` in GHCR (ADR 0023 D4). */
-  previousTagImage?: string;
   /** Image resolved from OpsCrew's recorded previous deployment digest. */
   recordedDigestImage?: string;
 }
@@ -125,15 +101,14 @@ export type CrashLoopDecision =
       action: "rollback-once";
       fromDigest: PinnedReleaseDigest;
       toDigest: PinnedReleaseDigest;
-      /** Declared source that supplied `toDigest` (e.g. `opscrew-prod-previous`). */
-      resolvedFrom: string;
+      /** Declared source that supplied `toDigest`. */
+      resolvedFrom: "recorded-digest";
       /** Executes through feature 019's rollback workflow path (no release command, no DB step). */
       rollbackPath: "019-rollback";
       runReleaseCommand: false;
       databaseStep: "keep";
       keepServers: true;
       keepDataVolumes: true;
-      touchDatabase: false;
       /** Requests feature 019's deploy pause (`reason: "rollback"`) so pushes don't re-deploy the crashing commit. */
       deployPause: { reason: "rollback"; image: PinnedReleaseDigest };
       /** Disarms the controller for this environment until the owner explicitly re-arms it. */
@@ -146,8 +121,8 @@ export type CrashLoopDecision =
 
 /**
  * Deterministically evaluates whether a post-deploy crash loop qualifies for a one-time automatic
- * rollback, resolving the target from `policy.previousReleaseSource` and checking deterministic
- * release/migration markers.
+ * rollback, resolving the target from `recordedDigestImage` and checking matching 0028 D9
+ * migration records.
  */
 export function evaluateCrashLoopRollback(
   policy: CrashLoopRollbackPolicyInput,
@@ -231,15 +206,8 @@ export function evaluateCrashLoopRollback(
     };
   }
 
-  // Resolve target strictly from the declared previousReleaseSource.
-  const sourceLabel =
-    valid.previousReleaseSource === "opscrew-previous-tag"
-      ? previousReleaseTag(valid.environment)
-      : "recorded-digest";
-  const rawTarget =
-    valid.previousReleaseSource === "opscrew-previous-tag"
-      ? sources.previousTagImage
-      : sources.recordedDigestImage;
+  const sourceLabel = "recorded-digest" as const;
+  const rawTarget = sources.recordedDigestImage;
 
   if (rawTarget === undefined) {
     const alertMessage = `Release ${validObs.releaseDigest} of ${valid.app} (${valid.environment}) crossed ${valid.restartThreshold} restarts, but no previous known-good release digest was found in ${sourceLabel}. Controller stopped without changes.`;
@@ -283,31 +251,28 @@ export function evaluateCrashLoopRollback(
     };
   }
 
+  if (validState.rolledBackReleases.includes(toDigest)) {
+    const alertMessage = `Release ${validObs.releaseDigest} of ${valid.app} (${valid.environment}) crossed ${valid.restartThreshold} restarts, but the candidate target ${toDigest} was previously rolled back for crashing. Controller stopped without changes.`;
+    return {
+      action: "stop-invalid-target",
+      reason: `Candidate target ${toDigest} is already in rolledBackReleases.`,
+      alertOwner: true,
+      alertMessage,
+    };
+  }
+
   // Deterministic schema compatibility check (ADR 0042 D7 & decided point 2):
-  // compatible when the 0028 D9 migration record is identical across both releases (whatever the
-  // release command did, since rollback runs no release command), or when neither a release command
-  // nor migrations ran and no conflicting migration records exist.
-  const {
-    releaseCommandRanSincePrevious,
-    migrationsRanSincePrevious,
-    currentMigrationRecord,
-    previousMigrationRecord,
-  } = validObs.releaseMarkers;
+  // compatible ONLY when both releases carry a recorded 0028 D9 migration record and they match.
+  const { currentMigrationRecord, previousMigrationRecord } = validObs.releaseMarkers;
   const hasBothRecords =
     currentMigrationRecord !== undefined && previousMigrationRecord !== undefined;
-  const recordsMatch = hasBothRecords && currentMigrationRecord === previousMigrationRecord;
-  const recordsDiffer = hasBothRecords && currentMigrationRecord !== previousMigrationRecord;
-  const noReleaseOrMigrationRan =
-    releaseCommandRanSincePrevious === false && migrationsRanSincePrevious === false;
-  const schemaCompatible = !recordsDiffer && (recordsMatch || noReleaseOrMigrationRan);
+  const schemaCompatible = hasBothRecords && currentMigrationRecord === previousMigrationRecord;
   if (!schemaCompatible) {
-    const why = recordsDiffer
+    const why = hasBothRecords
       ? "the migration record changed between the previous and running release"
       : currentMigrationRecord !== undefined || previousMigrationRecord !== undefined
         ? "only one of the two releases carries a migration record"
-        : releaseCommandRanSincePrevious === true || migrationsRanSincePrevious === true
-          ? "a release command or database migration ran since the previous release without matching migration records"
-          : "per-release migration/release-command markers are absent or incomplete";
+        : "neither release carries a 0028 D9 migration record";
     const alertMessage = `Release ${validObs.releaseDigest} of ${valid.app} (${valid.environment}) crossed ${valid.restartThreshold} restarts, but schema compatibility with ${toDigest} cannot be established because ${why}. Controller stopped without rolling back; inspect logs and run \`opscrew rollback\` manually if safe.`;
     return {
       action: "stop-schema-unknown",
@@ -334,7 +299,6 @@ export function evaluateCrashLoopRollback(
     databaseStep: "keep",
     keepServers: true,
     keepDataVolumes: true,
-    touchDatabase: false,
     deployPause: { reason: "rollback", image: toDigest },
     disarmController: true,
     nextState,

@@ -3,8 +3,8 @@
  *
  * These schemas are NOT attached to `DeployPlanSchema` yet: `opscrew/plan.yaml` must not accept
  * fields that have no installed controller behind them. They live here as the single source of
- * truth imported by `@opscrew/agents`'s policy evaluators until the controller ADR and host-plan
- * installers land.
+ * truth imported by `@opscrew/agents`'s policy evaluators until the controller host-plan
+ * installers land (ADR 0042).
  */
 import { z } from "zod";
 import { APP_SERVER, ServerNameSchema } from "./components";
@@ -22,6 +22,10 @@ export const DEFAULT_TRIGGER_SUSTAINED_SECONDS = 60;
 export const AUTOSCALE_METRICS = ["cpu_percent", "memory_percent", "request_latency_ms"] as const;
 export type AutoscaleMetric = (typeof AUTOSCALE_METRICS)[number];
 
+/** Billing mode set in the hashed autoscaling recipe (ADR 0042 decided point 3). */
+export const AUTOSCALE_BILLING_MODES = ["per-copy", "kept"] as const;
+export type AutoscaleBillingMode = (typeof AUTOSCALE_BILLING_MODES)[number];
+
 /**
  * Immutable OCI image reference pinned by SHA-256 digest (`<repository>@sha256:<64 hex>`).
  * Rejects floating tags such as `repo:latest` and any whitespace or control characters.
@@ -37,11 +41,6 @@ export type PinnedReleaseDigest = z.infer<typeof PinnedReleaseDigestSchema>;
 /** Extracts the image repository before `@sha256:` from a validated {@link PinnedReleaseDigest}. */
 export function imageRepositoryOf(digest: PinnedReleaseDigest): string {
   return digest.slice(0, digest.indexOf("@sha256:"));
-}
-
-/** The GHCR label that names an environment's previous known-good release (ADR 0023 D4). */
-export function previousReleaseTag(environment: string): string {
-  return `opscrew-${environment}-previous`;
 }
 
 /** Metric trigger pair (scale out above `scaleOutAbove`, scale in below `scaleInBelow`). */
@@ -64,13 +63,15 @@ export type MetricTriggerInput = z.input<typeof MetricTriggerSchema>;
  * Policy input for the bounded autoscaling evaluator.
  *
  * `statelessCopies` lists the named extra copy servers this policy owns (never `app`, and validated
- * against `plan.app.servers` and non-service servers via {@link validateAutoscalePolicyForPlan}).
+ * against `plan.app.servers` and non-service servers via {@link checkAutoscalePolicyForPlan}).
  * Total capacity is bounded by `1 + statelessCopies.length` (primary `app` plus the stateless pool).
+ * `billing` is set by the hashed recipe (never the run): `"per-copy"` or `"kept"` (ADR 0042 point 3).
  */
 export const AutoscalePolicySchema = z
   .strictObject({
     app: AppNameSchema,
     environment: EnvironmentNameSchema,
+    billing: z.enum(AUTOSCALE_BILLING_MODES).default("per-copy"),
     statelessCopies: z
       .array(ServerNameSchema)
       .min(1, "statelessCopies must name at least one stateless copy server")
@@ -113,7 +114,7 @@ export const AutoscalePolicySchema = z
 export type AutoscalePolicy = z.infer<typeof AutoscalePolicySchema>;
 export type AutoscalePolicyInput = z.input<typeof AutoscalePolicySchema>;
 
-/** Policy input for the one-time crash-loop auto-rollback evaluator. */
+/** Policy input for the one-time crash-loop auto-rollback evaluator (ADR 0042 D7). */
 export const CrashLoopRollbackPolicySchema = z.strictObject({
   app: AppNameSchema,
   environment: EnvironmentNameSchema,
@@ -121,10 +122,8 @@ export const CrashLoopRollbackPolicySchema = z.strictObject({
   restartThreshold: z.number().int().min(2).max(20).default(3),
   /** Post-deploy observation window in seconds (60s..3600s). */
   observationWindowSeconds: z.number().int().min(60).max(3600).default(300),
-  /** Declared source used to resolve the previous known-good release digest. */
-  previousReleaseSource: z
-    .enum(["opscrew-previous-tag", "recorded-digest"])
-    .default("opscrew-previous-tag"),
+  /** Declared source used to resolve the previous known-good release digest (ADR 0042 D7). */
+  previousReleaseSource: z.literal("recorded-digest").default("recorded-digest"),
 });
 export type CrashLoopRollbackPolicy = z.infer<typeof CrashLoopRollbackPolicySchema>;
 export type CrashLoopRollbackPolicyInput = z.input<typeof CrashLoopRollbackPolicySchema>;
@@ -177,21 +176,10 @@ export function checkAutoscalePolicyForPlan(
   return { ok: true, policy: parsed.data };
 }
 
-/** Validates an {@link AutoscalePolicy} against a concrete {@link DeployPlan}, throwing on any mismatch. */
-export function validateAutoscalePolicyForPlan(
-  policy: AutoscalePolicyInput,
-  plan: Pick<DeployPlan, "app" | "services" | "servers" | "storage" | "move">,
-): AutoscalePolicy {
-  const result = checkAutoscalePolicyForPlan(policy, plan);
-  if (!result.ok) {
-    throw new Error(`Invalid autoscaling policy for plan: ${result.issues.join("; ")}`);
-  }
-  return result.policy;
-}
-
 /**
- * Pure facts checked before installing a version 1 scaling controller on a target (ADR 0042 D3,
- * D4, D7, D8, and decided point 4).
+ * Inspected facts required before installing a version 1 scaling controller on a target
+ * (ADR 0042 D3, D4, D7, D8, and decided point 4). Isolation facts and alert path are required so
+ * missing inspection never counts as clean.
  */
 export interface ControllerInstallFacts {
   /** Autoscaling policy being installed (omit when installing crash-loop rollback alone). */
@@ -199,23 +187,18 @@ export interface ControllerInstallFacts {
   /** Crash-loop rollback policy being installed (omit when installing autoscaling alone). */
   crashLoop?: CrashLoopRollbackPolicyInput;
   /** Other apps detected on `app` or any server in `statelessCopies` (D4 isolation check). */
-  otherApps?: readonly string[];
+  otherApps: readonly string[];
   /** True when pull-request previews of another environment share `app` or a copy server (D4). */
-  sharedWithPreviews?: boolean;
+  sharedWithPreviews: boolean;
   /** True when another app's self-hosted runner runs on `app` or a copy server (D4). */
-  otherAppRunner?: boolean;
+  otherAppRunner: boolean;
   /** True when the copy-control key's public half appears outside this app's copies or without its forced command (D4). */
-  copyKeyMisplaced?: boolean;
+  copyKeyMisplaced: boolean;
   /**
-   * Whether an alert path is active for this environment (D7: 017's check with its key on the
-   * server, or 046's server reports). Defaults to `plan.observability?.check?.enabled === true`.
+   * Whether an alert path is verified active for this environment (D7: 017's check with its key on
+   * the server, or 046's server reports).
    */
-  hasAlertPath?: boolean;
-  /**
-   * Load balancer kind for this environment (`"edge"`, `"provider"`, or `"cloudflare"`).
-   * Version 1 autoscaling supports `"edge"` only (D3).
-   */
-  loadBalancerKind?: "edge" | "provider" | "cloudflare";
+  hasAlertPath: boolean;
   /**
    * Monthly total of the whole kept pool (every server in the environment, running or not), in the
    * policy's currency (0 for own servers already paid for), checked against `monthlyBudgetCap` (D8).
@@ -227,19 +210,30 @@ export interface ControllerInstallFacts {
  * Checks every ADR 0042 version 1 install precondition for a plan and its inspected facts:
  * - target kind (single/multi-server Linux targets only; home server allows crash-loop only);
  * - no preview environment;
- * - D4 isolation: no shared server (`target.shares` or `otherApps`), no shared previews, no other
- *   app's runner, no misplaced copy-control key;
- * - D7 alert path required;
- * - D7 crash-loop policy valid and no `opscrew-previous-tag` on a server target;
- * - D3/D8/point 4 autoscaler policy valid against plan, `edge` load balancer only, no unmeasured
- *   `request_latency_ms` trigger, and full kept pool monthly cost within `monthlyBudgetCap`.
+ * - D4 isolation: every isolation fact must be inspected (absent values fail closed), no shared
+ *   server (`target.shares` or `otherApps`), no shared previews, no other app's runner, no
+ *   misplaced copy-control key;
+ * - D7 verified alert path required;
+ * - policy `app` and `environment` match the plan;
+ * - D7 crash-loop policy valid (`recorded-digest` only);
+ * - D3/D8/point 4 autoscaler policy valid against plan, `plan.scaling.loadBalancer.kind === "edge"`,
+ *   no unmeasured `request_latency_ms` trigger, and full kept pool monthly cost within
+ *   `monthlyBudgetCap`.
  *
  * Returns an empty array when installation is allowed, or one plain-English refusal per issue.
  */
 export function controllerInstallIssues(
   plan: Pick<
     DeployPlan,
-    "app" | "target" | "services" | "servers" | "storage" | "move" | "environment" | "observability"
+    | "app"
+    | "target"
+    | "services"
+    | "servers"
+    | "storage"
+    | "move"
+    | "environment"
+    | "observability"
+    | "scaling"
   >,
   facts: ControllerInstallFacts,
 ): string[] {
@@ -251,6 +245,7 @@ export function controllerInstallIssues(
   const isServer = onOneServer(plan.target.provider);
   const isHomeServer = plan.target.provider === "own" && plan.target.home !== undefined;
   const isSharedServer = plan.target.provider === "own" && plan.target.shares !== undefined;
+  const planEnv = plan.environment?.name ?? "prod";
 
   // D4: target kind
   if (!isServer) {
@@ -268,37 +263,49 @@ export function controllerInstallIssues(
     issues.push("Autonomous controllers cannot be installed in a preview environment.");
   }
 
-  // D4: isolation on `app` and copy servers
+  // D4: isolation on `app` and copy servers (fail closed when any inspection fact is absent)
   if (isSharedServer) {
     issues.push(
       "Cannot install an autonomous controller on a shared server (target.shares): Docker access reaches every container on the host.",
     );
   }
-  const others = (facts.otherApps ?? []).filter((name) => name.trim().length > 0);
-  if (others.length > 0) {
+  const missingIsolation: string[] = [];
+  if (!Array.isArray(facts.otherApps)) missingIsolation.push("otherApps");
+  if (typeof facts.sharedWithPreviews !== "boolean") missingIsolation.push("sharedWithPreviews");
+  if (typeof facts.otherAppRunner !== "boolean") missingIsolation.push("otherAppRunner");
+  if (typeof facts.copyKeyMisplaced !== "boolean") missingIsolation.push("copyKeyMisplaced");
+  if (missingIsolation.length > 0) {
     issues.push(
-      `Cannot install an autonomous controller on a server shared with other app(s) (${others.join(", ")}): Docker access reaches every container on the host.`,
+      `Inspect the servers first: missing isolation facts (${missingIsolation.join(", ")}).`,
     );
-  }
-  if (facts.sharedWithPreviews === true) {
-    issues.push(
-      "Cannot install an autonomous controller on a server shared with pull-request previews.",
-    );
-  }
-  if (facts.otherAppRunner === true) {
-    issues.push(
-      "Cannot install an autonomous controller on a server running another app's deploy runner.",
-    );
-  }
-  if (facts.copyKeyMisplaced === true) {
-    issues.push(
-      "The copy-control SSH key is installed outside this app's copy servers or without its forced command.",
-    );
+  } else {
+    const others = facts.otherApps.filter((name) => name.trim().length > 0);
+    if (others.length > 0) {
+      issues.push(
+        `Cannot install an autonomous controller on a server shared with other app(s) (${others.join(", ")}): Docker access reaches every container on the host.`,
+      );
+    }
+    if (facts.sharedWithPreviews) {
+      issues.push(
+        "Cannot install an autonomous controller on a server shared with pull-request previews.",
+      );
+    }
+    if (facts.otherAppRunner) {
+      issues.push(
+        "Cannot install an autonomous controller on a server running another app's deploy runner.",
+      );
+    }
+    if (facts.copyKeyMisplaced) {
+      issues.push(
+        "The copy-control SSH key is installed outside this app's copy servers or without its forced command.",
+      );
+    }
   }
 
-  // D7: alert path required
-  const hasAlertPath = facts.hasAlertPath ?? plan.observability?.check?.enabled === true;
-  if (!hasAlertPath) {
+  // D7: verified alert path required (never infer from plan config alone)
+  if (typeof facts.hasAlertPath !== "boolean") {
+    issues.push("Inspect the servers first: missing alert path verification (hasAlertPath).");
+  } else if (!facts.hasAlertPath) {
     issues.push(
       "An alert path (scheduled check with its check key on the server, or server uptime reports) is required before installing an autonomous controller.",
     );
@@ -311,10 +318,17 @@ export function controllerInstallIssues(
       for (const issue of parsedCrashLoop.error.issues) {
         issues.push(`crashLoop.${issue.path.join(".") || "policy"}: ${issue.message}`);
       }
-    } else if (isServer && parsedCrashLoop.data.previousReleaseSource === "opscrew-previous-tag") {
-      issues.push(
-        'crashLoop.previousReleaseSource: "opscrew-previous-tag" is not supported on a server target because reading the registry would require a registry credential on the server; use "recorded-digest".',
-      );
+    } else {
+      if (parsedCrashLoop.data.app !== plan.app.name) {
+        issues.push(
+          `crashLoop.app ("${parsedCrashLoop.data.app}") does not match the plan's app ("${plan.app.name}").`,
+        );
+      }
+      if (parsedCrashLoop.data.environment !== planEnv) {
+        issues.push(
+          `crashLoop.environment ("${parsedCrashLoop.data.environment}") does not match the plan's environment ("${planEnv}").`,
+        );
+      }
     }
   }
 
@@ -325,9 +339,20 @@ export function controllerInstallIssues(
       issues.push(...checked.issues);
     } else {
       const policy = checked.policy;
-      if (facts.loadBalancerKind !== undefined && facts.loadBalancerKind !== "edge") {
+      if (policy.app !== plan.app.name) {
         issues.push(
-          `Version 1 autoscaling only supports the edge load balancer (not ${facts.loadBalancerKind}), because ${facts.loadBalancerKind} load balancer members are managed in OpenTofu state.`,
+          `autoscale.app ("${policy.app}") does not match the plan's app ("${plan.app.name}").`,
+        );
+      }
+      if (policy.environment !== planEnv) {
+        issues.push(
+          `autoscale.environment ("${policy.environment}") does not match the plan's environment ("${planEnv}").`,
+        );
+      }
+      const lbKind = plan.scaling?.loadBalancer?.kind as string | undefined;
+      if (lbKind !== undefined && lbKind !== "edge") {
+        issues.push(
+          `Version 1 autoscaling only supports the edge load balancer (not ${lbKind}), because ${lbKind} load balancer members are managed in OpenTofu state.`,
         );
       }
       if (policy.triggers.some((t) => t.metric === "request_latency_ms")) {

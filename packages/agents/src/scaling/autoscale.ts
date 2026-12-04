@@ -2,17 +2,15 @@
  * Bounded Autoscaling Policy Evaluator (Feature 058).
  *
  * Pure policy evaluation library: validates policy bounds, controller state, concurrency lease,
- * metric observations (including optional sustained duration), and provider pricing before
- * emitting an idempotent target-state scaling decision.
+ * metric observations (value + sustained duration), and provider pricing before emitting an
+ * idempotent target-state scaling decision (ADR 0042).
  *
  * Installing/running a controller on a target, credential isolation, host-plan approvals, and
- * alerting are intentionally out of scope here and follow the controller ADR.
+ * alerting are out of scope here and follow ADR 0042's follow-up slices.
  */
 import type { AuditLog } from "@opscrew/contracts";
-import { canonicalJson, sha256Hex } from "@opscrew/core";
 import {
   APP_SERVER,
-  type AutoscaleMetric,
   type AutoscalePolicy,
   type AutoscalePolicyInput,
   AutoscalePolicySchema,
@@ -20,13 +18,7 @@ import {
 } from "@opscrew/plan-schema";
 import { z } from "zod";
 
-/** Computes the canonical SHA-256 hash of an autoscaling policy. */
-export function autoscalePolicyHash(policy: AutoscalePolicyInput): string {
-  const valid = AutoscalePolicySchema.parse(policy);
-  return sha256Hex(canonicalJson(valid));
-}
-
-/** Active concurrency lease preventing two concurrent evaluations from double-scaling. */
+/** Active concurrency lease preventing two concurrent evaluations from double-scaling (ADR 0042 D6). */
 export const AutoscaleLeaseSchema = z.strictObject({
   holder: z.string().min(1),
   expiresAtMs: z.number().finite().nonnegative(),
@@ -46,21 +38,16 @@ export const AutoscaleControllerStateSchema = z.strictObject({
     }),
   /** Epoch ms of last completed scale action (undefined if none yet). */
   lastScaleAtMs: z.number().finite().nonnegative().optional(),
-  /** Active lease held by an in-flight scale action, if any. */
+  /** Active lease written to controller state before calling the evaluator (ADR 0042 D6). */
   lease: AutoscaleLeaseSchema.optional(),
 });
 export type AutoscaleControllerState = z.infer<typeof AutoscaleControllerStateSchema>;
 
-const MetricReadingObjectSchema = z.strictObject({
+/** Single metric observation: value and how many consecutive seconds it has held. */
+export const MetricReadingSchema = z.strictObject({
   value: z.number().finite().nonnegative(),
   sustainedSeconds: z.number().finite().nonnegative(),
 });
-
-/** Single metric observation: either a raw number (when `sustainedSeconds === 0`) or value + duration. */
-export const MetricReadingSchema = z.union([
-  z.number().finite().nonnegative(),
-  MetricReadingObjectSchema,
-]);
 export type MetricReading = z.infer<typeof MetricReadingSchema>;
 
 /** Live metric snapshot fed into the evaluator. */
@@ -101,7 +88,7 @@ const KeptPoolPricingSchema = z.strictObject({
  * - `billing: "per-copy"` (default): `fixedMonthlyCost + targetCopies * unitMonthlyCost`, refusing
  *   zero, negative, or non-finite unit costs.
  * - `billing: "kept"`: constant `monthlyTotal` for a kept server pool (0 allowed for own servers).
- * Only the hashed recipe sets `billing`, never the run.
+ * Its `billing` must match `policy.billing` from the hashed recipe.
  */
 export const AutoscalePricingSchema = z.union([KeptPoolPricingSchema, PerCopyPricingSchema]);
 export type AutoscalePricing = z.input<typeof AutoscalePricingSchema>;
@@ -142,19 +129,69 @@ export type AutoscaleDecision =
       reason: string;
     };
 
-function readMetric(
-  metrics: AutoscaleMetrics,
-  metric: AutoscaleMetric,
-): { value: number; sustainedSeconds: number } | undefined {
-  const raw = metrics[metric];
-  if (raw === undefined) return undefined;
-  if (typeof raw === "number") return { value: raw, sustainedSeconds: 0 };
-  return raw;
+/**
+ * Checks cooldown and D6 state-recorded lease before a mutating scale action.
+ * Returns a blocking decision (`cooldown` or `refused-state`) or the verified `leaseHolder`.
+ */
+function checkCooldownAndLease(
+  valid: AutoscalePolicy,
+  validState: AutoscaleControllerState,
+  nowMs: number,
+  lease: AutoscaleLease | undefined,
+  actionLabel: "scaling out" | "scaling in",
+): { ok: true; leaseHolder: string } | { ok: false; decision: AutoscaleDecision } {
+  if (validState.lastScaleAtMs !== undefined) {
+    const elapsedMs = nowMs - validState.lastScaleAtMs;
+    const cooldownMs = valid.cooldownSeconds * 1000;
+    if (elapsedMs < cooldownMs) {
+      return {
+        ok: false,
+        decision: {
+          action: "cooldown",
+          reason: `Cooldown active (${Math.ceil((cooldownMs - elapsedMs) / 1000)}s remaining of ${valid.cooldownSeconds}s).`,
+          retryAfterMs: cooldownMs - elapsedMs,
+        },
+      };
+    }
+  }
+
+  // ADR 0042 D6: the lease must be written into controller state first, unexpired, and held by the caller.
+  if (validState.lease === undefined || validState.lease.expiresAtMs <= nowMs) {
+    return {
+      ok: false,
+      decision: {
+        action: "refused-state",
+        reason: `An active unexpired concurrency lease recorded in controller state is required before ${actionLabel}.`,
+      },
+    };
+  }
+  const parsedLease = lease !== undefined ? AutoscaleLeaseSchema.safeParse(lease) : undefined;
+  const activeCallerLease =
+    parsedLease?.success && parsedLease.data.expiresAtMs > nowMs ? parsedLease.data : undefined;
+  if (activeCallerLease === undefined) {
+    return {
+      ok: false,
+      decision: {
+        action: "refused-state",
+        reason: `A valid non-expired concurrency lease is required before ${actionLabel}.`,
+      },
+    };
+  }
+  if (validState.lease.holder !== activeCallerLease.holder) {
+    return {
+      ok: false,
+      decision: {
+        action: "refused-state",
+        reason: `Controller state lease is held by "${validState.lease.holder}", not "${activeCallerLease.holder}".`,
+      },
+    };
+  }
+  return { ok: true, leaseHolder: activeCallerLease.holder };
 }
 
 /**
  * Deterministically evaluates one autoscaling cycle against the policy bounds, validated state,
- * concurrency lease, cooldown, sustained trigger thresholds, and monthly budget cap.
+ * state-recorded concurrency lease, cooldown, sustained trigger thresholds, and monthly budget cap.
  */
 export function evaluateAutoscaleDecision(
   policy: AutoscalePolicyInput,
@@ -191,6 +228,16 @@ export function evaluateAutoscaleDecision(
     };
   }
 
+  if (validState.lastScaleAtMs !== undefined) {
+    const elapsedMs = nowMs - validState.lastScaleAtMs;
+    if (!Number.isFinite(elapsedMs) || elapsedMs < 0) {
+      return {
+        action: "refused-state",
+        reason: "Controller lastScaleAtMs is in the future or non-finite.",
+      };
+    }
+  }
+
   const parsedMetrics = AutoscaleMetricsSchema.safeParse(metrics);
   if (!parsedMetrics.success) {
     return {
@@ -200,51 +247,17 @@ export function evaluateAutoscaleDecision(
   }
   const validMetrics = parsedMetrics.data;
 
-  // Enforce active lease owned by another concurrent evaluator.
-  if (validState.lease !== undefined && nowMs < validState.lease.expiresAtMs) {
-    if (lease === undefined || validState.lease.holder !== lease.holder) {
-      return {
-        action: "cooldown",
-        reason: `Another scale action holds the active lease (${validState.lease.holder}).`,
-        retryAfterMs: validState.lease.expiresAtMs - nowMs,
-      };
-    }
-  }
-
-  // Enforce cooldown since last scale action.
-  if (validState.lastScaleAtMs !== undefined) {
-    const elapsedMs = nowMs - validState.lastScaleAtMs;
-    const cooldownMs = valid.cooldownSeconds * 1000;
-    if (!Number.isFinite(elapsedMs) || elapsedMs < 0) {
-      return {
-        action: "refused-state",
-        reason: "Controller lastScaleAtMs is in the future or non-finite.",
-      };
-    }
-    if (elapsedMs < cooldownMs) {
-      return {
-        action: "cooldown",
-        reason: `Cooldown active (${Math.ceil((cooldownMs - elapsedMs) / 1000)}s remaining of ${valid.cooldownSeconds}s).`,
-        retryAfterMs: cooldownMs - elapsedMs,
-      };
-    }
-  }
-
   const currentCopies = 1 + validState.activeStatelessCopies.length;
 
-  // Require a valid, non-expired caller lease for any mutating scale decision.
-  const parsedLease = lease !== undefined ? AutoscaleLeaseSchema.safeParse(lease) : undefined;
-  const activeCallerLease =
-    parsedLease?.success && parsedLease.data.expiresAtMs > nowMs ? parsedLease.data : undefined;
-
-  // Scale-out if ANY trigger crosses scaleOutAbove and meets its sustainedSeconds duration.
+  // Scale-out if below minCopies (ADR 0042 D3) OR ANY trigger crosses scaleOutAbove and meets sustainedSeconds.
+  const belowMinCopies = currentCopies < valid.minCopies;
   const hotTrigger = valid.triggers.find((t) => {
-    const obs = readMetric(validMetrics, t.metric);
+    const obs = validMetrics[t.metric];
     return (
       obs !== undefined && obs.value > t.scaleOutAbove && obs.sustainedSeconds >= t.sustainedSeconds
     );
   });
-  if (hotTrigger !== undefined) {
+  if (belowMinCopies || hotTrigger !== undefined) {
     if (currentCopies >= valid.maxCopies) {
       return {
         action: "noop",
@@ -260,22 +273,22 @@ export function evaluateAutoscaleDecision(
         reason: "All declared statelessCopies are already active.",
       };
     }
-    if (activeCallerLease === undefined) {
-      return {
-        action: "refused-state",
-        reason: "A valid non-expired concurrency lease is required before scaling out.",
-      };
-    }
+    const gate = checkCooldownAndLease(valid, validState, nowMs, lease, "scaling out");
+    if (!gate.ok) return gate.decision;
 
     const parsedPricing = AutoscalePricingSchema.safeParse(pricing);
-    if (!parsedPricing.success || parsedPricing.data.currency !== valid.monthlyBudgetCap.currency) {
+    if (
+      !parsedPricing.success ||
+      parsedPricing.data.billing !== valid.billing ||
+      parsedPricing.data.currency !== valid.monthlyBudgetCap.currency
+    ) {
       return {
         action: "refused-budget",
-        reason: `Refusing to scale out: valid pricing (billing: "per-copy" with positive unitMonthlyCost, or billing: "kept" with non-negative monthlyTotal) in ${valid.monthlyBudgetCap.currency} is required to check against monthlyBudgetCap (${valid.monthlyBudgetCap.amount} ${valid.monthlyBudgetCap.currency}).`,
+        reason: `Refusing to scale out: valid "${valid.billing}" pricing in ${valid.monthlyBudgetCap.currency} matching policy.billing is required to check against monthlyBudgetCap (${valid.monthlyBudgetCap.amount} ${valid.monthlyBudgetCap.currency}).`,
       };
     }
     const priced = parsedPricing.data;
-    const targetCopies = Math.min(valid.maxCopies, currentCopies + 1);
+    const targetCopies = currentCopies + 1;
     const projectedMonthlyCost =
       priced.billing === "kept"
         ? priced.monthlyTotal
@@ -290,7 +303,9 @@ export function evaluateAutoscaleDecision(
         reason: `Projected monthly spend (${Number.isFinite(projectedMonthlyCost) ? projectedMonthlyCost.toFixed(2) : "non-finite"} ${valid.monthlyBudgetCap.currency}) exceeds monthlyBudgetCap (${valid.monthlyBudgetCap.amount} ${valid.monthlyBudgetCap.currency}).`,
       };
     }
-    const obs = readMetric(validMetrics, hotTrigger.metric);
+    const triggerDetail = belowMinCopies
+      ? `Active copies (${currentCopies}) below minCopies (${valid.minCopies})`
+      : `${hotTrigger?.metric} (${hotTrigger ? validMetrics[hotTrigger.metric]?.value : undefined}) exceeded ${hotTrigger?.scaleOutAbove}`;
     const targetStatelessCopies = [...validState.activeStatelessCopies, nextCopy];
     return {
       action: "scale-out",
@@ -301,14 +316,14 @@ export function evaluateAutoscaleDecision(
       provider: priced.provider,
       serverType: priced.serverType,
       projectedMonthlyCost,
-      leaseHolder: activeCallerLease.holder,
-      reason: `${hotTrigger.metric} (${obs?.value}) exceeded ${hotTrigger.scaleOutAbove}; target copies = ${targetCopies} (ensure ${nextCopy} on ${priced.provider} ${priced.serverType}, ${priced.billing}) within budget cap.`,
+      leaseHolder: gate.leaseHolder,
+      reason: `${triggerDetail}; target copies = ${targetCopies} (ensure ${nextCopy} on ${priced.provider} ${priced.serverType}, ${priced.billing}) within budget cap.`,
     };
   }
 
   // Scale-in ONLY when EVERY configured trigger is reported, below scaleInBelow, and sustained.
   const allCool = valid.triggers.every((t) => {
-    const obs = readMetric(validMetrics, t.metric);
+    const obs = validMetrics[t.metric];
     return (
       obs !== undefined && obs.value < t.scaleInBelow && obs.sustainedSeconds >= t.sustainedSeconds
     );
@@ -326,19 +341,12 @@ export function evaluateAutoscaleDecision(
         reason: `Already at minCopies (${valid.minCopies}); keeping copy count at ${currentCopies}.`,
       };
     }
-    if (activeCallerLease === undefined) {
-      return {
-        action: "refused-state",
-        reason: "A valid non-expired concurrency lease is required before scaling in.",
-      };
-    }
-    const removeCopy = validState.activeStatelessCopies.at(-1);
-    if (removeCopy === undefined) {
-      return {
-        action: "noop",
-        reason: "No removable stateless copy is active.",
-      };
-    }
+    const gate = checkCooldownAndLease(valid, validState, nowMs, lease, "scaling in");
+    if (!gate.ok) return gate.decision;
+
+    const removeCopy = validState.activeStatelessCopies[
+      validState.activeStatelessCopies.length - 1
+    ] as string;
     const targetStatelessCopies = validState.activeStatelessCopies.slice(0, -1);
     const targetCopies = 1 + targetStatelessCopies.length;
     return {
@@ -347,7 +355,7 @@ export function evaluateAutoscaleDecision(
       targetStatelessCopies,
       removeCopy,
       steps: ["drain-copy", "verify-drained", "remove-copy"],
-      leaseHolder: activeCallerLease.holder,
+      leaseHolder: gate.leaseHolder,
       reason: `All configured triggers below scale-in thresholds; target copies = ${targetCopies} (drain and remove ${removeCopy}).`,
     };
   }
@@ -360,14 +368,14 @@ export function evaluateAutoscaleDecision(
 
 /**
  * Appends an autoscaling action or refusal to OpsCrew's audit log.
- * No-op evaluations are intentionally not logged so the audit log stays signal-only.
+ * No-op and cooldown ticks are not logged so the audit log stays signal-only (ADR 0042 D9).
  */
 export async function recordAutoscaleAudit(
   audit: AuditLog,
   policy: AutoscalePolicy,
   decision: AutoscaleDecision,
 ): Promise<void> {
-  if (decision.action === "noop") return;
+  if (decision.action === "noop" || decision.action === "cooldown") return;
   await audit.append({
     kind: "provider-call",
     actor: "opscrew",

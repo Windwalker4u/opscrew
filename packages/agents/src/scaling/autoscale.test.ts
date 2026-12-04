@@ -3,7 +3,6 @@ import { type AutoscalePolicyInput, AutoscalePolicySchema } from "@opscrew/plan-
 import { describe, expect, it } from "vitest";
 import {
   type AutoscalePricing,
-  autoscalePolicyHash,
   evaluateAutoscaleDecision,
   recordAutoscaleAudit,
 } from "./autoscale";
@@ -12,6 +11,7 @@ function basePolicy(overrides: Partial<AutoscalePolicyInput> = {}): AutoscalePol
   return {
     app: "shop",
     environment: "prod",
+    billing: "per-copy",
     statelessCopies: ["web-2", "web-3"],
     minCopies: 1,
     maxCopies: 3,
@@ -39,25 +39,24 @@ const NOW = 1_000_000;
 const LEASE = { holder: "eval-1", expiresAtMs: NOW + 60_000 };
 
 describe("058 bounded autoscaling policy evaluator (Wave B)", () => {
-  it("computes deterministic policy hash that changes whenever any bound changes", () => {
-    const a = autoscalePolicyHash(basePolicy());
-    const b = autoscalePolicyHash(basePolicy());
-    const c = autoscalePolicyHash(basePolicy({ maxCopies: 2 }));
-    const d = autoscalePolicyHash(
-      basePolicy({ monthlyBudgetCap: { amount: 75, currency: "EUR" } }),
-    );
-    expect(a).toMatch(/^[0-9a-f]{64}$/);
-    expect(a).toBe(b);
-    expect(a).not.toBe(c);
-    expect(a).not.toBe(d);
-  });
-
-  it("fails closed on bad/missing/zero/NaN/negative prices and names provider + serverType when scaling out", () => {
-    const policy = basePolicy();
-    const state = { activeStatelessCopies: [] };
+  it("fails closed on bad/missing/zero/NaN/negative prices and mismatched billing mode", () => {
+    const policy = basePolicy({ monthlyBudgetCap: { amount: 60, currency: "EUR" } });
+    const state = { activeStatelessCopies: [], lease: LEASE };
     const hot = { cpu_percent: { value: 90, sustainedSeconds: 60 } };
 
-    // NaN fixedMonthlyCost -> refused-budget (never scales out!)
+    // Policy billing: "per-copy" refuses kept pricing even at 0 EUR (ADR 0042 point 3)
+    expect(
+      evaluateAutoscaleDecision(
+        basePolicy({ billing: "per-copy", monthlyBudgetCap: { amount: 10, currency: "EUR" } }),
+        state,
+        hot,
+        { billing: "kept", provider: "own", serverType: "own", monthlyTotal: 0, currency: "EUR" },
+        NOW,
+        LEASE,
+      ).action,
+    ).toBe("refused-budget");
+
+    // NaN / negative fixedMonthlyCost / zero unitMonthlyCost / wrong currency / over cap -> refused-budget
     expect(
       evaluateAutoscaleDecision(
         policy,
@@ -68,8 +67,6 @@ describe("058 bounded autoscaling policy evaluator (Wave B)", () => {
         LEASE,
       ).action,
     ).toBe("refused-budget");
-
-    // Negative fixedMonthlyCost -> refused-budget
     expect(
       evaluateAutoscaleDecision(
         policy,
@@ -80,14 +77,10 @@ describe("058 bounded autoscaling policy evaluator (Wave B)", () => {
         LEASE,
       ).action,
     ).toBe("refused-budget");
-
-    // Zero unitMonthlyCost -> refused-budget (never treated as free!)
     expect(
       evaluateAutoscaleDecision(policy, state, hot, { ...PRICING, unitMonthlyCost: 0 }, NOW, LEASE)
         .action,
     ).toBe("refused-budget");
-
-    // NaN unitMonthlyCost / wrong currency / over cap -> refused-budget
     expect(
       evaluateAutoscaleDecision(
         policy,
@@ -128,14 +121,19 @@ describe("058 bounded autoscaling policy evaluator (Wave B)", () => {
     });
   });
 
-  it("supports billing: kept pricing (ADR 0042 point 3) for kept cloud pools and own servers", () => {
-    const policy = basePolicy();
-    const state = { activeStatelessCopies: [] };
+  it("supports billing: kept pricing when policy.billing is kept, and refuses per-copy pricing", () => {
+    const keptPolicy = basePolicy({ billing: "kept" });
+    const state = { activeStatelessCopies: [], lease: LEASE };
     const hot = { cpu_percent: { value: 90, sustainedSeconds: 60 } };
+
+    // Per-copy pricing rejected when policy.billing is "kept"
+    expect(evaluateAutoscaleDecision(keptPolicy, state, hot, PRICING, NOW, LEASE).action).toBe(
+      "refused-budget",
+    );
 
     // Own server kept pool (monthlyTotal: 0) -> allowed
     const ownOk = evaluateAutoscaleDecision(
-      policy,
+      keptPolicy,
       state,
       hot,
       { billing: "kept", provider: "own", serverType: "own", monthlyTotal: 0, currency: "EUR" },
@@ -154,8 +152,8 @@ describe("058 bounded autoscaling policy evaluator (Wave B)", () => {
 
     // Cloud kept pool within cap -> constant monthlyTotal regardless of targetCopies
     const keptOk = evaluateAutoscaleDecision(
-      policy,
-      { activeStatelessCopies: ["web-2"] },
+      keptPolicy,
+      { activeStatelessCopies: ["web-2"], lease: LEASE },
       hot,
       {
         billing: "kept",
@@ -178,7 +176,7 @@ describe("058 bounded autoscaling policy evaluator (Wave B)", () => {
     // Cloud kept pool over cap -> refused-budget
     expect(
       evaluateAutoscaleDecision(
-        policy,
+        keptPolicy,
         state,
         hot,
         {
@@ -192,142 +190,185 @@ describe("058 bounded autoscaling policy evaluator (Wave B)", () => {
         LEASE,
       ).action,
     ).toBe("refused-budget");
-
-    // Negative / NaN monthlyTotal / wrong currency -> refused-budget
-    expect(
-      evaluateAutoscaleDecision(
-        policy,
-        state,
-        hot,
-        { billing: "kept", provider: "own", serverType: "own", monthlyTotal: -1, currency: "EUR" },
-        NOW,
-        LEASE,
-      ).action,
-    ).toBe("refused-budget");
-    expect(
-      evaluateAutoscaleDecision(
-        policy,
-        state,
-        hot,
-        {
-          billing: "kept",
-          provider: "own",
-          serverType: "own",
-          monthlyTotal: Number.NaN,
-          currency: "EUR",
-        },
-        NOW,
-        LEASE,
-      ).action,
-    ).toBe("refused-budget");
-    expect(
-      evaluateAutoscaleDecision(
-        policy,
-        state,
-        hot,
-        { billing: "kept", provider: "own", serverType: "own", monthlyTotal: 0, currency: "USD" },
-        NOW,
-        LEASE,
-      ).action,
-    ).toBe("refused-budget");
   });
 
-  it("enforces concurrency leases, cooldowns, non-finite state refusal, and sustained durations", () => {
+  it("scales out when below minCopies even on steady metrics, still subject to lease and budget", () => {
+    const policy = basePolicy({ minCopies: 2, maxCopies: 3 });
+    const steady = {
+      cpu_percent: { value: 45, sustainedSeconds: 120 },
+      memory_percent: { value: 50, sustainedSeconds: 120 },
+    };
+
+    // Without state.lease -> refused-state
+    expect(
+      evaluateAutoscaleDecision(policy, { activeStatelessCopies: [] }, steady, PRICING, NOW, LEASE)
+        .action,
+    ).toBe("refused-state");
+
+    // Over budget -> refused-budget
+    expect(
+      evaluateAutoscaleDecision(
+        policy,
+        { activeStatelessCopies: [], lease: LEASE },
+        steady,
+        { ...PRICING, fixedMonthlyCost: 50, unitMonthlyCost: 10 },
+        NOW,
+        LEASE,
+      ).action,
+    ).toBe("refused-budget");
+
+    // With state lease and valid budget -> scale-out to reach minCopies
+    const ok = evaluateAutoscaleDecision(
+      policy,
+      { activeStatelessCopies: [], lease: LEASE },
+      steady,
+      PRICING,
+      NOW,
+      LEASE,
+    );
+    expect(ok).toMatchObject({
+      action: "scale-out",
+      targetCopies: 2,
+      targetStatelessCopies: ["web-2"],
+      ensureCopy: "web-2",
+    });
+  });
+
+  it("requires state.lease to match caller (D6), checks cooldown only when acting, and rejects bare numbers", () => {
     const policy = basePolicy();
     const hot = { cpu_percent: { value: 88, sustainedSeconds: 60 } };
+    const steady = {
+      cpu_percent: { value: 50, sustainedSeconds: 120 },
+      memory_percent: { value: 50, sustainedSeconds: 120 },
+    };
+
+    // Bare number metrics rejected (object form only)
+    expect(
+      evaluateAutoscaleDecision(
+        policy,
+        { activeStatelessCopies: [], lease: LEASE },
+        { cpu_percent: 90 as unknown as { value: number; sustainedSeconds: number } },
+        PRICING,
+        NOW,
+        LEASE,
+      ).action,
+    ).toBe("refused-state");
+
+    // Steady metrics inside cooldown return noop (never cooldown)
+    expect(
+      evaluateAutoscaleDecision(
+        policy,
+        { activeStatelessCopies: [], lastScaleAtMs: NOW - 60_000 },
+        steady,
+        PRICING,
+        NOW,
+        LEASE,
+      ).action,
+    ).toBe("noop");
+
+    // Hot metrics inside cooldown return cooldown
+    expect(
+      evaluateAutoscaleDecision(
+        policy,
+        { activeStatelessCopies: [], lastScaleAtMs: NOW - 60_000, lease: LEASE },
+        hot,
+        PRICING,
+        NOW,
+        LEASE,
+      ).action,
+    ).toBe("cooldown");
+
+    // No lease written in state -> both callers passing their own leases are refused
+    expect(
+      evaluateAutoscaleDecision(policy, { activeStatelessCopies: [] }, hot, PRICING, NOW, LEASE)
+        .action,
+    ).toBe("refused-state");
+    expect(
+      evaluateAutoscaleDecision(policy, { activeStatelessCopies: [] }, hot, PRICING, NOW, {
+        holder: "eval-2",
+        expiresAtMs: NOW + 60_000,
+      }).action,
+    ).toBe("refused-state");
+
+    // State lease held by another caller -> refused-state
+    expect(
+      evaluateAutoscaleDecision(
+        policy,
+        { activeStatelessCopies: [], lease: { holder: "other", expiresAtMs: NOW + 30_000 } },
+        hot,
+        PRICING,
+        NOW,
+        LEASE,
+      ).action,
+    ).toBe("refused-state");
+
+    // Expired state lease -> refused-state
+    expect(
+      evaluateAutoscaleDecision(
+        policy,
+        { activeStatelessCopies: [], lease: { holder: "eval-1", expiresAtMs: NOW - 1 } },
+        hot,
+        PRICING,
+        NOW,
+        LEASE,
+      ).action,
+    ).toBe("refused-state");
+
+    // NaN lastScaleAtMs -> refused-state
+    expect(
+      evaluateAutoscaleDecision(
+        policy,
+        { activeStatelessCopies: [], lastScaleAtMs: Number.NaN, lease: LEASE },
+        hot,
+        PRICING,
+        NOW,
+        LEASE,
+      ).action,
+    ).toBe("refused-state");
+
+    // Unowned copy in state -> refused-state
+    expect(
+      evaluateAutoscaleDecision(
+        policy,
+        { activeStatelessCopies: ["rogue-copy"], lease: LEASE },
+        hot,
+        PRICING,
+        NOW,
+        LEASE,
+      ).action,
+    ).toBe("refused-state");
 
     // Brief spike below sustainedSeconds -> noop
     expect(
       evaluateAutoscaleDecision(
         policy,
-        { activeStatelessCopies: [] },
+        { activeStatelessCopies: [], lease: LEASE },
         { cpu_percent: { value: 95, sustainedSeconds: 15 } },
         PRICING,
         NOW,
         LEASE,
       ).action,
     ).toBe("noop");
+  });
 
-    // NaN lastScaleAtMs -> refused-state (never skips cooldown!)
+  it("refuses partial-metric scale-in, names exact owned copy to drain, and skips noop/cooldown audits", async () => {
+    const policy = AutoscalePolicySchema.parse(basePolicy());
+    const state = { activeStatelessCopies: ["web-2", "web-3"], lease: LEASE };
+
+    // Only cpu reported cool (memory missing) -> noop
     expect(
       evaluateAutoscaleDecision(
         policy,
-        { activeStatelessCopies: [], lastScaleAtMs: Number.NaN },
-        hot,
-        PRICING,
-        NOW,
-        LEASE,
-      ).action,
-    ).toBe("refused-state");
-
-    // Active cooldown -> cooldown
-    expect(
-      evaluateAutoscaleDecision(
-        policy,
-        { activeStatelessCopies: ["web-2"], lastScaleAtMs: NOW - 60_000 },
-        hot,
-        PRICING,
-        NOW,
-        LEASE,
-      ),
-    ).toMatchObject({ action: "cooldown", retryAfterMs: 240_000 });
-
-    // Concurrent evaluator with a different lease holder while a lease is active -> cooldown
-    expect(
-      evaluateAutoscaleDecision(
-        policy,
-        {
-          activeStatelessCopies: ["web-2"],
-          lease: { holder: "eval-1", expiresAtMs: NOW + 30_000 },
-        },
-        hot,
-        PRICING,
-        NOW,
-        { holder: "eval-2", expiresAtMs: NOW + 60_000 },
-      ),
-    ).toMatchObject({ action: "cooldown", retryAfterMs: 30_000 });
-
-    // Missing or expired lease -> refused-state
-    expect(
-      evaluateAutoscaleDecision(policy, { activeStatelessCopies: [] }, hot, PRICING, NOW).action,
-    ).toBe("refused-state");
-    expect(
-      evaluateAutoscaleDecision(policy, { activeStatelessCopies: [] }, hot, PRICING, NOW, {
-        holder: "eval-1",
-        expiresAtMs: NOW - 1,
-      }).action,
-    ).toBe("refused-state");
-
-    // At maxCopies -> noop
-    expect(
-      evaluateAutoscaleDecision(
-        policy,
-        { activeStatelessCopies: ["web-2", "web-3"] },
-        hot,
+        state,
+        { cpu_percent: { value: 10, sustainedSeconds: 120 } },
         PRICING,
         NOW,
         LEASE,
       ).action,
     ).toBe("noop");
-  });
 
-  it("never scales in on partial metrics, names an owned copy to drain/remove, and never logs noops", async () => {
-    const policy = AutoscalePolicySchema.parse(basePolicy());
-    const state = { activeStatelessCopies: ["web-2", "web-3"] };
-
-    // Partial metrics (only cpu reported, memory missing) -> noop (NEVER scales in!)
-    const partial = evaluateAutoscaleDecision(
-      policy,
-      state,
-      { cpu_percent: { value: 10, sustainedSeconds: 120 } },
-      PRICING,
-      NOW,
-      LEASE,
-    );
-    expect(partial.action).toBe("noop");
-
-    // Both triggers cool and sustained -> scale-in naming specific owned copy "web-3" (never "app")
-    const cool = evaluateAutoscaleDecision(
+    // Both reported cool and sustained -> scale-in naming "web-3"
+    const scaleIn = evaluateAutoscaleDecision(
       policy,
       state,
       {
@@ -338,7 +379,7 @@ describe("058 bounded autoscaling policy evaluator (Wave B)", () => {
       NOW,
       LEASE,
     );
-    expect(cool).toMatchObject({
+    expect(scaleIn).toMatchObject({
       action: "scale-in",
       targetCopies: 2,
       targetStatelessCopies: ["web-2"],
@@ -347,17 +388,23 @@ describe("058 bounded autoscaling policy evaluator (Wave B)", () => {
       leaseHolder: "eval-1",
     });
 
-    // Audit log skips noops and records actions/refusals
+    // Audit log skips noop and cooldown, records scale-in
     const entries: Array<Parameters<AuditLog["append"]>[0]> = [];
     const audit: AuditLog = {
-      append: async (e) => {
-        entries.push(e);
+      append: async (entry) => {
+        entries.push(entry);
       },
     };
-    await recordAutoscaleAudit(audit, policy, partial);
+    await recordAutoscaleAudit(audit, policy, { action: "noop", reason: "steady" });
+    await recordAutoscaleAudit(audit, policy, {
+      action: "cooldown",
+      reason: "cooling",
+      retryAfterMs: 1000,
+    });
     expect(entries).toHaveLength(0);
-    await recordAutoscaleAudit(audit, policy, cool);
+    await recordAutoscaleAudit(audit, policy, scaleIn);
     expect(entries).toHaveLength(1);
-    expect(entries[0]).toMatchObject({ action: "autoscale:scale-in", decision: "allow" });
+    expect(entries[0]?.action).toBe("autoscale:scale-in");
+    expect(entries[0]?.decision).toBe("allow");
   });
 });

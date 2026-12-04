@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   APP_SERVER,
   AutoscalePolicySchema,
+  type ControllerInstallFacts,
   CrashLoopRollbackPolicySchema,
   checkAutoscalePolicyForPlan,
   controllerInstallIssues,
@@ -13,8 +14,6 @@ import {
   imageRepositoryOf,
   PinnedReleaseDigestSchema,
   parseArtifact,
-  previousReleaseTag,
-  validateAutoscalePolicyForPlan,
 } from "./index";
 
 const FIXTURES = new URL("./__fixtures__/", import.meta.url);
@@ -40,6 +39,17 @@ function networkFor(extraServers: readonly string[]) {
   };
 }
 
+const CLEAN_ISOLATION: Omit<
+  ControllerInstallFacts,
+  "autoscale" | "crashLoop" | "fullPoolMonthlyCost"
+> = {
+  otherApps: [],
+  sharedWithPreviews: false,
+  otherAppRunner: false,
+  copyKeyMisplaced: false,
+  hasAlertPath: true,
+};
+
 describe("058 controller policy schemas (plan-schema)", () => {
   it("does NOT accept unimplemented scaling.autoscale or scaling.crashLoopRollback in DeployPlanSchema", async () => {
     const plan = await basePlan();
@@ -63,7 +73,7 @@ describe("058 controller policy schemas (plan-schema)", () => {
     expect(withCrashLoop.success).toBe(false);
   });
 
-  it("parses AutoscalePolicySchema with defaults and enforces statelessCopies & maxCopies bounds", () => {
+  it("parses AutoscalePolicySchema with defaults (including billing) and enforces statelessCopies & maxCopies bounds", () => {
     const parsed = AutoscalePolicySchema.parse({
       app: "shop",
       environment: "prod",
@@ -73,9 +83,22 @@ describe("058 controller policy schemas (plan-schema)", () => {
       triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 30 }],
       monthlyBudgetCap: { amount: 80, currency: "EUR" },
     });
+    expect(parsed.billing).toBe("per-copy");
     expect(parsed.cooldownSeconds).toBe(DEFAULT_AUTOSCALE_COOLDOWN_SECONDS);
     expect(parsed.allowScaleInRemoval).toBe(false);
     expect(parsed.triggers[0]?.sustainedSeconds).toBe(DEFAULT_TRIGGER_SUSTAINED_SECONDS);
+
+    const kept = AutoscalePolicySchema.parse({
+      app: "shop",
+      environment: "prod",
+      billing: "kept",
+      statelessCopies: ["web-2"],
+      minCopies: 1,
+      maxCopies: 2,
+      triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 30 }],
+      monthlyBudgetCap: { amount: 80, currency: "EUR" },
+    });
+    expect(kept.billing).toBe("kept");
 
     // Rejects maxCopies > 1 + statelessCopies.length
     expect(() =>
@@ -161,7 +184,7 @@ describe("058 controller policy schemas (plan-schema)", () => {
     });
 
     // Valid: web-2 is in app.servers and hosts no services
-    const valid = validateAutoscalePolicyForPlan(
+    const valid = checkAutoscalePolicyForPlan(
       {
         app: "shop",
         environment: "prod",
@@ -173,7 +196,10 @@ describe("058 controller policy schemas (plan-schema)", () => {
       },
       plan,
     );
-    expect(valid.statelessCopies).toEqual(["web-2"]);
+    expect(valid.ok).toBe(true);
+    if (valid.ok) {
+      expect(valid.policy.statelessCopies).toEqual(["web-2"]);
+    }
 
     // Refused: db-node hosts postgres
     const hostingDb = checkAutoscalePolicyForPlan(
@@ -212,16 +238,22 @@ describe("058 controller policy schemas (plan-schema)", () => {
     }
   });
 
-  it("parses CrashLoopRollbackPolicySchema and PinnedReleaseDigestSchema", () => {
+  it("parses CrashLoopRollbackPolicySchema (recorded-digest only) and PinnedReleaseDigestSchema", () => {
     const policy = CrashLoopRollbackPolicySchema.parse({ app: "shop", environment: "prod" });
     expect(policy).toEqual({
       app: "shop",
       environment: "prod",
       restartThreshold: 3,
       observationWindowSeconds: 300,
-      previousReleaseSource: "opscrew-previous-tag",
+      previousReleaseSource: "recorded-digest",
     });
-    expect(previousReleaseTag("prod")).toBe("opscrew-prod-previous");
+    expect(
+      CrashLoopRollbackPolicySchema.safeParse({
+        app: "shop",
+        environment: "prod",
+        previousReleaseSource: "opscrew-previous-tag",
+      }).success,
+    ).toBe(false);
 
     const digest = `ghcr.io/acme/shop@sha256:${"a".repeat(64)}`;
     expect(PinnedReleaseDigestSchema.parse(digest)).toBe(digest);
@@ -250,12 +282,14 @@ describe("058 controller policy schemas (plan-schema)", () => {
         },
       ],
       services: [],
+      scaling: { loadBalancer: { kind: "edge", policy: "least_conn" } },
       network: networkFor(["web-2"]),
       observability: { ...base.observability, check: { enabled: true } },
     });
     const validAutoscale = {
-      app: "shop",
+      app: validPlan.app.name,
       environment: "prod",
+      billing: "kept" as const,
       statelessCopies: ["web-2"],
       minCopies: 1,
       maxCopies: 2,
@@ -263,20 +297,27 @@ describe("058 controller policy schemas (plan-schema)", () => {
       monthlyBudgetCap: { amount: 40, currency: "EUR" as const },
     };
     const validCrashLoop = {
-      app: "shop",
+      app: validPlan.app.name,
       environment: "prod",
       previousReleaseSource: "recorded-digest" as const,
     };
 
-    // Valid cloud server install (both controllers) -> zero issues
+    // Valid cloud server install (both controllers) with inspected clean isolation -> zero issues
     expect(
       controllerInstallIssues(validPlan, {
+        ...CLEAN_ISOLATION,
         autoscale: validAutoscale,
         crashLoop: validCrashLoop,
-        loadBalancerKind: "edge",
         fullPoolMonthlyCost: { amount: 30, currency: "EUR" },
       }),
     ).toEqual([]);
+
+    // Missing isolation facts & alert path fail closed even when plan.observability.check.enabled is true
+    const uninspected = controllerInstallIssues(validPlan, {
+      crashLoop: validCrashLoop,
+    } as unknown as ControllerInstallFacts);
+    expect(uninspected.join(" ")).toMatch(/inspect the servers first/i);
+    expect(uninspected.join(" ")).toMatch(/hasAlertPath/);
 
     // Home server allows crash-loop alone, refuses autoscale
     const homePlan = DeployPlanSchema.parse({
@@ -301,9 +342,12 @@ describe("058 controller policy schemas (plan-schema)", () => {
       services: [],
       observability: { ...base.observability, check: { enabled: true } },
     });
-    expect(controllerInstallIssues(homePlan, { crashLoop: validCrashLoop })).toEqual([]);
+    expect(
+      controllerInstallIssues(homePlan, { ...CLEAN_ISOLATION, crashLoop: validCrashLoop }),
+    ).toEqual([]);
     expect(
       controllerInstallIssues(homePlan, {
+        ...CLEAN_ISOLATION,
         autoscale: validAutoscale,
         fullPoolMonthlyCost: { amount: 0, currency: "EUR" },
       }).join(" "),
@@ -313,32 +357,54 @@ describe("058 controller policy schemas (plan-schema)", () => {
     const table: Array<{
       name: string;
       plan: typeof validPlan;
-      facts: Parameters<typeof controllerInstallIssues>[1];
+      facts: ControllerInstallFacts;
       match: RegExp;
     }> = [
       {
         name: "shared server (otherApps)",
         plan: validPlan,
-        facts: { crashLoop: validCrashLoop, otherApps: ["blog"] },
+        facts: { ...CLEAN_ISOLATION, crashLoop: validCrashLoop, otherApps: ["blog"] },
         match: /shared with other app\(s\) \(blog\)/i,
       },
       {
         name: "shared with previews",
         plan: validPlan,
-        facts: { crashLoop: validCrashLoop, sharedWithPreviews: true },
+        facts: { ...CLEAN_ISOLATION, crashLoop: validCrashLoop, sharedWithPreviews: true },
         match: /pull-request previews/i,
       },
       {
         name: "other app runner",
         plan: validPlan,
-        facts: { crashLoop: validCrashLoop, otherAppRunner: true },
+        facts: { ...CLEAN_ISOLATION, crashLoop: validCrashLoop, otherAppRunner: true },
         match: /another app's deploy runner/i,
       },
       {
         name: "misplaced copy-control key",
         plan: validPlan,
-        facts: { crashLoop: validCrashLoop, copyKeyMisplaced: true },
+        facts: { ...CLEAN_ISOLATION, crashLoop: validCrashLoop, copyKeyMisplaced: true },
         match: /copy-control SSH key/i,
+      },
+      {
+        name: "no verified alert path",
+        plan: validPlan,
+        facts: { ...CLEAN_ISOLATION, hasAlertPath: false, crashLoop: validCrashLoop },
+        match: /alert path/i,
+      },
+      {
+        name: "policy app mismatch",
+        plan: validPlan,
+        facts: { ...CLEAN_ISOLATION, crashLoop: { ...validCrashLoop, app: "other-app" } },
+        match: /crashLoop\.app.*does not match/i,
+      },
+      {
+        name: "policy environment mismatch",
+        plan: validPlan,
+        facts: {
+          ...CLEAN_ISOLATION,
+          autoscale: { ...validAutoscale, environment: "staging" },
+          fullPoolMonthlyCost: { amount: 30, currency: "EUR" },
+        },
+        match: /autoscale\.environment.*does not match/i,
       },
       {
         name: "preview environment",
@@ -356,7 +422,7 @@ describe("058 controller policy schemas (plan-schema)", () => {
             },
           },
         } as unknown as typeof validPlan,
-        facts: { crashLoop: validCrashLoop },
+        facts: { ...CLEAN_ISOLATION, crashLoop: validCrashLoop },
         match: /preview environment/i,
       },
       {
@@ -372,25 +438,31 @@ describe("058 controller policy schemas (plan-schema)", () => {
             redeploy: "api",
           },
         } as unknown as typeof validPlan,
-        facts: { crashLoop: validCrashLoop },
+        facts: { ...CLEAN_ISOLATION, crashLoop: validCrashLoop },
         match: /not portainer/i,
       },
       {
-        name: "provider load balancer kind",
-        plan: validPlan,
+        name: "provider load balancer kind on plan.scaling.loadBalancer",
+        plan: {
+          ...validPlan,
+          scaling: { loadBalancer: { kind: "provider" } },
+        } as unknown as typeof validPlan,
         facts: {
+          ...CLEAN_ISOLATION,
           autoscale: validAutoscale,
-          loadBalancerKind: "provider",
           fullPoolMonthlyCost: { amount: 30, currency: "EUR" },
         },
         match: /edge load balancer \(not provider\)/i,
       },
       {
-        name: "cloudflare load balancer kind",
-        plan: validPlan,
+        name: "cloudflare load balancer kind on plan.scaling.loadBalancer",
+        plan: {
+          ...validPlan,
+          scaling: { loadBalancer: { kind: "cloudflare" } },
+        } as unknown as typeof validPlan,
         facts: {
+          ...CLEAN_ISOLATION,
           autoscale: validAutoscale,
-          loadBalancerKind: "cloudflare",
           fullPoolMonthlyCost: { amount: 30, currency: "EUR" },
         },
         match: /edge load balancer \(not cloudflare\)/i,
@@ -399,38 +471,21 @@ describe("058 controller policy schemas (plan-schema)", () => {
         name: "unmeasured request_latency_ms metric",
         plan: validPlan,
         facts: {
+          ...CLEAN_ISOLATION,
           autoscale: {
             ...validAutoscale,
             triggers: [{ metric: "request_latency_ms", scaleOutAbove: 500, scaleInBelow: 200 }],
           },
-          loadBalancerKind: "edge",
           fullPoolMonthlyCost: { amount: 30, currency: "EUR" },
         },
         match: /request_latency_ms/i,
       },
       {
-        name: "no alert path",
-        plan: {
-          ...validPlan,
-          observability: { ...validPlan.observability, check: { enabled: false } },
-        },
-        facts: { crashLoop: validCrashLoop },
-        match: /alert path/i,
-      },
-      {
-        name: "opscrew-previous-tag on a server",
-        plan: validPlan,
-        facts: {
-          crashLoop: { ...validCrashLoop, previousReleaseSource: "opscrew-previous-tag" },
-        },
-        match: /opscrew-previous-tag.*recorded-digest/i,
-      },
-      {
         name: "full kept pool over monthlyBudgetCap",
         plan: validPlan,
         facts: {
+          ...CLEAN_ISOLATION,
           autoscale: validAutoscale,
-          loadBalancerKind: "edge",
           fullPoolMonthlyCost: { amount: 45, currency: "EUR" },
         },
         match: /exceeds monthlyBudgetCap/i,
