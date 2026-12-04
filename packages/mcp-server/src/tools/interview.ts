@@ -301,8 +301,8 @@ export function registerInterviewTools(
       inputSchema: z.object({ ...projectDirInput, ...appInput }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    ({ projectDir, app }) =>
-      runTool(deps, "opscrew_interview_questions", projectDir, async (call) => {
+    ({ projectDir, app }, ctx) =>
+      runTool(deps, ctx, "opscrew_interview_questions", projectDir, async (call) => {
         const appKey = await toolApp(call.projectDir, app);
         const phase = await call.phaseDeps({ app: appKey });
         const { paths } = phase;
@@ -462,7 +462,7 @@ export function registerInterviewTools(
       },
     },
     ({ projectDir, app, answers }, ctx: CallExtra) =>
-      runTool(deps, "opscrew_save_requirements", projectDir, async (call) => {
+      runTool(deps, ctx, "opscrew_save_requirements", projectDir, async (call) => {
         const appKey = await toolApp(call.projectDir, app);
         const phase = await call.phaseDeps({ app: appKey });
         // The certificate is confirmed only by the user in a dialog, never from the tool's input;

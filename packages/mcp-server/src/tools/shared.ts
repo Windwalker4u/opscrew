@@ -1,6 +1,6 @@
 import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
-import type { CallToolResult } from "@modelcontextprotocol/server";
+import type { CallToolResult, ServerContext } from "@modelcontextprotocol/server";
 import {
   commandFlags,
   type PhaseDeps,
@@ -166,6 +166,14 @@ export function appliedCloudflarePlan(hash: string): string {
 export interface ToolOutput {
   text: string;
   data: Record<string, unknown>;
+}
+
+/**
+ * The MCP request a tool call answers (the handler's `ctx`, or a dialog tool's `CallExtra`, whose
+ * `mcpReq` is the current round's): its `progressToken` and how to notify the client.
+ */
+export interface ToolRequest {
+  readonly mcpReq: Pick<ServerContext["mcpReq"], "_meta" | "notify">;
 }
 
 /** Context of one tool call. */
@@ -415,16 +423,36 @@ function hideNames<T>(value: T, names: HiddenNames): T {
  * `PhaseDeps`, and maps the outcome to a redacted result (errors → `isError: true`). Then the
  * address of a server the user owns is hidden in the redacted result (FR-902): it reads "your
  * server" instead; the address of the user's Portainer reads "your Portainer" (FR-1002).
- * Unexpected errors are logged (stderr in production) with their stack.
+ * Unexpected errors are logged (stderr in production) with their stack. When `request` carries a
+ * `progressToken`, each step line is also sent as `notifications/progress`, so a client can reset
+ * its timeout while a long tool runs.
  */
 export async function runTool(
   deps: ResolvedMcpDeps,
+  request: ToolRequest,
   tool: string,
   projectDirArg: string | undefined,
   body: (call: ToolCall) => Promise<ToolOutput>,
 ): Promise<CallToolResult> {
-  const reporter = new CollectingReporter(deps.redactor.redact);
   let projectDir: string | undefined;
+  // Each step line, as a progress notification when the request carries a token (issue #145):
+  // redacted, names hidden as in the result, sent in order and before the result.
+  let progress = 0;
+  let sending = Promise.resolve();
+  const reporter = new CollectingReporter(deps.redactor.redact, (message) => {
+    const { _meta, notify } = request.mcpReq;
+    const progressToken = _meta?.progressToken;
+    const dir = projectDir;
+    if (progressToken === undefined || dir === undefined) return;
+    progress += 1;
+    const params = { progressToken, progress };
+    sending = sending
+      .then(async () => {
+        const text = hideNames(message, await hiddenNames(deps, dir));
+        await notify({ method: "notifications/progress", params: { ...params, message: text } });
+      })
+      .catch((error: unknown) => deps.log(`${tool} could not send progress: ${String(error)}`));
+  });
   let result: CallToolResult;
   try {
     const dir = await resolveProjectDir(deps, projectDirArg);
@@ -449,6 +477,7 @@ export async function runTool(
     }
     result = errorResult(deps, error, reporter.messages);
   }
+  await sending;
   if (projectDir === undefined) return result;
   return hideNames(result, await hiddenNames(deps, projectDir));
 }
