@@ -29,7 +29,7 @@ import { CollectingReporter, type ReportedMessage, type ResolvedMcpDeps } from "
 
 /** The `projectDir` input every OpsCrew tool accepts: the repository root (default: cwd). */
 export const projectDirInput = {
-  projectDir: z.string().min(1).optional(),
+  projectDir: z.string().optional(),
 };
 
 /** The `environment` input of the tools that act on one of the app's environments (default prod). */
@@ -50,9 +50,7 @@ export const skipOtherAppsCheckInput = {
   skipOtherAppsCheck: z
     .boolean()
     .optional()
-    .describe(
-      "The CLI's --skip-other-apps-check, only on the user's explicit choice; approves nothing.",
-    ),
+    .describe("--skip-other-apps-check, user's choice only; approves nothing."),
 };
 
 /** ` --skip-other-apps-check` when `skip`, for the terminal command that repeats a tool call. */
