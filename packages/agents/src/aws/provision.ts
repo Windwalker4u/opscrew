@@ -35,6 +35,7 @@ import {
   validationPairs,
 } from "../shared/managed-dns";
 import { AWS_RENDERED_FILES, removedText, removeUnrendered } from "../shared/managed-files";
+import { awsAutoscaleApprovalText, awsTargetAutoscale } from "./autoscale";
 import { awsHostFiles } from "./host";
 import {
   type AwsPluginOptions,
@@ -388,15 +389,26 @@ export async function runAwsProvision(
     };
   }
 
+  const autoscale = awsTargetAutoscale(target);
+  const serviceName = `opscrew-${plan.app.name}-${deps.paths.environment}`;
+  const scaleInRemoval = autoscale?.allowScaleInRemoval === true;
+  const requiresDestroyApproval = planSummary.hasDestroy || scaleInRemoval;
+  const confirmPhrase = scaleInRemoval
+    ? `${plan.app.name}-${deps.paths.environment}`
+    : plan.app.name;
   const approvalTitle = `Apply AWS ${target.preset} plan for ${plan.app.name} (${target.region})`;
-  const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).`;
+  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).`;
+  const approvalDetails =
+    autoscale === undefined
+      ? baseDetails
+      : `${baseDetails} ${awsAutoscaleApprovalText(target, autoscale, serviceName)}`;
   const decision = await deps.approvals.request({
     kind: "iac-apply",
     title: approvalTitle,
     details: approvalDetails,
     planHash: planSummary.planHash,
     policy: policyResults,
-    ...(planSummary.hasDestroy ? { allowDestroy: true, confirmPhrase: plan.app.name } : {}),
+    ...(requiresDestroyApproval ? { allowDestroy: true, confirmPhrase } : {}),
   });
   if (!decision.approved) {
     throw new OpsCrewError(
@@ -405,7 +417,7 @@ export async function runAwsProvision(
     );
   }
   await deps.approvals.assertApprovedPlan(planSummary.planHash, {
-    allowDestroy: planSummary.hasDestroy,
+    allowDestroy: requiresDestroyApproval,
   });
 
   deps.reporter.step("Applying approved AWS plan");
