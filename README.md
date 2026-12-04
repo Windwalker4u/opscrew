@@ -105,7 +105,9 @@ https://github.com/user-attachments/assets/fdc8e119-b5ca-4db2-8d8d-fbdfdefa5ec2
 - [Monitoring on your own servers](https://docs.opscrew.dev/monitoring/) with Prometheus, Loki and Grafana, or free [Grafana Cloud](https://docs.opscrew.dev/grafana-cloud/) and [Beszel](https://docs.opscrew.dev/beszel/), with [scheduled alerts](https://docs.opscrew.dev/alerts/) to Slack, Discord or ntfy and the [OpsCrew server agent](https://docs.opscrew.dev/server-agent/) for live logs in the dashboard.
 - [Snapshots and restores](https://docs.opscrew.dev/snapshots/) of your servers, from OpsCrew.
 
-## Quickstart
+<a id="quickstart"></a>
+
+## Quickstart: deploy from Git to production
 
 You need Node.js 22.9 or later, `git`, OpenTofu or Terraform, a Git repository on one of the platforms above, and your cloud provider's API token. For a custom domain's DNS add `CLOUDFLARE_API_TOKEN`, plus a Git token (`GITHUB_TOKEN` or `gh`, or `GITLAB_TOKEN` or `glab`). An AI model key is optional: [`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`, or an open model on your own server](https://docs.opscrew.dev/ai-models/). Without one, pass `--no-ai` to `analyze` and `adapt`, and everything runs free.
 
