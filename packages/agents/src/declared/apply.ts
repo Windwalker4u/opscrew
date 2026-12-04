@@ -372,6 +372,7 @@ export function applyDeclared(
   plan: DeployPlan,
   declared: DeclaredApp | undefined,
   facts: ProjectFacts,
+  previousApp?: DeployPlan["app"],
 ): { plan: DeployPlan; lines: string[] } {
   if (declared === undefined) return { plan, lines: [] };
   const file = declaredFile(plan.app.key);
@@ -387,25 +388,15 @@ export function applyDeclared(
   let nextMigrations = merged.app.migrations;
   if (own.releaseCommand !== undefined) {
     const detectedInImage = releaseCommandInImage(facts, nextBuild);
-    const detectedMigrations = migrationsInImage(facts, detectedInImage, nextBuild);
     const matchesDetected =
       own.releaseCommand === detectedInImage || own.releaseCommand === facts.build.releaseCommand;
-    if (matchesDetected) {
-      nextMigrations =
-        merged.app.releaseCommand === own.releaseCommand && merged.app.migrations !== undefined
-          ? merged.app.migrations
-          : migrationsInImage(facts, own.releaseCommand, nextBuild);
-    } else if (
-      own.releaseCommand === merged.app.releaseCommand &&
-      merged.app.migrations !== undefined &&
-      !(
-        detectedMigrations !== undefined &&
-        merged.app.migrations.tool === detectedMigrations.tool &&
-        merged.app.migrations.status === detectedMigrations.status &&
-        merged.app.migrations.down === detectedMigrations.down
-      )
+    if (
+      previousApp?.releaseCommand === own.releaseCommand &&
+      previousApp.migrations !== undefined
     ) {
-      nextMigrations = merged.app.migrations;
+      nextMigrations = previousApp.migrations;
+    } else if (matchesDetected) {
+      nextMigrations = migrationsInImage(facts, own.releaseCommand, nextBuild);
     } else {
       nextMigrations = undefined;
     }

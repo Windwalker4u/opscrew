@@ -185,27 +185,23 @@ describe("applyDeclared app.migrations following declared releaseCommand (066 T6
     expect(plan.app.migrations).toEqual(knexMigrations);
   });
 
-  it("preserves hand-written app.migrations when declared.yaml declares the same releaseCommand as plan.yaml", () => {
+  it("preserves hand-written app.migrations from previousApp when declared releaseCommand matches, even when equal to detection", () => {
     const base = testPlan();
-    const customMigrations = {
-      tool: "knex" as const,
-      status: "./scripts/status.sh",
-      down: "./scripts/down.sh",
-    };
-    const planWithHandWritten = DeployPlanSchema.parse({
+    const planWithPrevious = DeployPlanSchema.parse({
       ...base,
       app: {
         ...base.app,
         releaseCommand: "./scripts/custom-migrate.sh",
-        migrations: customMigrations,
+        migrations: knexMigrations,
       },
     });
     const { plan } = applyDeclared(
-      planWithHandWritten,
+      knexPlan(),
       { schemaVersion: 1, app: { releaseCommand: "./scripts/custom-migrate.sh" } },
       knexFacts(),
+      planWithPrevious.app,
     );
     expect(plan.app.releaseCommand).toBe("./scripts/custom-migrate.sh");
-    expect(plan.app.migrations).toEqual(customMigrations);
+    expect(plan.app.migrations).toEqual(knexMigrations);
   });
 });

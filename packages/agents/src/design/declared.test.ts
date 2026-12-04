@@ -307,19 +307,20 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
     expect(second.plan.app.migrations).toBeUndefined();
     expect(second.plan).toEqual(first.plan);
 
-    // User adds hand-written migrations to plan.yaml for their declared releaseCommand: re-design keeps them.
-    const handWritten = {
+    // User adds hand-written migrations to plan.yaml for their declared releaseCommand — even when
+    // they match what detection would propose — and re-design keeps them.
+    const handWrittenSameAsDetected = {
       tool: "knex" as const,
-      status: "./scripts/migrate-status.sh",
-      down: "./scripts/migrate-down.sh",
+      status: "npx knex migrate:list",
+      down: "npx knex migrate:down",
     };
     await writeArtifact("plan", deps.paths.files.plan, {
       ...second.plan,
-      app: { ...second.plan.app, migrations: handWritten },
+      app: { ...second.plan.app, migrations: handWrittenSameAsDetected },
     });
     const third = await runDesign(deps, { catalog: euCatalog() });
     expect(third.plan.app.releaseCommand).toBe("./scripts/migrate.sh");
-    expect(third.plan.app.migrations).toEqual(handWritten);
+    expect(third.plan.app.migrations).toEqual(handWrittenSameAsDetected);
   });
 
   it("strips port, healthPath, processes, services and storage on static Cloudflare hosting and reports them as not used", async () => {

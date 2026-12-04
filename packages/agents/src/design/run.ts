@@ -10,7 +10,13 @@ import {
   plural,
   toPosixRelative,
 } from "@opscrew/core";
-import { detectPhpNeeds, detectProjectDetails, detectSite, normalizeAppDir } from "@opscrew/detect";
+import {
+  detectPhpNeeds,
+  detectProjectDetails,
+  detectSite,
+  normalizeAppDir,
+  type SiteDetection,
+} from "@opscrew/detect";
 import {
   type EdgeProxy,
   edgeMemoryMb,
@@ -426,6 +432,8 @@ interface DesignInputs {
   declared: DeclaredApp | undefined;
   /** Plain sentences naming declared parts not used on this target. */
   notUsedLines: string[];
+  /** Detected site shape for server-less targets, reused so `detectSite` runs once. */
+  site?: SiteDetection;
 }
 
 /** Collects warnings: redacted, sent to the reporter and kept for the result. */
@@ -661,10 +669,12 @@ async function readInputs(deps: PhaseDeps, facts?: ProjectFacts): Promise<Design
   const requirements = answered.provider === "localhost" ? onThisComputer(answered) : answered;
   await requireChosenApp(paths, rawFacts, requirements);
   const file = toPosixRelative(paths.root, paths.files.declared);
+  const site = isServerlessProvider(requirements.provider)
+    ? await detectSite(paths.root, rawFacts)
+    : undefined;
   const serverlessKind =
     requirements.provider === "github-pages" ||
-    (requirements.provider === "cloudflare-workers" &&
-      (await detectSite(paths.root, rawFacts))?.render === "static")
+    (requirements.provider === "cloudflare-workers" && site?.render === "static")
       ? "serverless-static"
       : "serverless";
   const trimmed = isServerlessProvider(requirements.provider)
@@ -680,6 +690,7 @@ async function readInputs(deps: PhaseDeps, facts?: ProjectFacts): Promise<Design
     rawDeclared,
     declared: trimmed.declared,
     notUsedLines: trimmed.notUsed,
+    ...(site === undefined ? {} : { site }),
   };
 }
 
@@ -810,13 +821,13 @@ async function priceLocalhost(
 async function priceServerless(
   deps: PhaseDeps,
   provider: ServerlessProvider,
-  { facts, requirements }: DesignInputs,
+  { facts, requirements, site: detectedSite }: DesignInputs,
   warnings: string[],
   designed: Designed,
   previous: DeployPlan | undefined,
 ): Promise<DesignPreview> {
   const warn = warner(deps, warnings);
-  const site = await detectSite(deps.paths.root, facts);
+  const site = detectedSite ?? (await detectSite(deps.paths.root, facts));
   const pages = provider === "github-pages" ? await pagesAllowedFor(deps, facts) : undefined;
   requireServerlessFit(provider, facts, site, requirements, pages);
   const recorded =
@@ -1372,7 +1383,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     const { plan, added } = previous
       ? keepPlanSettings(edited.plan, previous, requirements)
       : { plan: edited.plan, added: [] };
-    const applied = applyDeclared(shaped(plan), inputs.declared, inputs.rawFacts);
+    const applied = applyDeclared(shaped(plan), inputs.declared, inputs.rawFacts, previous?.app);
     return {
       plan: applied.plan,
       lines: edited.lines,

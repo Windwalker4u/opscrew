@@ -401,7 +401,7 @@ export async function runAwsDesign(
     },
   });
 
-  const applied = applyDeclared(basePlan, declared, rawFacts);
+  const applied = applyDeclared(basePlan, declared, rawFacts, previous?.app);
   const plan = applied.plan;
   for (const line of [...applied.lines, ...notUsed]) {
     const redacted = deps.redactor.redact(line);

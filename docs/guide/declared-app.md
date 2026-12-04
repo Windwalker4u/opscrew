@@ -149,10 +149,12 @@ Key rules:
 - **Secrets fail closed:** a variable is kept secret whenever **either** detection (including
   secret-shaped names) **or** `declared.yaml` marks it secret. Setting `secret: false` never unmarks
   a secret variable.
-- **Release command and down migrations:** if `declared.yaml` changes `app.releaseCommand` to a
-  command different from what detection found or what `plan.yaml` already has, OpsCrew omits
-  `app.migrations` so rollbacks never run a mismatched down-migration command. Hand-written
-  `app.migrations` in `plan.yaml` stay when `declared.yaml` names the same `releaseCommand`.
+- **Release command and down migrations:** when `declared.yaml` sets `app.releaseCommand`, OpsCrew
+  keeps `app.migrations` from the previous `plan.yaml` if its `releaseCommand` matches the declared
+  command and it already has `app.migrations` (including hand-written migrations that match what
+  detection would propose). Otherwise, it fills `app.migrations` from detection only when the
+  declared command matches detection, and omits `app.migrations` when it differs so rollbacks never
+  run a mismatched down-migration command.
 - **Builder refusals:** if a declared `app.build.builder` cannot build the app, design refuses
   plainly and names `app.build.builder` in `opscrew/declared.yaml`.
 - **Removing a field later:** design records nothing extra in `plan.yaml`. On servers, Portainer,

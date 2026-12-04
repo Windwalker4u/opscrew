@@ -52,11 +52,13 @@ applies it after its keep rules, reporting each override. Nothing new is stored 
      leaving it writing inside the image. `checkSqliteFolder` still validates the declared folder
      against the repository, refusing a folder that holds application files (such as Laravel's
      `database/`).
-   - **`app.migrations` with a declared `app.releaseCommand`:** when the fragment declares
-     `app.releaseCommand`, `applyDeclared` preserves `plan.app.migrations` if `own.releaseCommand`
-     matches `merged.app.releaseCommand` (keeping hand-written migrations on re-design) or matches
-     what detection found for the image; if the fragment changes `app.releaseCommand` to a different
-     command, `app.migrations` is omitted so rollbacks never run a mismatched down-migration command.
+   - **`app.migrations` with a declared `app.releaseCommand`:** `applyDeclared` takes the previous
+     plan's `app` when available. When the fragment declares `app.releaseCommand`, it keeps
+     `previousApp.migrations` if `previousApp.releaseCommand` equals the declared command and
+     `previousApp.migrations` is set (preserving hand-written migrations even when they match what
+     detection would propose); else if the declared command matches detection, it uses
+     `migrationsInImage(...)`; else `app.migrations` is omitted so rollbacks never run a mismatched
+     down-migration command.
 6. **Docs:** `docs/guide/declared-app.md`, linked from the guide index.
 
 ## Waves
