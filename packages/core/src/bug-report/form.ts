@@ -86,7 +86,7 @@ export interface CollectedPersonalRedactions {
   cidrs?: string[];
 }
 
-function normalizeTitle(title: string): string {
+export function normalizeTitle(title: string): string {
   const trimmed = title.trim();
   return trimmed.startsWith(BUG_REPORT_TITLE_PREFIX)
     ? trimmed

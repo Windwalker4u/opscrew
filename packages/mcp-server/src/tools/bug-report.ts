@@ -2,8 +2,8 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { publishBugReport } from "@opscrew/connector-github";
 import {
   BUG_REPORT_REPO,
-  BUG_REPORT_TITLE_PREFIX,
   BugReportDraftSchema,
+  normalizeTitle,
   OpsCrewError,
   Redactor,
   registerEnvSecrets,
@@ -16,12 +16,12 @@ const draftInputSchema = BugReportDraftSchema.omit({ title: true }).extend({
   title: z.string().trim().min(1).optional(),
 });
 
-function normalizeTitle(title: string): string {
-  const trimmed = title.trim();
-  return trimmed.startsWith(BUG_REPORT_TITLE_PREFIX)
-    ? trimmed
-    : `${BUG_REPORT_TITLE_PREFIX}${trimmed}`;
-}
+const publishArgsSchema = z.object({
+  account: z.string().trim().min(1, "GitHub account is required."),
+  title: z.string().trim().min(1, "Bug report title is required."),
+  reviewHash: z.string().trim().min(1, "reviewHash is required."),
+  privateValues: z.array(z.string().min(1)).optional(),
+});
 
 /**
  * `opscrew_bug_report_publish`: public write to `opscrew-hub/opscrew` through the host app's
@@ -32,15 +32,15 @@ export function registerBugReportTool(server: McpServer, deps: ResolvedMcpDeps):
   server.registerTool(
     "opscrew_bug_report_publish",
     {
-      title: "Publish a public OpsCrew bug report",
-      description: `Public write to ${BUG_REPORT_REPO} (label: bug): publish a reviewed, redacted bug report with its prepare reviewHash.`,
+      title: "Publish bug report",
+      description: `Public write to ${BUG_REPORT_REPO} (bug): publish reviewed report with prepare reviewHash.`,
       inputSchema: z.object({
         ...projectDirInput,
-        account: z.string().trim().min(1),
-        title: z.string().trim().min(1),
-        reviewHash: z.string().trim().min(1),
-        draft: z.record(z.string(), z.unknown()),
-        privateValues: z.array(z.string().min(1)).optional(),
+        account: z.string(),
+        title: z.string(),
+        reviewHash: z.string(),
+        draft: z.object({}).passthrough(),
+        privateValues: z.array(z.string()).optional(),
       }),
       annotations: {
         readOnlyHint: false,
@@ -48,8 +48,26 @@ export function registerBugReportTool(server: McpServer, deps: ResolvedMcpDeps):
         openWorldHint: true,
       },
     },
-    ({ projectDir, account, title, reviewHash, draft: rawDraft, privateValues }) =>
-      runTool(deps, "opscrew_bug_report_publish", projectDir, async (call) => {
+    ({ projectDir, account, title, reviewHash, draft: rawDraft, privateValues }, ctx) =>
+      runTool(deps, ctx, "opscrew_bug_report_publish", projectDir, async (call) => {
+        const parsedArgs = publishArgsSchema.safeParse({
+          account,
+          title,
+          reviewHash,
+          privateValues,
+        });
+        if (!parsedArgs.success) {
+          const issues = parsedArgs.error.issues
+            .map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`)
+            .join("; ");
+          throw new OpsCrewError(
+            "INVALID_INPUT",
+            `The bug report parameters are invalid (${issues}). Nothing was published.`,
+            {
+              hint: "Pass the exact account, title, reviewHash, and draft prepared by `opscrew bug-report prepare`.",
+            },
+          );
+        }
         const parsedDraft = draftInputSchema.safeParse(rawDraft);
         if (!parsedDraft.success) {
           const issues = parsedDraft.error.issues
@@ -64,7 +82,14 @@ export function registerBugReportTool(server: McpServer, deps: ResolvedMcpDeps):
           );
         }
         const draft = parsedDraft.data;
-        if (draft.title !== undefined && normalizeTitle(draft.title) !== normalizeTitle(title)) {
+        const cleanAccount = parsedArgs.data.account;
+        const cleanTitle = parsedArgs.data.title;
+        const cleanReviewHash = parsedArgs.data.reviewHash;
+        const cleanPrivateValues = parsedArgs.data.privateValues;
+        if (
+          draft.title !== undefined &&
+          normalizeTitle(draft.title) !== normalizeTitle(cleanTitle)
+        ) {
           throw new OpsCrewError(
             "INVALID_INPUT",
             "The top-level title does not match draft.title. Nothing was published.",
@@ -77,11 +102,11 @@ export function registerBugReportTool(server: McpServer, deps: ResolvedMcpDeps):
         registerEnvSecrets(redactor, deps.env);
         const result = await publishBugReport(
           {
-            draft: { ...draft, title },
-            account,
-            approveHash: reviewHash,
+            draft: { ...draft, title: cleanTitle },
+            account: cleanAccount,
+            approveHash: cleanReviewHash,
             redactOptions: {
-              ...(privateValues === undefined ? {} : { privateValues }),
+              ...(cleanPrivateValues === undefined ? {} : { privateValues: cleanPrivateValues }),
               redactor,
             },
           },

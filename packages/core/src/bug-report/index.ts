@@ -15,6 +15,7 @@ export {
   formatBugReportApproval,
   MAX_FORM_URL_LENGTH,
   MAX_REDACTED_OUTPUT_CHARS,
+  normalizeTitle,
   type PersonalRedactionContext,
   type PreparedBugReport,
   prepareBugReport,
