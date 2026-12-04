@@ -65,9 +65,12 @@ export const LoadBalancerPolicySchema = z.enum(["round_robin", "least_conn", "ip
 export type LoadBalancerPolicy = z.output<typeof LoadBalancerPolicySchema>;
 
 /**
- * Multi-server scaling settings (`plan.scaling`, 033 Phase 1).
- * `loadBalancer.kind: "edge"` balances requests across `app` and `app.servers` from the front
- * server's reverse proxy over the WireGuard private network.
+ * Multi-server scaling and progressive delivery settings (`plan.scaling`, 033 & 058).
+ * - `loadBalancer.kind: "edge"` balances requests across `app` and `app.servers` from the front
+ *   server's reverse proxy over the WireGuard private network.
+ * - `canary.enabled: true` opts the app into canary percentage rollouts (`opscrew canary`): edge
+ *   proxies assign a `kamal-rollout` cookie only when enabled, Compose adds the `canary` profile
+ *   service, and the deploy workflow supports `mode: canary` and guards active rollouts.
  */
 export const ScalingSchema = z.strictObject({
   loadBalancer: z
@@ -76,8 +79,18 @@ export const ScalingSchema = z.strictObject({
       policy: LoadBalancerPolicySchema.default("round_robin"),
     })
     .optional(),
+  canary: z
+    .strictObject({
+      enabled: z.boolean().default(false),
+    })
+    .optional(),
 });
 export type Scaling = z.output<typeof ScalingSchema>;
+
+/** True when `plan` opts into canary percentage rollouts (`scaling.canary.enabled: true`, 058). */
+export function canaryEnabled(plan: { readonly scaling?: Scaling | undefined }): boolean {
+  return plan.scaling?.canary?.enabled === true;
+}
 
 /**
  * The reverse proxy in front of every OpsCrew app on a server: Caddy (the default), nginx with

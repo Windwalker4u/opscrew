@@ -155,6 +155,7 @@ export {
   setRunnerHost,
   startLocalRunner,
 } from "./runners";
+export * from "./scaling";
 export * from "./secrets";
 export * from "./secure";
 export * from "./shared";
